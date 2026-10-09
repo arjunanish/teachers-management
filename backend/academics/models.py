@@ -1,0 +1,386 @@
+from django.db import models
+from django.conf import settings
+from django.core.validators import MinValueValidator
+from django.core.exceptions import ValidationError
+class Department(models.Model):
+    name = models.CharField(max_length=150, unique=True)
+    code = models.CharField(max_length=20, unique=True)
+    hod = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='headed_departments',
+        limit_choices_to={'role': 'HOD'}
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.name} ({self.code})"
+
+    @property
+    def current_hod_assignment(self):
+        return self.hod_assignments.filter(is_active=True).first()
+
+
+class DepartmentHODAssignment(models.Model):
+    """
+    Preserves historical tenures of HOD appointments per department.
+    Enforces that only one active HOD assignment exists per department.
+    """
+    department = models.ForeignKey(
+        Department,
+        on_delete=models.CASCADE,
+        related_name='hod_assignments'
+    )
+    hod = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name='hod_tenures',
+        limit_choices_to={'role': 'HOD'}
+    )
+    start_date = models.DateField(auto_now_add=True)
+    end_date = models.DateField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    assigned_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='hod_appointments_made'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-start_date']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['department'],
+                condition=models.Q(is_active=True),
+                name='unique_active_hod_per_department'
+            )
+        ]
+
+    def __str__(self):
+        status_text = "Active" if self.is_active else f"Ended ({self.end_date})"
+        return f"{self.department.code} - {self.hod.get_full_name() or self.hod.username} [{status_text}]"
+
+
+class Course(models.Model):
+    department = models.ForeignKey(
+        Department,
+        on_delete=models.PROTECT,
+        related_name='courses'
+    )
+    code = models.CharField(max_length=10, unique=True)
+    name = models.CharField(max_length=100)
+    total_semesters = models.PositiveSmallIntegerField(
+        default=6,
+        validators=[MinValueValidator(1)]
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['code']
+        verbose_name = 'Course'
+        verbose_name_plural = 'Courses'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(total_semesters__gt=0),
+                name='check_course_total_semesters_positive'
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+class AcademicYear(models.Model):
+    name = models.CharField(max_length=20, unique=True, help_text="e.g., 2026-2027")
+    start_date = models.DateField()
+    end_date = models.DateField()
+    is_current = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-start_date']
+        verbose_name = 'Academic Year'
+        verbose_name_plural = 'Academic Years'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(end_date__gt=models.F('start_date')),
+                name='check_academic_year_date_range'
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.start_date and self.end_date and self.end_date <= self.start_date:
+            raise ValidationError({'end_date': 'End date must be strictly after start date.'})
+
+    def save(self, *args, **kwargs):
+        # Enforce that only one AcademicYear can have is_current=True at any time
+        if self.is_current:
+            AcademicYear.objects.filter(is_current=True).exclude(pk=self.pk).update(is_current=False)
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.name} {'(Current)' if self.is_current else ''}".strip()
+
+
+class Semester(models.Model):
+    course = models.ForeignKey(
+        Course,
+        on_delete=models.PROTECT,
+        related_name='semesters'
+    )
+    semester_number = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1)]
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['course', 'semester_number']
+        verbose_name = 'Semester'
+        verbose_name_plural = 'Semesters'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['course', 'semester_number'],
+                name='unique_course_semester'
+            ),
+            models.CheckConstraint(
+                condition=models.Q(semester_number__gt=0),
+                name='check_semester_number_positive'
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.course and self.semester_number:
+            if self.semester_number > self.course.total_semesters:
+                raise ValidationError({
+                    'semester_number': f'Semester number cannot exceed course total ({self.course.total_semesters}).'
+                })
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.course.code} - Semester {self.semester_number}"    
+
+
+
+class Subject(models.Model):
+    class SubjectType(models.TextChoices):
+        THEORY = 'THEORY', 'Theory'
+        PRACTICAL = 'PRACTICAL', 'Practical'
+        PROJECT = 'PROJECT', 'Project'
+        SEMINAR = 'SEMINAR', 'Seminar'
+
+    course = models.ForeignKey(
+        Course,
+        on_delete=models.PROTECT,
+        related_name='subjects'
+    )
+    semester_number = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1)],
+        help_text="Designated semester in the curriculum"
+    )
+    code = models.CharField(max_length=20, unique=True, help_text="e.g., BCA301")
+    name = models.CharField(max_length=150)
+    subject_type = models.CharField(
+        max_length=15,
+        choices=SubjectType.choices,
+        default=SubjectType.THEORY
+    )
+    credits = models.PositiveSmallIntegerField(default=3)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['course', 'semester_number', 'code']
+        verbose_name = 'Subject'
+        verbose_name_plural = 'Subjects'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(semester_number__gt=0),
+                name='check_subject_semester_number_positive'
+            ),
+            models.CheckConstraint(
+                condition=models.Q(credits__gte=0),
+                name='check_subject_credits_non_negative'
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.course and self.semester_number:
+            if self.semester_number > self.course.total_semesters:
+                raise ValidationError({
+                    'semester_number': f'Semester number cannot exceed course total ({self.course.total_semesters}).'
+                })
+
+    def save(self, *args, **kwargs):
+        self.code = self.code.upper().strip()
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.code} - {self.name} (Sem {self.semester_number})"
+
+
+class AcademicClass(models.Model):
+    class YearLevel(models.IntegerChoices):
+        FIRST_YEAR = 1, '1st Year'
+        SECOND_YEAR = 2, '2nd Year'
+        THIRD_YEAR = 3, '3rd Year'
+        FOURTH_YEAR = 4, '4th Year'
+
+    academic_year = models.ForeignKey(
+        AcademicYear,
+        on_delete=models.PROTECT,
+        related_name='academic_classes'
+    )
+    course = models.ForeignKey(
+        Course,
+        on_delete=models.PROTECT,
+        related_name='academic_classes'
+    )
+    class_teacher = models.ForeignKey(
+        'faculty.TeacherProfile',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='primary_classes'
+    )
+    year_number = models.PositiveSmallIntegerField(
+        choices=YearLevel.choices,
+        help_text="Academic year level (1, 2, 3, etc.)"
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['academic_year', 'course', 'year_number']
+        verbose_name = 'Academic Class'
+        verbose_name_plural = 'Academic Classes'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['academic_year', 'course', 'year_number'],
+                name='unique_course_year_per_academic_year'
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.course.code} {self.get_year_number_display()} ({self.academic_year.name})"
+
+class CourseBasket(models.Model):
+    name = models.CharField(
+        max_length=100,
+        default='General Basket',
+        help_text="Configurable basket name (e.g., 'Minor 1', 'Minor 2', 'MDC', or curriculum-specific label)"
+    )
+    academic_class = models.ForeignKey(
+        AcademicClass,
+        on_delete=models.PROTECT,
+        related_name='course_baskets'
+    )
+    semester_number = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1)]
+    )
+    registration_start = models.DateTimeField()
+    registration_end = models.DateTimeField()
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['academic_class', 'semester_number', 'name']
+        verbose_name = 'Course Basket'
+        verbose_name_plural = 'Course Baskets'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['academic_class', 'semester_number', 'name'],
+                condition=models.Q(is_active=True),
+                name='unique_active_class_semester_basket_name'
+            ),
+            models.CheckConstraint(
+                condition=models.Q(semester_number__gt=0),
+                name='check_course_basket_semester_positive'
+            ),
+            models.CheckConstraint(
+                condition=models.Q(registration_end__gt=models.F('registration_start')),
+                name='check_course_basket_registration_window'
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.academic_class_id and self.semester_number:
+            class_year = self.academic_class.year_number
+            semester_year = (self.semester_number - 1) // 2 + 1
+            if self.semester_number > self.academic_class.course.total_semesters:
+                raise ValidationError({
+                    'semester_number': 'Semester cannot exceed the course total semesters.'
+                })
+            if semester_year != class_year:
+                raise ValidationError({
+                    'semester_number': 'Semester must belong to the academic class year.'
+                })
+        if self.registration_start and self.registration_end:
+            if self.registration_end <= self.registration_start:
+                raise ValidationError({
+                    'registration_end': 'Registration end must be after registration start.'
+                })
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.name} - {self.academic_class} (Sem {self.semester_number})"
+    
+class CourseBasketItem(models.Model):
+    class PaperType(models.TextChoices):
+        MINOR = 'MINOR', 'Minor'
+        MDC = 'MDC', 'Multidisciplinary Course'
+
+    course_basket = models.ForeignKey(
+        CourseBasket,
+        on_delete=models.PROTECT,
+        related_name='items'
+    )
+    subject = models.ForeignKey(
+        Subject,
+        on_delete=models.PROTECT,
+        related_name='basket_items'
+    )
+    paper_type = models.CharField(
+        max_length=12,
+        choices=PaperType.choices
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['paper_type', 'subject__code']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['course_basket', 'subject'],
+                name='unique_subject_per_course_basket'
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.get_paper_type_display()}: {self.subject.code} ({self.course_basket})"

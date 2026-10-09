@@ -1,0 +1,56 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: uni_postgres_db
+    restart: always
+    environment:
+      POSTGRES_DB: university_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgrespassword
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: uni_django_api
+    restart: always
+    depends_on:
+      - db
+    environment:
+      DEBUG: "False"
+      SECRET_KEY: "change-this-to-a-real-secret-key-for-deployment"
+      ALLOWED_HOSTS: "localhost,127.0.0.1,backend"
+      DATABASE_URL: "postgres://postgres:postgrespassword@db:5432/university_db"
+      CORS_ALLOWED_ORIGINS: "http://localhost,http://127.0.0.1"
+    volumes:
+      - static_volume:/app/staticfiles
+      - media_volume:/app/media
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py collectstatic --noinput &&
+             gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 120"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: uni_react_web
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    volumes:
+      - static_volume:/var/www/staticfiles
+      - media_volume:/var/www/media
+
+volumes:
+  postgres_data:
+  static_volume:
+  media_volume:

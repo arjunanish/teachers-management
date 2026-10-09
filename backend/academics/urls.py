@@ -1,0 +1,26 @@
+from django.urls import path, include
+from config.routers import NoSuffixRouter
+from .views import (
+    DepartmentViewSet,
+    CourseViewSet,
+    AcademicYearViewSet,
+    SemesterViewSet,
+    SubjectViewSet,
+    AcademicClassViewSet,
+    CourseBasketViewSet,
+    CourseBasketItemViewSet,
+)
+
+router = NoSuffixRouter()
+router.register(r'departments', DepartmentViewSet, basename='department')
+router.register(r'courses', CourseViewSet, basename='course')
+router.register(r'academic-years', AcademicYearViewSet, basename='academic-year')
+router.register(r'semesters', SemesterViewSet, basename='semester')
+router.register(r'subjects', SubjectViewSet, basename='subject')
+router.register(r'classes', AcademicClassViewSet, basename='academic-class')
+router.register(r'course-baskets', CourseBasketViewSet, basename='course-basket')
+router.register(r'course-basket-items', CourseBasketItemViewSet, basename='course-basket-item')
+
+urlpatterns = [
+    path('', include(router.urls)),
+]

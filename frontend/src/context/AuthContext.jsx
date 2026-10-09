@@ -1,0 +1,55 @@
+import React, { createContext, useContext, useState, useEffect } from 'react';
+import apiClient from '../api/client';
+
+const AuthContext = createContext(null);
+
+export const AuthProvider = ({ children }) => {
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    // Hydrate user session from this tab's sessionStorage
+    const savedUser = sessionStorage.getItem('user');
+    const token = sessionStorage.getItem('access_token');
+    if (savedUser && token) {
+      try {
+        setUser(JSON.parse(savedUser));
+      } catch {
+        sessionStorage.clear();
+      }
+    }
+    setLoading(false);
+  }, []);
+
+  const login = async (username, password) => {
+    const response = await apiClient.post('/auth/login/', { username, password });
+    const { access, refresh, user: userData } = response.data;
+
+    // Save tokens and user info isolated to this browser tab
+    sessionStorage.setItem('access_token', access);
+    sessionStorage.setItem('refresh_token', refresh);
+    sessionStorage.setItem('user', JSON.stringify(userData));
+
+    setUser(userData);
+    return userData;
+  };
+
+  const logout = () => {
+    sessionStorage.removeItem('access_token');
+    sessionStorage.removeItem('refresh_token');
+    sessionStorage.removeItem('user');
+    setUser(null);
+    window.location.href = '/login';
+  };
+
+  // Derive isAuthenticated directly from existence of user and token
+  const isAuthenticated = !!user;
+
+  return (
+    <AuthContext.Provider value={{ user, isAuthenticated, login, logout, loading }}>
+      {!loading && children}
+    </AuthContext.Provider>
+  );
+};
+
+export const useAuth = () => useContext(AuthContext);

@@ -1,0 +1,231 @@
+from rest_framework import serializers
+from django.utils import timezone
+from accounts.models import CustomUser
+from academics.models import AcademicClass, CourseBasket, CourseBasketItem
+from .models import (
+    StudentMaster,
+    StudentAcademicEnrollment,
+    StudentSubjectEnrollment,
+    ParentProfile,
+    ParentStudentLink,
+)
+
+class CourseBasketSerializer(serializers.ModelSerializer):
+    class_name = serializers.CharField(source='academic_class.__str__', read_only=True)
+
+    class Meta:
+        model = CourseBasket
+        fields = [
+            'id', 'academic_class', 'class_name',
+            'registration_start', 'registration_end',
+            'is_active', 'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def validate_registration_start(self, value):
+        if value is None:
+            return value
+        if value.tzinfo is None:
+            value = timezone.make_aware(value)
+        return value
+
+    def validate_registration_end(self, value):
+        if value is None:
+            return value
+        if value.tzinfo is None:
+            value = timezone.make_aware(value)
+        return value
+
+    def validate(self, attrs):
+        start = attrs.get('registration_start', getattr(self.instance, 'registration_start', None))
+        end = attrs.get('registration_end', getattr(self.instance, 'registration_end', None))
+
+        if start and end and start > end:
+            raise serializers.ValidationError({
+                'registration_end': 'Registration end must be later than or equal to registration start.'
+            })
+
+        return attrs
+
+
+class StudentMasterSerializer(serializers.ModelSerializer):
+    username = serializers.CharField(source='user.username', read_only=True)
+    full_name = serializers.SerializerMethodField()
+    department_code = serializers.CharField(source='department.code', read_only=True)
+
+    class Meta:
+        model = StudentMaster
+        fields = [
+            'id', 'user', 'username', 'full_name',
+            'admission_number', 'register_number',
+            'department', 'department_code',
+            'date_of_birth', 'emergency_contact',
+            'academic_status', 'admission_date',
+            'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def get_full_name(self, obj):
+        return obj.user.get_full_name() or obj.user.username
+
+    def validate_admission_number(self, value):
+        return value.upper().strip()
+
+    def validate_register_number(self, value):
+        return value.upper().strip()
+
+
+class StudentAcademicEnrollmentSerializer(serializers.ModelSerializer):
+    student_name = serializers.CharField(source='student.user.get_full_name', read_only=True)
+    admission_number = serializers.CharField(source='student.admission_number', read_only=True)
+    register_number = serializers.CharField(source='student.register_number', read_only=True)
+    class_name = serializers.CharField(source='academic_class.__str__', read_only=True)
+
+    class Meta:
+        model = StudentAcademicEnrollment
+        fields = [
+            'id', 'student', 'student_name', 'admission_number', 'register_number',
+            'academic_class', 'class_name', 'roll_number',
+            'status', 'created_at', 'updated_at'
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def validate_roll_number(self, value):
+        return value.upper().strip()
+
+    def validate(self, attrs):
+        student = attrs.get('student') or (self.instance.student if self.instance else None)
+        academic_class = attrs.get('academic_class') or (self.instance.academic_class if self.instance else None)
+
+        if student and academic_class:
+            if student.department != academic_class.course.department:
+                raise serializers.ValidationError({
+                    "academic_class": f"Student department '{student.department.code}' does not match class department '{academic_class.course.department.code}'."
+                })
+        return attrs
+
+
+class ClassRosterSerializer(serializers.ModelSerializer):
+    student_id = serializers.UUIDField(source='student.id', read_only=True)
+    student_name = serializers.CharField(source='student.user.get_full_name', read_only=True)
+    register_number = serializers.CharField(source='student.register_number', read_only=True)
+    admission_number = serializers.CharField(source='student.admission_number', read_only=True)
+
+    class Meta:
+        model = StudentAcademicEnrollment
+        fields = ['id', 'student_id', 'roll_number', 'student_name', 'register_number', 'admission_number', 'status']
+
+
+class StudentSubjectEnrollmentSerializer(serializers.ModelSerializer):
+    student_name = serializers.CharField(
+        source='student_academic_enrollment.student.user.get_full_name',
+        read_only=True
+    )
+    roll_number = serializers.CharField(
+        source='student_academic_enrollment.roll_number',
+        read_only=True
+    )
+    subject_code = serializers.CharField(source='course_basket_item.subject.code', read_only=True)
+    subject_name = serializers.CharField(source='course_basket_item.subject.name', read_only=True)
+    paper_type = serializers.CharField(source='course_basket_item.paper_type', read_only=True)
+    registration_start = serializers.DateTimeField(
+        source='course_basket_item.course_basket.registration_start',
+        read_only=True
+    )
+    registration_end = serializers.DateTimeField(
+        source='course_basket_item.course_basket.registration_end',
+        read_only=True
+    )
+    registration_open = serializers.SerializerMethodField()
+    course_basket_item_id = serializers.PrimaryKeyRelatedField(
+        source='course_basket_item',
+        queryset=CourseBasketItem.objects.select_related('course_basket__academic_class'),
+        write_only=True
+    )
+    basket_item_id = serializers.IntegerField(source='course_basket_item_id', read_only=True)
+
+    class Meta:
+        model = StudentSubjectEnrollment
+        fields = [
+            'id', 'student_academic_enrollment', 'course_basket_item_id', 'basket_item_id',
+            'subject_code', 'subject_name', 'paper_type', 'student_name',
+            'roll_number', 'status', 'registered_at', 'dropped_at',
+            'registration_start', 'registration_end', 'registration_open',
+            'created_at', 'updated_at'
+        ]
+        read_only_fields = [
+            'id', 'status', 'registered_at',
+            'dropped_at', 'created_at', 'updated_at'
+        ]
+
+    def get_registration_open(self, obj):
+        basket = obj.course_basket_item.course_basket
+        now = timezone.now()
+        return (
+            basket.is_active
+            and obj.course_basket_item.is_active
+            and basket.registration_start <= now <= basket.registration_end
+        )
+
+    def validate(self, attrs):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not user or not user.is_authenticated or user.role != CustomUser.Role.STUDENT:
+            raise serializers.ValidationError('Only authenticated students can register for papers.')
+
+        try:
+            student = user.student_profile
+        except StudentMaster.DoesNotExist:
+            raise serializers.ValidationError('No student profile is associated with this account.')
+
+        if (
+            not user.is_active
+            or user.account_status != CustomUser.AccountStatus.ACTIVE
+            or student.academic_status != StudentMaster.AcademicStatus.ACTIVE
+        ):
+            raise serializers.ValidationError('An active student account and profile are required.')
+
+        enrollment = attrs.get('student_academic_enrollment')
+        item = attrs.get('course_basket_item')
+        if enrollment is None:
+            raise serializers.ValidationError({
+                'student_academic_enrollment': 'An active cohort enrollment is required.'
+            })
+        if enrollment.student_id != student.id:
+            raise serializers.ValidationError({
+                'student_academic_enrollment': 'You may only register using your own enrollment.'
+            })
+        if enrollment.status != StudentAcademicEnrollment.EnrollmentStatus.ENROLLED:
+            raise serializers.ValidationError({
+                'student_academic_enrollment': 'The cohort enrollment is not active.'
+            })
+        if item is None:
+            raise serializers.ValidationError({
+                'course_basket_item_id': 'A course basket paper is required.'
+            })
+
+        basket = item.course_basket
+        student_class = enrollment.academic_class
+        basket_class = basket.academic_class
+
+        is_same_cohort = (
+            student_class.academic_year_id == basket_class.academic_year_id
+            and student_class.year_number == basket_class.year_number
+        )
+
+        if (
+            not is_same_cohort
+            or not basket.is_active
+            or not item.is_active
+            or not item.subject.is_active
+        ):
+            raise serializers.ValidationError({
+                'course_basket_item_id': 'This paper is not available for your active cohort.'
+            })
+
+        now = timezone.now()
+        if not basket.registration_start <= now <= basket.registration_end:
+            raise serializers.ValidationError({
+                'course_basket_item_id': 'The course basket registration window is closed.'
+            })
+        return attrs

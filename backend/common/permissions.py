@@ -1,0 +1,133 @@
+from rest_framework.permissions import BasePermission
+from accounts.models import CustomUser
+from rest_framework.permissions import SAFE_METHODS
+from rest_framework import permissions
+from common.utils import get_active_hod_department
+
+
+class IsActiveHODUser(permissions.BasePermission):
+    """
+    Grants access only to authenticated users with role HOD, ACTIVE account status,
+    and a currently active DepartmentHODAssignment.
+    """
+    message = "Access restricted to active Head of Departments with an active department assignment."
+
+    def has_permission(self, request, view):
+        if not (request.user and request.user.is_authenticated):
+            return False
+        if request.user.role != CustomUser.Role.HOD:
+            return False
+        if request.user.account_status != CustomUser.AccountStatus.ACTIVE:
+            return False
+        
+        # Must resolve an active department assignment
+        dept = get_active_hod_department(request.user, raise_exception=False)
+        if not dept:
+            return False
+        
+        # Attach resolved department to request for zero-redundant queries downstream
+        request.hod_department = dept
+        return True
+
+
+class IsActiveHODOfTargetDepartment(permissions.BasePermission):
+    """
+    Object-level permission ensuring an HOD can only access objects belonging
+    to their assigned department.
+    """
+    message = "You are not authorized to view or modify records from another department."
+
+    def has_object_permission(self, request, view, obj):
+        dept = getattr(request, 'hod_department', None) or get_active_hod_department(request.user, raise_exception=False)
+        if not dept:
+            return False
+
+        # Support various object department relationships
+        if hasattr(obj, 'department'):
+            return obj.department_id == dept.id
+        if hasattr(obj, 'academic_class') and hasattr(obj.academic_class, 'course'):
+            return obj.academic_class.course.department_id == dept.id
+        if hasattr(obj, 'course'):
+            return obj.course.department_id == dept.id
+        if hasattr(obj, 'teacher_profile'):
+            return obj.teacher_profile.department_id == dept.id
+        return False
+class IsAdminUserRole(BasePermission):
+    """Allows access only to Institution Admins."""
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated and request.user.role == CustomUser.Role.ADMIN)
+
+class IsHODUserRole(permissions.BasePermission):
+    """
+    Allows access to users with HOD role (or ADMIN / PRINCIPAL).
+    """
+    message = "Access restricted to Head of Department (HOD) role."
+
+    def has_permission(self, request, view):
+        if not (request.user and request.user.is_authenticated):
+            return False
+        return request.user.role in [
+            CustomUser.Role.HOD,
+            CustomUser.Role.ADMIN,
+            CustomUser.Role.PRINCIPAL
+        ]
+
+
+class IsTeacherUserRole(BasePermission):
+    """Allows access to Teachers, HODs, or Admins."""
+    def has_permission(self, request, view):
+        return bool(
+            request.user and request.user.is_authenticated and 
+            request.user.role in [CustomUser.Role.ADMIN, CustomUser.Role.HOD, CustomUser.Role.TEACHER]
+        )
+
+
+class IsStudentUserRole(BasePermission):
+    """Allows access only to Students."""
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated and request.user.role == CustomUser.Role.STUDENT)
+
+
+class IsParentUserRole(BasePermission):
+    """Allows access only to Parents."""
+    def has_permission(self, request, view):
+        return bool(request.user and request.user.is_authenticated and request.user.role == CustomUser.Role.PARENT)
+
+    from rest_framework.permissions import SAFE_METHODS
+
+class IsAdminOrReadOnly(BasePermission):
+    """
+    Allows read-only access (GET, HEAD, OPTIONS) to any authenticated user.
+    Write access (POST, PUT, PATCH, DELETE) is restricted to Admins.
+    """
+    def has_permission(self, request, view):
+        if not (request.user and request.user.is_authenticated):
+            return False
+        if request.method in SAFE_METHODS:
+            return True
+        return request.user.role == CustomUser.Role.ADMIN
+
+class IsPrincipalUserRole(permissions.BasePermission):
+    """
+    Grants access only to authenticated users with role PRINCIPAL and ACTIVE status.
+    """
+    def has_permission(self, request, view):
+        return bool(
+            request.user and 
+            request.user.is_authenticated and 
+            request.user.role == CustomUser.Role.PRINCIPAL and
+            request.user.account_status == CustomUser.AccountStatus.ACTIVE
+        )
+
+
+class IsPrincipalOrAdmin(permissions.BasePermission):
+    """
+    Grants access to either Institutional ADMIN or college PRINCIPAL.
+    """
+    def has_permission(self, request, view):
+        return bool(
+            request.user and 
+            request.user.is_authenticated and 
+            request.user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] and
+            request.user.account_status == CustomUser.AccountStatus.ACTIVE
+        )    

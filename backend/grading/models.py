@@ -1,0 +1,160 @@
+from decimal import Decimal
+from django.db import models
+from django.core.validators import MinValueValidator
+from django.core.exceptions import ValidationError
+from faculty.models import TeacherAssignment
+from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
+
+class Assessment(models.Model):
+    class AssessmentType(models.TextChoices):
+        INTERNAL = 'INTERNAL', 'Internal Assessment'
+        CLASS_TEST = 'CLASS_TEST', 'Class Test'
+        ASSIGNMENT = 'ASSIGNMENT', 'Assignment'
+        PRACTICAL = 'PRACTICAL', 'Practical Lab'
+        MIDTERM = 'MIDTERM', 'Mid-Term Exam'
+        SEMINAR = 'SEMINAR', 'Seminar'
+
+    class Status(models.TextChoices):
+        DRAFT = 'DRAFT', 'Draft'
+        SUBMITTED = 'SUBMITTED', 'Submitted to HOD'
+        LOCKED = 'LOCKED', 'Finalized & Locked'
+
+    assignment = models.ForeignKey(
+        TeacherAssignment,
+        on_delete=models.PROTECT,
+        related_name='assessments'
+    )
+    title = models.CharField(max_length=100, help_text="e.g., Internal Assessment 1")
+    assessment_type = models.CharField(
+        max_length=20,
+        choices=AssessmentType.choices,
+        default=AssessmentType.INTERNAL
+    )
+    max_marks = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal('0.01'))]
+    )
+    pass_marks = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    assessment_date = models.DateField()
+    status = models.CharField(
+        max_length=15,
+        choices=Status.choices,
+        default=Status.DRAFT
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-assessment_date', 'title']
+        verbose_name = 'Assessment'
+        verbose_name_plural = 'Assessments'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['assignment', 'title'],
+                name='unique_assessment_title_per_assignment'
+            ),
+            models.CheckConstraint(
+                condition=models.Q(max_marks__gt=0),
+                name='check_assessment_max_marks_positive'
+            ),
+            models.CheckConstraint(
+                condition=models.Q(pass_marks__lte=models.F('max_marks')),
+                name='check_assessment_pass_marks_valid'
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.max_marks and self.pass_marks:
+            if self.pass_marks > self.max_marks:
+                raise ValidationError({'pass_marks': 'Pass marks cannot exceed maximum marks.'})
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.title} - {self.assignment.subject.code} ({self.get_status_display()})"
+
+
+class StudentMark(models.Model):
+    assessment = models.ForeignKey(
+        Assessment,
+        on_delete=models.CASCADE,
+        related_name='marks'
+    )
+    enrollment = models.ForeignKey(
+        StudentAcademicEnrollment,
+        on_delete=models.PROTECT,
+        related_name='marks'
+    )
+    marks_obtained = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    is_absent = models.BooleanField(default=False)
+    remarks = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['enrollment__roll_number']
+        verbose_name = 'Student Mark'
+        verbose_name_plural = 'Student Marks'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['assessment', 'enrollment'],
+                name='unique_mark_per_student_assessment'
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.assessment and self.enrollment:
+            # 1. Roster verification: Ensure student belongs to the assessment's class section
+            assessment_class = self.assessment.assignment.academic_class
+            student_class = self.enrollment.academic_class
+            if assessment_class != student_class:
+                raise ValidationError({
+                    'enrollment': f"Student section '{student_class}' does not match assessment section '{assessment_class}'."
+                })
+            basket_item = self.assessment.assignment.course_basket_item
+            if basket_item and not StudentSubjectEnrollment.objects.filter(
+                student_academic_enrollment=self.enrollment,
+                course_basket_item=basket_item,
+                status=StudentSubjectEnrollment.Status.REGISTERED
+            ).exists():
+                raise ValidationError({
+                    'enrollment': 'Student is not registered for this basket paper.'
+                })
+
+            # 2. Absence vs Marks Logic
+            if self.is_absent:
+                self.marks_obtained = Decimal('0.00')
+            elif self.marks_obtained is None:
+                raise ValidationError({'marks_obtained': 'Marks must be specified if the student is not absent.'})
+
+            # 3. Maximum Marks Boundary Check
+            if self.marks_obtained is not None and self.marks_obtained > self.assessment.max_marks:
+                raise ValidationError({
+                    'marks_obtained': f"Marks obtained ({self.marks_obtained}) cannot exceed maximum marks ({self.assessment.max_marks})."
+                })
+
+    def save(self, *args, **kwargs):
+        # Prevent any edit if the parent assessment is finalized and locked
+        if self.assessment.status == Assessment.Status.LOCKED:
+            raise ValidationError("This assessment is locked. Marks cannot be modified.")
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        status_repr = "ABSENT" if self.is_absent else f"{self.marks_obtained}/{self.assessment.max_marks}"
+        return f"{self.enrollment.roll_number} - {status_repr}"
