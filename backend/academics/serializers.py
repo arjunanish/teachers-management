@@ -1,6 +1,14 @@
-from rest_framework import serializers
+import re
+from datetime import timedelta
+from django.db.models import Q
 from django.apps import apps
+from django.db import transaction
+from django.utils import timezone
+from rest_framework import serializers
 
+from accounts.models import CustomUser
+from common.utils import get_active_hod_department
+from common.utils import get_active_hod_department
 from .models import (
     Department,
     Course,
@@ -13,6 +21,185 @@ from .models import (
     CourseBasketItem,
 )
 
+
+def normalize_subject_type(raw_type):
+    """
+    Dynamically maps manual text inputs (e.g., 'Core', 'eletive', 'practical')
+    to valid choice keys defined on Subject.subject_type so that
+    Subject.full_clean() succeeds without schema conflicts.
+    """
+    if not raw_type:
+        raw_type = "Core"
+    val = str(raw_type).strip()
+
+    try:
+        field = Subject._meta.get_field('subject_type')
+        choices = getattr(field, 'choices', None)
+        if not choices:
+            return val.upper()
+
+        val_upper = val.upper()
+        # 1. Exact match against choice key
+        for k, _ in choices:
+            if str(k).upper() == val_upper:
+                return k
+
+        # 2. Match against choice label
+        for k, lbl in choices:
+            if str(lbl).upper() == val_upper:
+                return k
+
+        # 3. Fuzzy match for common inputs & typos
+        clean = re.sub(r'[^a-zA-Z]', '', val.lower())
+        for k, lbl in choices:
+            k_str = str(k).lower()
+            lbl_str = str(lbl).lower()
+            if any(x in clean for x in ['elec', 'elet', 'opt']) and 'elec' in k_str:
+                return k
+            if 'cor' in clean and 'cor' in k_str:
+                return k
+            if any(x in clean for x in ['prac', 'lab']) and any(x in k_str for x in ['prac', 'lab']):
+                return k
+            if 'found' in clean and 'found' in k_str:
+                return k
+            if clean in k_str or clean in lbl_str:
+                return k
+
+        # 4. Safe fallback to CORE or the first available choice
+        for k, _ in choices:
+            if str(k).upper() == 'CORE':
+                return k
+        return choices[0][0]
+    except Exception:
+        return val.upper()
+
+
+def normalize_paper_type(raw_type):
+    """
+    Normalizes manual text inputs to valid CourseBasketItem.PaperType choice keys.
+    """
+    if not raw_type:
+        return 'CORE'
+    val = str(raw_type).strip()
+    val_upper = val.upper()
+
+    try:
+        field = CourseBasketItem._meta.get_field('paper_type')
+        choices = getattr(field, 'choices', None)
+        if not choices:
+            return val_upper
+
+        choice_map = {str(k).upper(): k for k, _ in choices}
+        label_map = {str(lbl).upper(): k for k, lbl in choices}
+
+        # 1. Exact match on Key or Label
+        if val_upper in choice_map:
+            return choice_map[val_upper]
+        if val_upper in label_map:
+            return label_map[val_upper]
+
+        clean = re.sub(r'[^a-zA-Z]', '', val.lower())
+
+        # 2. Semantic Academic Synonym Matching
+        if any(x in clean for x in ['core', 'major', 'main', 'dsc']):
+            return 'CORE' if 'CORE' in choice_map else 'MAJOR'
+        if any(x in clean for x in ['elec', 'elet', 'opt', 'dse']):
+            return 'ELECTIVE' if 'ELECTIVE' in choice_map else 'DSE'
+        if 'sec' in clean or 'skill' in clean:
+            return 'SEC'
+        if 'aec' in clean or 'ability' in clean:
+            return 'AEC'
+        if 'vac' in clean or 'value' in clean:
+            return 'VAC'
+        if 'mdc' in clean or 'multi' in clean:
+            return 'MDC'
+        if 'minor' in clean:
+            return 'MINOR'
+        if any(x in clean for x in ['prac', 'lab']):
+            return 'PRACTICAL'
+        if 'found' in clean:
+            return 'FOUNDATION'
+
+        # 3. Fallback to CORE or first choice
+        return choice_map.get('CORE', choices[0][0])
+    except Exception:
+        return val_upper
+
+
+def parse_year_of_study(value):
+    if isinstance(value, int):
+        return value
+    val_str = re.sub(r'\s+', ' ', str(value).strip().lower())
+
+    digits = re.findall(r'\d+', val_str)
+    if digits:
+        num = int(digits[0])
+        if 1 <= num <= 10:
+            return num
+
+    word_map = {
+        'first': 1, '1st': 1, 'one': 1,
+        'second': 2, '2nd': 2, 'two': 2,
+        'third': 3, '3rd': 3, 'three': 3,
+        'fourth': 4, '4th': 4, 'four': 4,
+        'fifth': 5, '5th': 5, 'five': 5,
+        'sixth': 6, '6th': 6, 'six': 6,
+        'seventh': 7, '7th': 7, 'seven': 7,
+        'eighth': 8, '8th': 8, 'eight': 8,
+        'ninth': 9, '9th': 9, 'nine': 9,
+        'tenth': 10, '10th': 10, 'ten': 10,
+    }
+    for word, yr in word_map.items():
+        if word in val_str:
+            return yr
+
+    roman_map = {
+        'x': 10, 'ix': 9, 'viii': 8, 'vii': 7, 'vi': 6,
+        'v': 5, 'iv': 4, 'iii': 3, 'ii': 2, 'i': 1
+    }
+    tokens = val_str.replace('year', '').strip().split()
+    for token in tokens:
+        if token in roman_map:
+            return roman_map[token]
+
+    raise serializers.ValidationError({
+        "year_of_study": f"Invalid Year of Study: '{value}'. Expected values like 'First Year', 'Second Year', or 'Year 3'."
+    })
+
+
+def parse_semester_number(value):
+    if isinstance(value, int):
+        return value
+    val_str = re.sub(r'\s+', ' ', str(value).strip().lower())
+
+    digits = re.findall(r'\d+', val_str)
+    if digits:
+        num = int(digits[0])
+        if 1 <= num <= 20:
+            return num
+
+    word_map = {
+        'first': 1, 'one': 1, 'second': 2, 'two': 2, 'third': 3, 'three': 3,
+        'fourth': 4, 'four': 4, 'fifth': 5, 'five': 5, 'sixth': 6, 'six': 6,
+        'seventh': 7, 'seven': 7, 'eighth': 8, 'eight': 8, 'ninth': 9, 'nine': 9,
+        'tenth': 10, 'ten': 10,
+    }
+    for k, v in word_map.items():
+        if k in val_str:
+            return v
+
+    roman_map = {
+        'x': 10, 'ix': 9, 'viii': 8, 'vii': 7, 'vi': 6,
+        'v': 5, 'iv': 4, 'iii': 3, 'ii': 2, 'i': 1
+    }
+    tokens = val_str.replace('semester', '').replace('sem', '').strip().split()
+    for token in tokens:
+        if token in roman_map:
+            return roman_map[token]
+
+    raise serializers.ValidationError({
+        "semester": f"Invalid Semester: '{value}'. Expected values like 'Semester 1', 'Semester 3', or 'Sem 4'."
+    })
 
 class DepartmentHODAssignmentSerializer(serializers.ModelSerializer):
     hod_name = serializers.CharField(source='hod.get_full_name', read_only=True)
@@ -120,11 +307,118 @@ class AcademicClassSerializer(serializers.ModelSerializer):
         return obj.class_teacher.user.get_full_name() or obj.class_teacher.user.username
 
 
+class CourseBasketItemSerializer(serializers.ModelSerializer):
+    basket_item_id = serializers.IntegerField(source='id', read_only=True)
+    code = serializers.CharField(source='subject.code', read_only=True)
+    name = serializers.CharField(source='subject.name', read_only=True)
+    subject_code = serializers.CharField(source='subject.code', read_only=True)
+    subject_name = serializers.CharField(source='subject.name', read_only=True)
+    subject_department = serializers.CharField(source='subject.course.department.name', read_only=True)
+    subject_type = serializers.CharField(source='paper_type', read_only=True)
+    credits = serializers.IntegerField(source='subject.credits', read_only=True)
+    year_of_study = serializers.IntegerField(source='course_basket.academic_class.year_number', read_only=True)
+    semester_number = serializers.IntegerField(source='course_basket.semester_number', read_only=True)
+    admission_batch = serializers.SerializerMethodField()
+    registered_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CourseBasketItem
+        fields = [
+            'id',
+            'basket_item_id',
+            'course_basket',
+            'subject',
+            'code',
+            'name',
+            'subject_code',
+            'subject_name',
+            'subject_department',
+            'subject_type',
+            'credits',
+            'paper_type',
+            'year_of_study',
+            'semester_number',
+            'admission_batch',
+            'is_active',
+            'registered_count',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def get_admission_batch(self, obj):
+        try:
+            return obj.course_basket.academic_class.academic_year.name
+        except Exception:
+            return ""
+
+    def get_registered_count(self, obj):
+        if hasattr(obj, 'annotated_registered_count'):
+            return obj.annotated_registered_count
+
+        EnrollmentModel = apps.get_model('students', 'StudentSubjectEnrollment')
+        if EnrollmentModel:
+            return EnrollmentModel.objects.filter(
+                course_basket_item=obj,
+                status=EnrollmentModel.Status.REGISTERED
+            ).count()
+        return 0
+
+    def update(self, instance, validated_data):
+        paper_type = validated_data.get('paper_type', instance.paper_type)
+        instance.paper_type = normalize_paper_type(paper_type)
+        instance.save(update_fields=['paper_type', 'updated_at'])
+
+        request = self.context.get('request')
+        if request and request.data and instance.subject:
+            name = request.data.get('name')
+            code = request.data.get('code')
+            credits_val = request.data.get('credits')
+            subject_type = request.data.get('subject_type') or request.data.get('paper_type') or paper_type
+
+            updated_fields = []
+            if name:
+                instance.subject.name = str(name).strip()
+                updated_fields.append('name')
+            if code:
+                instance.subject.code = str(code).strip().upper()
+                updated_fields.append('code')
+            if credits_val is not None:
+                try:
+                    instance.subject.credits = int(credits_val)
+                    updated_fields.append('credits')
+                except (ValueError, TypeError):
+                    pass
+            if subject_type:
+                instance.subject.subject_type = normalize_subject_type(subject_type)
+                updated_fields.append('subject_type')
+
+            if updated_fields:
+                updated_fields.append('updated_at')
+                instance.subject.save(update_fields=updated_fields)
+
+        return instance
+
+
 class CourseBasketSerializer(serializers.ModelSerializer):
     academic_class_name = serializers.CharField(source='academic_class.__str__', read_only=True)
     course_name = serializers.CharField(source='academic_class.course.name', read_only=True)
+    course_code = serializers.CharField(source='academic_class.course.code', read_only=True)
+    department_name = serializers.CharField(source='academic_class.course.department.name', read_only=True)
+    department_code = serializers.CharField(source='academic_class.course.department.code', read_only=True)
     academic_year_name = serializers.CharField(source='academic_class.academic_year.name', read_only=True)
+    admission_batch = serializers.CharField(source='academic_class.academic_year.name', read_only=True)
+    year_of_study = serializers.IntegerField(source='academic_class.year_number', read_only=True)
+    year_display = serializers.CharField(source='academic_class.get_year_number_display', read_only=True)
+    curriculum_scheme = serializers.SerializerMethodField()
     items_count = serializers.IntegerField(read_only=True, default=0)
+    total_credits = serializers.SerializerMethodField()
+
+    items = serializers.ListField(
+        child=serializers.DictField(),
+        write_only=True,
+        required=False
+    )
 
     class Meta:
         model = CourseBasket
@@ -134,12 +428,21 @@ class CourseBasketSerializer(serializers.ModelSerializer):
             'academic_class',
             'academic_class_name',
             'course_name',
+            'course_code',
+            'department_name',
+            'department_code',
             'academic_year_name',
+            'admission_batch',
+            'year_of_study',
+            'year_display',
             'semester_number',
+            'curriculum_scheme',
             'registration_start',
             'registration_end',
             'is_active',
             'items_count',
+            'total_credits',
+            'items',
             'created_at',
             'updated_at',
         ]
@@ -151,69 +454,325 @@ class CourseBasketSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Basket name cannot be blank.")
         return cleaned
 
+    def get_total_credits(self, obj):
+        items_mgr = getattr(obj, 'coursebasketitem_set', getattr(obj, 'items', None))
+        if items_mgr:
+            return sum(
+                (it.subject.credits or 0)
+                for it in items_mgr.filter(is_active=True).select_related('subject')
+                if it.subject
+            )
+        return 0
+
+    def get_curriculum_scheme(self, obj):
+        if hasattr(obj, 'curriculum_scheme') and obj.curriculum_scheme:
+            return obj.curriculum_scheme
+        if ' - ' in obj.name:
+            return obj.name.split(' - ')[-1].strip()
+        return "2025 scheme"
+
+    def to_representation(self, instance):
+        rep = super().to_representation(instance)
+        items_manager = getattr(instance, 'coursebasketitem_set', getattr(instance, 'items', None))
+        if items_manager:
+            rep['items'] = CourseBasketItemSerializer(
+                items_manager.filter(is_active=True).select_related('subject', 'subject__course__department'),
+                many=True
+            ).data
+        else:
+            rep['items'] = []
+        return rep
+
+class ManualSubjectCreationSerializer(serializers.Serializer):
+    semester = serializers.CharField(max_length=50)
+    year_of_study = serializers.CharField(max_length=50)
+    admission_batch = serializers.CharField(max_length=50)
+    curriculum_scheme = serializers.CharField(max_length=100, required=False, default="2025 scheme")
+    subject_type = serializers.CharField(max_length=100, required=False, default="Core")
+    name = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    code = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    credits = serializers.IntegerField(min_value=1, max_value=20, required=False, default=4)
+    course_id = serializers.IntegerField(required=False, allow_null=True)
+    items = serializers.ListField(child=serializers.DictField(), required=False)
+
+    @transaction.atomic
+    def save(self, **kwargs):
+        request = self.context['request']
+        user = request.user
+
+        # 1. Resilient Department Scoping
+        dept = None
+        try:
+            dept = get_active_hod_department(user, raise_exception=False)
+        except Exception:
+            dept = None
+
+        if not dept and user and user.is_authenticated:
+            if hasattr(user, 'headed_departments') and user.headed_departments.exists():
+                dept = user.headed_departments.first()
+            elif hasattr(user, 'department') and user.department:
+                dept = user.department
+            else:
+                dept = Department.objects.filter(is_active=True).first()
+
+        if not dept:
+            raise serializers.ValidationError({"department": "Could not identify an authorized department for this user."})
+
+        # 2. Parse text inputs
+        sem_int = parse_semester_number(self.validated_data['semester'])
+        year_int = parse_year_of_study(self.validated_data['year_of_study'])
+        batch_str = self.validated_data['admission_batch'].strip()
+        scheme_str = self.validated_data.get('curriculum_scheme', '2025 scheme').strip()
+
+        # 3. Resolve Academic Course (Programme)
+        courses = Course.objects.filter(department=dept, is_active=True)
+        requested_course_id = self.validated_data.get('course_id')
+
+        if requested_course_id:
+            course = courses.filter(id=requested_course_id).first()
+            if not course:
+                raise serializers.ValidationError({
+                    "course_id": f"Course ID {requested_course_id} does not belong to department {dept.name}."
+                })
+        else:
+            existing_class = AcademicClass.objects.filter(course__department=dept, is_active=True).first()
+            course = existing_class.course if existing_class else courses.first()
+
+        if not course:
+            course_fields = {f.name for f in Course._meta.get_fields()}
+            course_kwargs = {
+                'department': dept,
+                'name': f"{dept.name} Curriculum",
+                'code': f"{dept.code[:8]}",
+                'is_active': True
+            }
+            if 'total_semesters' in course_fields:
+                course_kwargs['total_semesters'] = max(8, sem_int)
+            if 'duration_years' in course_fields:
+                course_kwargs['duration_years'] = max(4, year_int)
+            course = Course.objects.create(**course_kwargs)
+        else:
+            updated_course_fields = []
+            if hasattr(course, 'duration_years') and course.duration_years and year_int > course.duration_years:
+                course.duration_years = year_int
+                updated_course_fields.append('duration_years')
+            if hasattr(course, 'total_semesters') and course.total_semesters and sem_int > course.total_semesters:
+                course.total_semesters = sem_int
+                updated_course_fields.append('total_semesters')
+            if updated_course_fields:
+                course.save(update_fields=updated_course_fields)
+
+        # 4. Resolve Admission Batch (AcademicYear)
+        clean_batch = batch_str.replace('–', '-').replace('—', '-').strip()
+        batch_obj = AcademicYear.objects.filter(
+            Q(name__iexact=batch_str) | Q(name__iexact=clean_batch)
+        ).first()
+
+        if not batch_obj:
+            digits = re.findall(r'\d{4}', clean_batch)
+            start_yr = int(digits[0]) if digits else timezone.now().year
+            end_yr = int(digits[-1]) if len(digits) > 1 else start_yr + max(4, year_int)
+            batch_obj = AcademicYear.objects.create(
+                name=clean_batch,
+                start_date=timezone.now().date().replace(year=start_yr, month=6, day=1),
+                end_date=timezone.now().date().replace(year=end_yr, month=5, day=31),
+                is_current=True
+            )
+
+        # 5. AcademicClass Introspection
+        academic_class = AcademicClass.objects.filter(
+            course=course,
+            academic_year=batch_obj,
+            year_number=year_int
+        ).first()
+
+        if not academic_class:
+            class_fields = {f.name for f in AcademicClass._meta.get_fields()}
+            class_kwargs = {
+                'course': course,
+                'academic_year': batch_obj,
+                'year_number': year_int,
+                'is_active': True
+            }
+            if 'department' in class_fields:
+                class_kwargs['department'] = dept
+            if 'section' in class_fields:
+                class_kwargs['section'] = 'A'
+
+            academic_class = AcademicClass.objects.create(**class_kwargs)
+
+        # 6. CourseBasket Introspection & Retrieval
+        basket_name = f"Semester {sem_int} basket - {scheme_str}"
+        basket = CourseBasket.objects.filter(
+            academic_class=academic_class,
+            semester_number=sem_int
+        ).first()
+
+        basket_fields = {f.name for f in CourseBasket._meta.get_fields()}
+        if not basket:
+            basket_kwargs = {
+                'academic_class': academic_class,
+                'semester_number': sem_int,
+                'name': basket_name,
+                'is_active': True
+            }
+            if 'curriculum_scheme' in basket_fields:
+                basket_kwargs['curriculum_scheme'] = scheme_str
+            if 'registration_start' in basket_fields:
+                start_type = CourseBasket._meta.get_field('registration_start').get_internal_type()
+                basket_kwargs['registration_start'] = timezone.now() if start_type == 'DateTimeField' else timezone.now().date()
+            if 'registration_end' in basket_fields:
+                end_type = CourseBasket._meta.get_field('registration_end').get_internal_type()
+                basket_kwargs['registration_end'] = (timezone.now() + timedelta(days=180)) if end_type == 'DateTimeField' else (timezone.now().date() + timedelta(days=180))
+
+            basket = CourseBasket.objects.create(**basket_kwargs)
+        else:
+            basket_updates = []
+            if 'curriculum_scheme' in basket_fields and getattr(basket, 'curriculum_scheme', '') != scheme_str:
+                basket.curriculum_scheme = scheme_str
+                basket_updates.append('curriculum_scheme')
+            if scheme_str and scheme_str not in basket.name:
+                basket.name = basket_name
+                basket_updates.append('name')
+            if basket_updates:
+                basket.save(update_fields=basket_updates)
+
+        # 7. Collect Items (Draft Batch or Single Item)
+        incoming_items = self.validated_data.get('items', [])
+        if not incoming_items and self.validated_data.get('name') and self.validated_data.get('code'):
+            incoming_items = [{
+                'code': self.validated_data['code'],
+                'name': self.validated_data['name'],
+                'subject_type': self.validated_data.get('subject_type', 'Core'),
+                'credits': self.validated_data.get('credits', 4)
+            }]
+
+        saved_basket_items = []
+        for it in incoming_items:
+            sub_code = str(it.get('code', '')).strip().upper()
+            sub_name = str(it.get('name', '')).strip()
+            raw_type = it.get('subject_type') or it.get('paper_type') or 'Core'
+            sub_credits = int(it.get('credits', 4))
+
+            if not sub_code or not sub_name:
+                continue
+
+            model_type = normalize_subject_type(raw_type)
+            paper_type = normalize_paper_type(raw_type)
+
+            subject = Subject.objects.filter(
+                Q(course=course, code__iexact=sub_code) | Q(code__iexact=sub_code)
+            ).first()
+
+            if subject:
+                subject.course = course
+                subject.name = sub_name
+                subject.subject_type = model_type
+                subject.semester_number = sem_int
+                subject.credits = sub_credits
+                subject.is_active = True
+                subject.save()
+            else:
+                subject = Subject.objects.create(
+                    course=course,
+                    code=sub_code,
+                    name=sub_name,
+                    subject_type=model_type,
+                    semester_number=sem_int,
+                    credits=sub_credits,
+                    is_active=True
+                )
+
+            basket_item = CourseBasketItem.objects.filter(
+                course_basket=basket,
+                subject=subject
+            ).first()
+
+            if basket_item:
+                basket_item.paper_type = paper_type
+                basket_item.is_active = True
+                basket_item.save()
+            else:
+                basket_item = CourseBasketItem.objects.create(
+                    course_basket=basket,
+                    subject=subject,
+                    paper_type=paper_type,
+                    is_active=True
+                )
+            saved_basket_items.append(basket_item)
+
+        return saved_basket_items[0] if len(saved_basket_items) == 1 and not self.validated_data.get('items') else basket
+class SubjectAllocationItemSerializer(serializers.Serializer):
+    """
+    Validates each individual subject-to-teacher mapping.
+    Accepts both 'course_basket_item_id' and 'basket_item_id' for frontend resilience.
+    """
+    course_basket_item_id = serializers.IntegerField(required=False)
+    basket_item_id = serializers.IntegerField(required=False)
+    teacher_id = serializers.IntegerField(required=True)
+
     def validate(self, attrs):
-        instance = getattr(self, 'instance', None)
-        academic_class = attrs.get('academic_class', instance.academic_class if instance else None)
-        semester_number = attrs.get('semester_number', instance.semester_number if instance else None)
-        reg_start = attrs.get('registration_start', instance.registration_start if instance else None)
-        reg_end = attrs.get('registration_end', instance.registration_end if instance else None)
-
-        if academic_class and semester_number:
-            class_year = academic_class.year_number
-            semester_year = (semester_number - 1) // 2 + 1
-            if semester_year != class_year:
-                raise serializers.ValidationError({
-                    'semester_number': f"Semester {semester_number} does not match Year {class_year} of the selected class."
-                })
-
-            if semester_number not in [1, 2, 3]:
-                raise serializers.ValidationError({
-                    'semester_number': "Offerings are currently restricted to Semester 1, Semester 2, or Semester 3."
-                })
-
-        if reg_start and reg_end and reg_end <= reg_start:
-            raise serializers.ValidationError({
-                'registration_end': "Registration end date must be strictly after registration start date."
-            })
-
+        basket_item_id = attrs.get('course_basket_item_id') or attrs.get('basket_item_id')
+        if not basket_item_id:
+            raise serializers.ValidationError(
+                "Either 'course_basket_item_id' or 'basket_item_id' must be provided."
+            )
+        attrs['course_basket_item_id'] = basket_item_id
         return attrs
 
 
-class CourseBasketItemSerializer(serializers.ModelSerializer):
-    subject_code = serializers.CharField(source='subject.code', read_only=True)
-    subject_name = serializers.CharField(source='subject.name', read_only=True)
-    subject_department = serializers.CharField(source='subject.course.department.name', read_only=True)
-    credits = serializers.IntegerField(source='subject.credits', read_only=True)
-    registered_count = serializers.SerializerMethodField()
+class BulkSubjectAllocationSerializer(serializers.Serializer):
+    academic_class_id = serializers.IntegerField(required=True)
+    semester_number = serializers.IntegerField(required=False, allow_null=True)
+    overwrite = serializers.BooleanField(default=False)
+    allocations = SubjectAllocationItemSerializer(many=True, required=True)
 
-    class Meta:
-        model = CourseBasketItem
-        fields = [
-            'id',
-            'course_basket',
-            'subject',
-            'subject_code',
-            'subject_name',
-            'subject_department',
-            'credits',
-            'paper_type',
-            'is_active',
-            'registered_count',
-            'created_at',
-            'updated_at',
-        ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
+    def validate_allocations(self, value):
+        if not value:
+            raise serializers.ValidationError("At least one faculty allocation mapping must be provided.")
 
-    def get_registered_count(self, obj):
-        # 1. Read from annotated field if pre-aggregated by ViewSet for O(1) performance
-        if hasattr(obj, 'annotated_registered_count'):
-            return obj.annotated_registered_count
+        # Duplicate check within the submitted payload
+        basket_item_ids = [item['course_basket_item_id'] for item in value]
+        if len(basket_item_ids) != len(set(basket_item_ids)):
+            duplicates = [str(x) for x in basket_item_ids if basket_item_ids.count(x) > 1]
+            raise serializers.ValidationError(
+                f"Duplicate allocations detected for course basket item ID(s): {', '.join(set(duplicates))}."
+            )
+        return value
 
-        # 2. Resilient fallback using dynamic model resolution (prevents circular imports)
-        EnrollmentModel = apps.get_model('students', 'StudentSubjectEnrollment')
-        if EnrollmentModel:
-            return EnrollmentModel.objects.filter(
-                course_basket_item=obj,
-                status=EnrollmentModel.Status.REGISTERED
-            ).count()
-        return 0
+    def validate(self, data):
+        allocations = data.get('allocations', [])
+        if not allocations:
+            raise serializers.ValidationError({"allocations": "At least one faculty allocation mapping must be provided."})
+
+        academic_class_id = data.get('academic_class_id')
+        try:
+            academic_class = AcademicClass.objects.select_related('course', 'academic_year').get(id=academic_class_id)
+            data['academic_class_obj'] = academic_class
+        except AcademicClass.DoesNotExist:
+            raise serializers.ValidationError({
+                "academic_class_id": f"Academic class with ID {academic_class_id} does not exist."
+            })
+
+        # Department isolation check using common.utils (avoids importing from views.py)
+        request = self.context.get('request')
+        if request and request.user and request.user.is_authenticated:
+            try:
+                dept = get_active_hod_department(request.user, raise_exception=False)
+                if dept and hasattr(academic_class.course, 'department') and academic_class.course.department != dept:
+                    raise serializers.ValidationError({
+                        "academic_class_id": "You cannot allocate faculty to a class outside your authorized department."
+                    })
+            except Exception:
+                pass
+
+        semester_number = data.get('semester_number')
+        if semester_number is not None:
+            if semester_number < 1:
+                raise serializers.ValidationError({"semester_number": "Semester number must be greater than 0."})
+            if hasattr(academic_class.course, 'total_semesters') and semester_number > academic_class.course.total_semesters:
+                raise serializers.ValidationError({
+                    "semester_number": f"Semester {semester_number} exceeds course total semesters ({academic_class.course.total_semesters})."
+                })
+
+        return data

@@ -1,3 +1,5 @@
+
+
 from django.db.models import Q
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
@@ -16,10 +18,17 @@ from timetable.serializers import (
 )
 from timetable.services import TimetableConflictService
 
-
+class IsHODOrAdminOrReadOnly(permissions.BasePermission):
+    def has_permission(self, request, view):
+        if request.method in permissions.SAFE_METHODS:
+            return bool(request.user and request.user.is_authenticated)
+        return bool(
+            request.user and request.user.is_authenticated and
+            request.user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]
+        )
 class ClassroomViewSet(viewsets.ModelViewSet):
     serializer_class = ClassroomSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsHODOrAdminOrReadOnly]
 
     def get_queryset(self):
         user = self.request.user
@@ -44,7 +53,7 @@ class ClassroomViewSet(viewsets.ModelViewSet):
 
 class PeriodDefinitionViewSet(viewsets.ModelViewSet):
     serializer_class = PeriodDefinitionSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsHODOrAdminOrReadOnly]
     filterset_fields = ['academic_year', 'day_of_week', 'is_break']
 
     def get_queryset(self):
@@ -58,7 +67,7 @@ class PeriodDefinitionViewSet(viewsets.ModelViewSet):
 
 
 class TimetableSlotViewSet(viewsets.ModelViewSet):
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsHODOrAdminOrReadOnly]
     filterset_fields = ['period', 'slot_type', 'academic_class', 'course_category', 'classroom']
 
     def get_serializer_class(self):
@@ -96,7 +105,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             teacher_profile = getattr(user, 'teacher_profile', None)
             if not teacher_profile:
                 return TimetableSlot.objects.none()
-            return qs.filter(teacher_assignment__teacher=teacher_profile)
+            return qs.filter(teacher_assignment__teacher=teacher_profile, teacher_assignment__is_active=True)
 
         if user.role == CustomUser.Role.STUDENT:
             return self._get_student_schedule_queryset(user, qs)

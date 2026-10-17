@@ -1,4 +1,21 @@
-import apiClient from './client';
+import apiClient from './client'; // Change to './apiClient' if your file is named apiClient.js
+
+export const manualCreateSubject = async (payload) => {
+  const formattedPayload = {
+    semester: String(payload.semester || '').trim(),
+    year_of_study: String(payload.year_of_study || '').trim(),
+    admission_batch: String(payload.admission_batch || '').trim(),
+    curriculum_scheme: String(payload.curriculum_scheme || '2025 scheme').trim(),
+    subject_type: String(payload.subject_type || 'Core').trim(),
+    name: String(payload.name || '').trim(),
+    code: String(payload.code || '').trim().toUpperCase(),
+    credits: parseInt(payload.credits, 10) || 4,
+    ...(payload.items && Array.isArray(payload.items) ? { items: payload.items } : {}),
+    ...(payload.course_id ? { course_id: payload.course_id } : {})
+  };
+  const res = await apiClient.post('/academics/course-baskets/manual-create-subject/', formattedPayload);
+  return res.data;
+};
 
 export const hodService = {
   // ==========================================
@@ -56,6 +73,18 @@ export const hodService = {
     const res = await apiClient.get(`/faculty/teachers/${id}/`);
     return res.data;
   },
+  getFacultyDirectoryStats: async () => {
+    const res = await apiClient.get('/faculty/teachers/directory-stats/');
+    return res.data;
+  },
+  updateFacultyProfile: async (id, payload) => {
+    const res = await apiClient.patch(`/faculty/teachers/${id}/`, payload);
+    return res.data;
+  },
+  getFacultyWorkloadDetail: async (teacherId) => {
+    const res = await apiClient.get(`/faculty/teachers/${teacherId}/workload/`);
+    return res.data;
+  },
 
   getFacultyAssignments: async (params = {}) => {
     const res = await apiClient.get('/faculty/assignments/', { params });
@@ -88,9 +117,19 @@ export const hodService = {
   // ==========================================
   // 4. Academics, Classes & FYUGP Baskets
   // ==========================================
+  getDepartments: async () => {
+    const res = await apiClient.get('/academics/departments/');
+    return res.data?.results || res.data || [];
+  },
+
   getAcademicYears: async () => {
     const res = await apiClient.get('/academics/academic-years/');
     return res.data?.results || res.data || [];
+  },
+
+  createAcademicYear: async (payload) => {
+    const res = await apiClient.post('/academics/academic-years/', payload);
+    return res.data;
   },
 
   getCourses: async () => {
@@ -101,6 +140,11 @@ export const hodService = {
   getClasses: async () => {
     const res = await apiClient.get('/academics/classes/');
     return res.data?.results || res.data || [];
+  },
+
+  createClass: async (payload) => {
+    const res = await apiClient.post('/academics/classes/', payload);
+    return res.data;
   },
 
   getSubjects: async () => {
@@ -144,6 +188,11 @@ export const hodService = {
   },
 
   deactivateCourseBasketItem: async (id) => {
+    const res = await apiClient.delete(`/academics/course-basket-items/${id}/`);
+    return res.data;
+  },
+
+  deleteCourseBasketItem: async (id) => {
     const res = await apiClient.delete(`/academics/course-basket-items/${id}/`);
     return res.data;
   },
@@ -213,4 +262,143 @@ export const hodService = {
     const res = await apiClient.get(`/analytics/attendance/class/${classId}/`);
     return res.data;
   },
+
+  // ==========================================
+  // 9. Timetable Module
+  // ==========================================
+  getPeriods: async (params = {}) => {
+    const res = await apiClient.get('/timetable/periods/', { params });
+    return res.data?.results || res.data || [];
+  },
+
+  getClassrooms: async (params = {}) => {
+    const res = await apiClient.get('/timetable/classrooms/', { params });
+    return res.data?.results || res.data || [];
+  },
+
+  getTimetableSlots: async (params = {}) => {
+    const res = await apiClient.get('/timetable/slots/', { params });
+    return res.data?.results || res.data || [];
+  },
+
+  createTimetableSlot: async (data) => {
+    const res = await apiClient.post('/timetable/slots/', data);
+    return res.data;
+  },
+
+  updateTimetableSlot: async (id, data) => {
+    const res = await apiClient.put(`/timetable/slots/${id}/`, data);
+    return res.data;
+  },
+
+  deleteTimetableSlot: async (id) => {
+    const res = await apiClient.delete(`/timetable/slots/${id}/`);
+    return res.data;
+  },
+
+  checkTimetableConflict: async (data) => {
+    const res = await apiClient.post('/timetable/slots/check-conflict/', data);
+    return res.data;
+  },
+
+  // ==========================================
+  // 10. Department Setup
+  // ==========================================
+  getDepartmentCode: async () => {
+    const response = await apiClient.get('/faculty/department-code/');
+    return response.data;
+  },
+
+  updateDepartmentCode: async (code) => {
+    const response = await apiClient.post('/faculty/department-code/', { code });
+    return response.data;
+  },
+
+  // ==========================================
+  // 11. College Basket & Subject Allocation
+  // ==========================================
+  getSavedStructure: async () => {
+    const res = await apiClient.get('/academics/course-baskets/saved-structure/');
+    return res.data;
+  },
+
+  getBasketByContext: async (classIdOrParams, semester = null, scheme = null) => {
+    let params = {};
+    if (typeof classIdOrParams === 'object' && classIdOrParams !== null) {
+      params = classIdOrParams;
+    } else {
+      params = { academic_class_id: classIdOrParams, semester };
+      if (scheme) params.scheme = scheme;
+    }
+    const res = await apiClient.get('/academics/course-baskets/by-context/', { params });
+    return res.data;
+  },
+
+  manualCreateSubject,
+
+  createSubject: async (payload) => {
+    const res = await apiClient.post('/academics/subjects/', payload);
+    return res.data;
+  },
+
+  saveCourseBasket: async (payload) => {
+    if (payload.id) {
+      const res = await apiClient.put(`/academics/course-baskets/${payload.id}/`, payload);
+      return res.data;
+    }
+    const res = await apiClient.post('/academics/course-baskets/', payload);
+    return res.data;
+  },
+
+  saveBasket: async (payload) => {
+    if (payload.id) {
+      const res = await apiClient.put(`/academics/course-baskets/${payload.id}/`, payload);
+      return res.data;
+    }
+    const res = await apiClient.post('/academics/course-baskets/', payload);
+    return res.data;
+  },
+
+  addSubjectToBasket: async (basketId, subjectId, paperType = 'CORE') => {
+    const res = await apiClient.post('/academics/course-basket-items/', {
+      course_basket: basketId,
+      subject: subjectId,
+      paper_type: paperType,
+      is_active: true
+    });
+    return res.data;
+  },
+
+  removeSubjectFromBasket: async (basketItemId) => {
+    const res = await apiClient.delete(`/academics/course-basket-items/${basketItemId}/`);
+    return res.data;
+  },
+
+
+  checkExistingAllocations: async (academicClassId, basketId = null) => {
+    const params = { academic_class_id: academicClassId };
+    if (basketId) params.basket_id = basketId;
+    const res = await apiClient.get('/academics/subject-allocations/check-existing/', { params });
+    return res.data;
+  },
+
+  saveBulkAllocations: async (payload) => {
+    const res = await apiClient.post('/academics/subject-allocations/bulk-save/', payload);
+    return res.data;
+  },
+  getAllAllocations: async () => {
+    const res = await apiClient.get('/academics/subject-allocations/all-allocations/');
+    return res.data || [];
+  },
+  removeSubjectAssignment: async (payload) => {
+    const res = await apiClient.post('/academics/subject-allocations/remove-assignment/', payload);
+    return res.data;
+  },
+
+  resetAllocation: async (payload) => {
+    const res = await apiClient.post('/academics/subject-allocations/reset-allocation/', payload);
+    return res.data;
+  },
 };
+
+export default hodService;

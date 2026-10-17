@@ -102,6 +102,14 @@ class TimetableSlot(models.Model):
         default='CORE',
         help_text='Configurable category: CORE, MAJOR, MINOR, MDC, AEC, SEC, VAC, etc. No hardcoded enums.'
     )
+    substitute_teacher = models.ForeignKey(
+        'faculty.TeacherProfile',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='substitute_slots',
+        help_text='Authorized substitute teacher for this lecture slot'
+    )
     classroom = models.ForeignKey(
         Classroom,
         on_delete=models.SET_NULL,

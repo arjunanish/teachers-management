@@ -46,6 +46,7 @@ export default function HodPendingApprovals() {
   const [showCodeModal, setShowCodeModal] = useState(false);
   const [copied, setCopied] = useState(false);
   const [isEditingCode, setIsEditingCode] = useState(false);
+  const [savingCode, setSavingCode] = useState(false);
   
   // Department prefix fallback (e.g. BCA)
   const defaultDept = useMemo(() => {
@@ -62,36 +63,73 @@ export default function HodPendingApprovals() {
 
   const [inputCode, setInputCode] = useState(customCode);
 
+  // Load real active department verification code from backend PostgreSQL on mount
+  const loadDepartmentCode = async () => {
+    try {
+      const data = await hodService.getDepartmentCode();
+      const activeCode = data?.code || data?.department_code;
+      if (activeCode) {
+        setCustomCode(activeCode);
+        setInputCode(activeCode);
+        localStorage.setItem('hod_custom_verification_code', activeCode);
+        sessionStorage.setItem('hod_custom_verification_code', activeCode);
+      }
+    } catch (err) {
+      console.warn('Could not fetch active department code from backend, falling back to local cache:', err);
+    }
+  };
+
+  // Persist the custom code to Django backend and PostgreSQL database
+  const handleSaveCustomCode = async () => {
+    if (!inputCode.trim()) return;
+    let cleanCode = inputCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!cleanCode) return;
+
+    try {
+      setSavingCode(true);
+      const data = await hodService.updateDepartmentCode(cleanCode);
+      const savedCode = data?.code || cleanCode;
+
+      setCustomCode(savedCode);
+      setInputCode(savedCode);
+      localStorage.setItem('hod_custom_verification_code', savedCode);
+      sessionStorage.setItem('hod_custom_verification_code', savedCode);
+
+      // Keep user object in sync so header badges update immediately
+      const savedUser = JSON.parse(sessionStorage.getItem('user') || '{}');
+      if (savedUser && typeof savedUser === 'object') {
+        savedUser.department_code = savedCode;
+        sessionStorage.setItem('user', JSON.stringify(savedUser));
+      }
+
+      setIsEditingCode(false);
+      setFeedback({ type: 'success', text: `Verification code updated to "${savedCode}" in database.` });
+      setTimeout(() => setFeedback(null), 4000);
+    } catch (err) {
+      console.error('Failed to update verification code:', err);
+      const errorMsg = 
+        err.response?.data?.code || 
+        err.response?.data?.detail || 
+        err.response?.data?.message || 
+        'Failed to update verification code in backend.';
+      setFeedback({ type: 'error', text: errorMsg });
+    } finally {
+      setSavingCode(false);
+    }
+  };
+
   const handleCopyCode = () => {
     navigator.clipboard.writeText(customCode);
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
   };
 
-  // Generate random custom department code (e.g., BCA-8419)
- // Generate random custom department code (e.g. BCA-232)
+  // Generate random custom department code (e.g. BCA-492)
   const handleGenerateRandomCode = () => {
+    const prefix = customCode.split('-')[0] || defaultDept;
     const randomSuffix = Math.floor(100 + Math.random() * 900);
-    const generated = `${defaultDept}-${randomSuffix}`;
+    const generated = `${prefix}-${randomSuffix}`;
     setInputCode(generated);
-  };
-
-  // Save the custom code
-  const handleSaveCustomCode = () => {
-    if (!inputCode.trim()) return;
-    let cleanCode = inputCode.trim().toUpperCase();
-    
-    // Automatically ensure the active department code prefix is attached
-    if (!cleanCode.startsWith(defaultDept)) {
-      cleanCode = `${defaultDept}-${cleanCode}`;
-    }
-    
-    setCustomCode(cleanCode);
-    localStorage.setItem('hod_custom_verification_code', cleanCode);
-    sessionStorage.setItem('hod_custom_verification_code', cleanCode);
-    setIsEditingCode(false);
-    setFeedback({ type: 'success', text: `Verification code updated to "${cleanCode}"` });
-    setTimeout(() => setFeedback(null), 3000);
   };
 
   // Load real pending approvals from Django backend
@@ -129,6 +167,7 @@ export default function HodPendingApprovals() {
 
   useEffect(() => {
     loadApprovals();
+    loadDepartmentCode();
   }, []);
 
   const handleApprove = async (id) => {
@@ -569,7 +608,7 @@ export default function HodPendingApprovals() {
             <div>
               <h3 className="text-sm font-bold text-slate-900">Custom Faculty Verification Code</h3>
               <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                You can edit this token or auto-generate a new one. Teachers entering this code at registration will route to your approval queue.
+                You can edit this token or auto-generate a new one. Teachers entering this code at registration will route directly to your approval queue.
               </p>
             </div>
 
@@ -583,16 +622,18 @@ export default function HodPendingApprovals() {
                   <input
                     type="text"
                     required
+                    disabled={savingCode}
                     value={inputCode}
                     onChange={(e) => setInputCode(e.target.value.toUpperCase())}
                     placeholder="e.g. BCA-2026"
-                    className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-sm font-black text-teal-900 uppercase tracking-wider outline-none focus:border-teal-700"
+                    className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-sm font-black text-teal-900 uppercase tracking-wider outline-none focus:border-teal-700 disabled:opacity-50"
                   />
                   <button
                     type="button"
+                    disabled={savingCode}
                     onClick={handleGenerateRandomCode}
                     title="Generate Random Code"
-                    className="p-2.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition shrink-0"
+                    className="p-2.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs font-bold transition shrink-0 disabled:opacity-50"
                   >
                     <RefreshCw className="w-4 h-4" />
                   </button>
@@ -601,18 +642,28 @@ export default function HodPendingApprovals() {
                 <div className="flex items-center gap-2 pt-1">
                   <button
                     type="button"
+                    disabled={savingCode}
                     onClick={handleSaveCustomCode}
-                    className="flex-1 py-1.5 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-xs"
+                    className="flex-1 py-1.5 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-60"
                   >
-                    <Save className="w-3.5 h-3.5" /> Save Code
+                    {savingCode ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving...
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-3.5 h-3.5" /> Save Code
+                      </>
+                    )}
                   </button>
                   <button
                     type="button"
+                    disabled={savingCode}
                     onClick={() => {
                       setInputCode(customCode);
                       setIsEditingCode(false);
                     }}
-                    className="px-3 py-1.5 bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 rounded-xl text-xs font-semibold transition"
+                    className="px-3 py-1.5 bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 rounded-xl text-xs font-semibold transition disabled:opacity-50"
                   >
                     Cancel
                   </button>
@@ -656,6 +707,7 @@ export default function HodPendingApprovals() {
 
             <button
               type="button"
+              disabled={savingCode}
               onClick={() => setShowCodeModal(false)}
               className="w-full py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
             >

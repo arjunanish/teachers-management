@@ -5,6 +5,13 @@ from faculty.models import TeacherAssignment
 from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
 
 class AttendanceSession(models.Model):
+    timetable_slot = models.ForeignKey(
+        'timetable.TimetableSlot',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='attendance_sessions'
+    )
     assignment = models.ForeignKey(
         TeacherAssignment,
         on_delete=models.PROTECT,
@@ -31,7 +38,12 @@ class AttendanceSession(models.Model):
             models.UniqueConstraint(
                 fields=['assignment', 'session_date', 'period_number'],
                 name='unique_assignment_session_slot'
-            )
+            ),
+            models.UniqueConstraint(
+                fields=['timetable_slot', 'session_date'],
+                condition=models.Q(timetable_slot__isnull=False),
+                name='unique_timetable_slot_session_date'
+            ),
         ]
 
     def __str__(self):
@@ -78,13 +90,13 @@ class AttendanceRecord(models.Model):
     def clean(self):
         super().clean()
         if self.session and self.enrollment:
+            basket_item = self.session.assignment.course_basket_item
             session_class = self.session.assignment.academic_class
             student_class = self.enrollment.academic_class
-            if session_class != student_class:
+            if not basket_item and session_class != student_class:
                 raise ValidationError({
                     'enrollment': f"Student enrolled in '{student_class}', cannot mark in session for '{session_class}'."
                 })
-            basket_item = self.session.assignment.course_basket_item
             if basket_item and not StudentSubjectEnrollment.objects.filter(
                 student_academic_enrollment=self.enrollment,
                 course_basket_item=basket_item,

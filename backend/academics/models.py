@@ -352,8 +352,15 @@ class CourseBasket(models.Model):
     
 class CourseBasketItem(models.Model):
     class PaperType(models.TextChoices):
+        CORE = 'CORE', 'Core'
+        ELECTIVE = 'ELECTIVE', 'Elective'
         MINOR = 'MINOR', 'Minor'
         MDC = 'MDC', 'Multidisciplinary Course'
+        SEC = 'SEC', 'Skill Enhancement Course'
+        AEC = 'AEC', 'Ability Enhancement Course'
+        VAC = 'VAC', 'Value Added Course'
+        PRACTICAL = 'PRACTICAL', 'Practical / Lab'
+        FOUNDATION = 'FOUNDATION', 'Foundation'
 
     course_basket = models.ForeignKey(
         CourseBasket,
@@ -366,8 +373,10 @@ class CourseBasketItem(models.Model):
         related_name='basket_items'
     )
     paper_type = models.CharField(
-        max_length=12,
-        choices=PaperType.choices
+        max_length=30,
+        choices=PaperType.choices,
+        default=PaperType.CORE,
+        help_text="Course type in basket (Core, Elective, Minor, MDC, SEC, AEC,VAC, etc.)"
     )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)

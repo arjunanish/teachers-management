@@ -45,19 +45,11 @@ export default function Register() {
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
 
-const handleSubmit = async (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMsg(null);
 
     const enteredCode = formData.department_code.trim().toUpperCase();
-
-    // Extracts leading letters regardless of format:
-    // "BCA232"  -> "BCA"
-    // "BCA-232" -> "BCA"
-    // "BCA_2026"-> "BCA"
-    // "BCA 99"  -> "BCA"
-    const match = enteredCode.match(/^[A-Z]+/i);
-    const department_code = match ? match[0].toUpperCase() : enteredCode;
 
     if (formData.password !== formData.confirm_password) {
       setErrorMsg('Passwords do not match.');
@@ -94,7 +86,7 @@ const handleSubmit = async (e) => {
           first_name: formData.first_name.trim(),
           last_name: formData.last_name.trim(),
           phone_number: formData.phone_number.trim(),
-          department_code: department_code, // Always transmits valid "BCA" to Django
+          department_code: enteredCode, // Transmits the exact entered code (e.g. "BCA123")
           qualification: formData.qualification.trim(),
           specialization: formData.specialization.trim(),
           password: formData.password,
@@ -117,7 +109,7 @@ const handleSubmit = async (e) => {
           first_name: formData.first_name.trim(),
           last_name: formData.last_name.trim(),
           phone_number: formData.phone_number.trim(),
-          department_code: department_code,
+          department_code: enteredCode, // Transmits the exact entered code
           academic_class_id: parseInt(formData.academic_class_id, 10),
           admission_number: formData.admission_number.trim().toUpperCase(),
           register_number: formData.register_number.trim().toUpperCase(),
@@ -143,7 +135,7 @@ const handleSubmit = async (e) => {
         });
         setErrorMsg(errorEntries.join(' | '));
       } else {
-        setErrorMsg(err.response?.data?.detail || 'Registration failed. Please check the entered information.');
+        setErrorMsg(err.response?.data?.detail || err.message || 'Registration failed. Please check the entered information.');
       }
     } finally {
       setLoading(false);
@@ -393,7 +385,7 @@ const handleSubmit = async (e) => {
                     type="text"
                     name="department_code"
                     required
-                    placeholder="e.g. BCA"
+                    placeholder="department_code"
                     value={formData.department_code}
                     onChange={(e) => setFormData({ ...formData, department_code: e.target.value.toUpperCase() })}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none uppercase font-bold text-teal-800"

@@ -12,7 +12,8 @@ import {
   MoreHorizontal, 
   LogOut,
   Menu,
-  X
+  X,
+  ChevronDown
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { hodService } from '../api/hodService';
@@ -26,6 +27,9 @@ export default function HodLayout() {
   const [selectedYear, setSelectedYear] = useState('2026-27');
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [facultyMenuOpen, setFacultyMenuOpen] = useState(
+    location.pathname.toLowerCase().includes('/hod/faculty')
+  );
   
   // Dynamic Department Info State
   const [deptInfo, setDeptInfo] = useState({
@@ -64,7 +68,11 @@ export default function HodLayout() {
     loadLayoutData();
   }, [user]);
 
+  // Keep faculty submenu open whenever browsing any faculty sub-route
   useEffect(() => {
+    if (location.pathname.toLowerCase().includes('/hod/faculty')) {
+      setFacultyMenuOpen(true);
+    }
     setSidebarOpen(false);
   }, [location.pathname]);
 
@@ -77,7 +85,16 @@ export default function HodLayout() {
     { name: 'Dashboard', path: '/hod/dashboard', icon: LayoutDashboard },
     { name: 'College Basket', path: '/hod/college-basket', icon: ShoppingBag },
     { name: 'Students', path: '/hod/students', icon: GraduationCap },
-    { name: 'Faculty', path: '/hod/faculty', icon: Users },
+    { 
+      name: 'Faculty', 
+      path: '/hod/faculty', 
+      icon: Users,
+      subItems: [
+        { name: 'Faculty Directory', path: '/hod/faculty' },
+        { name: 'Subject Allocation', path: '/hod/faculty/subject-allocation' }
+      ]
+    },
+    { name: 'Timetable', path: '/hod/timetable', icon: Calendar },
     { 
       name: 'Pending Approvals', 
       path: '/hod/pending-approvals', 
@@ -90,14 +107,15 @@ export default function HodLayout() {
   const getHeaderTitle = () => {
     const path = location.pathname.toLowerCase();
     if (path.includes('/hod/announcements')) return 'Announcements';
+    if (path.includes('/hod/faculty/subject-allocation')) return 'Subject Allocation';
     if (path.includes('/hod/faculty')) return 'Faculty';
     if (path.includes('/hod/students')) return 'Students';
+    if (path.includes('/hod/timetable')) return 'Timetable';
     if (path.includes('/hod/pending-approvals')) return 'Pending Approvals';
     if (path.includes('/hod/college-basket')) return 'College Basket';
     return 'Dashboard';
   };
 
-  // Dynamic user display resolution with no hardcoded fallback
   const userGreetingName = user?.first_name 
     ? (user.first_name.toLowerCase().startsWith('dr') ? user.first_name : `DR. ${user.first_name}`).toUpperCase()
     : (user?.username ? user.username.toUpperCase() : 'HOD');
@@ -114,8 +132,9 @@ export default function HodLayout() {
     ? `Department of ${deptInfo.name} (${deptInfo.code})`
     : (deptInfo.name ? `Department of ${deptInfo.name}` : 'Department Portal');
 
+  // Matches visual badge format e.g. "HOD · BCA"
   const badgeDisplay = deptInfo.code 
-    ? `HOD - ${deptInfo.code}` 
+    ? `HOD · ${deptInfo.code}` 
     : 'HOD';
 
   return (
@@ -162,6 +181,57 @@ export default function HodLayout() {
           <nav className="p-3 space-y-1 overflow-y-auto max-h-[calc(100vh-140px)]">
             {navItems.map((item) => {
               const Icon = item.icon;
+              const hasSubItems = Boolean(item.subItems);
+              const isFacultyActive = location.pathname.toLowerCase().includes('/hod/faculty');
+
+              if (hasSubItems) {
+                return (
+                  <div key={item.name} className="space-y-1">
+                    <div 
+                      className={`flex items-center justify-between px-3 py-2 rounded-xl text-[11px] font-semibold tracking-wide transition-all cursor-pointer ${
+                        isFacultyActive
+                          ? 'bg-[#158074] text-white shadow-sm shadow-[#062c28]'
+                          : 'text-emerald-100/75 hover:bg-white/5 hover:text-white'
+                      }`}
+                      onClick={() => setFacultyMenuOpen(!facultyMenuOpen)}
+                    >
+                      <div className="flex items-center gap-2.5 truncate">
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{item.name}</span>
+                      </div>
+                      <ChevronDown 
+                        className={`w-3.5 h-3.5 text-emerald-200/80 transition-transform duration-200 ${
+                          facultyMenuOpen ? 'rotate-180' : ''
+                        }`} 
+                      />
+                    </div>
+
+                    {/* Submenu for Faculty: Directory & Subject Allocation */}
+                    {facultyMenuOpen && (
+                      <div className="pl-6 pr-1 py-1 space-y-1 animate-fadeIn">
+                        {item.subItems.map((sub) => (
+                          <NavLink
+                            key={sub.name}
+                            to={sub.path}
+                            end={sub.path === '/hod/faculty'}
+                            className={({ isActive }) =>
+                              `flex items-center gap-2 px-3 py-1.5 rounded-lg text-[10.5px] font-medium transition-all ${
+                                isActive
+                                  ? 'bg-white/15 text-white font-bold'
+                                  : 'text-emerald-100/70 hover:bg-white/5 hover:text-white'
+                              }`
+                            }
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 shrink-0"></span>
+                            <span className="truncate">{sub.name}</span>
+                          </NavLink>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
               return (
                 <NavLink
                   key={item.name}

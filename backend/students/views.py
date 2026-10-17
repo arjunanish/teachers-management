@@ -1,7 +1,7 @@
 import csv
 import io
 from django.db import transaction, IntegrityError
-from django.db.models import Q
+from django.db.models import Q, Count
 from django.apps import apps
 from rest_framework import viewsets, status
 from rest_framework.views import APIView
@@ -18,7 +18,8 @@ from accounts.models import CustomUser
 from academics.models import AcademicClass, CourseBasket, CourseBasketItem
 from common.utils import get_active_hod_department
 from common.permissions import IsHODUserRole, IsActiveHODUser
-from attendance.models import AttendanceRecord
+from attendance.models import AttendanceRecord, AttendanceSession
+from faculty.models import TeacherProfile
 
 from .models import (
     ParentStudentLink,
@@ -44,6 +45,203 @@ def get_grading_mark_model():
             continue
     return None
 
+
+# =============================================================================
+# PHASE 4: CLASS TEACHER ROSTER & STUDENT HISTORICAL DOSSIER VIEWS
+# =============================================================================
+
+class ClassTeacherRosterView(APIView):
+    """
+    GET /api/v1/students/class-roster/
+    Returns the complete student roster for the authenticated Class Teacher's active cohort,
+    including cumulative attendance percentages, sessions attended, and shortage (<75%) flags.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        if user.role != CustomUser.Role.TEACHER and not user.is_staff:
+            raise PermissionDenied("Access restricted to faculty members.")
+
+        try:
+            profile = TeacherProfile.objects.get(user=user)
+        except TeacherProfile.DoesNotExist:
+            return Response(
+                {"detail": "Teacher profile not found."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # 1. Identify active class cohort where the teacher is designated Class Teacher
+        active_class = AcademicClass.objects.filter(
+            class_teacher=profile,
+            academic_year__is_current=True,
+            is_active=True
+        ).select_related('course', 'academic_year').first()
+
+        if not active_class:
+            return Response({
+                "is_class_teacher": False,
+                "message": "You are not assigned as a Class Teacher for any active cohort.",
+                "students": []
+            }, status=status.HTTP_200_OK)
+
+        # 2. Query all active enrolled students in this class cohort
+        enrollments = StudentAcademicEnrollment.objects.filter(
+            academic_class=active_class,
+            status='ENROLLED'
+        ).select_related('student__user', 'student__department').order_by('roll_number')
+
+        roster = []
+        for e in enrollments:
+            # Query attendance records belonging to sessions conducted for this class cohort
+            class_records = AttendanceRecord.objects.filter(
+                enrollment=e,
+                session__assignment__academic_class=active_class
+            )
+            total_sessions = class_records.count()
+            attended_sessions = class_records.filter(status__in=['PRESENT', 'LATE']).count()
+            att_percentage = round((attended_sessions / total_sessions * 100), 1) if total_sessions > 0 else 100.0
+
+            roster.append({
+                "enrollment_id": e.id,
+                "student_id": e.student.id,
+                "admission_number": e.student.admission_number,
+                "roll_number": e.roll_number,
+                "full_name": e.student.user.get_full_name() or e.student.user.username,
+                "email": e.student.user.email,
+                "phone": getattr(e.student.user, 'phone_number', '') or '',
+                "total_sessions": total_sessions,
+                "attended_sessions": attended_sessions,
+                "attendance_percentage": att_percentage,
+                "has_shortage": total_sessions >= 5 and att_percentage < 75.0,
+            })
+
+        return Response({
+            "is_class_teacher": True,
+            "class_id": active_class.id,
+            "class_name": str(active_class),
+            "course_name": active_class.course.name,
+            "year_number": active_class.year_number,
+            "total_students": len(roster),
+            "students": roster
+        }, status=status.HTTP_200_OK)
+
+
+class StudentHistoricalDossierView(APIView):
+    """
+    GET /api/v1/students/<int:student_id>/dossier/
+    Returns full multi-semester progression, attendance rates, and published internal marks.
+    Access strictly permitted to: Admin, Principal, Department HOD, or the student's Class Teacher.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, student_id):
+        user = request.user
+        try:
+            student = StudentMaster.objects.select_related('department', 'user').get(id=student_id)
+        except StudentMaster.DoesNotExist:
+            return Response({"detail": "Student record not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # Security Guard: verify authorization
+        is_admin = user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
+        is_dept_hod = False
+        if user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=False)
+            is_dept_hod = dept and (student.department_id == dept.id)
+
+        is_authorized_class_teacher = False
+        if user.role == CustomUser.Role.TEACHER:
+            profile = TeacherProfile.objects.filter(user=user).first()
+            if profile:
+                is_authorized_class_teacher = AcademicClass.objects.filter(
+                    class_teacher=profile,
+                    student_roster__student=student,
+                    student_roster__status='ENROLLED'
+                ).exists()
+
+        if not (is_admin or is_dept_hod or is_authorized_class_teacher):
+            raise PermissionDenied("You can only inspect historical dossiers for students in your assigned class.")
+
+        # Aggregate progression history across all registered semesters without modifying past records
+        enrollment_history = StudentAcademicEnrollment.objects.filter(
+            student=student
+        ).select_related(
+            'academic_class__academic_year',
+            'academic_class__course'
+        ).order_by('academic_class__year_number')
+
+        progression = []
+        MarkModel = get_grading_mark_model()
+
+        for enr in enrollment_history:
+            cls = enr.academic_class
+            
+            # Attendance metrics for this specific semester enrollment
+            sem_records = AttendanceRecord.objects.filter(enrollment=enr)
+            tot_sessions = sem_records.count()
+            pres_sessions = sem_records.filter(status__in=['PRESENT', 'LATE']).count()
+            sem_att_pct = round((pres_sessions / tot_sessions * 100), 1) if tot_sessions > 0 else 100.0
+
+            # Approved & published internal marks for this semester
+            marks_data = []
+            if MarkModel:
+                try:
+                    marks_qs = MarkModel.objects.filter(
+                        enrollment=enr,
+                        status__in=['APPROVED', 'PUBLISHED']
+                    ).select_related('assessment__subject')
+
+                    for m in marks_qs:
+                        subj_name = "Subject"
+                        subj_code = "—"
+                        if hasattr(m, 'assessment') and getattr(m.assessment, 'subject', None):
+                            subj_name = m.assessment.subject.name
+                            subj_code = m.assessment.subject.code
+                        elif hasattr(m, 'subject'):
+                            subj_name = m.subject.name
+                            subj_code = m.subject.code
+
+                        obtained = getattr(m, 'marks_obtained', getattr(m, 'obtained_marks', getattr(m, 'marks', 0)))
+                        max_marks = 50
+                        if hasattr(m, 'assessment') and hasattr(m.assessment, 'max_marks'):
+                            max_marks = m.assessment.max_marks
+
+                        marks_data.append({
+                            "subject_code": subj_code,
+                            "subject_name": subj_name,
+                            "assessment_name": getattr(m.assessment, 'name', 'Internal Assessment') if hasattr(m, 'assessment') else 'Internal',
+                            "marks_obtained": float(obtained) if obtained is not None else 0.0,
+                            "max_marks": float(max_marks) if max_marks is not None else 50.0
+                        })
+                except Exception:
+                    marks_data = []
+
+            progression.append({
+                "enrollment_id": enr.id,
+                "academic_year": cls.academic_year.name,
+                "class_name": str(cls),
+                "year_number": cls.year_number,
+                "roll_number": enr.roll_number,
+                "status": enr.status,
+                "attendance_percentage": sem_att_pct,
+                "total_sessions": tot_sessions,
+                "marks": marks_data
+            })
+
+        return Response({
+            "student_id": student.id,
+            "admission_number": student.admission_number,
+            "register_number": getattr(student, 'register_number', '') or '',
+            "full_name": student.user.get_full_name() or student.user.username,
+            "email": student.user.email,
+            "department": student.department.name,
+            "progression_history": progression
+        }, status=status.HTTP_200_OK)
+
+
+# =============================================================================
+# HOD MODULAR STUDENT DETAIL VIEW
+# =============================================================================
 
 class HODStudentDetailModularView(APIView):
     """
@@ -173,6 +371,10 @@ class HODStudentDetailModularView(APIView):
 HODStudentModulesView = HODStudentDetailModularView
 
 
+# =============================================================================
+# STUDENT MASTER VIEWSET
+# =============================================================================
+
 class StudentMasterViewSet(viewsets.ModelViewSet):
     """
     Student Master Management ViewSet.
@@ -278,6 +480,10 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
+
+# =============================================================================
+# STUDENT ACADEMIC ENROLLMENT VIEWSET
+# =============================================================================
 
 class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
     """
@@ -483,6 +689,10 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
             status=status.HTTP_201_CREATED
         )
 
+
+# =============================================================================
+# STUDENT SUBJECT ENROLLMENT VIEWSET (FYUGP BASKET ELECTIVES)
+# =============================================================================
 
 class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
     serializer_class = StudentSubjectEnrollmentSerializer
