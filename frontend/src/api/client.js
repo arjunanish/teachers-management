@@ -1,7 +1,9 @@
 import axios from 'axios';
 
+const BASE_URL = import.meta.env.VITE_API_URL || 'https://students-management-backend-5sct.onrender.com/api/v1';
+
 const apiClient = axios.create({
-  baseURL: 'http://127.0.0.1:8000/api/v1',
+  baseURL: BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -31,7 +33,7 @@ apiClient.interceptors.response.use(
 
       if (refreshToken) {
         try {
-          const res = await axios.post('http://127.0.0.1:8000/api/v1/auth/refresh/', {
+          const res = await axios.post(`${BASE_URL}/auth/refresh/`, {
             refresh: refreshToken,
           });
 
