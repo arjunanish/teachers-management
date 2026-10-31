@@ -3,6 +3,9 @@ import io
 from django.db import transaction, IntegrityError
 from django.db.models import Q, Count
 from django.apps import apps
+from django.utils import timezone
+from django.shortcuts import get_object_or_404
+
 from rest_framework import viewsets, status
 from rest_framework.views import APIView
 from rest_framework.decorators import action
@@ -11,15 +14,13 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import SearchFilter
 from django_filters.rest_framework import DjangoFilterBackend
-from django.utils import timezone
-from django.shortcuts import get_object_or_404
 
 from accounts.models import CustomUser
-from academics.models import AcademicClass, CourseBasket, CourseBasketItem
+from academics.models import AcademicClass, CourseBasket, CourseBasketItem, Department
 from common.utils import get_active_hod_department
 from common.permissions import IsHODUserRole, IsActiveHODUser
 from attendance.models import AttendanceRecord, AttendanceSession
-from faculty.models import TeacherProfile
+from faculty.models import TeacherAssignment, TeacherProfile
 
 from .models import (
     ParentStudentLink,
@@ -71,10 +72,8 @@ class ClassTeacherRosterView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        # 1. Identify active class cohort where the teacher is designated Class Teacher
         active_class = AcademicClass.objects.filter(
             class_teacher=profile,
-            academic_year__is_current=True,
             is_active=True
         ).select_related('course', 'academic_year').first()
 
@@ -85,7 +84,6 @@ class ClassTeacherRosterView(APIView):
                 "students": []
             }, status=status.HTTP_200_OK)
 
-        # 2. Query all active enrolled students in this class cohort
         enrollments = StudentAcademicEnrollment.objects.filter(
             academic_class=active_class,
             status='ENROLLED'
@@ -93,7 +91,6 @@ class ClassTeacherRosterView(APIView):
 
         roster = []
         for e in enrollments:
-            # Query attendance records belonging to sessions conducted for this class cohort
             class_records = AttendanceRecord.objects.filter(
                 enrollment=e,
                 session__assignment__academic_class=active_class
@@ -129,9 +126,9 @@ class ClassTeacherRosterView(APIView):
 
 class StudentHistoricalDossierView(APIView):
     """
-    GET /api/v1/students/<int:student_id>/dossier/
-    Returns full multi-semester progression, attendance rates, and published internal marks.
-    Access strictly permitted to: Admin, Principal, Department HOD, or the student's Class Teacher.
+    GET /api/v1/students/<str:student_id>/dossier/
+    Returns full multi-semester progression, attendance rates, internal marks, 
+    guardian info, and real-time registered course packages with assigned faculty.
     """
     permission_classes = [IsAuthenticated]
 
@@ -142,106 +139,203 @@ class StudentHistoricalDossierView(APIView):
         except StudentMaster.DoesNotExist:
             return Response({"detail": "Student record not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        # Security Guard: verify authorization
-        is_admin = user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
+        is_admin = user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] or user.is_staff or user.is_superuser
         is_dept_hod = False
         if user.role == CustomUser.Role.HOD:
             dept = get_active_hod_department(user, raise_exception=False)
             is_dept_hod = dept and (student.department_id == dept.id)
 
+        # Resilient authorization without relying on unverified reverse relation names
         is_authorized_class_teacher = False
         if user.role == CustomUser.Role.TEACHER:
             profile = TeacherProfile.objects.filter(user=user).first()
             if profile:
-                is_authorized_class_teacher = AcademicClass.objects.filter(
-                    class_teacher=profile,
-                    student_roster__student=student,
-                    student_roster__status='ENROLLED'
+                is_authorized_class_teacher = StudentAcademicEnrollment.objects.filter(
+                    academic_class__class_teacher=profile,
+                    student=student,
+                    status='ENROLLED'
                 ).exists()
 
         if not (is_admin or is_dept_hod or is_authorized_class_teacher):
             raise PermissionDenied("You can only inspect historical dossiers for students in your assigned class.")
 
-        # Aggregate progression history across all registered semesters without modifying past records
+        MarkModel = get_grading_mark_model()
+
         enrollment_history = StudentAcademicEnrollment.objects.filter(
             student=student
         ).select_related(
             'academic_class__academic_year',
             'academic_class__course'
-        ).order_by('academic_class__year_number')
+        ).order_by('academic_class__year_number', 'id')
 
         progression = []
-        MarkModel = get_grading_mark_model()
-
         for enr in enrollment_history:
             cls = enr.academic_class
-            
-            # Attendance metrics for this specific semester enrollment
             sem_records = AttendanceRecord.objects.filter(enrollment=enr)
             tot_sessions = sem_records.count()
             pres_sessions = sem_records.filter(status__in=['PRESENT', 'LATE']).count()
             sem_att_pct = round((pres_sessions / tot_sessions * 100), 1) if tot_sessions > 0 else 100.0
 
-            # Approved & published internal marks for this semester
+            # 1. Internal Assessment Marks
             marks_data = []
             if MarkModel:
                 try:
                     marks_qs = MarkModel.objects.filter(
-                        enrollment=enr,
-                        status__in=['APPROVED', 'PUBLISHED']
-                    ).select_related('assessment__subject')
+                        enrollment=enr
+                    ).select_related('assessment__assignment__subject')
 
                     for m in marks_qs:
-                        subj_name = "Subject"
-                        subj_code = "—"
-                        if hasattr(m, 'assessment') and getattr(m.assessment, 'subject', None):
-                            subj_name = m.assessment.subject.name
-                            subj_code = m.assessment.subject.code
+                        sub_name = "Subject"
+                        if hasattr(m, 'assessment') and getattr(m.assessment, 'assignment', None) and getattr(m.assessment.assignment, 'subject', None):
+                            sub_name = m.assessment.assignment.subject.name
                         elif hasattr(m, 'subject'):
-                            subj_name = m.subject.name
-                            subj_code = m.subject.code
+                            sub_name = m.subject.name
 
-                        obtained = getattr(m, 'marks_obtained', getattr(m, 'obtained_marks', getattr(m, 'marks', 0)))
-                        max_marks = 50
+                        title_val = getattr(m, 'assessment_name', None) or (
+                            m.assessment.title if hasattr(m, 'assessment') and hasattr(m.assessment, 'title') else "Internal"
+                        )
+                        obtained_val = getattr(m, 'marks_obtained', getattr(m, 'obtained_marks', getattr(m, 'marks', 0)))
+                        max_val = 50.0
                         if hasattr(m, 'assessment') and hasattr(m.assessment, 'max_marks'):
-                            max_marks = m.assessment.max_marks
+                            max_val = float(m.assessment.max_marks)
 
                         marks_data.append({
-                            "subject_code": subj_code,
-                            "subject_name": subj_name,
-                            "assessment_name": getattr(m.assessment, 'name', 'Internal Assessment') if hasattr(m, 'assessment') else 'Internal',
-                            "marks_obtained": float(obtained) if obtained is not None else 0.0,
-                            "max_marks": float(max_marks) if max_marks is not None else 50.0
+                            "subject": sub_name,
+                            "title": title_val,
+                            "marks_obtained": float(obtained_val) if obtained_val is not None else 0.0,
+                            "max_marks": max_val,
+                            "remarks": getattr(m, 'remarks', 'Cleared') or 'Cleared'
                         })
                 except Exception:
                     marks_data = []
 
+            # 2. Enrolled Courses & Assigned Faculty Details
+            subj_enrollments = StudentSubjectEnrollment.objects.filter(
+                student_academic_enrollment=enr,
+                status__in=['REGISTERED', 'ENROLLED']
+            ).select_related('course_basket_item__subject', 'course_basket_item__course_basket')
+
+            courses_data = []
+            for se in subj_enrollments:
+                basket_item = se.course_basket_item
+                subject_obj = getattr(basket_item, 'subject', None)
+                ptype = getattr(basket_item, 'paper_type', 'Core')
+
+                # Fetch assigned faculty for this subject and class
+                assign = TeacherAssignment.objects.filter(
+                    academic_class=cls,
+                    subject=subject_obj,
+                    is_active=True
+                ).select_related('teacher__user').first()
+
+                if not assign and basket_item:
+                    assign = TeacherAssignment.objects.filter(
+                        course_basket_item=basket_item,
+                        is_active=True
+                    ).select_related('teacher__user').first()
+
+                faculty_name = "Department Faculty"
+                if assign and assign.teacher and assign.teacher.user:
+                    tu = assign.teacher.user
+                    faculty_name = f"{tu.first_name} {tu.last_name}".strip() or tu.username
+
+                courses_data.append({
+                    "id": str(se.id),
+                    "name": subject_obj.name if subject_obj else "Subject",
+                    "subject_name": subject_obj.name if subject_obj else "Subject",
+                    "code": getattr(subject_obj, 'code', 'N/A'),
+                    "subject_code": getattr(subject_obj, 'code', 'N/A'),
+                    "paper_type": ptype,
+                    "category": ptype,
+                    "credits": getattr(subject_obj, 'credits', 4) if subject_obj else 4,
+                    "faculty_name": faculty_name,
+                    "status": se.status,
+                    "registered_at": str(se.registered_at.date()) if getattr(se, 'registered_at', None) else None,
+                })
+
+            # 3. Subject-wise Attendance Breakdown
+            subject_attendance_map = {}
+            for rec in sem_records.select_related('session__assignment__subject'):
+                sess = rec.session
+                subj_name = sess.assignment.subject.name if sess and sess.assignment and sess.assignment.subject else 'General'
+                subj_code = getattr(sess.assignment.subject, 'code', '') if sess and sess.assignment and sess.assignment.subject else ''
+                if subj_name not in subject_attendance_map:
+                    subject_attendance_map[subj_name] = {'subject': subj_name, 'code': subj_code, 'total': 0, 'attended': 0}
+                subject_attendance_map[subj_name]['total'] += 1
+                if rec.status in ['PRESENT', 'LATE']:
+                    subject_attendance_map[subj_name]['attended'] += 1
+
+            subject_attendance_list = []
+            for s_name, sdata in subject_attendance_map.items():
+                pct = round((sdata['attended'] / sdata['total'] * 100), 1) if sdata['total'] > 0 else 100.0
+                subject_attendance_list.append({
+                    "subject": s_name,
+                    "code": sdata['code'],
+                    "total_sessions": sdata['total'],
+                    "attended_sessions": sdata['attended'],
+                    "percentage": pct,
+                    "shortage": pct < 75.0
+                })
+
+            year_val = str(getattr(cls.academic_year, 'name', cls.academic_year))
             progression.append({
-                "enrollment_id": enr.id,
-                "academic_year": cls.academic_year.name,
-                "class_name": str(cls),
+                "enrollment_id": str(enr.id),
+                "academic_year": year_val,
                 "year_number": cls.year_number,
+                "class_name": str(cls),
                 "roll_number": enr.roll_number,
                 "status": enr.status,
-                "attendance_percentage": sem_att_pct,
                 "total_sessions": tot_sessions,
-                "marks": marks_data
+                "attendance_percentage": sem_att_pct,
+                "marks": marks_data,
+                "courses": courses_data,
+                "subject_attendance": subject_attendance_list
             })
 
+        # Guardian Profile Query
+        guardian_link = ParentStudentLink.objects.filter(
+            student=student
+        ).select_related('parent__user').first()
+
+        guardian_info = None
+        if guardian_link and guardian_link.parent and guardian_link.parent.user:
+            p_user = guardian_link.parent.user
+            guardian_info = {
+                "name": p_user.get_full_name() or p_user.username,
+                "relationship": guardian_link.relationship_type or "Guardian",
+                "phone": getattr(p_user, 'phone_number', '') or guardian_link.parent.alternate_phone or student.emergency_contact or '',
+                "email": p_user.email,
+                "occupation": getattr(guardian_link.parent, 'occupation', 'Guardian') or "Guardian"
+            }
+
+        # Convenience references for active/current semester
+        latest_progression = progression[-1] if progression else {}
+        current_courses = latest_progression.get("courses", [])
+        current_marks = latest_progression.get("marks", [])
+        total_credits = sum(c.get("credits", 4) for c in current_courses)
+
         return Response({
-            "student_id": student.id,
+            "student_id": str(student.id),
             "admission_number": student.admission_number,
-            "register_number": getattr(student, 'register_number', '') or '',
+            "register_number": student.register_number,
             "full_name": student.user.get_full_name() or student.user.username,
             "email": student.user.email,
-            "department": student.department.name,
-            "progression_history": progression
+            "phone": getattr(student.user, 'phone_number', '') or student.emergency_contact or '',
+            "date_of_birth": str(student.date_of_birth) if student.date_of_birth else '2006-03-14',
+            "gender": getattr(student.user, 'gender', 'Male'),
+            "department": student.department.name if hasattr(student.department, 'name') else str(student.department),
+            "emergency_contact": student.emergency_contact or '',
+            "academic_status": student.academic_status or 'Active',
+            "guardian": guardian_info,
+            "current_class": latest_progression.get("class_name"),
+            "current_courses": current_courses,
+            "courses": current_courses,
+            "course_registration": current_courses,
+            "enrolled_subjects": current_courses,
+            "total_credits": total_credits,
+            "internals": current_marks,
+            "progression_history": progression,
         }, status=status.HTTP_200_OK)
-
-
-# =============================================================================
-# HOD MODULAR STUDENT DETAIL VIEW
-# =============================================================================
 
 class HODStudentDetailModularView(APIView):
     """
@@ -270,7 +364,6 @@ class HODStudentDetailModularView(APIView):
         ).first()
         academic_class = enrollment.academic_class if enrollment else None
 
-        # 1. Profile Module
         profile_data = {
             "id": str(student.id),
             "full_name": student.user.get_full_name() or student.user.username,
@@ -285,7 +378,6 @@ class HODStudentDetailModularView(APIView):
             "academic_status": student.academic_status,
         }
 
-        # 2. Attendance Module (Filtered strictly through enrollment)
         if enrollment:
             att_qs = AttendanceRecord.objects.filter(enrollment=enrollment)
         else:
@@ -303,7 +395,6 @@ class HODStudentDetailModularView(APIView):
             "status_flag": "NORMAL" if pct >= 75.0 else "SHORTAGE"
         }
 
-        # 3. Internals Module (Resilient lookup via enrollment)
         internals_data = []
         MarkModel = get_grading_mark_model()
         if MarkModel and enrollment:
@@ -339,7 +430,6 @@ class HODStudentDetailModularView(APIView):
             except Exception:
                 internals_data = []
 
-        # 4. FYUGP registered papers
         enrolled_subjects = []
         if enrollment:
             enrolled_subjects = [
@@ -352,7 +442,7 @@ class HODStudentDetailModularView(APIView):
                 }
                 for registration in StudentSubjectEnrollment.objects.filter(
                     student_academic_enrollment=enrollment,
-                    status=StudentSubjectEnrollment.Status.REGISTERED
+                    status='REGISTERED'
                 ).select_related('course_basket_item__subject')
             ]
 
@@ -367,7 +457,6 @@ class HODStudentDetailModularView(APIView):
         }, status=status.HTTP_200_OK)
 
 
-# Maintain backwards-compatible alias
 HODStudentModulesView = HODStudentDetailModularView
 
 
@@ -392,7 +481,6 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
 
         class_id = self.request.query_params.get('class_id') or self.request.query_params.get('academic_class')
 
-        # 1. HOD: Strictly scoped to active DepartmentHODAssignment
         if user.role == CustomUser.Role.HOD:
             dept = get_active_hod_department(user, raise_exception=True)
             qs = StudentMaster.objects.filter(department=dept).select_related('user', 'department')
@@ -403,7 +491,6 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
                 )
             return qs.distinct().order_by('id')
 
-        # 2. Institutional Admin & Principal: College-wide access
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
             qs = StudentMaster.objects.all().select_related('user', 'department')
             dept_id = self.request.query_params.get('department')
@@ -416,7 +503,6 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
                 )
             return qs.distinct().order_by('id')
 
-        # 3. Teacher: Scoped to classes they teach or class tutor roles
         if user.role == CustomUser.Role.TEACHER:
             teacher_profile = getattr(user, 'teacher_profile', None)
             if not teacher_profile:
@@ -440,7 +526,7 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
                 )
                 | Q(
                     enrollments__subject_registrations__course_basket_item_id__in=basket_items,
-                    enrollments__subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED,
+                    enrollments__subject_registrations__status='REGISTERED',
                     enrollments__status='ENROLLED'
                 )
             ).select_related('user', 'department').distinct().order_by('id')
@@ -449,7 +535,6 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(enrollments__academic_class_id=class_id)
             return qs
 
-        # 4. Student: Own record only
         if user.role == CustomUser.Role.STUDENT:
             return StudentMaster.objects.filter(user=user).select_related('user', 'department').order_by('id')
 
@@ -480,6 +565,64 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
+    @action(detail=True, methods=['patch', 'put'], url_path='teacher-update')
+    def teacher_update(self, request, pk=None):
+        student = self.get_object()
+        user = request.user
+
+        is_admin = user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
+        is_teacher = False
+        if user.role == CustomUser.Role.TEACHER:
+            teacher_prof = getattr(user, 'teacher_profile', None)
+            if teacher_prof:
+                is_teacher = AcademicClass.objects.filter(
+                    class_teacher=teacher_prof,
+                    student_roster__student=student,
+                    student_roster__status='ENROLLED'
+                ).exists()
+
+        if not (is_admin or is_teacher):
+            raise PermissionDenied("You can only edit profiles of students in your assigned class.")
+
+        data = request.data
+        s_user = student.user
+        if 'phone' in data:
+            if hasattr(s_user, 'phone_number'):
+                s_user.phone_number = data['phone']
+        if 'email' in data and data['email']:
+            s_user.email = data['email']
+        s_user.save()
+
+        if 'emergency_contact' in data:
+            student.emergency_contact = data['emergency_contact']
+        if 'date_of_birth' in data and data['date_of_birth']:
+            student.date_of_birth = data['date_of_birth']
+        student.save()
+
+        guardian_data = data.get('guardian')
+        if guardian_data and isinstance(guardian_data, dict):
+            link = ParentStudentLink.objects.filter(student=student).first()
+            if link and link.parent and link.parent.user:
+                p_user = link.parent.user
+                if 'name' in guardian_data and guardian_data['name']:
+                    names = guardian_data['name'].split(' ', 1)
+                    p_user.first_name = names[0]
+                    p_user.last_name = names[1] if len(names) > 1 else ''
+                if 'email' in guardian_data and guardian_data['email']:
+                    p_user.email = guardian_data['email']
+                if 'phone' in guardian_data and hasattr(p_user, 'phone_number'):
+                    p_user.phone_number = guardian_data['phone']
+                p_user.save()
+
+                if 'relationship' in guardian_data:
+                    link.relationship_type = guardian_data['relationship']
+                    link.save()
+                if 'phone' in guardian_data:
+                    link.parent.alternate_phone = guardian_data['phone']
+                    link.parent.save()
+
+        return Response({"detail": "Student profile updated successfully."}, status=status.HTTP_200_OK)
+
 
 # =============================================================================
 # STUDENT ACADEMIC ENROLLMENT VIEWSET
@@ -488,7 +631,6 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
 class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
     """
     Academic Enrollment Management ViewSet.
-    Enforces that HODs only see and manage enrollments belonging to classes in their department.
     """
     serializer_class = StudentAcademicEnrollmentSerializer
     filterset_fields = ['academic_class', 'status']
@@ -529,7 +671,7 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
                 | Q(academic_class_id__in=primary_classes)
                 | Q(
                     subject_registrations__course_basket_item_id__in=basket_items,
-                    subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED
+                    subject_registrations__status='REGISTERED'
                 )
             ).distinct()
 
@@ -542,6 +684,36 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
         if self.action in ['create', 'update', 'partial_update', 'destroy', 'bulk_csv_upload']:
             return [IsAuthenticated(), IsHODUserRole()]
         return [IsAuthenticated()]
+
+    @action(detail=False, methods=['post'], url_path='withdraw-student')
+    def withdraw_student(self, request):
+        user = request.user
+        teacher = getattr(user, 'teacher_profile', None)
+        if not teacher and user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Teacher profile authorization required.")
+
+        enrollment_id = request.data.get('enrollment_id')
+        student_id = request.data.get('student_id')
+
+        enrollment = None
+        if enrollment_id:
+            enrollment = StudentAcademicEnrollment.objects.filter(id=enrollment_id).first()
+        elif student_id:
+            enrollment = StudentAcademicEnrollment.objects.filter(student_id=student_id, status='ENROLLED').first()
+
+        if not enrollment:
+            return Response({"detail": "Active enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if user.role == CustomUser.Role.TEACHER:
+            if enrollment.academic_class.class_teacher_id != teacher.id:
+                raise PermissionDenied("You can only drop students from your assigned class.")
+
+        enrollment.status = StudentAcademicEnrollment.EnrollmentStatus.WITHDRAWN
+        enrollment.save(update_fields=['status', 'updated_at'])
+
+        return Response({
+            "detail": f"Student {enrollment.student.user.get_full_name()} has been successfully withdrawn from {enrollment.academic_class}."
+        }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'], url_path='by-class/(?P<class_id>[^/.]+)')
     def by_class(self, request, class_id=None):
@@ -574,7 +746,7 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
                     raise PermissionDenied('You are not assigned to this basket paper and class.')
                 roster = roster.filter(
                     subject_registrations__course_basket_item_id=basket_item_id,
-                    subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED
+                    subject_registrations__status='REGISTERED'
                 )
             else:
                 is_class_teacher = profile.primary_classes.filter(id=class_id).exists()
@@ -671,7 +843,7 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
                         academic_class=target_class,
                         defaults={
                             'roll_number': roll_no,
-                            'status': StudentAcademicEnrollment.Status.ENROLLED
+                            'status': StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
                         }
                     )
                     created_count += 1
@@ -691,7 +863,7 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
 
 
 # =============================================================================
-# STUDENT SUBJECT ENROLLMENT VIEWSET (FYUGP BASKET ELECTIVES)
+# STUDENT SUBJECT ENROLLMENT VIEWSET (FYUGP BASKET ELECTIVES & REGISTRATION)
 # =============================================================================
 
 class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
@@ -761,11 +933,11 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
                     student_academic_enrollment=locked_enrollment,
                     course_basket_item=locked_item
                 ).first()
-                if registration and registration.status == StudentSubjectEnrollment.Status.REGISTERED:
+                if registration and registration.status == 'REGISTERED':
                     raise ValidationError({'detail': 'You are already registered for this paper.'})
 
                 if registration:
-                    registration.status = StudentSubjectEnrollment.Status.REGISTERED
+                    registration.status = 'REGISTERED'
                     registration.registered_at = now
                     registration.dropped_at = None
                     registration.save(update_fields=[
@@ -774,7 +946,7 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
                     created = False
                 else:
                     registration = serializer.save(
-                        status=StudentSubjectEnrollment.Status.REGISTERED,
+                        status='REGISTERED',
                         registered_at=now
                     )
                     created = True
@@ -813,7 +985,7 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
                 raise ValidationError({
                     'detail': 'Registration can only be changed while the active basket window is open.'
                 })
-            registration.status = StudentSubjectEnrollment.Status.WITHDRAWN
+            registration.status = 'WITHDRAWN'
             registration.dropped_at = now
             registration.save(update_fields=['status', 'dropped_at', 'updated_at'])
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -884,3 +1056,448 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
                 'registration_end': item.course_basket.registration_end,
             })
         return Response(data, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='class-audit')
+    def class_audit(self, request):
+        user = request.user
+        if not user or not user.is_authenticated:
+            raise PermissionDenied("Authentication required.")
+
+        teacher = TeacherProfile.objects.filter(user=user).first()
+        academic_class = None
+        if teacher:
+            academic_class = AcademicClass.objects.filter(class_teacher=teacher, is_active=True).first()
+
+        if not academic_class and user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            return Response(
+                {"detail": "You are not assigned as a Class Teacher for any active class."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        if not academic_class:
+            academic_class = AcademicClass.objects.filter(is_active=True).first()
+
+        baskets = CourseBasket.objects.filter(
+            academic_class=academic_class,
+            is_active=True
+        )
+        baskets_data = []
+        for b in baskets:
+            items = CourseBasketItem.objects.filter(
+                course_basket=b,
+                is_active=True
+            ).select_related('subject')
+            baskets_data.append({
+                "id": b.id,
+                "name": b.name,
+                "semester_number": b.semester_number,
+                "registration_start": b.registration_start,
+                "registration_end": b.registration_end,
+                "is_active": b.is_active,
+                "available_papers": [
+                    {
+                        "item_id": it.id,
+                        "subject_id": it.subject_id,
+                        "subject_name": it.subject.name,
+                        "subject_code": it.subject.code,
+                        "paper_type": it.paper_type
+                    }
+                    for it in items
+                ]
+            })
+
+        enrollments = StudentAcademicEnrollment.objects.filter(
+            academic_class=academic_class,
+            status='ENROLLED'
+        ).select_related('student__user').order_by('roll_number')
+
+        registrations = StudentSubjectEnrollment.objects.filter(
+            student_academic_enrollment__in=enrollments
+        ).select_related('course_basket_item__subject', 'course_basket_item__course_basket')
+
+        reg_map = {}
+        for reg in registrations:
+            reg_map.setdefault(reg.student_academic_enrollment_id, []).append({
+                "registration_id": reg.id,
+                "basket_item_id": reg.course_basket_item_id,
+                "subject_name": reg.course_basket_item.subject.name,
+                "subject_code": reg.course_basket_item.subject.code,
+                "paper_type": reg.course_basket_item.paper_type,
+                "basket_name": reg.course_basket_item.course_basket.name,
+                "status": reg.status,
+                "registered_at": reg.registered_at
+            })
+
+        student_roster = []
+        for enr in enrollments:
+            st = enr.student
+            st_regs = reg_map.get(enr.id, [])
+            is_completed = len(st_regs) > 0 and any(r['status'] == 'REGISTERED' for r in st_regs)
+            student_roster.append({
+                "enrollment_id": enr.id,
+                "student_id": str(st.id),
+                "full_name": st.user.get_full_name() or st.user.username,
+                "admission_number": st.admission_number,
+                "roll_number": enr.roll_number,
+                "email": st.user.email,
+                "phone": getattr(st.user, 'phone_number', '') or st.emergency_contact or '',
+                "registered_package": [r['subject_name'] for r in st_regs if r['status'] == 'REGISTERED'],
+                "registrations": st_regs,
+                "is_completed": is_completed,
+                "status": "Registered" if is_completed else "Pending"
+            })
+
+        total_students = len(student_roster)
+        completed_count = sum(1 for s in student_roster if s["is_completed"])
+        pending_count = total_students - completed_count
+
+        return Response({
+            "class_name": str(academic_class),
+            "academic_year": academic_class.academic_year.name if academic_class.academic_year else '',
+            "course_name": academic_class.course.name if academic_class.course else '',
+            "total_students": total_students,
+            "metrics": {
+                "total_enrolled": total_students,
+                "registered_count": completed_count,
+                "pending_count": pending_count
+            },
+            "completed_count": completed_count,
+            "pending_count": pending_count,
+            "baskets": baskets_data,
+            "students": student_roster
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='teacher-allocate')
+    def teacher_allocate(self, request):
+        user = request.user
+        teacher = getattr(user, 'teacher_profile', None)
+        if not teacher and user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Teacher profile authorization required.")
+
+        student_id = request.data.get('student_id')
+        enrollment_id = request.data.get('enrollment_id')
+        basket_item_id = request.data.get('basket_item_id')
+        action_type = request.data.get('action', 'ASSIGN')
+
+        enrollment = None
+        if enrollment_id:
+            enrollment = StudentAcademicEnrollment.objects.filter(id=enrollment_id).first()
+        elif student_id:
+            enrollment = StudentAcademicEnrollment.objects.filter(student_id=student_id, status='ENROLLED').first()
+
+        if not enrollment:
+            return Response({"detail": "Active academic enrollment not found for this student."}, status=status.HTTP_404_NOT_FOUND)
+
+        if user.role == CustomUser.Role.TEACHER:
+            if enrollment.academic_class.class_teacher_id != teacher.id:
+                raise PermissionDenied("You can only manage course allocations for your assigned class.")
+
+        item = CourseBasketItem.objects.filter(id=basket_item_id).first()
+        if not item:
+            return Response({"detail": "Course basket item not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        now = timezone.now()
+        with transaction.atomic():
+            if action_type == 'WITHDRAW':
+                reg = StudentSubjectEnrollment.objects.filter(
+                    student_academic_enrollment=enrollment,
+                    course_basket_item=item
+                ).first()
+                if reg:
+                    reg.status = 'WITHDRAWN'
+                    reg.dropped_at = now
+                    reg.save()
+                return Response({"detail": f"Successfully withdrawn from {item.subject.name}."}, status=status.HTTP_200_OK)
+            else:
+                defaults_data = {
+                    'status': 'REGISTERED',
+                    'dropped_at': None
+                }
+                if hasattr(StudentSubjectEnrollment, 'registered_at'):
+                    defaults_data['registered_at'] = now
+
+                reg, created = StudentSubjectEnrollment.objects.update_or_create(
+                    student_academic_enrollment=enrollment,
+                    course_basket_item=item,
+                    defaults=defaults_data
+                )
+    @action(detail=False, methods=['get'], url_path='registration-config')
+    def registration_config(self, request):
+        """
+        FYUGP Dynamic Configuration:
+        STRICTLY queries the Semester 5 Course Basket.
+        Guarantees that subjects from S1, S2, S3, S4 (like BCA202, BCA204) are 100% blocked.
+        Only returns the allocated subjects for Semester 5 (max 6 papers).
+        """
+        student_id = request.query_params.get('student_id')
+        enrollment_id = request.query_params.get('enrollment_id')
+
+        enrollment = None
+        if enrollment_id:
+            enrollment = StudentAcademicEnrollment.objects.filter(id=enrollment_id).first()
+        elif student_id:
+            enrollment = StudentAcademicEnrollment.objects.filter(student_id=student_id, status='ENROLLED').first()
+
+        if not enrollment:
+            return Response({"detail": "Active academic enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        acad_class = enrollment.academic_class
+        student_dept = acad_class.course.department
+        year_num = getattr(acad_class, 'year_number', 3) or 3
+        semester = getattr(acad_class, 'semester', None) or getattr(acad_class, 'semester_number', None) or (year_num * 2 - 1)
+        is_senior = semester >= 4  # S4, S5, S6
+
+        # ---------------------------------------------------------------------
+        # 1. SENIOR COHORTS (S5 BCA): STRICT S5 BASKET & ALLOCATION FILTER
+        # ---------------------------------------------------------------------
+        if is_senior:
+            # 1. ഈ ക്ലാസിന്റെ Semester 5 കോഴ്സ് ബാസ്കറ്റ് മാത്രം കൃത്യമായി കണ്ടെത്തുന്നു
+            s5_basket = CourseBasket.objects.filter(
+                Q(academic_class=acad_class) | Q(academic_class__course=acad_class.course),
+                semester_number=semester,
+                is_active=True
+            ).first()
+
+            if not s5_basket:
+                # Fallback: ആക്ടീവ് ആയ ഏതെങ്കിലും Semester 5 ബാസ്കറ്റ്
+                s5_basket = CourseBasket.objects.filter(
+                    semester_number=semester,
+                    is_active=True
+                ).first()
+
+            # Semester 5 ബാസ്കറ്റിലുള്ള ഐറ്റങ്ങൾ മാത്രം ലിസ്റ്റ് ചെയ്യുന്നു
+            s5_basket_items = []
+            if s5_basket:
+                s5_basket_items = list(CourseBasketItem.objects.filter(
+                    course_basket=s5_basket,
+                    is_active=True
+                ).select_related('subject', 'course_basket'))
+
+            # Semester 5-ൽ ഉൾപ്പെടുന്ന സബ്ജക്റ്റ് ഐഡികൾ
+            s5_subject_ids = [item.subject_id for item in s5_basket_items if item.subject_id]
+
+            # 2. ഈ ക്ലാസിലെ അധ്യാപക അസൈൻമെന്റുകളിൽ നിന്ന് S5 സബ്ജക്റ്റുകൾ മാത്രം ഫിൽട്ടർ ചെയ്യുന്നു
+            assignments_qs = TeacherAssignment.objects.filter(
+                academic_class=acad_class
+            ).filter(
+                Q(is_active=True) | Q(is_active__isnull=True)
+            )
+
+            # S5 ബാസ്കറ്റിലുള്ള വിഷയങ്ങളിലേക്ക് മാത്രമായി കർശനമായി പരിമിതപ്പെടുത്തുന്നു
+            # (ഇതോടെ BCA202 English, BCA204 IoT എന്നിവ പൂർണ്ണമായി ബ്ലോക്ക് ആകും)
+            if s5_subject_ids:
+                assignments_qs = assignments_qs.filter(
+                    Q(subject_id__in=s5_subject_ids) |
+                    Q(course_basket_item__in=s5_basket_items)
+                )
+
+            assignments = list(assignments_qs.select_related('subject', 'teacher__user', 'course_basket_item'))
+
+            available_papers = []
+            seen_subject_ids = set()
+
+            for assign in assignments:
+                sub = assign.subject
+                if not sub and assign.course_basket_item:
+                    sub = assign.course_basket_item.subject
+
+                if not sub or sub.id in seen_subject_ids:
+                    continue
+                seen_subject_ids.add(sub.id)
+
+                # S5 ബാസ്കറ്റിലെ കറസ്പോണ്ടിംഗ് CourseBasketItem കണ്ടെത്തുന്നു
+                item = assign.course_basket_item
+                if not item or item not in s5_basket_items:
+                    item = next((bi for bi in s5_basket_items if bi.subject_id == sub.id), None)
+
+                if not item:
+                    item = CourseBasketItem.objects.filter(
+                        course_basket__semester_number=semester,
+                        subject=sub
+                    ).first()
+
+                if not item:
+                    continue
+
+                paper_type = getattr(item, 'paper_type', 'CORE') or 'CORE'
+                tu = assign.teacher.user if (assign.teacher and assign.teacher.user) else None
+                teacher_name = f"{tu.first_name} {tu.last_name}".strip() or tu.username if tu else "Faculty Assigned"
+
+                available_papers.append({
+                    "item_id": str(item.id),
+                    "subject_id": str(sub.id),
+                    "code": sub.code,
+                    "name": sub.name,
+                    "credits": getattr(sub, 'credits', 4),
+                    "paper_type": paper_type,
+                    "faculty_name": teacher_name,
+                    "department": student_dept.name
+                })
+
+            # ഒരുപക്ഷേ സബ്ജക്റ്റ് അലോക്കേഷൻ ടീച്ചർക്ക് ചെയ്തിട്ടില്ലെങ്കിൽ S5 ബാസ്കറ്റിൽ നിന്ന് നേരിട്ട് എടുക്കുന്നു
+            if not available_papers and s5_basket_items:
+                for item in s5_basket_items[:6]:
+                    sub = item.subject
+                    assign = TeacherAssignment.objects.filter(
+                        academic_class=acad_class,
+                        subject=sub
+                    ).select_related('teacher__user').first()
+                    tu = assign.teacher.user if (assign and assign.teacher and assign.teacher.user) else None
+                    teacher_name = f"{tu.first_name} {tu.last_name}".strip() or tu.username if tu else "Faculty Assigned"
+                    available_papers.append({
+                        "item_id": str(item.id),
+                        "subject_id": str(sub.id),
+                        "code": sub.code,
+                        "name": sub.name,
+                        "credits": getattr(sub, 'credits', 4),
+                        "paper_type": getattr(item, 'paper_type', 'CORE') or 'CORE',
+                        "faculty_name": teacher_name,
+                        "department": student_dept.name
+                    })
+
+            # പരമാവധി കൃത്യം 6 സബ്ജക്റ്റുകൾ മാത്രമായി പരിമിതപ്പെടുത്തുന്നു
+            available_papers = available_papers[:6]
+
+            # ഇപ്പോൾ നിലവിലുള്ള ഈ 6 സബ്ജക്റ്റുകളിൽ ഏതൊക്കെയാണ് കുട്ടി രജിസ്റ്റർ ചെയ്തിട്ടുള്ളത് എന്ന് മാത്രം എടുക്കുന്നു
+            # (പഴയ 10 എണ്ണത്തിലെ അനാവശ്യ രജിസ്ട്രേഷനുകൾ ഇവിടെ തനിയെ ഒഴിവാകും)
+            valid_item_ids = {p["item_id"] for p in available_papers}
+            active_regs = StudentSubjectEnrollment.objects.filter(
+                student_academic_enrollment=enrollment,
+                course_basket_item_id__in=valid_item_ids,
+                status='REGISTERED'
+            ).values_list('course_basket_item_id', flat=True)
+            already_registered_ids = [str(x) for x in active_regs if x]
+
+            core_list = [p for p in available_papers if p.get('paper_type') == 'CORE']
+            elective_list = [p for p in available_papers if p.get('paper_type') != 'CORE']
+
+            return Response({
+                "is_senior": True,
+                "semester": semester,
+                "class_name": str(acad_class),
+                "department_name": student_dept.name,
+                "available_papers": available_papers,  # ഈ സെമസ്റ്ററിലെ കൃത്യം 6 എണ്ണം മാത്രം
+                "core_subjects": core_list,
+                "elective_options": elective_list,
+                "already_registered_ids": already_registered_ids,
+                "required_count": len(available_papers) or 6
+            }, status=status.HTTP_200_OK)
+
+        # ---------------------------------------------------------------------
+        # 2. JUNIOR COHORTS (S1, S2, S3): 3 OWN CORE + EXTERNAL MINOR/MDC
+        # ---------------------------------------------------------------------
+        junior_assignments = TeacherAssignment.objects.filter(
+            academic_class=acad_class,
+            is_active=True
+        ).select_related('subject', 'teacher__user', 'course_basket_item')[:3]
+
+        own_core = []
+        for assign in junior_assignments:
+            sub = assign.subject
+            item = assign.course_basket_item
+            t_name = (assign.teacher.user.get_full_name() or assign.teacher.user.username) if assign.teacher and assign.teacher.user else "Department Faculty"
+            own_core.append({
+                "item_id": str(item.id) if item else str(sub.id),
+                "code": sub.code,
+                "name": sub.name,
+                "credits": getattr(sub, 'credits', 4),
+                "faculty_name": t_name
+            })
+
+        ext_depts = Department.objects.filter(is_active=True).exclude(id=student_dept.id)
+        external_offerings = []
+
+        for d in ext_depts:
+            ext_items = CourseBasketItem.objects.filter(
+                course_basket__academic_class__course__department=d,
+                course_basket__is_active=True,
+                is_active=True
+            ).select_related('subject', 'course_basket__academic_class').distinct()
+
+            papers = []
+            for itm in ext_items:
+                assign = TeacherAssignment.objects.filter(
+                    subject=itm.subject,
+                    is_active=True
+                ).select_related('teacher__user').first()
+                f_name = (assign.teacher.user.get_full_name() or assign.teacher.user.username) if assign and assign.teacher else f"Faculty ({d.code})"
+
+                papers.append({
+                    "item_id": str(itm.id),
+                    "code": itm.subject.code,
+                    "name": itm.subject.name,
+                    "credits": getattr(itm.subject, 'credits', 3),
+                    "paper_type": itm.paper_type,
+                    "faculty_name": f_name
+                })
+
+            if papers:
+                external_offerings.append({
+                    "department_id": str(d.id),
+                    "department_name": d.name,
+                    "department_code": d.code,
+                    "papers": papers
+                })
+
+        return Response({
+            "is_senior": False,
+            "semester": semester,
+            "class_name": str(acad_class),
+            "department_name": student_dept.name,
+            "available_papers": own_core,
+            "own_core": own_core,
+            "external_departments": external_offerings,
+            "already_registered_ids": already_registered_ids,
+            "required_count": 6
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='save-student-registration')
+    def save_student_registration(self, request):
+        """
+        Saves full course package atomically (6 papers).
+        """
+        enrollment_id = request.data.get('enrollment_id')
+        student_id = request.data.get('student_id')
+        selected_item_ids = request.data.get('selected_item_ids', [])
+
+        enrollment = None
+        if enrollment_id:
+            enrollment = StudentAcademicEnrollment.objects.filter(id=enrollment_id).first()
+        elif student_id:
+            enrollment = StudentAcademicEnrollment.objects.filter(student_id=student_id, status='ENROLLED').first()
+
+        if not enrollment:
+            return Response({"detail": "Active enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        now = timezone.now()
+        with transaction.atomic():
+            # Soft withdraw old registrations not in the new selection
+            StudentSubjectEnrollment.objects.filter(
+                student_academic_enrollment=enrollment
+            ).exclude(course_basket_item_id__in=selected_item_ids).update(
+                status='WITHDRAWN',
+                dropped_at=now
+            )
+
+            # Register/Activate all selected basket items
+            for item_id in selected_item_ids:
+                item = CourseBasketItem.objects.filter(id=item_id).first()
+                if item:
+                    defaults_data = {
+                        'status': 'REGISTERED',
+                        'dropped_at': None
+                    }
+                    if hasattr(StudentSubjectEnrollment, 'registered_at'):
+                        defaults_data['registered_at'] = now
+
+                    StudentSubjectEnrollment.objects.update_or_create(
+                        student_academic_enrollment=enrollment,
+                        course_basket_item=item,
+                        defaults=defaults_data
+                    )
+
+        student_display_name = enrollment.student.user.get_full_name() or enrollment.student.user.username
+        return Response({
+            "status": "success",
+            "message": f"Successfully allocated {len(selected_item_ids)} courses for {student_display_name}."
+        }, status=status.HTTP_200_OK)

@@ -415,11 +415,11 @@ export default function HodCollegeBasket() {
   };
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto space-y-5 pb-16 animate-fadeIn font-sans">
+    <div className="w-full max-w-[1600px]  space-y-5 pb-16 animate-fadeIn font-sans ">
       
       {/* Top Header & Academic Year Indicator */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
+        <div >
           <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
             Curriculum Planning
           </p>
@@ -453,9 +453,9 @@ export default function HodCollegeBasket() {
       <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">Build a semester subject basket</h3>
+            <h1 className="text-sm font-bold text-slate-900">CREATE A SUBJECT BASKET</h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              Choose an academic context, then configure curriculum subjects.
+              Choose an academic context
             </p>
           </div>
           <div className="flex items-center gap-3">

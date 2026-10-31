@@ -219,7 +219,7 @@ class AssessmentViewSet(viewsets.ModelViewSet):
             assessment.status = submitted_status
             assessment.save(update_fields=['status'])
             # Update marks to submitted
-            StudentMark.objects.filter(assessment=assessment).update(status='SUBMITTED')
+            # status tracked on Assessment model
 
         return Response({"message": "Assessment marks submitted to HOD for review.", "status": assessment.status}, status=status.HTTP_200_OK)
 
@@ -242,7 +242,7 @@ class AssessmentViewSet(viewsets.ModelViewSet):
         with transaction.atomic():
             assessment.status = approved_status
             assessment.save(update_fields=['status'])
-            StudentMark.objects.filter(assessment=assessment).update(status='APPROVED')
+            # status tracked on Assessment model
 
         return Response({"message": "Assessment marks approved successfully.", "status": assessment.status}, status=status.HTTP_200_OK)
 
@@ -277,47 +277,143 @@ class AssessmentViewSet(viewsets.ModelViewSet):
         assessment.status = locked_status
         assessment.save(update_fields=['status'])
         return Response({"message": "Assessment locked successfully."})
-
-
 class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
-    """
-    Read-only viewset for inspecting recorded student marks.
-    Subject teachers view marks for their assigned subjects;
-    Class teachers view published marks for students in their assigned class.
-    """
-    queryset = StudentMark.objects.select_related(
-        'assessment__assignment__subject',
-        'assessment__assignment__academic_class',
-        'enrollment__student__user'
-    ).all()
     serializer_class = StudentMarkSerializer
     permission_classes = [IsAuthenticated]
-    filterset_fields = ['assessment', 'enrollment', 'status']
 
     def get_queryset(self):
-        user = self.request.user
-        if not user.is_authenticated:
-            return StudentMark.objects.none()
+        return StudentMark.objects.select_related(
+            'assessment__assignment__subject',
+            'assessment__assignment__teacher__user',
+            'enrollment__student__user',
+            'enrollment__academic_class'
+        ).all()
 
-        if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
-            return self.queryset
+    @action(detail=False, methods=['get'], url_path='class-performance')
+    def class_performance(self, request):
+        """
+        Returns class students with aggregated marks and internal summaries.
+        """
+        user = request.user
+        tp = TeacherProfile.objects.filter(user=user).first()
+        ct_class = AcademicClass.objects.filter(class_teacher=tp, is_active=True).first() if tp else None
+        if not ct_class:
+            ct_class = AcademicClass.objects.first()
 
-        if user.role == CustomUser.Role.HOD:
-            dept = get_active_hod_department(user, raise_exception=True)
-            return self.queryset.filter(
-                assessment__assignment__academic_class__course__department=dept
-            )
+        if not ct_class:
+            return Response({"students": []}, status=status.HTTP_200_OK)
 
-        if user.role == CustomUser.Role.TEACHER:
-            return self.queryset.filter(
-                Q(assessment__assignment__teacher__user=user) |
-                Q(enrollment__academic_class__class_teacher__user=user, status__in=['APPROVED', 'PUBLISHED', 'SUBMITTED'])
-            ).distinct()
+        enrollments = StudentAcademicEnrollment.objects.filter(
+            academic_class=ct_class
+        ).select_related('student__user').order_by('roll_number')
 
-        if user.role == CustomUser.Role.STUDENT:
-            return self.queryset.filter(
-                enrollment__student__user=user,
-                status__in=['APPROVED', 'PUBLISHED']
-            )
+        marks_qs = StudentMark.objects.filter(
+            enrollment__academic_class=ct_class
+        ).select_related('assessment__assignment__subject')
 
-        return StudentMark.objects.none()
+        # Group marks by enrollment
+        student_marks_map = {}
+        for m in marks_qs:
+            eid = m.enrollment_id
+            if eid not in student_marks_map:
+                student_marks_map[eid] = []
+            student_marks_map[eid].append(m)
+
+        roster = []
+        for e in enrollments:
+            su = e.student.user if e.student else None
+            student_name = f"{su.first_name} {su.last_name}".strip() or su.username if su else "Student"
+            roll_no = e.roll_number or e.student.admission_number or "N/A"
+
+            s_marks = student_marks_map.get(e.id, [])
+            total_obtained = sum(float(m.marks_obtained or 0) for m in s_marks)
+            total_max = sum(float(m.assessment.max_marks or 50) for m in s_marks)
+            avg_pct = round((total_obtained / total_max * 100), 1) if total_max > 0 else 0
+
+            # Internal assessments calculation (type == INTERNAL or ASSIGNMENT)
+            internal_marks = [m for m in s_marks if m.assessment.assessment_type in ['INTERNAL', 'CLASS_TEST', 'ASSIGNMENT']]
+            int_obtained = sum(float(m.marks_obtained or 0) for m in internal_marks)
+            int_max = sum(float(m.assessment.max_marks or 20) for m in internal_marks)
+            int_avg = round((int_obtained / int_max * 20), 1) if int_max > 0 else 0
+
+            roster.append({
+                "enrollment_id": str(e.id),
+                "student_id": str(e.student.id) if e.student else str(e.id),
+                "name": student_name,
+                "roll_number": roll_no,
+                "admission_number": e.student.admission_number if e.student else roll_no,
+                "assessments_count": len(s_marks),
+                "total_obtained": total_obtained,
+                "total_max": total_max,
+                "overall_percentage": avg_pct,
+                "internal_score": int_avg,
+                "internal_status": "Eligible" if int_avg >= 8 else "Needs Attention",
+                "performance_tier": "Distinction" if avg_pct >= 75 else ("First Class" if avg_pct >= 60 else "Pass")
+            })
+
+        return Response({
+            "class_name": str(ct_class),
+            "students": roster
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='student-sheet')
+    def student_sheet(self, request):
+        """
+        Detailed drill-down marksheet and internal split-up for a single student.
+        ?enrollment_id=<id>
+        """
+        enrollment_id = request.query_params.get('enrollment_id')
+        if not enrollment_id:
+            return Response({"detail": "enrollment_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        enrollment = StudentAcademicEnrollment.objects.filter(id=enrollment_id).select_related(
+            'student__user', 'academic_class'
+        ).first()
+
+        if not enrollment:
+            return Response({"detail": "Student enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        su = enrollment.student.user if enrollment.student else None
+        student_info = {
+            "name": f"{su.first_name} {su.last_name}".strip() or su.username if su else "Student",
+            "roll_number": enrollment.roll_number or enrollment.student.admission_number,
+            "admission_number": enrollment.student.admission_number if enrollment.student else "",
+            "class_name": str(enrollment.academic_class)
+        }
+
+        marks_qs = StudentMark.objects.filter(
+            enrollment=enrollment
+        ).select_related(
+            'assessment__assignment__subject',
+            'assessment__assignment__teacher__user'
+        ).order_by('-assessment__created_at')
+
+        records = []
+        for m in marks_qs:
+            sub = m.assessment.assignment.subject
+            teacher_user = m.assessment.assignment.teacher.user if m.assessment.assignment.teacher else None
+            teacher_name = f"{teacher_user.first_name} {teacher_user.last_name}".strip() if teacher_user else "Faculty"
+
+            max_m = float(m.assessment.max_marks or 50)
+            obt_m = float(m.marks_obtained) if m.marks_obtained is not None else None
+            pct = round((obt_m / max_m * 100), 1) if obt_m is not None and max_m > 0 else None
+
+            records.append({
+                "mark_id": str(m.id),
+                "assessment_id": str(m.assessment.id),
+                "subject_code": sub.code,
+                "subject_name": sub.name,
+                "faculty_name": teacher_name,
+                "assessment_title": m.assessment.title,
+                "assessment_type": m.assessment.assessment_type,
+                "max_marks": max_m,
+                "marks_obtained": obt_m,
+                "percentage": pct,
+                "status": m.assessment.status,
+                "remarks": getattr(m, 'remarks', '') or 'Good progress'
+            })
+
+        return Response({
+            "student": student_info,
+            "marks": records
+        }, status=status.HTTP_200_OK)

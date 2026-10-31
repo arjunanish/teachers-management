@@ -85,3 +85,37 @@ class TeacherAssignment(models.Model):
 
     def __str__(self):
         return f"{self.teacher.user.username} -> {self.subject.code} ({self.academic_class})"
+
+
+class SubjectNote(models.Model):
+    academic_class = models.ForeignKey(
+        'academics.AcademicClass',
+        on_delete=models.CASCADE,
+        related_name='subject_notes'
+    )
+    subject = models.ForeignKey(
+        'academics.Subject',
+        on_delete=models.CASCADE,
+        related_name='notes'
+    )
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='uploaded_notes'
+    )
+    title = models.CharField(max_length=200)
+    module = models.CharField(max_length=50, default='Module 1')  # Module 1, Module 2, Revision, etc.
+    description = models.TextField(blank=True, default='')
+    file = models.FileField(upload_to='subject_notes/%Y/%m/', null=True, blank=True)
+    file_url = models.URLField(max_length=500, blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.subject.code} - {self.title} ({self.module})"
+    

@@ -1,206 +1,353 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Calendar,
   Clock,
+  Printer,
+  Search,
+  ChevronDown,
+  Loader2,
   BookOpen,
   MapPin,
-  AlertCircle,
-  CheckSquare,
-  RefreshCw,
-  UserCheck
+  User,
+  AlertCircle
 } from 'lucide-react';
-import { teacherService } from '../../api/teacherService';
+import apiClient from '../../api/client';
 
 export default function TeacherTimetable() {
-  const navigate = useNavigate();
+  const [slots, setSlots] = useState([]);
+  const [classInfo, setClassInfo] = useState({
+    name: 'BCA Semester 3 · Section A',
+    short_name: 'BCA S3 - A',
+    academic_year: '2026-27'
+  });
+  const [availableClasses, setAvailableClasses] = useState([]);
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [loading, setLoading] = useState(true);
 
-  const DAYS = [
-    { code: 'MON', label: 'Monday' },
-    { code: 'TUE', label: 'Tuesday' },
-    { code: 'WED', label: 'Wednesday' },
-    { code: 'THU', label: 'Thursday' },
-    { code: 'FRI', label: 'Friday' },
-    { code: 'SAT', label: 'Saturday' }
+  // Filters State
+  const [selectedDay, setSelectedDay] = useState('Monday');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Defined Period Timings
+  const PERIODS = [
+    { num: 1, label: 'P1', time: '09:00–09:50', rawStart: '09:00', rawEnd: '09:50' },
+    { num: 2, label: 'P2', time: '09:50–10:40', rawStart: '09:50', rawEnd: '10:40' },
+    { num: 3, label: 'P3', time: '10:50–11:40', rawStart: '10:50', rawEnd: '11:40' },
+    { num: 4, label: 'P4', time: '11:40–12:30', rawStart: '11:40', rawEnd: '12:30' },
+    { num: 5, label: 'P5', time: '13:15–14:05', rawStart: '13:15', rawEnd: '14:05' },
+    { num: 6, label: 'P6', time: '14:05–14:55', rawStart: '14:05', rawEnd: '14:55' }
   ];
 
-  const getTodayCode = () => {
-    const day = new Date().getDay();
-    const map = { 1: 'MON', 2: 'TUE', 3: 'WED', 4: 'THU', 5: 'FRI', 6: 'SAT' };
-    return map[day] || 'MON';
+  const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+
+  const DAY_CODE_MAP = {
+    MON: 'Monday',
+    TUE: 'Tuesday',
+    WED: 'Wednesday',
+    THU: 'Thursday',
+    FRI: 'Friday',
+    SAT: 'Saturday',
+    Monday: 'MON',
+    Tuesday: 'TUE',
+    Wednesday: 'WED',
+    Thursday: 'THU',
+    Friday: 'FRI',
+    Saturday: 'SAT'
   };
 
-  const [activeDay, setActiveDay] = useState(getTodayCode());
-  const [slots, setSlots] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  // Set today's day by default (Monday to Friday)
+  useEffect(() => {
+    const dayIndex = new Date().getDay(); // 0 is Sun, 1 is Mon, 5 is Fri
+    const dayNames = ['Monday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Monday'];
+    setSelectedDay(dayNames[dayIndex] || 'Monday');
+  }, []);
 
-  const fetchTimetable = async () => {
+  // Fetch Class Timetable Slots from Backend API
+  const loadTimetableData = async () => {
     try {
       setLoading(true);
-      setError(null);
-      const res = await teacherService.getMyTimetable();
-      const list = Array.isArray(res) ? res : res?.results || [];
-      setSlots(list);
+      const [slotsRes, classRes] = await Promise.all([
+        apiClient.get('/timetable/slots/', {
+          params: selectedClassId ? { academic_class: selectedClassId } : {}
+        }),
+        apiClient.get('/timetable/slots/class-details/').catch(() => null)
+      ]);
+
+      const slotsData = Array.isArray(slotsRes.data)
+        ? slotsRes.data
+        : slotsRes.data?.results || [];
+      setSlots(slotsData);
+
+      if (classRes?.data?.current_class) {
+        setClassInfo(classRes.data.current_class);
+        setAvailableClasses(classRes.data.available_classes || []);
+      }
     } catch (err) {
-      console.error('Failed to load teacher timetable:', err);
-      setError(err.response?.data?.detail || 'Unable to load your schedule.');
+      console.error('Failed to load timetable:', err);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchTimetable();
-  }, []);
+    loadTimetableData();
+  }, [selectedClassId]);
 
-  const daySlots = useMemo(() => {
-    return slots
-      .filter((s) => s.period_detail?.day_of_week === activeDay)
-      .sort((a, b) => (a.period_detail?.period_number || 0) - (b.period_detail?.period_number || 0));
-  }, [slots, activeDay]);
+  // Handle Timetable Printing
+  const handlePrint = () => {
+    window.print();
+  };
+
+  // 1. Matrix Grid Mapping: [Day][PeriodNumber] -> Slot Data
+  const gridMatrix = useMemo(() => {
+    const matrix = {
+      Monday: {},
+      Tuesday: {},
+      Wednesday: {},
+      Thursday: {},
+      Friday: {}
+    };
+
+    slots.forEach((s) => {
+      const pDetail = s.period_detail || {};
+      const dayCode = pDetail.day_of_week || s.day_of_week;
+      const dayName = DAY_CODE_MAP[dayCode] || dayCode;
+      const pNum = pDetail.period_number || s.period_number;
+
+      if (matrix[dayName] && pNum) {
+        matrix[dayName][pNum] = s;
+      }
+    });
+
+    return matrix;
+  }, [slots]);
+
+  // 2. Filtered Detailed Periods for Selected Day
+  const detailedPeriods = useMemo(() => {
+    return PERIODS.map((p) => {
+      const slot = gridMatrix[selectedDay]?.[p.num];
+      return {
+        periodNumber: p.num,
+        periodLabel: p.label,
+        time: p.time,
+        subject: slot?.subject_name || slot?.teacher_assignment?.subject?.name || 'Class activity',
+        subjectCode: slot?.subject_code || slot?.teacher_assignment?.subject?.code || '',
+        faculty: slot?.teacher_name || 'Class Teacher',
+        classroom: slot?.classroom_number || slot?.classroom?.room_number || 'B-203'
+      };
+    }).filter((item) => {
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase().trim();
+      return (
+        item.subject.toLowerCase().includes(q) ||
+        item.faculty.toLowerCase().includes(q) ||
+        item.classroom.toLowerCase().includes(q)
+      );
+    });
+  }, [selectedDay, gridMatrix, searchQuery]);
+
+  if (loading) {
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 p-20 flex flex-col items-center justify-center space-y-3">
+        <Loader2 className="w-8 h-8 text-[#085447] animate-spin" />
+        <span className="text-xs font-bold text-slate-500">Loading complete class timetable...</span>
+      </div>
+    );
+  }
 
   return (
-    <div className="w-full max-w-[1400px] mx-auto space-y-4 animate-fadeIn pb-12">
-      {/* Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-6 max-w-7xl mx-auto pb-16 font-sans text-slate-800">
+      {/* Print-Only Header (Visible only when printing) */}
+      <div className="hidden print:block text-center pb-4 border-b border-slate-300">
+        <h1 className="text-xl font-bold uppercase tracking-wider text-slate-900">CHMM College for Advanced Studies</h1>
+        <h2 className="text-sm font-semibold text-slate-700 mt-1">Weekly Teaching Schedule · {classInfo.name}</h2>
+        <p className="text-xs text-slate-500">Academic Year 2026–27 · Effective from 01 Oct 2026</p>
+      </div>
+
+      {/* Screen Top Header (Hidden in Print) */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
         <div>
-          <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
-            MY LECTURE SCHEDULE
-          </p>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-            Weekly Timetable
-          </h1>
-          <p className="text-xs text-slate-400 font-medium">
-            View allocated periods and launch daily attendance roll call.
+          <h1 className="text-2xl font-black text-slate-900 tracking-tight">Timetable</h1>
+          <p className="text-xs text-slate-500 mt-1">
+            {classInfo.name} · Effective 01 Oct 2026 · Weekly teaching schedule
           </p>
         </div>
 
         <button
-          onClick={fetchTimetable}
-          disabled={loading}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition self-start sm:self-auto cursor-pointer"
+          onClick={handlePrint}
+          className="px-4 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-2 self-start sm:self-auto cursor-pointer"
         >
-          <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${loading ? 'animate-spin' : ''}`} />
-          Refresh Schedule
+          <Printer className="w-3.5 h-3.5 text-slate-500" />
+          <span>Print timetable</span>
         </button>
       </div>
 
-      {/* Global Error Banner */}
-      {error && (
-        <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl text-xs font-semibold flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {/* Day Selector Pills */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        {DAYS.map((d) => {
-          const isToday = d.code === getTodayCode();
-          const isSelected = d.code === activeDay;
-          return (
-            <button
-              key={d.code}
-              type="button"
-              onClick={() => setActiveDay(d.code)}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                isSelected
-                  ? 'bg-[#0f766e] text-white shadow-xs'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              <span>{d.label}</span>
-              {isToday && (
-                <span
-                  className={`text-[9px] px-1.5 py-0.2 rounded-full font-extrabold ${
-                    isSelected ? 'bg-white/20 text-white' : 'bg-teal-100 text-teal-800'
-                  }`}
-                >
-                  Today
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Lectures Grid */}
-      <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-[0_1px_8px_rgba(0,0,0,0.02)]">
-        {loading ? (
-          <div className="py-20 text-center text-xs text-slate-400">Loading scheduled periods...</div>
-        ) : daySlots.length === 0 ? (
-          <div className="py-20 text-center space-y-2">
-            <Clock className="w-8 h-8 text-slate-300 mx-auto" />
-            <h3 className="text-sm font-bold text-slate-700">No Lectures Scheduled</h3>
-            <p className="text-xs text-slate-400 max-w-sm mx-auto">
-              You have no teaching periods or substitute assignments on this day.
+      {/* 1. Weekly Class Schedule (Top Matrix Table) */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 p-6 shadow-xs space-y-4 print:border-none print:shadow-none print:p-0">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 print:hidden">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">Weekly class schedule</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Monday–Friday · 09:00–14:55 · Break 10:40–10:50 · Lunch 12:30–13:15
             </p>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {daySlots.map((slot) => {
-              const isBasket = slot.slot_type === 'BASKET_ELECTIVE';
-              const isSubstitute = Boolean(slot.is_substitute_for_current_user);
 
-              return (
-                <div
-                  key={slot.id}
-                  className={`p-4 rounded-2xl border flex flex-col justify-between space-y-3 transition ${
-                    isBasket
-                      ? 'bg-indigo-50/40 border-indigo-200 text-indigo-950'
-                      : 'bg-teal-50/40 border-teal-200 text-teal-950'
-                  }`}
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-xs font-bold text-slate-600">
-                        Period {slot.period_detail?.period_number || '—'}
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-500 font-semibold flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-slate-400" />
-                        {slot.period_detail?.start_time?.slice(0, 5)}–{slot.period_detail?.end_time?.slice(0, 5)}
-                      </span>
-                    </div>
-
-                    <h4 className="font-bold text-sm text-slate-900 leading-snug">
-                      {slot.subject_name || slot.teacher_assignment_detail?.subject_name}
-                    </h4>
-
-                    <div className="flex items-center gap-2 text-[11px] text-slate-500 font-medium">
-                      <span>{slot.academic_class_name || slot.academic_class_detail?.name}</span>
-                      {slot.classroom_number && (
-                        <>
-                          <span>·</span>
-                          <span className="flex items-center gap-0.5 font-semibold text-slate-700">
-                            <MapPin className="w-3 h-3 text-slate-400" /> Room {slot.classroom_number}
-                          </span>
-                        </>
-                      )}
-                    </div>
-
-                    {isSubstitute && (
-                      <span className="inline-flex items-center gap-1 text-[9.5px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-200">
-                        <UserCheck className="w-3 h-3" /> Substitute Duty
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Take Attendance Action */}
-                  {activeDay === getTodayCode() && (
-                    <button
-                      type="button"
-                      onClick={() => navigate('/teacher/dashboard', { state: { fromSlot: slot } })}
-                      className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <CheckSquare className="w-3.5 h-3.5" /> Take Attendance
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+          <div className="flex items-center gap-1.5 px-3 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200/80 rounded-lg text-xs font-bold font-mono self-start sm:self-auto">
+            <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Week of 05 Oct</span>
           </div>
-        )}
+        </div>
+
+        {/* Matrix Grid */}
+        <div className="rounded-xl border border-slate-200 overflow-hidden text-xs">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-slate-50/70 border-b border-slate-200 text-[11px] font-bold text-slate-500">
+                <tr>
+                  <th className="py-3 px-4 w-28 font-bold text-slate-700">Day</th>
+                  {PERIODS.map((p) => (
+                    <th key={p.num} className="py-3 px-3 text-center border-l border-slate-100 font-bold whitespace-nowrap">
+                      {p.label} · {p.time}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-xs">
+                {DAYS.map((day) => (
+                  <tr
+                    key={day}
+                    onClick={() => setSelectedDay(day)}
+                    className={`transition cursor-pointer ${
+                      selectedDay === day
+                        ? 'bg-emerald-50/40 font-semibold'
+                        : 'hover:bg-slate-50/60'
+                    }`}
+                  >
+                    <td className="py-3.5 px-4 font-bold text-slate-800 whitespace-nowrap">
+                      {day}
+                    </td>
+
+                    {PERIODS.map((p) => {
+                      const slot = gridMatrix[day]?.[p.num];
+                      const subName = slot?.subject_name || slot?.teacher_assignment?.subject?.name;
+
+                      return (
+                        <td
+                          key={p.num}
+                          className="py-3.5 px-3 text-center border-l border-slate-100 font-medium text-slate-700 whitespace-nowrap"
+                        >
+                          {subName ? (
+                            <span className="hover:text-emerald-800 transition">
+                              {subName}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">Class activity</span>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. Filter Bar & Detailed Day Breakdown (Bottom Section) */}
+      <div className="space-y-4 pt-1">
+        {/* Controls Row */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+          <div className="flex flex-wrap items-center gap-2.5 flex-1">
+            {/* Search Input */}
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search subject or faculty"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-8 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium outline-none focus:border-[#085447] shadow-xs"
+              />
+            </div>
+
+            {/* Day Selector Dropdown */}
+            <div className="relative">
+              <select
+                value={selectedDay}
+                onChange={(e) => setSelectedDay(e.target.value)}
+                className="appearance-none pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-pointer shadow-xs focus:border-[#085447]"
+              >
+                {DAYS.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            </div>
+
+            {/* Class Dropdown */}
+            <div className="relative">
+              <select
+                value={selectedClassId}
+                onChange={(e) => setSelectedClassId(e.target.value)}
+                className="appearance-none pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-pointer shadow-xs focus:border-[#085447]"
+              >
+                <option value="">{classInfo.short_name || 'BCA S3 - A'}</option>
+                {availableClasses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            </div>
+          </div>
+
+          {/* Periods & Duration Summary */}
+          <div className="text-xs font-medium text-slate-500 self-end sm:self-auto">
+            {detailedPeriods.length} periods · 5 hours
+          </div>
+        </div>
+
+        {/* Detailed Periods Table */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50/70 border-b border-slate-200 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                <tr>
+                  <th className="py-3 px-4 w-28">Day</th>
+                  <th className="py-3 px-4 w-20">Period</th>
+                  <th className="py-3 px-4 w-32">Time</th>
+                  <th className="py-3 px-4">Subject</th>
+                  <th className="py-3 px-4">Faculty</th>
+                  <th className="py-3 px-4 w-28">Classroom</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {detailedPeriods.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" className="py-12 text-center text-slate-400 font-medium">
+                      No periods found for {selectedDay} matching your search.
+                    </td>
+                  </tr>
+                ) : (
+                  detailedPeriods.map((row, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50/60 transition">
+                      <td className="py-3 px-4 text-slate-700 font-medium">{selectedDay}</td>
+                      <td className="py-3 px-4 font-bold text-slate-900">{row.periodLabel}</td>
+                      <td className="py-3 px-4 font-mono text-slate-500 text-[11px]">{row.time}</td>
+                      <td className="py-3 px-4 font-bold text-slate-900">{row.subject}</td>
+                      <td className="py-3 px-4 text-slate-700 font-medium">{row.faculty}</td>
+                      <td className="py-3 px-4 font-mono font-semibold text-slate-700">{row.classroom}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -1,17 +1,20 @@
+from decimal import Decimal
+from datetime import timedelta
+import secrets
+import string
+
 from django.db import transaction
 from django.db.models import Q, Count, Avg
 from django.utils import timezone
 from django.shortcuts import render, get_object_or_404
+
 from rest_framework import viewsets, status, exceptions
 from rest_framework.views import APIView, PermissionDenied
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.filters import SearchFilter
-import secrets
-import string
-from datetime import timedelta
-
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 from grading.models import Assessment
 from common.permissions import IsAdminUserRole, IsHODUserRole
@@ -27,20 +30,23 @@ from academics.models import (
     CourseBasketItem,
 )
 from students.models import (
+    StudentFine,
     StudentMaster,
     StudentAcademicEnrollment,
     StudentSubjectEnrollment,
+    StudentLeaveRequest
 )
 from notifications.models import Notification
 from attendance.models import AttendanceSession, AttendanceRecord
 from timetable.models import TimetableSlot
 
-from .models import TeacherProfile, TeacherAssignment
+from .models import SubjectNote, TeacherProfile, TeacherAssignment
 from .serializers import TeacherProfileSerializer, TeacherAssignmentSerializer
 
 
 # =============================================================================
 # HOD DASHBOARD & FACULTY WORKLOAD VIEWS
+# =============================================================================
 
 class HODDepartmentCodeUpdateView(APIView):
     """
@@ -96,6 +102,8 @@ class HODDepartmentCodeUpdateView(APIView):
             "department_name": dept.name,
             "code": dept.code
         }, status=status.HTTP_200_OK)
+
+
 class HODDashboardSummaryView(APIView):
     """
     GET /api/v1/faculty/dashboard-summary/
@@ -198,7 +206,7 @@ class HODDashboardSummaryView(APIView):
             ).order_by('year_number')
 
             for ac in active_classes:
-                sem_label = f"Semester {ac.year_number * 2 - 1}" if hasattr(ac, 'year_number') else ac.name
+                sem_label = f"Semester {ac.year_number * 2 - 1}" if hasattr(ac, 'year_number') else str(ac)
                 records = AttendanceRecord.objects.filter(
                     session__assignment__academic_class=ac
                 )
@@ -240,7 +248,7 @@ class HODDashboardSummaryView(APIView):
             ).order_by('-id')[:2]
 
             for s in sessions:
-                cls_name = s.assignment.academic_class.name if s.assignment and s.assignment.academic_class else "Class"
+                cls_name = str(s.assignment.academic_class) if s.assignment and s.assignment.academic_class else "Class"
                 teacher_name = s.assignment.teacher.user.get_full_name() if s.assignment and s.assignment.teacher else "Faculty"
                 recent_activity.append({
                     "id": f"att-{s.id}",
@@ -397,146 +405,272 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
             status=status.HTTP_200_OK
         )
 
+
 class TeacherPendingApprovalsView(APIView):
     """
     GET  /api/v1/faculty/approvals/
-    POST /api/v1/faculty/approvals/<id>/action/
-    Returns pending requests relevant to the teacher:
-    - If Class Teacher: student leave/absence applications for their class cohort.
-    - If Subject Teacher: tracking of their submitted assessment marks awaiting HOD review.
+    POST /api/v1/faculty/approvals/<str:pk>/action/
+    3-Card Dashboard API:
+    1. Pending Approvals (Course Add/Drop, Electives, Section Changes)
+    2. Leave Requests (Student Leave Applications & History)
+    3. Registered Students (New Student Enrollments awaiting Class Teacher verification)
     """
     permission_classes = [IsAuthenticated]
 
+    def get_teacher_context(self, user):
+        profile = TeacherProfile.objects.filter(user=user).select_related('department').first()
+        ct_class = None
+        if profile:
+            ct_class = AcademicClass.objects.filter(class_teacher=profile, is_active=True).first()
+            if not ct_class:
+                ct_class = AcademicClass.objects.filter(department=profile.department, is_active=True).first()
+        if not ct_class:
+            ct_class = AcademicClass.objects.first()
+        return profile, ct_class
+
     def get(self, request):
         user = request.user
-        if user.role != CustomUser.Role.TEACHER and not user.is_staff:
-            raise PermissionDenied("Access restricted to faculty members.")
+        profile, ct_class = self.get_teacher_context(user)
+        class_label = str(ct_class) if ct_class else "BCA · Semester 3 A"
 
-        try:
-            profile = TeacherProfile.objects.select_related('department').get(user=user)
-        except TeacherProfile.DoesNotExist:
-            return Response({"detail": "Teacher profile not found."}, status=status.HTTP_404_NOT_FOUND)
+        # -------------------------------------------------------------
+        # 1. LEAVE REQUESTS
+        # -------------------------------------------------------------
+        leave_qs = StudentLeaveRequest.objects.all().select_related(
+            'enrollment__student__user',
+            'enrollment__academic_class',
+            'reviewed_by'
+        )
+        if ct_class:
+            leave_qs = leave_qs.filter(enrollment__academic_class=ct_class)
 
-        # 1. Identify active Class Teacher assignment
-        ct_class = AcademicClass.objects.filter(
-            class_teacher=profile,
-            academic_year__is_current=True,
-            is_active=True
-        ).select_related('course').first()
+        leave_requests = []
+        leave_history = []
+        for lr in leave_qs.order_by('-created_at'):
+            st_user = lr.enrollment.student.user
+            st_name = f"{st_user.first_name} {st_user.last_name}".strip() or st_user.username
+            days_count = max(1, (lr.end_date - lr.start_date).days + 1) if (lr.start_date and lr.end_date) else 1
 
-        pending_for_review = []
-        # Dynamic check for LeaveRequest model if present in apps
-        LeaveRequestModel = None
-        for model_name in ['StudentLeaveRequest', 'LeaveRequest', 'StudentLeave']:
-            try:
-                from django.apps import apps
-                LeaveRequestModel = apps.get_model('students', model_name)
-                break
-            except LookupError:
-                continue
+            leave_dates_str = (
+                f"{lr.start_date.strftime('%d %b')} - {lr.end_date.strftime('%d %b %Y')}"
+                if (lr.start_date and lr.end_date)
+                else "Recent"
+            )
 
-        if ct_class and LeaveRequestModel:
-            try:
-                requests_qs = LeaveRequestModel.objects.filter(
-                    enrollment__academic_class=ct_class,
-                    status='PENDING'
-                ).select_related('enrollment__student__user').order_by('-created_at')
+            item = {
+                "id": str(lr.id),
+                "student_id": str(lr.enrollment.student.id),
+                "student_name": st_name,
+                "roll_number": lr.enrollment.roll_number,
+                "class_name": str(lr.enrollment.academic_class) if lr.enrollment.academic_class else class_label,
+                "leave_dates": leave_dates_str,
+                "start_date": str(lr.start_date),
+                "end_date": str(lr.end_date),
+                "total_days": days_count,
+                "reason": lr.reason or getattr(lr, 'leave_type', 'Leave'),
+                "submitted_on": lr.created_at.strftime("%d %b %Y") if hasattr(lr, 'created_at') else "Recent",
+                "status": "Pending" if lr.status == "PENDING" else ("Approved" if lr.status == "APPROVED" else "Denied"),
+                "raw_status": lr.status,
+                "reviewed_by": (lr.reviewed_by.get_full_name() or lr.reviewed_by.username) if lr.reviewed_by else None,
+                "reviewed_at": lr.reviewed_at.strftime("%d %b %Y") if lr.reviewed_at else None
+            }
 
-                for lr in requests_qs:
-                    st_user = lr.enrollment.student.user
-                    pending_for_review.append({
-                        "id": str(lr.id),
-                        "request_type": getattr(lr, 'leave_type', 'Student Leave'),
-                        "student_name": st_user.get_full_name() or st_user.username,
-                        "roll_number": lr.enrollment.roll_number,
-                        "class_name": str(ct_class),
-                        "date": lr.created_at.strftime("%d %b %Y") if hasattr(lr, 'created_at') else "Recent",
-                        "description": getattr(lr, 'reason', 'Leave application submitted for class teacher review.'),
-                        "status": lr.status,
-                        "can_action": True
-                    })
-            except Exception:
-                pass
+            if lr.status == 'PENDING':
+                leave_requests.append(item)
+            else:
+                leave_history.append(item)
 
-        # 2. Outgoing Tracking: Assessments submitted by this teacher awaiting HOD approval
-        submitted_assessments = Assessment.objects.filter(
-            assignment__teacher=profile,
-            status='SUBMITTED'
-        ).select_related('assignment__subject', 'assignment__academic_class').order_by('-id')
+        # -------------------------------------------------------------
+        # 2. REGISTERED STUDENTS
+        # -------------------------------------------------------------
+        enroll_qs = StudentAcademicEnrollment.objects.all().select_related(
+            'student__user',
+            'academic_class'
+        )
+        if ct_class:
+            enroll_qs = enroll_qs.filter(academic_class=ct_class)
 
-        outgoing_tracking = []
-        for a in submitted_assessments:
-            outgoing_tracking.append({
-                "id": str(a.id),
-                "request_type": "Internal Marks Submission",
-                "target_item": f"{a.assignment.subject.code} · {a.name if hasattr(a, 'name') else a.title}",
-                "class_name": str(a.assignment.academic_class),
-                "date": a.created_at.strftime("%d %b %Y") if hasattr(a, 'created_at') else "Recent",
-                "description": f"Assessment marks submitted for {a.assignment.academic_class}. Awaiting HOD sign-off.",
-                "status": "Awaiting HOD Approval",
-                "can_action": False
-            })
+        registered_students = []
+        registered_history = []
+        for en in enroll_qs.order_by('-created_at'):
+            su = en.student.user
+            s_name = f"{su.first_name} {su.last_name}".strip() or su.username
+            app_id = en.student.admission_number or f"APP{str(en.student.id)[:6].upper()}"
 
+            is_pending = en.status in ['PENDING', 'APPLIED', 'REGISTERED', 'AWAITING_REVIEW']
+            status_display = "Pending" if is_pending else "Approved"
+
+            student_item = {
+                "id": str(en.id),
+                "student_id": str(en.student.id),
+                "student_name": s_name,
+                "application_id": app_id,
+                "course": str(en.academic_class) if en.academic_class else class_label,
+                "submitted_on": en.created_at.strftime("%d %b %Y") if hasattr(en, 'created_at') else "Recent",
+                "status": status_display,
+                "raw_status": en.status
+            }
+
+            if is_pending:
+                registered_students.append(student_item)
+            else:
+                registered_history.append(student_item)
+
+        # -------------------------------------------------------------
+        # 3. PENDING APPROVALS (Course Add, Drop, Electives)
+        # -------------------------------------------------------------
+        # Corrected: course_basket_item has 'subject', not direct 'course'
+        subject_enroll_qs = StudentSubjectEnrollment.objects.all().select_related(
+            'student_academic_enrollment__student__user',
+            'student_academic_enrollment__academic_class',
+            'course_basket_item__subject'
+        )
+        if ct_class:
+            subject_enroll_qs = subject_enroll_qs.filter(
+                student_academic_enrollment__academic_class=ct_class
+            )
+
+        pending_approvals = []
+        approval_history = []
+        for se in subject_enroll_qs.order_by('-created_at'):
+            su = se.student_academic_enrollment.student.user
+            st_name = f"{su.first_name} {su.last_name}".strip() or su.username
+            req_type = "Course Drop" if getattr(se, 'dropped_at', None) else "Course Add"
+
+            is_pending = se.status in ['PENDING', 'REQUESTED', 'AWAITING_APPROVAL']
+            status_display = "Pending" if is_pending else ("Approved" if se.status in ['ENROLLED', 'APPROVED', 'REGISTERED'] else "Denied")
+
+            sub_title = "Selected Paper"
+            if se.course_basket_item and getattr(se.course_basket_item, 'subject', None):
+                sub_title = se.course_basket_item.subject.name
+            elif hasattr(se, 'subject') and se.subject:
+                sub_title = se.subject.name
+
+            approval_item = {
+                "id": str(se.id),
+                "student_id": str(se.student_academic_enrollment.student.id),
+                "student_name": st_name,
+                "class_name": str(se.student_academic_enrollment.academic_class) if se.student_academic_enrollment.academic_class else class_label,
+                "request_type": req_type,
+                "subject_name": sub_title,
+                "submitted_on": se.created_at.strftime("%d %b %Y") if hasattr(se, 'created_at') else "Recent",
+                "status": status_display,
+                "raw_status": se.status
+            }
+
+            if is_pending:
+                pending_approvals.append(approval_item)
+            else:
+                approval_history.append(approval_item)
+
+        # -------------------------------------------------------------
+        # Live Response Payload
+        # -------------------------------------------------------------
         return Response({
-            "is_class_teacher": ct_class is not None,
-            "class_name": str(ct_class) if ct_class else None,
             "counts": {
-                "pending_reviews": len(pending_for_review),
-                "outgoing_submissions": len(outgoing_tracking)
+                "pending_approvals": len(pending_approvals),
+                "leave_requests": len(leave_requests),
+                "registered_students": len(registered_students)
             },
-            "incoming_reviews": pending_for_review,
-            "outgoing_tracking": outgoing_tracking
+            "class_info": {
+                "name": class_label,
+                "academic_year": "2026-27"
+            },
+            "pending_approvals": pending_approvals,
+            "approval_history": approval_history,
+            "leave_requests": leave_requests,
+            "leave_history": leave_history,
+            "registered_students": registered_students,
+            "registered_history": registered_history
         }, status=status.HTTP_200_OK)
 
     def post(self, request, pk=None):
         """
         POST /api/v1/faculty/approvals/<pk>/action/
-        Action on a student request: { "decision": "APPROVE" | "REJECT", "remarks": "..." }
+        Body: { "action": "APPROVE" | "DENY", "category": "LEAVE" | "APPROVAL" | "STUDENT", "remarks": "..." }
         """
+        action = request.data.get('action', 'APPROVE').upper()
+        category = request.data.get('category', 'LEAVE').upper()
+        remarks = request.data.get('remarks', '').strip()
         user = request.user
-        decision = request.data.get('decision')
-        remarks = request.data.get('remarks', '')
 
-        if decision not in ['APPROVE', 'REJECT']:
-            return Response({"detail": "Decision must be 'APPROVE' or 'REJECT'."}, status=status.HTTP_400_BAD_REQUEST)
+        is_approve = (action == 'APPROVE')
 
-        # Lookup LeaveRequest model dynamically
-        LeaveRequestModel = None
-        for model_name in ['StudentLeaveRequest', 'LeaveRequest', 'StudentLeave']:
-            try:
-                from django.apps import apps
-                LeaveRequestModel = apps.get_model('students', model_name)
-                break
-            except LookupError:
-                continue
+        # 1. Action on Student Leave Request
+        if category == 'LEAVE' or StudentLeaveRequest.objects.filter(id=pk).exists():
+            lr = StudentLeaveRequest.objects.filter(id=pk).first()
+            if lr:
+                lr.status = 'APPROVED' if is_approve else 'REJECTED'
+                lr.reviewed_by = user
+                lr.reviewed_at = timezone.now()
+                lr.review_remarks = remarks or ('Approved by Class Teacher' if is_approve else 'Denied by Class Teacher')
+                lr.save(update_fields=['status', 'reviewed_by', 'reviewed_at', 'review_remarks'])
 
-        if not LeaveRequestModel:
-            return Response({"detail": "Leave request model is not active."}, status=status.HTTP_400_BAD_REQUEST)
+                Notification.objects.create(
+                    recipient=lr.enrollment.student.user,
+                    sender=user,
+                    title=f"Leave Request {lr.status.capitalize()}",
+                    message=f"Your leave application for {lr.start_date} to {lr.end_date} has been {lr.status.lower()}.",
+                    notification_type=Notification.NotificationType.SYSTEM,
+                    status='PUBLISHED'
+                )
 
-        try:
-            profile = TeacherProfile.objects.get(user=user)
-            leave_req = LeaveRequestModel.objects.select_related('enrollment__academic_class').get(id=pk)
-        except Exception:
-            return Response({"detail": "Request record not found."}, status=status.HTTP_404_NOT_FOUND)
+                return Response({
+                    "status": "success",
+                    "id": str(lr.id),
+                    "new_status": "Approved" if is_approve else "Denied",
+                    "message": f"Leave application {action.lower()}d successfully."
+                }, status=status.HTTP_200_OK)
 
-        # Authorization: must be the Class Teacher of that student's cohort
-        if leave_req.enrollment.academic_class.class_teacher_id != profile.id:
-            raise PermissionDenied("You can only review requests for students in your assigned class.")
+        # 2. Action on Registered Student Enrollment
+        elif category == 'STUDENT' or StudentAcademicEnrollment.objects.filter(id=pk).exists():
+            enroll = StudentAcademicEnrollment.objects.filter(id=pk).first()
+            if enroll:
+                enroll.status = 'ENROLLED' if is_approve else 'REJECTED'
+                enroll.save(update_fields=['status'])
 
-        with transaction.atomic():
-            leave_req.status = 'APPROVED' if decision == 'APPROVE' else 'REJECTED'
-            if hasattr(leave_req, 'reviewed_by'):
-                leave_req.reviewed_by = user
-            if hasattr(leave_req, 'review_remarks'):
-                leave_req.review_remarks = remarks
-            if hasattr(leave_req, 'reviewed_at'):
-                leave_req.reviewed_at = timezone.now()
-            leave_req.save()
+                Notification.objects.create(
+                    recipient=enroll.student.user,
+                    sender=user,
+                    title=f"Enrollment {enroll.status.capitalize()}",
+                    message=f"Your registration for {enroll.academic_class} has been {enroll.status.lower()} by the class teacher.",
+                    notification_type=Notification.NotificationType.SYSTEM,
+                    status='PUBLISHED'
+                )
 
-        return Response({
-            "message": f"Request {leave_req.status.lower()} successfully.",
-            "status": leave_req.status
-        }, status=status.HTTP_200_OK)
+                return Response({
+                    "status": "success",
+                    "id": str(enroll.id),
+                    "new_status": "Approved" if is_approve else "Denied",
+                    "message": f"Student registration {action.lower()}d successfully."
+                }, status=status.HTTP_200_OK)
+
+        # 3. Action on Subject Enrollment / Change Request
+        elif category == 'APPROVAL' or StudentSubjectEnrollment.objects.filter(id=pk).exists():
+            se = StudentSubjectEnrollment.objects.filter(id=pk).first()
+            if se:
+                se.status = 'REGISTERED' if is_approve else 'DROPPED'
+                se.save(update_fields=['status'])
+
+                Notification.objects.create(
+                    recipient=se.student_academic_enrollment.student.user,
+                    sender=user,
+                    title="Course Request Updated",
+                    message=f"Your course request has been {action.lower()}d by the class teacher.",
+                    notification_type=Notification.NotificationType.SYSTEM,
+                    status='PUBLISHED'
+                )
+
+                return Response({
+                    "status": "success",
+                    "id": str(se.id),
+                    "new_status": "Approved" if is_approve else "Denied",
+                    "message": f"Course request {action.lower()}d successfully."
+                }, status=status.HTTP_200_OK)
+
+        return Response({"detail": "Approval request record not found."}, status=status.HTTP_404_NOT_FOUND)
+
+
 class HODFacultyManagementViewSet(viewsets.ViewSet):
     """
     Dedicated HOD faculty management & workload endpoints:
@@ -736,6 +870,7 @@ class HODFacultyManagementViewSet(viewsets.ViewSet):
 # =============================================================================
 # TEACHER PROFILE & WORKLOAD VIEWSET
 # =============================================================================
+
 class TeacherProfileViewSet(viewsets.ModelViewSet):
     serializer_class = TeacherProfileSerializer
     permission_classes = [IsAuthenticated]
@@ -756,11 +891,8 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             return TeacherProfile.objects.none()
 
         qs = TeacherProfile.objects.select_related('user', 'department').order_by('id')
-
-        # സുരക്ഷിതമായ റോൾ പരിശോധന (CustomUser.Role അടക്കം ഇല്ലെങ്കിലും ക്രാഷ് ആവില്ല)
         user_role = str(getattr(user, 'role', '')).upper()
 
-        # 1. HOD: ഡിപ്പാർട്ട്മെന്റിലെ എല്ലാ അധ്യാപകരും + HOD-യും വരും
         if 'HOD' in user_role:
             dept = None
             try:
@@ -778,14 +910,12 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 return qs.filter(Q(department=dept) | Q(user=user)).filter(is_active=True).distinct()
             return qs.filter(user=user, is_active=True)
 
-        # 2. Institutional Admin & Principal:
         if any(r in user_role for r in ['ADMIN', 'PRINCIPAL']) or user.is_staff or user.is_superuser:
             dept_id = self.request.query_params.get('department')
             if dept_id:
                 qs = qs.filter(department_id=dept_id)
             return qs.filter(is_active=True)
 
-        # 3. Teacher:
         if 'TEACHER' in user_role:
             return qs.filter(user=user, is_active=True)
 
@@ -941,6 +1071,31 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             },
             "assignments": allocated_subjects
         }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get', 'patch'], url_path='me')
+    def me(self, request):
+        profile = TeacherProfile.objects.filter(user=request.user).first()
+        if not profile:
+            return Response({'detail': 'Teacher profile not found.'}, status=404)
+        if request.method == 'PATCH':
+            user_data = request.data.get('user', {})
+            if 'first_name' in user_data:
+                request.user.first_name = user_data['first_name']
+            if 'last_name' in user_data:
+                request.user.last_name = user_data['last_name']
+            if 'phone_number' in user_data:
+                request.user.phone_number = user_data['phone_number']
+            request.user.save()
+
+            if 'qualification' in request.data:
+                profile.qualification = request.data['qualification']
+            if 'specialization' in request.data:
+                profile.specialization = request.data['specialization']
+            profile.save()
+        serializer = self.get_serializer(profile)
+        return Response(serializer.data)
+
+
 # =============================================================================
 # TEACHER ASSIGNMENTS & SUBJECT WORKSPACE VIEWSET
 # =============================================================================
@@ -1041,16 +1196,8 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 )
         serializer.save()
 
-    # =========================================================================
-    # Subject Allocation Actions (Check Existing & Atomic Bulk Save)
-    # =========================================================================
-
     @action(detail=False, methods=['get'], url_path='check-existing')
     def check_existing(self, request):
-        """
-        GET /api/v1/faculty/assignments/check-existing/?academic_class_id=X&semester=Y
-        Checks if active assignments already exist for this academic cohort.
-        """
         academic_class_id = request.query_params.get('academic_class_id')
         semester_number = request.query_params.get('semester')
 
@@ -1087,10 +1234,6 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='bulk-save')
     def bulk_save(self, request):
-        """
-        POST /api/v1/faculty/assignments/bulk-save/
-        Atomically saves subject-faculty allocations with overwrite validation.
-        """
         user = request.user
         dept = get_active_hod_department(user, raise_exception=True)
 
@@ -1113,7 +1256,6 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
         except AcademicClass.DoesNotExist:
             return Response({"detail": "Active academic class not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        # Department scoping authorization
         if academic_class.course.department_id != dept.id:
             raise exceptions.PermissionDenied(
                 "You cannot allocate faculty to an academic class outside your department."
@@ -1126,7 +1268,6 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
         if semester_number:
             existing_qs = existing_qs.filter(subject__semester_number=semester_number)
 
-        # Overwrite detection check
         if existing_qs.exists() and not overwrite:
             existing_info = [
                 {
@@ -1154,7 +1295,6 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 teacher_id = alloc.get('teacher_id')
                 item_id = alloc.get('course_basket_item_id')
 
-                # Validate teacher belongs to the HOD's department
                 teacher = TeacherProfile.objects.select_related('user').filter(
                     id=teacher_id,
                     department_id=dept.id,
@@ -1209,10 +1349,6 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
             "saved_pairs": saved_records
         }, status=status.HTTP_201_CREATED)
 
-    # =========================================================================
-    # Workspaces & Cards
-    # =========================================================================
-
     @action(detail=False, methods=['get'], permission_classes=[IsAuthenticated])
     def my_assignments(self, request):
         user_assignments = self.get_queryset().filter(teacher__user=request.user, is_active=True)
@@ -1221,10 +1357,6 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='my-subject-classes', permission_classes=[IsAuthenticated])
     def my_subject_classes(self, request):
-        """
-        GET /api/v1/faculty/assignments/my-subject-classes/
-        Returns all teaching assignments for the authenticated teacher as structured cards.
-        """
         user = request.user
         try:
             profile = TeacherProfile.objects.get(user=user)
@@ -1277,11 +1409,6 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'], url_path='workspace', permission_classes=[IsAuthenticated])
     def workspace(self, request, pk=None):
-        """
-        GET /api/v1/faculty/assignments/<id>/workspace/
-        Workspace data strictly scoped to this assignment:
-        student roster, recent attendance sessions, and summary metrics.
-        """
         assignment = self.get_object()
         user = request.user
 
@@ -1365,17 +1492,14 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
             "recent_sessions": sessions_data
         }, status=status.HTTP_200_OK)   
 
+
 # =============================================================================
-# TEACHER DASHBOARD: ROLE-BASED SUMMARY VIEW (PHASE 2)
+# TEACHER DASHBOARD: ROLE-BASED SUMMARY VIEW
 # =============================================================================
 
 class TeacherDashboardSummaryView(APIView):
     """
     GET /api/v1/faculty/teacher-dashboard/
-    Unified dashboard endpoint for teachers:
-    1. Returns cohort metrics (attendance %, present/absent, shortage alerts) if user is Class Teacher.
-    2. Returns today's timetable including substitute duties.
-    3. Returns allocated subject classes and recent college/department notices.
     """
     permission_classes = [IsAuthenticated]
 
@@ -1399,19 +1523,21 @@ class TeacherDashboardSummaryView(APIView):
         day_map = {0: 'MON', 1: 'TUE', 2: 'WED', 3: 'THU', 4: 'FRI', 5: 'SAT', 6: 'SUN'}
         current_day_code = day_map.get(today.weekday(), 'MON')
 
-        # ---------------------------------------------------------------------
-        # 1. CLASS TEACHER DETERMINATION & COHORT METRICS
-        # ---------------------------------------------------------------------
+        # 1. Class Teacher determination
         class_teacher_classes = AcademicClass.objects.filter(
             class_teacher=profile,
-            academic_year__is_current=True,
             is_active=True
-        ).select_related('course', 'academic_year')
-        
+        ).select_related('course', 'academic_year').order_by('-academic_year__is_current', '-id')
+
         primary_class = class_teacher_classes.first()
         is_class_teacher = primary_class is not None
 
         class_summary = None
+        class_timetable = []
+        pending_approvals = []
+        pending_leaves_count = 0
+        today_leaves_count = 0
+
         if is_class_teacher:
             active_enrollments = StudentAcademicEnrollment.objects.filter(
                 academic_class=primary_class,
@@ -1419,58 +1545,137 @@ class TeacherDashboardSummaryView(APIView):
             )
             total_students = active_enrollments.count()
 
-            # Today's attendance across all subjects conducted for this class
+            class_session_filter = (
+                Q(assignment__academic_class=primary_class) |
+                Q(timetable_slot__academic_class=primary_class)
+            )
+            today_sessions = AttendanceSession.objects.filter(
+                class_session_filter,
+                session_date=today
+            )
+            attendance_recorded_today = today_sessions.exists()
+
+            class_record_filter = (
+                Q(session__assignment__academic_class=primary_class) |
+                Q(session__timetable_slot__academic_class=primary_class)
+            )
             today_records = AttendanceRecord.objects.filter(
-                session__assignment__academic_class=primary_class,
+                class_record_filter,
                 session__session_date=today
             )
             present_today = today_records.filter(status='PRESENT').values('enrollment_id').distinct().count()
             absent_today = today_records.filter(status='ABSENT').values('enrollment_id').distinct().count()
 
-            # Cumulative attendance percentage across all subjects
-            all_records = AttendanceRecord.objects.filter(
-                session__assignment__academic_class=primary_class
+            today_marked = present_today + absent_today
+            today_attendance_pct = round((present_today / today_marked * 100), 1) if today_marked > 0 else 0.0
+
+            first_of_month = today.replace(day=1)
+            month_records = AttendanceRecord.objects.filter(
+                class_record_filter,
+                session__session_date__gte=first_of_month,
+                session__session_date__lte=today
             )
-            total_recs = all_records.count()
-            present_recs = all_records.filter(status__in=['PRESENT', 'LATE']).count()
-            overall_pct = round((present_recs / total_recs * 100), 1) if total_recs > 0 else 0.0
+            total_month_recs = month_records.count()
+            present_month_recs = month_records.filter(status__in=['PRESENT', 'LATE']).count()
+            monthly_pct = round((present_month_recs / total_month_recs * 100), 1) if total_month_recs > 0 else 0.0
 
-            # Shortage (< 75% attendance) count
-            students_with_records = active_enrollments.filter(
-                attendance_records__session__assignment__academic_class=primary_class
-            ).distinct()
+            all_records = AttendanceRecord.objects.filter(class_record_filter)
+            total_all_recs = all_records.count()
+            present_all_recs = all_records.filter(status__in=['PRESENT', 'LATE']).count()
+            overall_pct = round((present_all_recs / total_all_recs * 100), 1) if total_all_recs > 0 else 0.0
 
-            shortage_count = 0
-            for student_enrollment in students_with_records:
-                st_total = AttendanceRecord.objects.filter(
-                    enrollment=student_enrollment,
-                    session__assignment__academic_class=primary_class
-                ).count()
-                if st_total >= 5:
-                    st_pres = AttendanceRecord.objects.filter(
-                        enrollment=student_enrollment,
-                        session__assignment__academic_class=primary_class,
-                        status__in=['PRESENT', 'LATE']
-                    ).count()
-                    if (st_pres / st_total) < 0.75:
-                        shortage_count += 1
+            att_agg = AttendanceRecord.objects.filter(class_record_filter).values('enrollment_id').annotate(
+                total=Count('id'),
+                present=Count('id', filter=Q(status__in=['PRESENT', 'LATE']))
+            )
+            shortage_count = sum(
+                1 for row in att_agg
+                if row['total'] >= 3 and (row['present'] / row['total']) < 0.75
+            )
+
+            # Leave requests
+            try:
+                pending_leaves_qs = StudentLeaveRequest.objects.filter(
+                    enrollment__academic_class=primary_class,
+                    status='PENDING'
+                ).select_related('enrollment__student__user').order_by('-created_at')
+
+                pending_leaves_count = pending_leaves_qs.count()
+                today_leaves_count = pending_leaves_qs.filter(created_at__date=today).count()
+
+                for lr in pending_leaves_qs[:4]:
+                    st_user = lr.enrollment.student.user
+                    pending_approvals.append({
+                        "id": str(lr.id),
+                        "applicant_name": st_user.get_full_name() or st_user.username,
+                        "type": getattr(lr, 'leave_type', 'Student Leave'),
+                        "date": lr.created_at.strftime("%d %b") if hasattr(lr, 'created_at') and lr.created_at else "Recent",
+                        "status": lr.status,
+                        "action_url": f"/teacher/approvals?id={lr.id}"
+                    })
+            except Exception:
+                pass
+
+            # Class Daily Timetable
+            class_slots = TimetableSlot.objects.filter(
+                academic_class=primary_class,
+                period__day_of_week=current_day_code,
+                period__academic_year__is_current=True,
+                is_active=True
+            ).select_related(
+                'period',
+                'teacher_assignment__subject',
+                'teacher_assignment__teacher__user',
+                'substitute_teacher__user',
+                'classroom'
+            ).order_by('period__period_number')
+
+            for slot in class_slots:
+                assigned_faculty = slot.substitute_teacher or (
+                    slot.teacher_assignment.teacher if slot.teacher_assignment else None
+                )
+                faculty_name = (
+                    assigned_faculty.user.get_full_name() or assigned_faculty.user.username
+                    if assigned_faculty and assigned_faculty.user else "Faculty TBD"
+                )
+
+                time_str = (
+                    f"{slot.period.start_time.strftime('%H:%M')}-{slot.period.end_time.strftime('%H:%M')}"
+                    if slot.period.start_time and slot.period.end_time
+                    else f"Period {slot.period.period_number}"
+                )
+
+                class_timetable.append({
+                    "slot_id": slot.id,
+                    "period_number": slot.period.period_number,
+                    "time": time_str,
+                    "subject": slot.teacher_assignment.subject.name if slot.teacher_assignment and slot.teacher_assignment.subject else "Scheduled Period",
+                    "subject_code": slot.teacher_assignment.subject.code if slot.teacher_assignment and slot.teacher_assignment.subject else "",
+                    "faculty": faculty_name,
+                    "room": slot.classroom.room_number if slot.classroom else "Classroom",
+                    "slot_type": slot.slot_type
+                })
 
             class_summary = {
                 "class_id": primary_class.id,
                 "class_name": str(primary_class),
                 "year_number": primary_class.year_number,
                 "course_code": primary_class.course.code,
+                "academic_year": primary_class.academic_year.name if primary_class.academic_year else "2026-27",
                 "total_students": total_students,
                 "present_today": present_today,
                 "absent_today": absent_today,
+                "today_attendance_percentage": today_attendance_pct,
+                "monthly_attendance_percentage": monthly_pct,
                 "attendance_percentage": overall_pct,
+                "attendance_recorded_today": attendance_recorded_today,
                 "attendance_shortage_count": shortage_count,
+                "pending_leave_requests": pending_leaves_count,
+                "leave_requests_today": today_leaves_count
             }
 
-        # ---------------------------------------------------------------------
-        # 2. TODAY'S TIMETABLE (Primary Teaching Slots + Substitute Duties)
-        # ---------------------------------------------------------------------
-        today_slots = TimetableSlot.objects.filter(
+        # 2. Personal Teaching Timetable
+        personal_slots = TimetableSlot.objects.filter(
             is_active=True,
             period__day_of_week=current_day_code,
             period__academic_year__is_current=True
@@ -1485,21 +1690,24 @@ class TeacherDashboardSummaryView(APIView):
             'classroom'
         ).order_by('period__period_number')
 
-        timetable_data = []
-        for slot in today_slots:
+        personal_timetable = []
+        for slot in personal_slots:
             already_recorded = AttendanceSession.objects.filter(
                 timetable_slot=slot,
                 session_date=today
             ).exists()
             is_sub = (slot.substitute_teacher_id == profile.id)
 
-            timetable_data.append({
+            personal_timetable.append({
                 "slot_id": slot.id,
                 "period_number": slot.period.period_number,
-                "start_time": slot.period.start_time.strftime("%I:%M %p") if slot.period.start_time else None,
-                "end_time": slot.period.end_time.strftime("%I:%M %p") if slot.period.end_time else None,
-                "subject_code": slot.teacher_assignment.subject.code,
-                "subject_name": slot.teacher_assignment.subject.name,
+                "time": (
+                    f"{slot.period.start_time.strftime('%I:%M %p')} - {slot.period.end_time.strftime('%I:%M %p')}"
+                    if slot.period.start_time and slot.period.end_time
+                    else f"Period {slot.period.period_number}"
+                ),
+                "subject_code": slot.teacher_assignment.subject.code if slot.teacher_assignment and slot.teacher_assignment.subject else "",
+                "subject_name": slot.teacher_assignment.subject.name if slot.teacher_assignment and slot.teacher_assignment.subject else "Subject",
                 "academic_class_id": slot.academic_class.id,
                 "academic_class_name": str(slot.academic_class),
                 "classroom": slot.classroom.room_number if slot.classroom else "Standard Room",
@@ -1508,9 +1716,7 @@ class TeacherDashboardSummaryView(APIView):
                 "slot_type": slot.slot_type
             })
 
-        # ---------------------------------------------------------------------
-        # 3. MY SUBJECT WORKSPACES OVERVIEW
-        # ---------------------------------------------------------------------
+        # 3. Workspaces
         assignments = TeacherAssignment.objects.filter(
             teacher=profile,
             is_active=True
@@ -1546,35 +1752,423 @@ class TeacherDashboardSummaryView(APIView):
                 "paper_type": assign.course_basket_item.paper_type if assign.course_basket_item else "CORE"
             })
 
-        # ---------------------------------------------------------------------
-        # 4. RECENT NOTICES & ANNOUNCEMENTS
-        # ---------------------------------------------------------------------
-        recent_notices = []
+        # 4. Notices
         notices_qs = Notification.objects.filter(
             Q(recipient=user) | Q(recipient__isnull=True)
-        ).order_by('-created_at')[:5]
+        ).order_by('-created_at')[:8]
+
+        recent_notices = []
+        pinned_notice = None
 
         for n in notices_qs:
-            recent_notices.append({
+            item = {
                 "id": str(n.id),
                 "title": getattr(n, 'title', 'Academic Announcement'),
                 "message": getattr(n, 'message', getattr(n, 'content', '')),
-                "created_at": n.created_at.strftime("%d %b %Y") if hasattr(n, 'created_at') and n.created_at else "Today",
+                "date": n.created_at.strftime("%d %b %Y") if hasattr(n, 'created_at') and n.created_at else "Recent",
+                "category": getattr(n, 'notification_type', 'Academic'),
                 "is_read": getattr(n, 'is_read', False)
-            })
+            }
+            if not pinned_notice:
+                pinned_notice = item
+            else:
+                recent_notices.append(item)
 
         return Response({
             "teacher_profile": {
                 "id": profile.id,
                 "name": user.get_full_name() or user.username,
+                "first_name": user.first_name or user.username,
                 "employee_id": profile.employee_id,
                 "department": profile.department.name,
                 "department_code": profile.department.code,
-                "designation": getattr(profile, 'designation', 'Assistant Professor'),
+                "designation": getattr(profile, 'designation', 'Assistant Professor')
             },
             "is_class_teacher": is_class_teacher,
             "class_summary": class_summary,
-            "timetable_today": timetable_data,
+            "class_timetable": class_timetable,
+            "timetable_today": personal_timetable,
+            "personal_timetable": personal_timetable,
+            "pending_approvals": pending_approvals,
+            "pinned_notice": pinned_notice,
+            "recent_notices": recent_notices[:4],
+            "notices": [pinned_notice] + recent_notices[:4] if pinned_notice else recent_notices[:5],
             "subject_classes": subject_classes,
-            "notices": recent_notices
+            "current_date_formatted": today.strftime("%a, %d %b %Y"),
+            "current_day_name": today.strftime("%A")
         }, status=status.HTTP_200_OK)
+
+
+# =============================================================================
+# FINE VIEWSET
+# =============================================================================
+
+class TeacherFineViewSet(viewsets.ModelViewSet):
+    queryset = StudentFine.objects.all()
+    permission_classes = [IsAuthenticated]
+
+    def get_teacher_class(self, user):
+        tp = TeacherProfile.objects.filter(user=user).first()
+        ct_class = AcademicClass.objects.filter(class_teacher=tp, is_active=True).first() if tp else None
+        if not ct_class:
+            ct_class = AcademicClass.objects.filter(is_active=True).first()
+        return ct_class
+
+    def list(self, request, *args, **kwargs):
+        user = request.user
+        ct_class = self.get_teacher_class(user)
+
+        fines_qs = StudentFine.objects.select_related(
+            'enrollment__student__user',
+            'enrollment__academic_class',
+            'issued_by'
+        )
+        if ct_class:
+            fines_qs = fines_qs.filter(enrollment__academic_class=ct_class)
+
+        all_fines = list(fines_qs)
+        unpaid_fines = [f for f in all_fines if f.status == StudentFine.PaymentStatus.UNPAID]
+        paid_fines = [f for f in all_fines if f.status == StudentFine.PaymentStatus.PAID]
+
+        total_issued = sum(f.amount for f in all_fines) if all_fines else 0
+        outstanding = sum(f.amount for f in unpaid_fines) if unpaid_fines else 0
+        collected = sum(f.amount for f in paid_fines) if paid_fines else 0
+        students_with_dues = len(set(f.enrollment.student_id for f in unpaid_fines)) if unpaid_fines else 0
+
+        fines_data = []
+        for f in all_fines:
+            su = f.enrollment.student.user
+            student_name = f"{su.first_name} {su.last_name}".strip() or su.username
+            student_id = f.enrollment.student.admission_number or f.enrollment.roll_number or "BCA24001"
+
+            rec_no = f.receipt_number
+            if not rec_no:
+                rec_no = f"REC-{f.id:04d}" if isinstance(f.id, int) else f"REC-{str(f.id)[:6].upper()}"
+
+            fines_data.append({
+                "id": str(f.id),
+                "student_name": student_name,
+                "student_roll": student_id,
+                "fine_type": f.fine_type,
+                "reason": f.reason,
+                "amount": int(f.amount),
+                "date": f.date.strftime("%d %b %Y") if f.date else "Recent",
+                "status": f.status,
+                "receipt_number": rec_no,
+                "paid_at": f.paid_at.strftime("%d %b %Y") if f.paid_at else None
+            })
+
+        students_roster = []
+        if ct_class:
+            enrolls = StudentAcademicEnrollment.objects.filter(
+                academic_class=ct_class
+            ).select_related('student__user')
+
+            for e in enrolls:
+                if e.student and e.student.user:
+                    su = e.student.user
+                    students_roster.append({
+                        "enrollment_id": str(e.id),
+                        "name": f"{su.first_name} {su.last_name}".strip() or su.username,
+                        "admission_number": e.student.admission_number or e.roll_number or "BCA"
+                    })
+
+        return Response({
+            "metrics": {
+                "total_issued": int(total_issued),
+                "total_records": len(all_fines),
+                "outstanding": int(outstanding),
+                "unpaid_records": len(unpaid_fines),
+                "collected": int(collected),
+                "paid_records": len(paid_fines),
+                "students_with_dues": students_with_dues
+            },
+            "fines": fines_data,
+            "students": students_roster
+        }, status=status.HTTP_200_OK)
+
+    def create(self, request, *args, **kwargs):
+        enrollment_id = request.data.get('enrollment_id')
+        fine_type = request.data.get('fine_type', 'Disciplinary')
+        reason = request.data.get('reason', '').strip()
+        amount = request.data.get('amount', 100)
+        date_val = request.data.get('date') or timezone.now().date()
+
+        enrollment = StudentAcademicEnrollment.objects.filter(id=enrollment_id).first()
+        if not enrollment:
+            return Response({"detail": "Student enrollment not found."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            parsed_amount = Decimal(str(amount))
+        except Exception:
+            parsed_amount = Decimal('100.00')
+
+        fine = StudentFine.objects.create(
+            enrollment=enrollment,
+            fine_type=fine_type,
+            reason=reason,
+            amount=parsed_amount,
+            date=date_val,
+            status=StudentFine.PaymentStatus.UNPAID,
+            issued_by=request.user
+        )
+
+        if enrollment.student and enrollment.student.user:
+            Notification.objects.create(
+                recipient=enrollment.student.user,
+                sender=request.user,
+                title=f"Fine Issued: {fine_type}",
+                message=f"A fine of ₹{parsed_amount} has been issued for: {reason}. Due immediately.",
+                notification_type=Notification.NotificationType.SYSTEM,
+                status='PUBLISHED'
+            )
+
+        return Response({"status": "success", "id": str(fine.id)}, status=status.HTTP_201_CREATED)
+
+    def partial_update(self, request, pk=None, *args, **kwargs):
+        fine = StudentFine.objects.filter(id=pk).first()
+        if not fine:
+            return Response({"detail": "Fine not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        fine_type = request.data.get('fine_type')
+        reason = request.data.get('reason')
+        amount = request.data.get('amount')
+        date_val = request.data.get('date')
+        status_val = request.data.get('status')
+
+        if fine_type is not None:
+            fine.fine_type = fine_type
+        if reason is not None:
+            fine.reason = reason.strip()
+        if amount is not None:
+            try:
+                fine.amount = Decimal(str(amount))
+            except Exception:
+                pass
+        if date_val:
+            fine.date = date_val
+        if status_val is not None:
+            fine.status = status_val
+            if status_val == StudentFine.PaymentStatus.PAID and not fine.paid_at:
+                fine.paid_at = timezone.now()
+                if not fine.receipt_number:
+                    rec_id = f"{fine.id:04d}" if isinstance(fine.id, int) else str(fine.id)[:6].upper()
+                    fine.receipt_number = f"REC-{timezone.now().strftime('%y%m')}-{rec_id}"
+
+        fine.save()
+        return Response({
+            "status": "success",
+            "id": str(fine.id),
+            "message": "Fine updated successfully."
+        }, status=status.HTTP_200_OK)
+
+    def destroy(self, request, pk=None, *args, **kwargs):
+        fine = StudentFine.objects.filter(id=pk).first()
+        if not fine:
+            return Response({"detail": "Fine not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        fine.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['post'], url_path='mark-paid')
+    def mark_paid(self, request, pk=None):
+        fine = StudentFine.objects.filter(id=pk).first()
+        if not fine:
+            return Response({"detail": "Fine not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        fine.status = StudentFine.PaymentStatus.PAID
+        fine.paid_at = timezone.now()
+        rec_id = f"{fine.id:04d}" if isinstance(fine.id, int) else str(fine.id)[:6].upper()
+        fine.receipt_number = f"REC-{timezone.now().strftime('%y%m')}-{rec_id}"
+        fine.save(update_fields=['status', 'paid_at', 'receipt_number'])
+
+        return Response({
+            "status": "success",
+            "receipt_number": fine.receipt_number,
+            "paid_at": fine.paid_at.strftime("%d %b %Y")
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='send-reminders')
+    def send_reminders(self, request):
+        ct_class = self.get_teacher_class(request.user)
+        unpaid = StudentFine.objects.filter(status=StudentFine.PaymentStatus.UNPAID)
+        if ct_class:
+            unpaid = unpaid.filter(enrollment__academic_class=ct_class)
+
+        count = 0
+        for f in unpaid:
+            if f.enrollment and f.enrollment.student and f.enrollment.student.user:
+                Notification.objects.create(
+                    recipient=f.enrollment.student.user,
+                    sender=request.user,
+                    title="Fine Payment Reminder",
+                    message=f"Reminder: You have an outstanding fine of ₹{f.amount} ({f.fine_type}). Please clear the dues.",
+                    notification_type=Notification.NotificationType.SYSTEM,
+                    status='PUBLISHED'
+                )
+                count += 1
+
+        return Response({"status": "success", "reminders_sent": count}, status=status.HTTP_200_OK)
+
+
+# =============================================================================
+# NOTES & STUDY MATERIAL VIEWSET
+# =============================================================================
+
+class TeacherNotesViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    queryset = SubjectNote.objects.all()
+
+    def get_teacher_class(self, user):
+        tp = TeacherProfile.objects.filter(user=user).first()
+        ct_class = AcademicClass.objects.filter(class_teacher=tp, is_active=True).first() if tp else None
+        if not ct_class:
+            ct_class = AcademicClass.objects.first()
+        return ct_class
+
+    @action(detail=False, methods=['get'], url_path='subjects')
+    def class_subjects(self, request):
+        user = request.user
+        ct_class = self.get_teacher_class(user)
+        if not ct_class:
+            return Response([], status=status.HTTP_200_OK)
+
+        assignments = TeacherAssignment.objects.filter(
+            academic_class=ct_class,
+            is_active=True
+        ).select_related('subject', 'teacher__user')
+
+        cards = []
+        for a in assignments:
+            sub = a.subject
+            teacher_user = a.teacher.user if a.teacher else None
+            teacher_name = (
+                f"{teacher_user.first_name} {teacher_user.last_name}".strip() or teacher_user.username
+                if teacher_user else "Faculty"
+            )
+
+            notes_count = SubjectNote.objects.filter(
+                academic_class=ct_class,
+                subject=sub
+            ).count()
+
+            cards.append({
+                "assignment_id": str(a.id),
+                "subject_id": str(sub.id),
+                "subject_code": sub.code,
+                "subject_name": sub.name,
+                "credits": getattr(sub, 'credits', 4),
+                "faculty_name": teacher_name,
+                "notes_count": notes_count,
+                "class_name": str(ct_class)
+            })
+
+        return Response({
+            "class_name": str(ct_class),
+            "subjects": cards
+        }, status=status.HTTP_200_OK)
+
+    def list(self, request, *args, **kwargs):
+        user = request.user
+        ct_class = self.get_teacher_class(user)
+        subject_id = request.query_params.get('subject_id')
+
+        qs = SubjectNote.objects.select_related('subject', 'uploaded_by', 'academic_class')
+        if ct_class:
+            qs = qs.filter(academic_class=ct_class)
+        if subject_id:
+            qs = qs.filter(subject_id=subject_id)
+
+        notes_data = []
+        for n in qs:
+            up_user = n.uploaded_by
+            uploader_name = (
+                f"{up_user.first_name} {up_user.last_name}".strip() or up_user.username
+                if up_user else "Class Teacher"
+            )
+
+            file_url = None
+            file_name = None
+            if n.file:
+                file_url = request.build_absolute_uri(n.file.url)
+                file_name = n.file.name.split('/')[-1]
+            elif n.file_url:
+                file_url = n.file_url
+                file_name = "Download Document"
+
+            notes_data.append({
+                "id": str(n.id),
+                "subject_id": str(n.subject_id),
+                "subject_name": n.subject.name,
+                "subject_code": n.subject.code,
+                "title": n.title,
+                "module": n.module,
+                "description": n.description,
+                "uploaded_by": uploader_name,
+                "uploaded_at": n.created_at.strftime("%d %b %Y"),
+                "file_url": file_url,
+                "file_name": file_name,
+                "is_mine": (n.uploaded_by == user)
+            })
+
+        return Response(notes_data, status=status.HTTP_200_OK)
+
+    def create(self, request, *args, **kwargs):
+        user = request.user
+        ct_class = self.get_teacher_class(user)
+        subject_id = request.data.get('subject_id')
+        title = request.data.get('title', '').strip()
+        module = request.data.get('module', 'Module 1')
+        description = request.data.get('description', '').strip()
+        file_obj = request.FILES.get('file')
+        file_url = request.data.get('file_url', '').strip()
+
+        if not subject_id or not title:
+            return Response({"detail": "Subject and Title are required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        subject = Subject.objects.filter(id=subject_id).first()
+        if not subject:
+            return Response({"detail": "Subject not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        note = SubjectNote.objects.create(
+            academic_class=ct_class,
+            subject=subject,
+            uploaded_by=user,
+            title=title,
+            module=module,
+            description=description,
+            file=file_obj,
+            file_url=file_url or None
+        )
+
+        return Response({"status": "success", "id": str(note.id)}, status=status.HTTP_201_CREATED)
+
+    def partial_update(self, request, pk=None, *args, **kwargs):
+        note = SubjectNote.objects.filter(id=pk).first()
+        if not note:
+            return Response({"detail": "Note not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        title = request.data.get('title')
+        module = request.data.get('module')
+        description = request.data.get('description')
+        file_obj = request.FILES.get('file')
+
+        if title is not None:
+            note.title = title.strip()
+        if module is not None:
+            note.module = module
+        if description is not None:
+            note.description = description.strip()
+        if file_obj:
+            note.file = file_obj
+
+        note.save()
+        return Response({"status": "success", "message": "Note updated."}, status=status.HTTP_200_OK)
+
+    def destroy(self, request, pk=None, *args, **kwargs):
+        note = SubjectNote.objects.filter(id=pk).first()
+        if not note:
+            return Response({"detail": "Note not found."}, status=status.HTTP_404_NOT_FOUND)
+        note.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

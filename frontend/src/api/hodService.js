@@ -49,6 +49,7 @@ export const hodService = {
     return res.data?.results || res.data || [];
   },
 
+
   approveTeacher: async (id) => {
     const res = await apiClient.post(`/faculty/pending/${id}/approve/`);
     return res.data;
@@ -397,6 +398,48 @@ export const hodService = {
 
   resetAllocation: async (payload) => {
     const res = await apiClient.post('/academics/subject-allocations/reset-allocation/', payload);
+    return res.data;
+  },
+  // ==========================================
+  // 9. Timetable Module
+  // ==========================================
+  getTimetableConfig: async () => {
+    const res = await apiClient.get('/timetable/slots/hod-config/');
+    return res.data;
+  },
+
+  getPeriods: async (params = {}) => {
+    const res = await apiClient.get('/timetable/periods/', { params });
+    return res.data?.results || res.data || [];
+  },
+
+  getClassrooms: async (params = {}) => {
+    const res = await apiClient.get('/timetable/classrooms/', { params });
+    return res.data?.results || res.data || [];
+  },
+
+  getTimetableSlots: async (params = {}) => {
+    const res = await apiClient.get('/timetable/slots/', { params });
+    return res.data?.results || res.data || [];
+  },
+
+  createTimetableSlot: async (data) => {
+    const res = await apiClient.post('/timetable/slots/', data);
+    return res.data;
+  },
+
+  updateTimetableSlot: async (id, data) => {
+    const res = await apiClient.put(`/timetable/slots/${id}/`, data);
+    return res.data;
+  },
+
+  deleteTimetableSlot: async (id) => {
+    const res = await apiClient.delete(`/timetable/slots/${id}/`);
+    return res.data;
+  },
+
+  checkTimetableConflict: async (data) => {
+    const res = await apiClient.post('/timetable/slots/check-conflict/', data);
     return res.data;
   },
 };

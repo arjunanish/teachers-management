@@ -2,6 +2,7 @@ from django.urls import path, include
 from rest_framework_simplejwt.views import TokenRefreshView
 from config.routers import NoSuffixRouter
 from .views import (
+    ChangePasswordView,
     CustomTokenObtainPairView,
     PrincipalRegistrationView,
     PrincipalApprovalViewSet,
@@ -14,6 +15,7 @@ router = NoSuffixRouter()
 router.register(r'admin/approvals/principals', PrincipalApprovalViewSet, basename='admin-principal-approvals')
 
 urlpatterns = [
+    path('change-password/', ChangePasswordView.as_view(), name='change-password'),
     path('login/', CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('refresh/', TokenRefreshView.as_view(), name='token_refresh'),
     path('register/principal/', PrincipalRegistrationView.as_view(), name='register-principal'),

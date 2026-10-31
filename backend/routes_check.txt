@@ -1,0 +1,123 @@
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+
+import ProtectedRoute from './components/ProtectedRoute';
+
+<Route path="notes" element={<TeacherNotes />} />
+
+      <BrowserRouter>
+
+        <Routes>
+
+          {/* Public Auth Routes */}
+
+          <Route path="/login" element={<Login />} />
+
+          <Route path="/register" element={<Register />} />
+
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+
+          <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
+
+            <Route path="/admin/dashboard" element={<AdminDashboard />} />
+
+            <Route path="/admin/portal" element={<AdminPortal />} />
+
+          </Route>
+
+          <Route element={<ProtectedRoute allowedRoles={['HOD']} />}>
+
+            <Route path="/hod" element={<HodLayout />}>
+
+              <Route index element={<Navigate to="/hod/dashboard" replace />} />
+
+              <Route path="dashboard" element={<HodDashboard />} />
+
+              <Route path="college-basket" element={<HodCollegeBasket />} />
+
+              <Route path="students" element={<HodStudents />} />
+
+              {/* Modular Faculty Section with Sub-Routes */}
+
+              <Route path="faculty" element={<HodFaculty />}>
+
+                <Route index element={<FacultyManagementHub />} />
+
+                <Route path="profiles" element={<TeachersProfiles />} />
+
+                <Route path="workload" element={<WorkloadManagement />} />
+
+                <Route path="subject-allocation" element={<HodSubjectAllocation />} />
+
+                <Route path="class-teacher" element={<ClassTeacherAssignment />} />
+
+                <Route path="leave" element={<LeaveManagement />} />
+
+              </Route>
+
+              <Route path="pending-approvals" element={<HodPendingApprovals />} />
+
+              <Route path="announcements" element={<HodAnnouncements />} />
+
+              <Route path="timetable" element={<HodTimetable />} />
+
+            </Route>
+
+          </Route>
+
+          <Route element={<ProtectedRoute allowedRoles={['TEACHER']} />}>
+
+            <Route path="/teacher" element={<TeacherLayout />}>
+
+              <Route index element={<Navigate to="/teacher/dashboard" replace />} />
+
+              <Route path="dashboard" element={<TeacherDashboard />} />
+
+              <Route path="my-subject-classes" element={<MySubjectClasses />} />
+
+              <Route path="attendance" element={<TeacherAttendance />} />
+
+              <Route path="timetable" element={<TeacherTimetable />} />
+
+              <Route path="students" element={<TeacherStudents />} />
+
+              <Route path="approvals" element={<TeacherApprovals />} />
+
+              <Route path="marks" element={<TeacherMarks />} />
+
+              <Route path="settings" element={<TeacherSettings />} />
+
+          <Route path="notices" element={<TeacherNotices />} />
+
+          <Route path="profile" element={<TeacherProfile />} />
+
+          <Route path="fine" element={<TeacherFine />} />
+
+            </Route>
+
+          </Route>
+
+          <Route element={<ProtectedRoute allowedRoles={['PRINCIPAL']} />}>
+
+            <Route path="/principal" element={<PrincipalLayout />}>
+
+              <Route index element={<Navigate to="/principal/dashboard" replace />} />
+
+              <Route path="dashboard" element={<PrincipalDashboard />} />
+
+              <Route path="hods" element={<PrincipalHODs />} />
+
+            </Route>
+
+          </Route>
+
+          <Route element={<ProtectedRoute allowedRoles={['STUDENT']} />}>
+
+            <Route path="/student/dashboard" element={<StudentDashboard />} />
+
+          </Route>
+
+          <Route path="*" element={<Navigate to="/login" replace />} />
+
+        </Routes>
+
+      </BrowserRouter>

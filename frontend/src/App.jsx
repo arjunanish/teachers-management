@@ -11,7 +11,6 @@ import ForgotPassword from './pages/ForgotPassword';
 // Dashboards & Portals
 import AdminDashboard from './pages/AdminDashboard';
 import AdminPortal from './pages/admin/AdminPortal';
-import TeacherDashboard from './pages/teacher/TeacherDashboard';
 import StudentDashboard from './pages/StudentDashboard';
 
 // HOD Layout & Main Hub
@@ -31,15 +30,28 @@ import WorkloadManagement from './pages/hod/faculty/WorkloadManagement';
 import ClassTeacherAssignment from './pages/hod/faculty/ClassTeacherAssignment';
 import LeaveManagement from './pages/hod/faculty/LeaveManagement';
 import HodSubjectAllocation from './pages/hod/HodSubjectAllocation';
+import TeacherNotes from './pages/teacher/TeacherNotes';
 
-// Teacher Pages
-import mySubjectClasses from './pages/teacher/MySubjectClasses';
+// Teacher Layout & Pages
+import TeacherLayout from './layouts/TeacherLayout';
+import TeacherDashboard from './pages/teacher/TeacherDashboard';
+import MySubjectClasses from './pages/teacher/MySubjectClasses';
+import TeacherAttendance from './pages/teacher/TeacherAttendance';
 import TeacherTimetable from './pages/teacher/TeacherTimetable';
+import TeacherStudents from './pages/teacher/TeacherStudents';
+import TeacherApprovals from './pages/teacher/TeacherApprovals';
+import TeacherMarks from './pages/teacher/TeacherMarks';
+import TeacherSettings from './pages/teacher/TeacherSettings';
+import TeacherNotices from './pages/teacher/TeacherNotices';
+import TeacherProfile from './pages/teacher/TeacherProfile';
+import TeacherFine from './pages/teacher/TeacherFine';
+import CourseRegistration from './pages/teacher/CourseRegistration';
 
 // Principal Portal Layout & Pages
 import PrincipalLayout from './layouts/PrincipalLayout';
 import PrincipalDashboard from './pages/principal/PrincipalDashboard';
 import PrincipalHODs from './pages/principal/PrincipalHODs';
+<Route path="notes" element={<TeacherNotes />} />
 
 export default function App() {
   return (
@@ -81,13 +93,25 @@ export default function App() {
             </Route>
           </Route>
 
-          {/* Faculty / Teacher Scope */}
+          {/* Faculty / Teacher Nested Scope */}
           <Route element={<ProtectedRoute allowedRoles={['TEACHER']} />}>
-            <Route path="/teacher/dashboard" element={<TeacherDashboard />} />
-            <Route path="/teacher/timetable" element={<TeacherTimetable />} />
-            <Route path="/teacher/my-subject-classes" element={<mySubjectClasses />} />
+            <Route path="/teacher" element={<TeacherLayout />}>
+              <Route index element={<Navigate to="/teacher/dashboard" replace />} />
+              <Route path="dashboard" element={<TeacherDashboard />} />
+              <Route path="my-subject-classes" element={<MySubjectClasses />} />
+              <Route path="attendance" element={<TeacherAttendance />} />
+              <Route path="timetable" element={<TeacherTimetable />} />
+              <Route path="students" element={<TeacherStudents />} />
+              <Route path="approvals" element={<TeacherApprovals />} />
+              <Route path="marks" element={<TeacherMarks />} />
+              <Route path="settings" element={<TeacherSettings />} />
+          <Route path="notices" element={<TeacherNotices />} />
+          <Route path="profile" element={<TeacherProfile />} />
+          <Route path="fine" element={<TeacherFine />} />
+          <Route path="course-registration" element={<CourseRegistration />} />
+            </Route>
           </Route>
-
+    
           {/* Principal Scope */}
           <Route element={<ProtectedRoute allowedRoles={['PRINCIPAL']} />}>
             <Route path="/principal" element={<PrincipalLayout />}>

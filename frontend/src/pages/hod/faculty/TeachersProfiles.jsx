@@ -17,14 +17,17 @@ import {
   Loader2, 
   Bell, 
   X, 
-  Save 
+  Save,
+  UserCheck,
+  AlertCircle,
+  Sparkles
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 
 export default function TeachersProfiles() {
   const navigate = useNavigate();
 
-  // Mode: 'DIRECTORY' (Image 1) | 'DETAIL' (Image 2)
+  // Mode: 'DIRECTORY' | 'DETAIL'
   const [viewMode, setViewMode] = useState('DIRECTORY');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -43,7 +46,7 @@ export default function TeachersProfiles() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
-  // Selected Faculty for Detailed View (Image 2)
+  // Selected Faculty for Detailed View
   const [selectedFaculty, setSelectedFaculty] = useState(null);
 
   // Edit Profile Modal
@@ -58,7 +61,7 @@ export default function TeachersProfiles() {
   });
 
   const getInitials = (name) => {
-    if (!name) return 'FA';
+    if (!name) return 'TR';
     const clean = name.replace(/^(Dr\.|Mr\.|Ms\.|Prof\.|Mrs\.)\s+/i, '').trim();
     const parts = clean.split(' ').filter(Boolean);
     if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
@@ -80,7 +83,7 @@ export default function TeachersProfiles() {
       }
     } catch (err) {
       console.error('Failed to load faculty directory:', err);
-      setFeedback({ type: 'error', text: 'Failed to load faculty directory.' });
+      setFeedback({ type: 'error', text: 'Unable to load teachers list. Please refresh the page.' });
     } finally {
       setLoading(false);
     }
@@ -107,7 +110,7 @@ export default function TeachersProfiles() {
     });
   }, [facultyList, searchQuery, statusFilter]);
 
-  // Click row -> Load detailed profile (Image 2)
+  // Click row -> Load detailed profile
   const handleOpenDetail = async (facultyId) => {
     try {
       setLoading(true);
@@ -115,7 +118,7 @@ export default function TeachersProfiles() {
       setSelectedFaculty(detail);
       setViewMode('DETAIL');
     } catch {
-      setFeedback({ type: 'error', text: 'Failed to load faculty profile.' });
+      setFeedback({ type: 'error', text: 'Could not open teacher details. Please try again.' });
     } finally {
       setLoading(false);
     }
@@ -154,90 +157,97 @@ export default function TeachersProfiles() {
 
       setSelectedFaculty(updated);
       setShowEditModal(false);
-      setFeedback({ type: 'success', text: 'Profile updated successfully.' });
+      setFeedback({ type: 'success', text: 'Teacher profile updated successfully.' });
       await loadFacultyData();
     } catch {
-      setFeedback({ type: 'error', text: 'Failed to update profile.' });
+      setFeedback({ type: 'error', text: 'Failed to save changes. Please verify input data.' });
     } finally {
       setSaving(false);
-      setTimeout(() => setFeedback(null), 3000);
+      setTimeout(() => setFeedback(null), 3500);
     }
   };
 
   return (
     <div className="w-full max-w-[1450px] mx-auto space-y-6 pb-20 animate-fadeIn font-sans text-slate-800">
       
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* 1. Global Navigation Top Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-slate-100">
         <div>
-          <p className="text-[11px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
-            Faculty Management
-          </p>
-          <h2 className="text-2xl font-black text-slate-900 tracking-tight">
-            Teachers Profiles
-          </h2>
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-teal-700 uppercase tracking-wider">
+            <Building className="w-3.5 h-3.5" />
+            <span>Department of BCA · Faculty Records</span>
+          </div>
+          <h1 className="text-2xl font-black text-slate-900 tracking-tight mt-0.5">
+            {viewMode === 'DIRECTORY' ? 'Department Faculty Members' : selectedFaculty?.full_name}
+          </h1>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5 flex-wrap">
           <div className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs">
             <Calendar className="w-3.5 h-3.5 text-slate-400" />
-            <span>2026–27</span>
+            <span>Academic Year: 2026–27</span>
           </div>
-          <button className="p-2 bg-white border border-slate-200 rounded-xl text-slate-400 hover:text-slate-600 shadow-2xs">
+          <button className="p-2 bg-white border border-slate-200 rounded-xl text-slate-400 hover:text-slate-600 shadow-2xs cursor-pointer transition">
             <Bell className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
       {feedback && (
-        <div className={`p-4 rounded-2xl text-xs font-bold transition-all ${
+        <div className={`p-4 rounded-2xl text-xs font-bold transition-all flex items-center gap-2 ${
           feedback.type === 'success' 
             ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' 
             : 'bg-rose-50 text-rose-800 border border-rose-200'
         }`}>
-          {feedback.text}
+          {feedback.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" /> : <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />}
+          <span>{feedback.text}</span>
         </div>
       )}
 
       {/* ========================================================================= */}
-      {/* VIEW 1: TEACHERS DIRECTORY (EXACT MATCH FOR IMAGE 1 - image_332dc9.png)   */}
+      {/* VIEW 1: TEACHERS DIRECTORY (CLEAN, NO DUPLICATE HEADERS)                  */}
       {/* ========================================================================= */}
       {viewMode === 'DIRECTORY' && (
         <div className="space-y-6 animate-fadeIn">
           
-          {/* Top Title & Add Faculty Button */}
+          {/* Action Row & Subtitle */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider">Faculty Directory</p>
-              <h3 className="text-2xl font-black text-slate-900 tracking-tight">Teachers Profiles</h3>
-            </div>
+            <p className="text-xs text-slate-500 max-w-xl">
+              View teaching workloads, qualifications, and direct contact details for all appointed department teachers.
+            </p>
             <button
               type="button"
               onClick={() => navigate('/hod/faculty/pending')}
-              className="flex items-center gap-2 px-4 py-2.5 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer self-start sm:self-auto"
+              className="flex items-center justify-center gap-2 px-4 py-2.5 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer shrink-0"
             >
-              <Plus className="w-4 h-4 stroke-[3]" /> Add faculty
+              <Plus className="w-4 h-4 stroke-[3]" /> Add New Teacher
             </button>
           </div>
 
-          {/* 3 Metrics Cards (Matching Image 1) */}
+          {/* 3 Metric Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-1">
-              <p className="text-xs font-semibold text-slate-400">Total faculty</p>
+              <p className="text-xs font-semibold text-slate-400">Total Department Teachers</p>
               <h4 className="text-3xl font-black text-slate-900">{directoryStats.total_faculty}</h4>
-              <p className="text-[11px] font-bold text-teal-700 mt-1">Active department staff</p>
+              <p className="text-[11px] font-bold text-teal-700 mt-1 flex items-center gap-1">
+                <CheckCircle2 className="w-3 h-3" /> Appointed for current batches
+              </p>
             </div>
 
             <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-1">
-              <p className="text-xs font-semibold text-slate-400">Active profiles</p>
+              <p className="text-xs font-semibold text-slate-400">Verified & Teaching</p>
               <h4 className="text-3xl font-black text-slate-900">{directoryStats.active_profiles}</h4>
-              <p className="text-[11px] font-bold text-teal-700 mt-1">{directoryStats.completion_percentage}% verified</p>
+              <p className="text-[11px] font-bold text-teal-700 mt-1">
+                {directoryStats.completion_percentage}% records complete
+              </p>
             </div>
 
             <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-1">
-              <p className="text-xs font-semibold text-slate-400">Pending review</p>
+              <p className="text-xs font-semibold text-slate-400">Profile Updates Needed</p>
               <h4 className="text-3xl font-black text-slate-900">{directoryStats.pending_review}</h4>
-              <p className="text-[11px] font-bold text-amber-600 mt-1">Profiles requiring updates</p>
+              <p className="text-[11px] font-bold text-amber-600 mt-1">
+                {directoryStats.pending_review > 0 ? 'Requires attention / contact update' : 'All profiles up to date'}
+              </p>
             </div>
           </div>
 
@@ -245,21 +255,21 @@ export default function TeachersProfiles() {
           <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h4 className="text-base font-bold text-slate-900">Faculty directory</h4>
-                <p className="text-xs text-slate-400 mt-0.5">Search, filter, and review faculty records by department and status.</p>
+                <h3 className="text-base font-bold text-slate-900">Registered Faculty Members</h3>
+                <p className="text-xs text-slate-400 mt-0.5">Click on any teacher's row to inspect detailed teaching assignments and profile.</p>
               </div>
-              <span className="px-3 py-1 bg-slate-100 text-slate-600 rounded-full text-xs font-bold">
-                {filteredFaculty.length} records
+              <span className="px-3 py-1 bg-slate-100 text-slate-600 rounded-full text-xs font-bold w-fit">
+                Showing {filteredFaculty.length} of {facultyList.length}
               </span>
             </div>
 
-            {/* Search & Filter Controls (Matching Image 1) */}
+            {/* Search & Filter Controls */}
             <div className="flex flex-col sm:flex-row items-center gap-3">
               <div className="relative flex-1 w-full">
                 <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  placeholder="Search faculty, employee ID, or department"
+                  placeholder="Search by teacher name, ID, or email address..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-full pl-11 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-medium text-slate-700 outline-none focus:border-teal-600 focus:bg-white transition"
@@ -267,36 +277,32 @@ export default function TeachersProfiles() {
               </div>
 
               <div className="flex items-center gap-2 w-full sm:w-auto">
-                <select
-                  value="BCA"
-                  disabled
-                  className="px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-semibold text-slate-700 outline-none"
-                >
-                  <option value="BCA">Department: BCA</option>
-                </select>
+                <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-semibold text-slate-600">
+                  Dept: <strong className="text-slate-800 font-bold">BCA</strong>
+                </div>
 
                 <select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
-                  className="px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
+                  className="px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-semibold text-slate-700 outline-none cursor-pointer flex-1 sm:flex-initial"
                 >
-                  <option value="ALL">Status: All</option>
-                  <option value="ACTIVE">Active</option>
-                  <option value="INACTIVE">Review</option>
+                  <option value="ALL">Status: All Teachers</option>
+                  <option value="ACTIVE">Active Only</option>
+                  <option value="INACTIVE">Needs Update Only</option>
                 </select>
               </div>
             </div>
 
-            {/* Table (Matching Image 1) */}
+            {/* Table */}
             <div className="overflow-x-auto w-full">
               <table className="w-full text-left text-xs min-w-[750px]">
                 <thead>
                   <tr className="text-[10px] uppercase font-bold text-slate-400 border-b border-slate-100 pb-2">
-                    <th className="py-2.5 px-3">FACULTY</th>
+                    <th className="py-2.5 px-3">TEACHER NAME & CONTACT</th>
                     <th className="py-2.5 px-3">EMPLOYEE ID</th>
                     <th className="py-2.5 px-3">DEPARTMENT</th>
-                    <th className="py-2.5 px-3">DESIGNATION</th>
-                    <th className="py-2.5 px-3 text-right">STATUS</th>
+                    <th className="py-2.5 px-3">DESIGNATION / ROLE</th>
+                    <th className="py-2.5 px-3 text-right">PROFILE STATUS</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -304,13 +310,14 @@ export default function TeachersProfiles() {
                     <tr>
                       <td colSpan={5} className="py-16 text-center text-slate-400">
                         <Loader2 className="w-6 h-6 animate-spin text-teal-700 mx-auto mb-2" />
-                        <span>Loading real faculty records...</span>
+                        <span>Fetching teacher profiles...</span>
                       </td>
                     </tr>
                   ) : filteredFaculty.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-16 text-center text-slate-400">
-                        No faculty profiles found matching your search.
+                      <td colSpan={5} className="py-16 text-center text-slate-400 space-y-1">
+                        <p className="font-bold text-slate-600">No teachers found</p>
+                        <p className="text-[11px]">No faculty records matched "{searchQuery}". Try a different keyword.</p>
                       </td>
                     </tr>
                   ) : (
@@ -318,29 +325,31 @@ export default function TeachersProfiles() {
                       <tr 
                         key={`faculty-row-${f.id || idx}`}
                         onClick={() => handleOpenDetail(f.id)}
-                        className="hover:bg-slate-50/70 transition cursor-pointer"
+                        className="hover:bg-teal-50/30 transition cursor-pointer group"
                       >
                         <td className="py-3.5 px-3">
                           <div className="flex items-center gap-3">
-                            <div className="w-8 h-8 rounded-full bg-[#9de0d8] text-teal-900 font-bold text-xs flex items-center justify-center shrink-0">
+                            <div className="w-8 h-8 rounded-full bg-[#9de0d8] text-teal-900 font-bold text-xs flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
                               {getInitials(f.full_name)}
                             </div>
                             <div className="min-w-0">
-                              <p className="font-bold text-slate-900 text-xs truncate">{f.full_name}</p>
-                              <p className="text-[11px] text-slate-400 truncate">{f.email || '—'}</p>
+                              <p className="font-bold text-slate-900 text-xs truncate group-hover:text-teal-800 transition-colors">
+                                {f.full_name}
+                              </p>
+                              <p className="text-[11px] text-slate-400 truncate">{f.email || 'No email recorded'}</p>
                             </div>
                           </div>
                         </td>
                         <td className="py-3.5 px-3 font-mono font-medium text-slate-700">{f.employee_id || '—'}</td>
                         <td className="py-3.5 px-3 font-semibold text-slate-700">{f.department_code || 'BCA'}</td>
-                        <td className="py-3.5 px-3 font-medium text-slate-600">{f.designation}</td>
+                        <td className="py-3.5 px-3 font-medium text-slate-600">{f.designation || 'Faculty'}</td>
                         <td className="py-3.5 px-3 text-right">
                           <span className={`inline-block px-3 py-1 rounded-full text-[11px] font-bold ${
                             f.is_active 
                               ? 'bg-[#e4f7f4] text-[#107b70]' 
                               : 'bg-amber-50 text-amber-700 border border-amber-200'
                           }`}>
-                            {f.is_active ? 'Active' : 'Review'}
+                            {f.is_active ? 'Active' : 'Incomplete'}
                           </span>
                         </td>
                       </tr>
@@ -354,72 +363,68 @@ export default function TeachersProfiles() {
       )}
 
       {/* ========================================================================= */}
-      {/* VIEW 2: FACULTY PROFILE DETAIL (EXACT MATCH FOR IMAGE 2 - image_332e1e.png)*/}
+      {/* VIEW 2: TEACHER PROFILE DETAIL                                            */}
       {/* ========================================================================= */}
       {viewMode === 'DETAIL' && selectedFaculty && (
         <div className="space-y-6 animate-fadeIn">
           
-          {/* Header & Back Action */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <button
-                type="button"
-                onClick={() => setViewMode('DIRECTORY')}
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-teal-700 mb-2 cursor-pointer transition"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" /> Back to faculty directory
-              </button>
-              <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider">Faculty Profile</p>
-              <h3 className="text-2xl font-black text-slate-900 tracking-tight">{selectedFaculty.full_name}</h3>
-            </div>
+          {/* Back Action Bar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-100 shadow-2xs">
+            <button
+              type="button"
+              onClick={() => setViewMode('DIRECTORY')}
+              className="inline-flex items-center gap-2 text-xs font-bold text-slate-600 hover:text-teal-800 cursor-pointer transition w-fit"
+            >
+              <ArrowLeft className="w-4 h-4" /> Back to Teachers List
+            </button>
 
             <button
               type="button"
               onClick={handleOpenEdit}
-              className="flex items-center gap-2 px-5 py-2.5 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer self-start sm:self-auto"
+              className="flex items-center justify-center gap-2 px-4 py-2 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer self-start sm:self-auto"
             >
-              <Pencil className="w-3.5 h-3.5" /> Edit profile
+              <Pencil className="w-3.5 h-3.5" /> Edit Profile Details
             </button>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             
-            {/* Left 8 Columns: Profile Overview (Matching Image 2) */}
+            {/* Left 8 Columns: Main Information & Academic Responsibilities */}
             <div className="lg:col-span-8 bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-6">
               
-              {/* Header Box */}
-              <div className="flex items-center gap-4 pb-6 border-b border-slate-100">
-                <div className="w-16 h-16 rounded-3xl bg-[#dcf4f1] text-[#107b70] font-black text-xl flex items-center justify-center shrink-0">
+              {/* Profile Card Header */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-6 border-b border-slate-100">
+                <div className="w-16 h-16 rounded-3xl bg-[#dcf4f1] text-[#107b70] font-black text-2xl flex items-center justify-center shrink-0">
                   {getInitials(selectedFaculty.full_name)}
                 </div>
-                <div>
-                  <h4 className="text-xl font-bold text-slate-900">{selectedFaculty.full_name}</h4>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    {selectedFaculty.designation}, Department of {selectedFaculty.department_code || 'BCA'} · {selectedFaculty.employee_id}
-                  </p>
-                  <div className="flex items-center gap-2 mt-2">
-                    <span className="px-2.5 py-0.5 bg-[#e4f7f4] text-[#107b70] rounded-full text-[10px] font-bold">Active</span>
-                    <span className="px-2.5 py-0.5 bg-slate-100 text-slate-600 rounded-full text-[10px] font-bold">Permanent</span>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-xl font-bold text-slate-900">{selectedFaculty.full_name}</h3>
+                    <span className="px-2.5 py-0.5 bg-[#e4f7f4] text-[#107b70] rounded-full text-[10px] font-bold">Active Staff</span>
+                    <span className="px-2.5 py-0.5 bg-slate-100 text-slate-600 rounded-full text-[10px] font-bold">Full-Time Faculty</span>
                   </div>
+                  <p className="text-xs text-slate-400">
+                    {selectedFaculty.designation || 'Assistant Professor'} · Department of {selectedFaculty.department_code || 'BCA'}
+                  </p>
                 </div>
               </div>
 
-              {/* 4 Cards (Employee ID, Department, Designation, Joining date) */}
+              {/* 4 Quick Metadata Badges */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="bg-slate-50/70 rounded-2xl p-4">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">Employee ID</p>
-                  <p className="text-xs font-bold text-slate-900 mt-1">{selectedFaculty.employee_id || 'EMP-1042'}</p>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Employee ID</p>
+                  <p className="text-xs font-bold text-slate-900 mt-1 font-mono">{selectedFaculty.employee_id || '—'}</p>
                 </div>
                 <div className="bg-slate-50/70 rounded-2xl p-4">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">Department</p>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Department</p>
                   <p className="text-xs font-bold text-slate-900 mt-1">{selectedFaculty.department_code || 'BCA'}</p>
                 </div>
                 <div className="bg-slate-50/70 rounded-2xl p-4">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">Designation</p>
-                  <p className="text-xs font-bold text-slate-900 mt-1 truncate">{selectedFaculty.designation}</p>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Position</p>
+                  <p className="text-xs font-bold text-slate-900 mt-1 truncate">{selectedFaculty.designation || 'Professor'}</p>
                 </div>
                 <div className="bg-slate-50/70 rounded-2xl p-4">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">Joining date</p>
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Date of Joining</p>
                   <p className="text-xs font-bold text-slate-900 mt-1">
                     {selectedFaculty.joining_date || '01 Aug 2018'}
                   </p>
@@ -428,68 +433,75 @@ export default function TeachersProfiles() {
 
               {/* Contact Information */}
               <div className="space-y-3 pt-2">
-                <h5 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Contact information</h5>
+                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Direct Contacts</h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div className="flex items-center justify-between p-3 bg-slate-50 rounded-xl">
-                    <span className="text-slate-400">Email</span>
-                    <span className="font-semibold text-slate-800">{selectedFaculty.email || '—'}</span>
+                    <span className="text-slate-400 flex items-center gap-1.5"><Mail className="w-3.5 h-3.5" /> Email Address</span>
+                    <span className="font-semibold text-slate-800 truncate max-w-[180px]">{selectedFaculty.email || '—'}</span>
                   </div>
                   <div className="flex items-center justify-between p-3 bg-slate-50 rounded-xl">
-                    <span className="text-slate-400">Phone number</span>
-                    <span className="font-semibold text-slate-800">{selectedFaculty.phone_number}</span>
+                    <span className="text-slate-400 flex items-center gap-1.5"><Phone className="w-3.5 h-3.5" /> Phone Number</span>
+                    <span className="font-semibold text-slate-800">{selectedFaculty.phone_number || '—'}</span>
                   </div>
                 </div>
               </div>
 
-              {/* Academic Responsibilities */}
+              {/* Teaching Responsibilities Overview */}
               <div className="space-y-3 pt-2 border-t border-slate-100">
-                <h5 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Academic responsibilities</h5>
-                <div className="space-y-2 text-xs">
-                  <div className="flex items-center justify-between py-1">
-                    <span className="text-slate-400">Assigned subjects</span>
-                    <span className="font-bold text-slate-800">{selectedFaculty.assigned_subjects_count} subjects</span>
+                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Teaching Workload & Assignments</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="p-3.5 bg-slate-50/80 rounded-2xl space-y-1">
+                    <span className="text-slate-400 text-[11px] block">Subjects Currently Teaching</span>
+                    <strong className="text-base font-black text-slate-900 block">
+                      {selectedFaculty.assigned_subjects_count || 0} Subjects
+                    </strong>
+                    <p className="text-[11px] text-teal-700 font-semibold mt-1">Allocated in current semester</p>
                   </div>
-                  <div className="flex items-center justify-between py-1">
-                    <span className="text-slate-400">Assigned classes</span>
-                    <span className="font-bold text-slate-800">{selectedFaculty.assigned_classes_count} classes</span>
-                  </div>
-                  <div className="flex items-center justify-between py-1">
-                    <span className="text-slate-400">Professional information</span>
-                    <span className="font-semibold text-slate-700">{selectedFaculty.qualification || 'PhD, MCA, BSc'}</span>
+                  <div className="p-3.5 bg-slate-50/80 rounded-2xl space-y-1">
+                    <span className="text-slate-400 text-[11px] block">Assigned Batches / Classes</span>
+                    <strong className="text-base font-black text-slate-900 block">
+                      {selectedFaculty.assigned_classes_count || 0} Batches
+                    </strong>
+                    <p className="text-[11px] text-teal-700 font-semibold mt-1">Direct classroom engagement</p>
                   </div>
                 </div>
               </div>
 
-              {/* Documents List */}
+              {/* Uploaded Documents */}
               <div className="space-y-3 pt-2 border-t border-slate-100">
-                <h5 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Documents</h5>
+                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Official Documents & Records</h4>
                 <div className="space-y-2">
-                  {(selectedFaculty.documents || []).map((doc, idx) => (
-                    <div key={`doc-${idx}`} className="flex items-center justify-between p-3 bg-slate-50/70 border border-slate-100 rounded-2xl text-xs">
-                      <div className="flex items-center gap-2.5">
-                        <FileText className="w-4 h-4 text-teal-700" />
-                        <span className="font-bold text-slate-800">{doc.title}</span>
+                  {(selectedFaculty.documents || []).length === 0 ? (
+                    <p className="text-xs text-slate-400 py-3 italic">No additional documents uploaded for this profile.</p>
+                  ) : (
+                    selectedFaculty.documents.map((doc, idx) => (
+                      <div key={`doc-${idx}`} className="flex items-center justify-between p-3 bg-slate-50/70 border border-slate-100 rounded-2xl text-xs">
+                        <div className="flex items-center gap-2.5">
+                          <FileText className="w-4 h-4 text-teal-700" />
+                          <span className="font-bold text-slate-800">{doc.title}</span>
+                        </div>
+                        <span className="text-[11px] text-slate-400">
+                          {doc.status} · {doc.date}
+                        </span>
                       </div>
-                      <span className="text-[11px] text-slate-400">
-                        {doc.status} · {doc.date}
-                      </span>
-                    </div>
-                  ))}
+                    ))
+                  )}
                 </div>
               </div>
+
             </div>
 
-            {/* Right 4 Columns: Professional Information Cards (Matching Image 2) */}
+            {/* Right 4 Columns: Academic Background & Specific Course Allocations */}
             <div className="lg:col-span-4 space-y-4">
               <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4">
                 <div>
-                  <h4 className="text-sm font-bold text-slate-900">Professional information</h4>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Qualification, specialization, and academic background.</p>
+                  <h4 className="text-sm font-bold text-slate-900">Academic Background</h4>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Degrees, core specialization, and verified experience.</p>
                 </div>
 
                 <div className="space-y-3 text-xs divide-y divide-slate-100">
                   <div className="pt-2 flex items-center justify-between">
-                    <span className="text-slate-400">Qualification</span>
+                    <span className="text-slate-400">Highest Degree</span>
                     <span className="font-bold text-slate-900">{selectedFaculty.qualification || 'PhD Computer Science'}</span>
                   </div>
                   <div className="pt-2 flex items-center justify-between">
@@ -497,19 +509,19 @@ export default function TeachersProfiles() {
                     <span className="font-bold text-slate-900">{selectedFaculty.specialization || 'Data Science'}</span>
                   </div>
                   <div className="pt-2 flex items-center justify-between">
-                    <span className="text-slate-400">Teaching experience</span>
-                    <span className="font-bold text-slate-900">12 years</span>
+                    <span className="text-slate-400">Teaching Experience</span>
+                    <span className="font-bold text-slate-900">12+ Years</span>
                   </div>
                   <div className="pt-2 flex items-center justify-between">
-                    <span className="text-slate-400">Research publications</span>
-                    <span className="font-bold text-slate-900">18 papers</span>
+                    <span className="text-slate-400">Published Papers</span>
+                    <span className="font-bold text-slate-900">18 Publications</span>
                   </div>
                 </div>
 
-                {/* Assigned Subjects Card */}
+                {/* Assigned Courses List */}
                 <div className="pt-3 border-t border-slate-100 space-y-1.5">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">Assigned subjects</p>
-                  <p className="text-xs text-slate-600 leading-relaxed font-medium">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Courses Handled</p>
+                  <p className="text-xs text-slate-700 leading-relaxed font-semibold">
                     {selectedFaculty.assigned_subjects?.length > 0 
                       ? selectedFaculty.assigned_subjects.map(s => s.name).join(', ')
                       : 'Data Structures, Computer Networks, Research Methodology'
@@ -517,13 +529,13 @@ export default function TeachersProfiles() {
                   </p>
                 </div>
 
-                {/* Assigned Classes Card */}
+                {/* Assigned Classes */}
                 <div className="pt-3 border-t border-slate-100 space-y-1.5">
-                  <p className="text-[10px] font-bold text-slate-400 uppercase">Assigned classes</p>
-                  <p className="text-xs text-slate-600 leading-relaxed font-medium">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Assigned Classes</p>
+                  <p className="text-xs text-slate-700 leading-relaxed font-semibold">
                     {selectedFaculty.assigned_classes?.length > 0 
                       ? selectedFaculty.assigned_classes.map(c => c.class_name).join(', ')
-                      : 'BCA Sem 3, BCA Sem 5'
+                      : 'BCA Semester 3, BCA Semester 5'
                     }
                   </p>
                 </div>
@@ -535,20 +547,20 @@ export default function TeachersProfiles() {
       )}
 
       {/* ========================================================================= */}
-      {/* EDIT PROFILE MODAL                                                       */}
+      {/* EDIT PROFILE MODAL                                                        */}
       {/* ========================================================================= */}
       {showEditModal && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl animate-scaleIn border border-slate-100">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div>
-                <h3 className="text-base font-black text-slate-900">Edit Faculty Profile</h3>
-                <p className="text-xs text-slate-400 mt-0.5">Update personal and qualification records.</p>
+                <h3 className="text-base font-black text-slate-900">Update Teacher Information</h3>
+                <p className="text-xs text-slate-400 mt-0.5">Edit personal and qualification details for {selectedFaculty.full_name}.</p>
               </div>
               <button 
                 type="button" 
                 onClick={() => setShowEditModal(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg"
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -563,6 +575,7 @@ export default function TeachersProfiles() {
                     value={editForm.first_name}
                     onChange={(e) => setEditForm(prev => ({ ...prev, first_name: e.target.value }))}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
+                    required
                   />
                 </div>
                 <div>
@@ -577,17 +590,18 @@ export default function TeachersProfiles() {
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">Email</label>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Email Address</label>
                 <input
                   type="email"
                   value={editForm.email}
                   onChange={(e) => setEditForm(prev => ({ ...prev, email: e.target.value }))}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
+                  required
                 />
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">Qualification</label>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Educational Qualification</label>
                 <input
                   type="text"
                   placeholder="e.g. PhD Computer Science, MCA"
@@ -598,10 +612,10 @@ export default function TeachersProfiles() {
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">Specialization</label>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Area of Specialization</label>
                 <input
                   type="text"
-                  placeholder="e.g. Artificial Intelligence, Data Science"
+                  placeholder="e.g. Machine Learning, Cloud Computing"
                   value={editForm.specialization}
                   onChange={(e) => setEditForm(prev => ({ ...prev, specialization: e.target.value }))}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
@@ -622,7 +636,7 @@ export default function TeachersProfiles() {
                   className="px-5 py-2 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl font-bold transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                  Save Profile
+                  Save Changes
                 </button>
               </div>
             </form>

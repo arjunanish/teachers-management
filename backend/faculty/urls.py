@@ -9,7 +9,9 @@ from .views import (
     HODFacultyManagementViewSet,
     HODDashboardSummaryView,
     TeacherDashboardSummaryView,
-    HODDepartmentCodeUpdateView
+    HODDepartmentCodeUpdateView,
+    TeacherFineViewSet,
+    TeacherNotesViewSet
 )
 
 router = DefaultRouter()
@@ -17,6 +19,8 @@ router.register(r'teachers', TeacherProfileViewSet, basename='teachers')
 router.register(r'assignments', TeacherAssignmentViewSet, basename='assignments')
 router.register(r'pending', PendingTeacherApprovalViewSet, basename='pending-teachers')
 router.register(r'hod/teachers', HODFacultyManagementViewSet, basename='hod-teachers')
+router.register(r'fines', TeacherFineViewSet, basename='teacher-fines')
+router.register(r'notes', TeacherNotesViewSet, basename='teacher-notes')
 
 
 

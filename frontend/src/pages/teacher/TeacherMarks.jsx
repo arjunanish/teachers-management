@@ -104,7 +104,8 @@ export default function TeacherMarks() {
       setFeedback(null);
 
       const marksArray = Object.entries(marksState).map(([enrollmentId, vals]) => ({
-        enrollment_id: Number(enrollmentId),
+        enrollment: Number(enrollmentId),
+          enrollment_id: Number(enrollmentId),
         marks_obtained: vals.marks_obtained !== '' ? Number(vals.marks_obtained) : null,
         is_absent: vals.is_absent,
         remarks: vals.remarks
@@ -152,7 +153,7 @@ export default function TeacherMarks() {
     }
   };
 
-  const isLocked = sheetData?.roster?.some((r) => r.status === 'SUBMITTED' || r.status === 'APPROVED');
+  const isLocked = ['SUBMITTED', 'LOCKED', 'APPROVED'].includes(sheetData?.status) || sheetData?.roster?.some((r) => r.status === 'SUBMITTED' || r.status === 'APPROVED');
 
   return (
     <div className="w-full max-w-[1500px] mx-auto space-y-5 animate-fadeIn pb-12">

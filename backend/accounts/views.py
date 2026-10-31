@@ -844,3 +844,21 @@ class TeacherStudentApprovalViewSet(viewsets.ReadOnlyModelViewSet):
             {"message": f"Student registration for '{candidate.username}' rejected."},
             status=status.HTTP_200_OK
         )
+
+from rest_framework.views import APIView
+from rest_framework.permissions import IsAuthenticated
+
+class ChangePasswordView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        user = request.user
+        old_pwd = request.data.get("old_password", "")
+        new_pwd = request.data.get("new_password", "")
+        if not user.check_password(old_pwd):
+            return Response({"error": "Current password is incorrect."}, status=status.HTTP_400_BAD_REQUEST)
+        if len(new_pwd) < 6:
+            return Response({"error": "New password must be at least 6 characters long."}, status=status.HTTP_400_BAD_REQUEST)
+        user.set_password(new_pwd)
+        user.save()
+        return Response({"message": "Password updated successfully."}, status=status.HTTP_200_OK)

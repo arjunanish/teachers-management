@@ -148,13 +148,23 @@ class StudentSubjectEnrollment(models.Model):
     def clean(self):
         super().clean()
         if self.student_academic_enrollment_id and self.course_basket_item_id:
-            if (
-                self.student_academic_enrollment.academic_class_id
-                != self.course_basket_item.course_basket.academic_class_id
-            ):
-                raise ValidationError({
-                    'course_basket_item': 'The paper must be offered to the student enrollment cohort.'
-                })
+            paper_type = self.course_basket_item.paper_type
+            student_class = self.student_academic_enrollment.academic_class
+            basket = self.course_basket_item.course_basket
+
+            # Core & Elective must belong to student's own department / class
+            if paper_type in ['CORE', 'ELECTIVE']:
+                if (
+                    student_class.id != basket.academic_class_id
+                    and student_class.course.department_id != basket.academic_class.course.department_id
+                ):
+                    raise ValidationError(
+                        {'course_basket_item': 'Core and Elective papers must belong to the student department cohort.'}
+                    )
+
+            # Minor / MDC / SEC / VAC are cross-departmental papers permitted under FYUGP
+            elif paper_type in ['MINOR', 'MDC', 'SEC', 'VAC']:
+                pass
 
     def save(self, *args, **kwargs):
         if self.status == self.Status.WITHDRAWN:
@@ -223,3 +233,72 @@ class ParentStudentLink(models.Model):
 
     def __str__(self):
         return f"{self.parent.user.username} -> {self.student.admission_number} ({self.relationship_type})"
+
+class StudentLeaveRequest(models.Model):
+    class LeaveStatus(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        APPROVED = 'APPROVED', 'Approved'
+        REJECTED = 'REJECTED', 'Rejected'
+    enrollment = models.ForeignKey(StudentAcademicEnrollment, on_delete=models.CASCADE, related_name='leave_requests')
+    leave_type = models.CharField(max_length=50, default='Medical Leave')
+    start_date = models.DateField(auto_now_add=True)
+    end_date = models.DateField(auto_now_add=True)
+    reason = models.TextField(default='Viral fever and doctor advised rest.')
+    status = models.CharField(max_length=20, choices=LeaveStatus.choices, default=LeaveStatus.PENDING, db_index=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)
+    review_remarks = models.TextField(blank=True, default='')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+class StudentFine(models.Model):
+    class FineType(models.TextChoices):
+        ID_REPLACEMENT = 'ID replacement', 'ID replacement'
+        LATE_ARRIVAL = 'Late arrival', 'Late arrival'
+        UNIFORM_VIOLATION = 'Uniform violation', 'Uniform violation'
+        LIBRARY = 'Library', 'Library'
+        LAB_DAMAGE = 'Lab damage', 'Lab damage'
+        DISCIPLINARY = 'Disciplinary', 'Disciplinary'
+        LATE_FEE = 'Late fee', 'Late fee'
+        OTHER = 'Other', 'Other'
+
+    class PaymentStatus(models.TextChoices):
+        UNPAID = 'Unpaid', 'Unpaid'
+        PAID = 'Paid', 'Paid'
+        WAIVED = 'Waived', 'Waived'
+
+    enrollment = models.ForeignKey(
+        'students.StudentAcademicEnrollment',
+        on_delete=models.CASCADE,
+        related_name='fines'
+    )
+    fine_type = models.CharField(max_length=50, default='Disciplinary')
+    reason = models.TextField(blank=True, default='')
+    amount = models.DecimalField(max_digits=10, decimal_places=2, default=100.00)
+    date = models.DateField(default=timezone.now)
+    status = models.CharField(
+        max_length=20,
+        choices=PaymentStatus.choices,
+        default=PaymentStatus.UNPAID,
+        db_index=True
+    )
+    receipt_number = models.CharField(max_length=50, blank=True, null=True)
+    paid_at = models.DateTimeField(blank=True, null=True)
+    issued_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='issued_fines'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['status', '-date', '-created_at']
+
+    def __str__(self):
+        return f"{self.enrollment.student} - {self.fine_type} (₹{self.amount})"        
