@@ -57,6 +57,8 @@ def get_safe_hod_department(user):
             dept = user.headed_departments.first()
         elif hasattr(user, 'department') and user.department:
             dept = user.department
+        elif hasattr(user, 'teacher_profile') and getattr(user.teacher_profile, 'department', None):
+            dept = user.teacher_profile.department
         elif (
             getattr(user, 'role', '') in [
                 getattr(getattr(CustomUser, 'Role', None), 'ADMIN', 'ADMIN'),
@@ -68,6 +70,15 @@ def get_safe_hod_department(user):
         ):
             dept = Department.objects.filter(is_active=True).first()
     return dept
+
+
+def get_teacher_display_name(teacher):
+    if not teacher:
+        return "Unknown Faculty"
+    user_obj = getattr(teacher, 'user', teacher)
+    if hasattr(user_obj, 'get_full_name') and user_obj.get_full_name():
+        return user_obj.get_full_name().strip()
+    return getattr(user_obj, 'username', str(user_obj))
 
 
 class IsHODOrAdminUser(permissions.BasePermission):
@@ -245,6 +256,16 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
     filterset_fields = ['academic_class', 'semester_number', 'is_active']
     search_fields = ['name', 'academic_class__course__name']
 
+    def _get_teacher_assignment_model(self):
+        for app_label in ['faculty', 'teachers', 'academics']:
+            try:
+                model = apps.get_model(app_label, 'TeacherAssignment')
+                if model:
+                    return model
+            except LookupError:
+                continue
+        return None
+
     def get_queryset(self):
         user = self.request.user
         if not user or not user.is_authenticated:
@@ -263,7 +284,6 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             if dept:
                 qs = qs.filter(academic_class__course__department=dept)
 
-        # Filters for Year of Study, Semester, Batch, and Scheme
         year_param = self.request.query_params.get('year_of_study') or self.request.query_params.get('year_number')
         if year_param:
             try:
@@ -280,7 +300,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
         batch_param = self.request.query_params.get('admission_batch') or self.request.query_params.get('academic_year')
         if batch_param:
-            clean_b = batch_param.strip().replace('–', '-')
+            clean_b = batch_param.strip().replace('–', '-').replace('—', '-')
             qs = qs.filter(
                 Q(academic_class__academic_year__name__iexact=batch_param.strip()) |
                 Q(academic_class__academic_year__name__iexact=clean_b)
@@ -324,11 +344,56 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         user_role = getattr(user, 'role', '')
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
             dept = get_safe_hod_department(user)
-            if dept and instance.academic_class.course.department_id != dept.id:
+            if (
+                dept
+                and instance.academic_class
+                and hasattr(instance.academic_class, 'course')
+                and getattr(instance.academic_class.course, 'department_id', None) != dept.id
+            ):
                 raise PermissionDenied(
                     "You cannot delete course baskets belonging to another department."
                 )
-        instance.delete()
+
+        # Cascading deletion to resolve ProtectedError
+        with transaction.atomic():
+            items = instance.items.all()
+            
+            # 1. Clean TimetableSlot dependencies
+            try:
+                TimetableSlot = apps.get_model('timetable', 'TimetableSlot')
+                if TimetableSlot:
+                    TimetableSlot.objects.filter(course_basket_item__in=items).delete()
+            except LookupError:
+                pass
+
+            # 2. Clean TeacherAssignment dependencies
+            TeacherAssignment = self._get_teacher_assignment_model()
+            if TeacherAssignment:
+                TeacherAssignment.objects.filter(course_basket_item__in=items).delete()
+
+            # 3. Clean StudentSubjectEnrollment dependencies
+            try:
+                StudentEnrollment = apps.get_model('students', 'StudentSubjectEnrollment')
+                if StudentEnrollment:
+                    StudentEnrollment.objects.filter(course_basket_item__in=items).delete()
+            except LookupError:
+                pass
+
+            # 4. Clean CourseBasketItem records
+            items.delete()
+
+            # 5. Delete the CourseBasket instance
+            instance.delete()
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        basket_id = instance.id
+        sem_num = instance.semester_number
+        self.perform_destroy(instance)
+        return Response(
+            {"detail": f"Semester {sem_num} basket (ID: {basket_id}) deleted successfully."},
+            status=status.HTTP_200_OK
+        )
 
     @action(detail=False, methods=['get'], url_path='saved-structure')
     def saved_structure(self, request):
@@ -423,16 +488,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(basket)
         data = serializer.data
 
-        # നിലവിലുള്ള സജീവ അസൈൻമെന്റുകൾ കണ്ടെത്തുന്നു
-        TeacherAssignment = None
-        for app_label in ['faculty', 'teachers', 'academics']:
-            try:
-                TeacherAssignment = apps.get_model(app_label, 'TeacherAssignment')
-                if TeacherAssignment:
-                    break
-            except LookupError:
-                continue
-
+        TeacherAssignment = self._get_teacher_assignment_model()
         assignment_map = {}
         if TeacherAssignment and basket.academic_class_id:
             existing_ta = TeacherAssignment.objects.filter(
@@ -494,11 +550,9 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         data['has_existing_allocation'] = len(allocated_items) > 0
 
         return Response(data, status=status.HTTP_200_OK)
+
     @action(detail=False, methods=['post'], url_path='reset-allocation')
     def reset_allocation(self, request):
-        """
-        Deactivates all allocations for an academic class & basket so HOD can re-allocate from scratch.
-        """
         academic_class_id = request.data.get('academic_class_id')
         semester_number = request.data.get('semester_number')
 
@@ -523,9 +577,6 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='remove-assignment')
     def remove_assignment(self, request):
-        """
-        Deactivates a single subject assignment when removed during edit.
-        """
         assignment_id = request.data.get('assignment_id')
         basket_item_id = request.data.get('course_basket_item_id')
 
@@ -740,26 +791,11 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
         except LookupError:
             return Response([], status=status.HTTP_200_OK)
 
-def get_teacher_display_name(teacher):
-    """
-    TeacherProfile അല്ലെങ്കിൽ CustomUser ഇൻസ്റ്റൻസിൽ നിന്ന് 
-    ശരിയായ ഫുൾ നെയിം സുരക്ഷിതമായി കണ്ടെത്തുന്നു.
-    """
-    if not teacher:
-        return "Unknown Faculty"
-    user_obj = getattr(teacher, 'user', teacher)
-    if hasattr(user_obj, 'get_full_name') and user_obj.get_full_name():
-        return user_obj.get_full_name().strip()
-    return getattr(user_obj, 'username', str(user_obj))
-
 
 class SubjectAllocationViewSet(viewsets.ViewSet):
     permission_classes = [IsAuthenticated, IsHODOrAdminUser]
 
     def _get_teacher_assignment_model(self):
-        """
-        ഇൻസ്റ്റാൾ ചെയ്ത ആപ്പുകളിൽ നിന്ന് TeacherAssignment മോഡൽ കണ്ടെത്തുന്നു.
-        """
         for app_label in ['faculty', 'teachers', 'academics']:
             try:
                 model = apps.get_model(app_label, 'TeacherAssignment')
@@ -769,9 +805,6 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                 continue
         return None
 
-    # =========================================================================
-    # 1. ALL ALLOCATIONS HISTORY (404 എറർ പരിഹരിച്ചത് ഇവിടെയാണ്)
-    # =========================================================================
     @action(detail=False, methods=['get'], url_path='all-allocations')
     def all_allocations(self, request):
         user = request.user
@@ -828,9 +861,6 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
 
         return Response(results, status=status.HTTP_200_OK)
 
-    # =========================================================================
-    # 2. CHECK EXISTING ALLOCATIONS
-    # =========================================================================
     @action(detail=False, methods=['get'], url_path='check-existing')
     def check_existing(self, request):
         academic_class_id = request.query_params.get('academic_class_id')
@@ -874,9 +904,6 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             "existing_assignments": assignments
         }, status=status.HTTP_200_OK)
 
-    # =========================================================================
-    # 3. BULK SAVE (തിരഞ്ഞെടുത്ത 6 എണ്ണം മാത്രം നിലനിർത്തുന്നു, ബാക്കി തനിയെ ഒഴിവാക്കും)
-    # =========================================================================
     @action(detail=False, methods=['post'], url_path='bulk-save')
     def bulk_save(self, request):
         serializer = BulkSubjectAllocationSerializer(data=request.data, context={'request': request})
@@ -905,19 +932,16 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
 
         submitted_basket_item_ids = [a['course_basket_item_id'] for a in allocations]
 
-        # ഈ സബ്ജക്റ്റുകൾ ഉൾപ്പെടുന്ന ബാസ്കറ്റ് കണ്ടെത്തുന്നു
         basket_ids = list(CourseBasketItem.objects.filter(
             id__in=submitted_basket_item_ids
         ).values_list('course_basket_id', flat=True).distinct())
 
-        # നിലവിലുള്ള സജീവ അലോക്കേഷനുകൾ പരിശോധിക്കുന്നു
         cohort_assignments = TeacherAssignment.objects.filter(
             academic_class=academic_class,
             course_basket_item__course_basket_id__in=basket_ids,
             is_active=True
         ).select_related('course_basket_item__subject', 'teacher')
 
-        # ആദ്യമായി ചെയ്യുമ്പോൾ അല്ലാതെ നേരിട്ട് ഓവർറൈറ്റ് വേണ്ടാത്ത അവസ്ഥയിൽ മാത്രം 409
         if cohort_assignments.exists() and not overwrite:
             conflict_data = []
             for ea in cohort_assignments:
@@ -942,13 +966,10 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
 
         saved_pairs = []
         with transaction.atomic():
-            # 🔥 പ്രധാനം: നിങ്ങൾ സമർപ്പിച്ച 6 സബ്ജക്റ്റുകളിൽ ഇല്ലാത്ത, മുൻപ് ആ ബാസ്കറ്റിൽ 
-            # ആക്ടീവ് ആയി കിടന്നിരുന്ന ബാക്കി എല്ലാ സബ്ജക്റ്റുകളെയും തനിയെ ഡീആക്ടിവേറ്റ് ചെയ്യുന്നു!
             cohort_assignments.exclude(
                 course_basket_item_id__in=submitted_basket_item_ids
             ).update(is_active=False)
 
-            # സമർപ്പിച്ച 6 സബ്ജക്റ്റുകൾ മാത്രം സേവ് ചെയ്യുകയോ അപ്ഡേറ്റ് ചെയ്യുകയോ ചെയ്യുന്നു
             for item in allocations:
                 basket_item = get_object_or_404(
                     CourseBasketItem.objects.select_related('subject', 'course_basket__academic_class'),
@@ -998,9 +1019,6 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             "saved_pairs": saved_pairs
         }, status=status.HTTP_200_OK)
 
-    # =========================================================================
-    # 4. RESET ENTIRE ALLOCATION (ക്ലിയർ ചെയ്തു ആദ്യം മുതൽ ചെയ്യാൻ)
-    # =========================================================================
     @action(detail=False, methods=['post'], url_path='reset-allocation')
     def reset_allocation(self, request):
         academic_class_id = request.data.get('academic_class_id')

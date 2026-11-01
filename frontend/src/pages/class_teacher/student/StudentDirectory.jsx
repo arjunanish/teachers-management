@@ -9,7 +9,7 @@ import {
   RefreshCw,
   AlertTriangle
 } from 'lucide-react';
-import { teacherService } from '../../api/teacherService';
+import { teacherService } from '../../../api/teacherService';
 
 export default function StudentDirectory({
   data: initialData,

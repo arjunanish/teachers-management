@@ -10,7 +10,8 @@ import {
   AlertTriangle,
   User
 } from 'lucide-react';
-import apiClient from '../../api/client';
+import { teacherService } from '../../../api/teacherService';
+import apiClient from '../../../api/client';
 
 export default function StudentMarksDrillDown({ onBack }) {
   const [students, setStudents] = useState([]);

@@ -20,7 +20,7 @@ import {
   Save,
   X
 } from 'lucide-react';
-import { teacherService } from '../../api/teacherService';
+import { teacherService } from '../../../api/teacherService';
 
 export default function StudentProfileDetail({ studentId, onBack }) {
   const [activeTab, setActiveTab] = useState('Profile');

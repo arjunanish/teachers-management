@@ -1,5 +1,6 @@
 import apiClient from './client'; // Change to './apiClient' if your file is named apiClient.js
 
+
 export const manualCreateSubject = async (payload) => {
   const formattedPayload = {
     semester: String(payload.semester || '').trim(),
@@ -49,7 +50,6 @@ export const hodService = {
     return res.data?.results || res.data || [];
   },
 
-
   approveTeacher: async (id) => {
     const res = await apiClient.post(`/faculty/pending/${id}/approve/`);
     return res.data;
@@ -74,14 +74,17 @@ export const hodService = {
     const res = await apiClient.get(`/faculty/teachers/${id}/`);
     return res.data;
   },
+
   getFacultyDirectoryStats: async () => {
     const res = await apiClient.get('/faculty/teachers/directory-stats/');
     return res.data;
   },
+
   updateFacultyProfile: async (id, payload) => {
     const res = await apiClient.patch(`/faculty/teachers/${id}/`, payload);
     return res.data;
   },
+
   getFacultyWorkloadDetail: async (teacherId) => {
     const res = await apiClient.get(`/faculty/teachers/${teacherId}/workload/`);
     return res.data;
@@ -148,8 +151,8 @@ export const hodService = {
     return res.data;
   },
 
-  getSubjects: async () => {
-    const res = await apiClient.get('/academics/subjects/');
+  getSubjects: async (params = {}) => {
+    const res = await apiClient.get('/academics/subjects/', { params });
     return res.data?.results || res.data || [];
   },
 
@@ -204,16 +207,19 @@ export const hodService = {
   },
 
   // ==========================================
-  // 5. Students & Level 2 Detail Modules
+  // 5. Students & Level 2 Detail Modules (Live API)
   // ==========================================
   getStudents: async (params = {}) => {
-    const res = await apiClient.get('/students/profiles/', { params });
-    return res.data?.results || res.data || [];
+    const res = await apiClient.get('/students/class-roster/', { params });
+    return res.data?.results || res.data?.students || res.data || [];
   },
 
+  // FIXED: Pointed to live /students/class-roster/ with query param
   getStudentsByClass: async (classId, params = {}) => {
-    const res = await apiClient.get(`/students/enrollments/by-class/${classId}/`, { params });
-    return res.data?.results || res.data || [];
+    const res = await apiClient.get('/students/class-roster/', { 
+      params: { class_id: classId, ...params } 
+    });
+    return res.data?.results || res.data?.students || res.data || [];
   },
 
   getStudentModules: async (studentId) => {
@@ -232,7 +238,19 @@ export const hodService = {
   },
 
   // ==========================================
-  // 6. Announcements & Notifications
+  // 6. Notes & Learning Materials
+  // ==========================================
+  getSubjectNotes: async (params = {}) => {
+    try {
+      const res = await apiClient.get('/faculty/subject-notes/', { params });
+      return Array.isArray(res.data) ? res.data : res.data?.results || [];
+    } catch {
+      return [];
+    }
+  },
+
+  // ==========================================
+  // 7. Announcements & Notifications
   // ==========================================
   getAnnouncements: async (params = {}) => {
     const res = await apiClient.get('/notifications/', { params });
@@ -245,7 +263,7 @@ export const hodService = {
   },
 
   // ==========================================
-  // 7. Faculty Leaves
+  // 8. Faculty Leaves
   // ==========================================
   getFacultyLeaves: async (params = {}) => {
     try {
@@ -257,7 +275,7 @@ export const hodService = {
   },
 
   // ==========================================
-  // 8. Analytics
+  // 9. Analytics
   // ==========================================
   getClassAttendanceAnalytics: async (classId) => {
     const res = await apiClient.get(`/analytics/attendance/class/${classId}/`);
@@ -265,8 +283,13 @@ export const hodService = {
   },
 
   // ==========================================
-  // 9. Timetable Module
+  // 10. Timetable Module (Deduplicated & Cleaned)
   // ==========================================
+  getTimetableConfig: async () => {
+    const res = await apiClient.get('/timetable/slots/hod-config/');
+    return res.data;
+  },
+
   getPeriods: async (params = {}) => {
     const res = await apiClient.get('/timetable/periods/', { params });
     return res.data?.results || res.data || [];
@@ -303,7 +326,7 @@ export const hodService = {
   },
 
   // ==========================================
-  // 10. Department Setup
+  // 11. Department Setup
   // ==========================================
   getDepartmentCode: async () => {
     const response = await apiClient.get('/faculty/department-code/');
@@ -316,7 +339,7 @@ export const hodService = {
   },
 
   // ==========================================
-  // 11. College Basket & Subject Allocation
+  // 12. College Basket & Subject Allocation
   // ==========================================
   getSavedStructure: async () => {
     const res = await apiClient.get('/academics/course-baskets/saved-structure/');
@@ -375,7 +398,6 @@ export const hodService = {
     return res.data;
   },
 
-
   checkExistingAllocations: async (academicClassId, basketId = null) => {
     const params = { academic_class_id: academicClassId };
     if (basketId) params.basket_id = basketId;
@@ -387,10 +409,12 @@ export const hodService = {
     const res = await apiClient.post('/academics/subject-allocations/bulk-save/', payload);
     return res.data;
   },
+
   getAllAllocations: async () => {
     const res = await apiClient.get('/academics/subject-allocations/all-allocations/');
     return res.data || [];
   },
+
   removeSubjectAssignment: async (payload) => {
     const res = await apiClient.post('/academics/subject-allocations/remove-assignment/', payload);
     return res.data;
@@ -400,46 +424,61 @@ export const hodService = {
     const res = await apiClient.post('/academics/subject-allocations/reset-allocation/', payload);
     return res.data;
   },
-  // ==========================================
-  // 9. Timetable Module
-  // ==========================================
-  getTimetableConfig: async () => {
-    const res = await apiClient.get('/timetable/slots/hod-config/');
+  // 1. Course Basket by Context (S5/S3 ഫിൽട്ടർ ചെയ്യാനും അലോക്കേഷൻ എടുക്കാനും)
+  // 1. Course Basket by Context
+  getCourseBasketByContext: async (params) => {
+    const res = await apiClient.get('/academics/course-baskets/by-context/', { params });
     return res.data;
   },
 
-  getPeriods: async (params = {}) => {
-    const res = await apiClient.get('/timetable/periods/', { params });
-    return res.data?.results || res.data || [];
+  // 2. പീരിയഡ് ടൈമിംഗ് അപ്ഡേറ്റ് ചെയ്യാൻ
+  updatePeriodTimings: async (timings) => {
+    const res = await apiClient.post('/timetable/periods/bulk-update-timings/', { timings });
+    return res.data;
   },
-
-  getClassrooms: async (params = {}) => {
-    const res = await apiClient.get('/timetable/classrooms/', { params });
-    return res.data?.results || res.data || [];
+  getStudentSemesterResults: async (studentId, semester) => {
+    const res = await apiClient.get(`/students/results/${studentId}/`, {
+      params: { semester }
+    });
+    return res.data;
   },
-
-  getTimetableSlots: async (params = {}) => {
-    const res = await apiClient.get('/timetable/slots/', { params });
-    return res.data?.results || res.data || [];
-  },
-
-  createTimetableSlot: async (data) => {
-    const res = await apiClient.post('/timetable/slots/', data);
+  // വിദ്യാർത്ഥിയുടെ യഥാർത്ഥ കോഴ്സ് രജിസ്ട്രേഷൻ വിവരങ്ങളും ആ സെമസ്റ്ററിലെ വിഷയങ്ങളും ഫെച്ച് ചെയ്യാൻ
+  getRegistrationConfig: async (params) => {
+    const res = await apiClient.get('/students/subject-enrollments/registration-config/', { params });
     return res.data;
   },
 
-  updateTimetableSlot: async (id, data) => {
-    const res = await apiClient.put(`/timetable/slots/${id}/`, data);
+  // എച്ച്.ഒ.ഡിക്ക് കോഴ്സ് രജിസ്ട്രേഷൻ ആറ്റോമിക്കലായി സേവ് / മോഡിഫൈ ചെയ്യാൻ
+  saveStudentRegistration: async (payload) => {
+    const res = await apiClient.post('/students/subject-enrollments/save-student-registration/', payload);
+    return res.data;
+  },
+  // നോട്സ് ഫെച്ച് ചെയ്യാൻ
+  getSubjectNotes: async (params = {}) => {
+    const res = await apiClient.get('/faculty/subject-notes/', { params });
+    return Array.isArray(res.data) ? res.data : res.data?.results || [];
+  },
+
+  // എച്ച്.ഒ.ഡിക്ക് പുതിയ നോട്ട് അപ്‌ലോഡ് ചെയ്യാൻ
+  uploadSubjectNote: async (formData) => {
+    const res = await apiClient.post('/faculty/subject-notes/', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    });
     return res.data;
   },
 
-  deleteTimetableSlot: async (id) => {
-    const res = await apiClient.delete(`/timetable/slots/${id}/`);
+  // നോട്ട് ഡിലീറ്റ് ചെയ്യാൻ
+  deleteSubjectNote: async (id) => {
+    const res = await apiClient.delete(`/faculty/subject-notes/${id}/`);
+    return res.data;
+  },
+  getDisciplinaryRecords: async (params = {}) => {
+    const res = await apiClient.get('/students/disciplinary/', { params });
     return res.data;
   },
 
-  checkTimetableConflict: async (data) => {
-    const res = await apiClient.post('/timetable/slots/check-conflict/', data);
+  createDisciplinaryRecord: async (payload) => {
+    const res = await apiClient.post('/students/disciplinary/', payload);
     return res.data;
   },
 };

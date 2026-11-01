@@ -7,6 +7,8 @@ from .views import (
     HODStudentDetailModularView,
     ClassTeacherRosterView,
     StudentHistoricalDossierView,
+    StudentSemesterResultView,
+    StudentDisciplinaryView
 )
 
 router = NoSuffixRouter()
@@ -26,5 +28,7 @@ urlpatterns = [
     ),
     path('class-roster/', ClassTeacherRosterView.as_view(), name='class-teacher-roster'),
     path('<str:student_id>/dossier/', StudentHistoricalDossierView.as_view(), name='student-historical-dossier'),
+    path('results/<str:student_id>/', StudentSemesterResultView.as_view(), name='student-semester-results'),
+    path('disciplinary/', StudentDisciplinaryView.as_view(), name='student-disciplinary'),
     path('', include(router.urls)),
 ]

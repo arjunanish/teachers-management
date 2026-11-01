@@ -6,8 +6,8 @@ from rest_framework.response import Response
 
 from accounts.models import CustomUser
 from academics.views import get_active_hod_department
-from academics.models import AcademicClass, Course, Department
-from inspect_basket_allocation import CourseBasket
+from academics.models import AcademicClass, Course, CourseBasket, Department
+
 from faculty.models import TeacherProfile, TeacherAssignment
 from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
 from timetable.models import Classroom, PeriodDefinition, TimetableSlot
@@ -18,6 +18,18 @@ from timetable.serializers import (
     TimetableSlotWriteSerializer,
 )
 from timetable.services import TimetableConflictService
+
+
+def format_year_display(year_number):
+    if year_number == 1:
+        return "1st Year"
+    elif year_number == 2:
+        return "2nd Year"
+    elif year_number == 3:
+        return "3rd Year"
+    elif year_number == 4:
+        return "4th Year"
+    return f"{year_number} Year"
 
 
 class IsHODOrAdminOrReadOnly(permissions.BasePermission):
@@ -59,7 +71,6 @@ class PeriodDefinitionViewSet(viewsets.ModelViewSet):
     filterset_fields = ['academic_year', 'day_of_week', 'is_break']
 
     def get_queryset(self):
-        # പീരിയഡ് നമ്പറും സമയവും അടിസ്ഥാനമാക്കി കൃത്യമായി ക്രമീകരിക്കുന്നു
         return PeriodDefinition.objects.select_related('academic_year').order_by('day_of_week', 'period_number')
 
     def get_permissions(self):
@@ -67,6 +78,41 @@ class PeriodDefinitionViewSet(viewsets.ModelViewSet):
             if self.request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
                 self.permission_classes = [permissions.IsAdminUser]
         return super().get_permissions()
+
+    @action(detail=False, methods=['post'], url_path='bulk-update-timings')
+    def bulk_update_timings(self, request):
+        """
+        HOD/Admin-ന് മുഴുവൻ കോളേജിനുമായി പീരിയഡ് ടൈമിംഗുകൾ (Start & End Time)
+        ഒറ്റയടിക്ക് അപ്ഡേറ്റ് ചെയ്യാനുള്ള എൻഡ്പോയിന്റ്.
+        """
+        timings_data = request.data.get('timings', [])
+        if not timings_data:
+            return Response({"detail": "timings list required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            for item in timings_data:
+                p_num = item.get('period_number')
+                s_time = item.get('start_time')
+                e_time = item.get('end_time')
+                p_name = item.get('name')
+
+                update_fields = {}
+                if s_time:
+                    update_fields['start_time'] = s_time
+                if e_time:
+                    update_fields['end_time'] = e_time
+                if p_name:
+                    update_fields['name'] = p_name
+
+                if update_fields and p_num is not None:
+                    PeriodDefinition.objects.filter(period_number=p_num).update(**update_fields)
+
+        all_periods = PeriodDefinition.objects.all().order_by('day_of_week', 'period_number')
+        serializer = self.get_serializer(all_periods, many=True)
+        return Response({
+            "detail": "Period timings updated successfully across all college schedules.",
+            "periods": serializer.data
+        }, status=status.HTTP_200_OK)
 
 
 class TimetableSlotViewSet(viewsets.ModelViewSet):
@@ -91,10 +137,27 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             'academic_class__course__department',
             'teacher_assignment__teacher__user',
             'teacher_assignment__subject',
-            'course_basket_item__course_basket'
+            'teacher_assignment__course_basket_item__course_basket'
         ).filter(is_active=True)
 
         class_id = self.request.query_params.get('academic_class') or self.request.query_params.get('class_id')
+        sem_param = self.request.query_params.get('semester') or self.request.query_params.get('semester_number')
+
+        # സെമസ്റ്റർ അടിസ്ഥാനമാക്കിയുള്ള കൃത്യമായ ഫിൽട്ടർ
+        if sem_param:
+            try:
+                sem_num = int(sem_param)
+                qs = qs.filter(
+                    Q(course_basket_item__course_basket__semester_number=sem_num) |
+                    Q(teacher_assignment__course_basket_item__course_basket__semester_number=sem_num) |
+                    Q(teacher_assignment__subject__semester_number=sem_num)
+                )
+            except (ValueError, TypeError):
+                pass
+            # ടീച്ചർ ഐഡി അടിസ്ഥാനമാക്കിയുള്ള ഫിൽട്ടർ (Teacher Schedule-ന് വേണ്ടി)
+        teacher_param = self.request.query_params.get('teacher_id') or self.request.query_params.get('teacher')
+        if teacher_param:
+            qs = qs.filter(teacher_assignment__teacher_id=teacher_param)
 
         # 1. Admin & Principal
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
@@ -102,7 +165,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(academic_class_id=class_id)
             return qs
 
-        # 2. HOD (Strict Department Isolation & Selected Class Filter)
+        # 2. HOD
         if user.role == CustomUser.Role.HOD:
             dept = get_active_hod_department(user, raise_exception=False)
             if not dept:
@@ -112,7 +175,6 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             if not dept:
                 return TimetableSlot.objects.none()
 
-            # എച്ച്.ഒ.ഡിയുടെ ഡിപ്പാർട്ട്‌മെന്റിലെ ക്ലാസുകൾ മാത്രം ഫിൽട്ടർ ചെയ്യുന്നു
             qs = qs.filter(academic_class__course__department=dept)
             if class_id:
                 qs = qs.filter(academic_class_id=class_id)
@@ -171,10 +233,6 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='class-details')
     def class_details(self, request):
-        """
-        Returns active class metadata, HOD isolated programmes, and 
-        strictly the 6 allocated subjects for the selected cohort.
-        """
         user = request.user
         teacher_profile = getattr(user, 'teacher_profile', None)
         target_dept = None
@@ -186,26 +244,23 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         elif teacher_profile:
             target_dept = getattr(teacher_profile, 'department', None)
 
-        # 1. HOD-യുടെ സ്വന്തം ഡിപ്പാർട്ട്‌മെന്റിലെ ക്ലാസുകൾ മാത്രം ഫിൽട്ടർ ചെയ്യുന്നു
         classes_qs = AcademicClass.objects.filter(is_active=True).select_related('course__department', 'academic_year')
         if target_dept:
             classes_qs = classes_qs.filter(course__department=target_dept)
 
         requested_class_id = request.query_params.get('class_id') or request.query_params.get('academic_class')
+        req_sem = request.query_params.get('semester')
         ct_class = None
 
         if requested_class_id:
             ct_class = classes_qs.filter(id=requested_class_id).first()
 
-        # ക്ലാസ് ടീച്ചർ ആണെങ്കിൽ അവരുടെ ക്ലാസ്
         if not ct_class and teacher_profile and user.role == CustomUser.Role.TEACHER:
             ct_class = classes_qs.filter(class_teacher=teacher_profile).first()
 
-        # എച്ച്.ഒ.ഡി ആണെങ്കിൽ ഡീഫോൾട്ടായി ഈ ഡിപ്പാർട്ട്‌മെന്റിലെ 3rd Year (Semester 5) ക്ലാസ് എടുക്കുന്നു
         if not ct_class:
-            ct_class = classes_qs.filter(year_number=3).first() or classes_qs.first()
+            ct_class = classes_qs.first()
 
-        # HOD-യുടെ ഡിപ്പാർട്ട്‌മെന്റിലുള്ള പ്രോഗ്രാമുകൾ മാത്രം (BCA)
         programmes = []
         if target_dept:
             programmes = list(Course.objects.filter(department=target_dept, is_active=True).values('id', 'name', 'code'))
@@ -222,19 +277,19 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             for c in classes_qs
         ]
 
-        year_num = getattr(ct_class, 'year_number', 3) if ct_class else 3
-        semester_val = getattr(ct_class, 'semester', None) or (year_num * 2 - 1 if year_num else 5)
-        acad_year = str(ct_class.academic_year) if (ct_class and getattr(ct_class, 'academic_year', None)) else "2024-2027"
+        year_num = getattr(ct_class, 'year_number', 1) if ct_class else 1
+        semester_val = int(req_sem) if req_sem else (year_num * 2 - 1)
+        acad_year = str(ct_class.academic_year) if (ct_class and getattr(ct_class, 'academic_year', None)) else ""
 
-        # ---------------------------------------------------------------------
-        # 2. സബ്ജക്റ്റ് അലോക്കേഷനിൽ എച്ച്.ഒ.ഡി നൽകിയിട്ടുള്ള ആ 6 സബ്ജക്റ്റുകൾ മാത്രം
-        # ---------------------------------------------------------------------
         allocated_subjects = []
         if ct_class:
             assignments = TeacherAssignment.objects.filter(
                 academic_class=ct_class,
                 is_active=True
-            ).select_related('subject', 'teacher__user', 'course_basket_item')
+            ).select_related('subject', 'teacher__user', 'course_basket_item__course_basket')
+
+            if semester_val:
+                assignments = assignments.filter(course_basket_item__course_basket__semester_number=semester_val)
 
             seen_subjects = set()
             for a in assignments:
@@ -260,34 +315,31 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         return Response({
             "current_class": {
                 "id": str(ct_class.id) if ct_class else "",
-                "name": str(ct_class) if ct_class else "BCA Semester 5",
+                "name": str(ct_class) if ct_class else "",
                 "short_name": f"{ct_class.course.code if ct_class and ct_class.course else 'BCA'} S{semester_val}",
-                "course_name": ct_class.course.name if ct_class and ct_class.course else "Bachelor of Computer Applications",
+                "course_name": ct_class.course.name if ct_class and ct_class.course else "",
                 "academic_year": acad_year,
                 "year_number": year_num,
                 "semester": semester_val
             },
             "department": {
                 "id": str(target_dept.id) if target_dept else None,
-                "name": target_dept.name if target_dept else "Department of BCA",
-                "code": target_dept.code if target_dept else "BCA"
+                "name": target_dept.name if target_dept else "",
+                "code": target_dept.code if target_dept else ""
             } if target_dept else None,
             "programmes": programmes,
             "available_classes": all_classes,
-            "allocated_subjects": allocated_subjects[:6]  # സബ്ജക്റ്റ് അലോക്കേഷനിലെ ആ 6 എണ്ണം മാത്രം
+            "allocated_subjects": allocated_subjects
         }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['post'], url_path='bulk-save')
     def bulk_save(self, request):
-        """
-        Saves full timetable slots for a class atomically.
-        Immediately synchronizes with Class Teacher & Student portals.
-        """
         user = request.user
         if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
             return Response({"detail": "Only HOD or Admin can configure timetables."}, status=status.HTTP_403_FORBIDDEN)
 
         class_id = request.data.get('class_id') or request.data.get('academic_class_id')
+        semester = request.data.get('semester')
         slots_data = request.data.get('slots', [])
 
         target_class = AcademicClass.objects.filter(id=class_id).first()
@@ -303,15 +355,21 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 )
 
         with transaction.atomic():
-            # പഴയ സ്ലോട്ടുകൾ മാറ്റി പുതിയവ അപ്ഡേറ്റ് ചെയ്യുന്നു
-            TimetableSlot.objects.filter(academic_class=target_class).delete()
+            del_qs = TimetableSlot.objects.filter(academic_class=target_class)
+            if semester:
+                try:
+                    sem_num = int(semester)
+                    del_qs = del_qs.filter(teacher_assignment__course_basket_item__course_basket__semester_number=sem_num)
+                except ValueError:
+                    pass
+            del_qs.delete()
 
             new_slots = []
             for slot_item in slots_data:
                 period_id = slot_item.get('period') or slot_item.get('period_id')
                 assignment_id = slot_item.get('teacher_assignment') or slot_item.get('teacher_assignment_id')
                 basket_item_id = slot_item.get('course_basket_item') or slot_item.get('course_basket_item_id')
-                classroom_id = slot_item.get('classroom') or slot_item.get('classroom_id')
+                classroom_id = slot_item.get('classroom') or slot_item.get('classroom_id') or None
 
                 if period_id and assignment_id:
                     new_slots.append(TimetableSlot(
@@ -389,13 +447,6 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='hod-config')
     def hod_config(self, request):
-        """
-        STRICT FYUGP BASKET CONFIGURATION FOR HOD TIMETABLE:
-        1. Only returns Academic Years configured in active Course Baskets.
-        2. Strictly locks Programme to HOD's Department (BCA only).
-        3. Returns Cohorts/Batches that have active baskets.
-        4. Returns strictly the 6 allocated subjects for Semester 5.
-        """
         user = request.user
         dept = get_active_hod_department(user, raise_exception=False)
         if not dept:
@@ -405,16 +456,22 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         if not dept:
             return Response({"detail": "HOD Department not assigned."}, status=status.HTTP_403_FORBIDDEN)
 
-        # 1. HOD-യുടെ ഡിപ്പാർട്ട്‌മെന്റിൽ ആക്ടീവ് ആയിട്ടുള്ള കോളേജ് ബാസ്കറ്റുകൾ മാത്രം
+        # 1. HOD-യുടെ സ്വന്തം ഡിപ്പാർട്ട്മെന്റിലെ ആക്ടീവ് കോളേജ് ബാസ്കറ്റുകൾ
         active_baskets = CourseBasket.objects.filter(
             academic_class__course__department=dept,
             is_active=True
         ).select_related('academic_class__course', 'academic_class__academic_year')
 
-        # 2. ബാസ്കറ്റുകളിൽ ഉൾപ്പെട്ടിട്ടുള്ള അക്കാദമിക് ഇയറുകൾ മാത്രം
+        # ഓരോ ക്ലാസിനും കോളേജ് ബാസ്കറ്റിൽ സേവ് ചെയ്ത സെമസ്റ്ററുകൾ മാപ്പ് ചെയ്യുന്നു
+        cohort_semesters_map = {}
+        for b in active_baskets:
+            if b.academic_class_id:
+                cohort_semesters_map.setdefault(b.academic_class_id, set()).add(b.semester_number)
+
+        # 2. ബാസ്കറ്റുകളിലുള്ള അക്കാദമിക് ഇയറുകൾ
         years_map = {}
         for b in active_baskets:
-            ay = b.academic_class.academic_year
+            ay = b.academic_class.academic_year if b.academic_class else None
             if ay and str(ay.id) not in years_map:
                 years_map[str(ay.id)] = {
                     "id": str(ay.id),
@@ -423,24 +480,18 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 }
         academic_years = list(years_map.values())
         if not academic_years:
-            # Fallback if basket year not set
             ay = AcademicClass.objects.filter(course__department=dept, is_active=True).first()
             if ay and ay.academic_year:
                 academic_years = [{"id": str(ay.academic_year.id), "name": ay.academic_year.name, "is_current": True}]
 
-        # 3. പ്രോഗ്രാം: BCA മാത്രം (മറ്റ് ഡിപ്പാർട്ട്‌മെന്റുകളെയും തെറ്റായ സബ്ജക്റ്റുകളെയും പൂർണ്ണമായി ഒഴിവാക്കുന്നു)
-        programmes_qs = Course.objects.filter(department=dept, is_active=True).exclude(name__icontains="Data Structures")
+        # 3. ഡിപ്പാർട്ട്മെന്റ് പ്രോഗ്രാം (BCA)
+        programmes_qs = Course.objects.filter(department=dept, is_active=True)
         programmes = [
             {"id": str(c.id), "name": c.name, "code": c.code}
             for c in programmes_qs
         ]
-        # സുരക്ഷ മുൻനിർത്തി BCA ഇല്ലെങ്കിൽ നേരിട്ട് നൽകുന്നു
-        if not programmes:
-            bca_course = Course.objects.filter(code__icontains="BCA", is_active=True).first()
-            if bca_course:
-                programmes = [{"id": str(bca_course.id), "name": bca_course.name, "code": bca_course.code}]
 
-        # 4. ബാസ്കറ്റുകൾ ഉള്ള ക്ലാസുകൾ (Cohorts / Batches)
+        # 4. കോളേജ് ബാസ്കറ്റുകൾ ഉള്ള ബാച്ചുകൾ (Cohorts)
         basket_classes = AcademicClass.objects.filter(
             course__department=dept,
             is_active=True
@@ -451,24 +502,51 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             ct_name = ""
             if c.class_teacher and c.class_teacher.user:
                 ct_name = c.class_teacher.user.get_full_name() or c.class_teacher.user.username
+
+            sems = sorted(list(cohort_semesters_map.get(c.id, [])))
+            if not sems and c.year_number:
+                sems = [c.year_number * 2 - 1]
+
             classes_list.append({
                 "id": str(c.id),
                 "name": str(c),
                 "year_number": c.year_number,
-                "year_display": f"{c.year_number}rd Year" if c.year_number == 3 else f"{c.year_number}th Year",
+                "year_display": format_year_display(c.year_number),
                 "academic_year_id": str(c.academic_year_id) if c.academic_year_id else None,
-                "academic_year_name": str(c.academic_year.name) if c.academic_year else "2024-2027",
-                "class_teacher_name": ct_name
+                "academic_year_name": str(c.academic_year.name) if c.academic_year else "",
+                "class_teacher_name": ct_name,
+                "semesters": sems
             })
 
-        # ഡീഫോൾട്ട് ക്ലാസ് (3rd Year - S5 BCA)
-        selected_class = next((c for c in basket_classes if c.year_number == 3), basket_classes.first())
+        # തിരഞ്ഞെടുത്ത ക്ലാസും സെമസ്റ്ററും കണ്ടെത്തുന്നു
+        req_class_id = request.query_params.get('class_id') or request.query_params.get('academic_class')
+        req_sem = request.query_params.get('semester')
 
-        # 5. സബ്ജക്റ്റ് അലോക്കേഷനിൽ ചെയ്ത കൃത്യം 6 സബ്ജക്റ്റുകൾ
-        allocated_subjects = []
+        selected_class = None
+        if req_class_id:
+            selected_class = basket_classes.filter(id=req_class_id).first()
+        if not selected_class:
+            selected_class = basket_classes.first()
+
+        selected_sem = None
         if selected_class:
+            available_sems = cohort_semesters_map.get(selected_class.id, set())
+            if req_sem:
+                try:
+                    selected_sem = int(req_sem)
+                except ValueError:
+                    selected_sem = min(available_sems) if available_sems else 5
+            elif available_sems:
+                selected_sem = sorted(list(available_sems))[0]
+            elif selected_class.year_number:
+                selected_sem = selected_class.year_number * 2 - 1
+
+        # 5. ആ ബാച്ചിലും സെമസ്റ്ററിലും അലോക്കേറ്റ് ചെയ്ത മുഴുവൻ അധ്യാപകരും വിഷയങ്ങളും
+        allocated_subjects = []
+        if selected_class and selected_sem:
             assignments = TeacherAssignment.objects.filter(
                 academic_class=selected_class,
+                course_basket_item__course_basket__semester_number=selected_sem,
                 is_active=True
             ).select_related('subject', 'teacher__user', 'course_basket_item')
 
@@ -494,13 +572,13 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         return Response({
             "department": {"id": str(dept.id), "name": dept.name, "code": dept.code},
             "academic_years": academic_years,
-            "programmes": programmes,  # BCA മാത്രം
-            "cohorts": classes_list,   # ബാസ്കറ്റിലുള്ള ബാച്ചുകൾ മാത്രം
-            "semesters": [5],          # എസ് 5 മാത്രം
+            "programmes": programmes,
+            "cohorts": classes_list,
+            "semesters": sorted(list(cohort_semesters_map.get(selected_class.id, [selected_sem]))) if selected_class and selected_sem else [5],
             "selected_class": {
                 "id": str(selected_class.id) if selected_class else "",
-                "name": str(selected_class) if selected_class else "BCA S5 3rd Year",
-                "semester": 5
+                "name": str(selected_class) if selected_class else "",
+                "semester": selected_sem or 5
             },
-            "allocated_subjects": allocated_subjects[:6]  # അലോക്കേറ്റ് ചെയ്ത 6 സബ്ജക്റ്റുകൾ
-        }, status=status.HTTP_200_OK)    
+            "allocated_subjects": allocated_subjects
+        }, status=status.HTTP_200_OK)

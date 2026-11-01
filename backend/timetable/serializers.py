@@ -92,6 +92,17 @@ class TimetableSlotReadSerializer(serializers.ModelSerializer):
 
 
 class TimetableSlotWriteSerializer(serializers.ModelSerializer):
+    classroom = serializers.PrimaryKeyRelatedField(
+        queryset=Classroom.objects.all(),
+        required=False,
+        allow_null=True
+    )
+    course_basket_item = serializers.PrimaryKeyRelatedField(
+        queryset=CourseBasketItem.objects.all(),
+        required=False,
+        allow_null=True
+    )
+
     class Meta:
         model = TimetableSlot
         fields = [
@@ -105,6 +116,11 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
             'classroom',
             'is_active',
         ]
+        extra_kwargs = {
+            'classroom': {'required': False, 'allow_null': True},
+            'course_basket_item': {'required': False, 'allow_null': True},
+            'course_category': {'required': False, 'allow_null': True},
+        }
 
     def validate(self, attrs):
         slot_type = attrs.get('slot_type') or (self.instance.slot_type if self.instance else TimetableSlot.SlotType.CORE)
@@ -114,7 +130,13 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
         period = attrs.get('period') or (self.instance.period if self.instance else None)
         classroom = attrs.get('classroom') if 'classroom' in attrs else (self.instance.classroom if self.instance else None)
 
-        # 1. Structural Validation
+        # 1. FYUGP അലോക്കേഷൻ സിങ്കിംഗ്: ടീച്ചർ അസൈൻമെന്റിൽ ബാസ്കറ്റ് ഉണ്ടെങ്കിൽ അത് ഓട്ടോമാറ്റിക് ആയി ലിങ്ക് ചെയ്യുന്നു
+        if teacher_assignment and not course_basket_item:
+            if hasattr(teacher_assignment, 'course_basket_item') and teacher_assignment.course_basket_item:
+                course_basket_item = teacher_assignment.course_basket_item
+                attrs['course_basket_item'] = course_basket_item
+
+        # 2. സ്ട്രക്ചറൽ വാലിഡേഷൻ
         if slot_type == TimetableSlot.SlotType.BASKET_ELECTIVE:
             if not course_basket_item:
                 raise serializers.ValidationError({'course_basket_item': 'Required for elective basket slots.'})
@@ -123,12 +145,11 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
                     'teacher_assignment': 'Selected teacher assignment does not correspond to the selected course basket item.'
                 })
         elif slot_type == TimetableSlot.SlotType.CORE:
-            if course_basket_item:
-                raise serializers.ValidationError({'course_basket_item': 'Core slots cannot link to a course basket item.'})
             if not academic_class:
                 raise serializers.ValidationError({'academic_class': 'Academic Class is mandatory for Core slots.'})
+            # Core സ്ലോട്ടുകളിൽ course_basket_item ബ്ലോക്ക് ചെയ്തിരുന്ന തെറ്റായ പഴയ ചെക്ക് പൂർണ്ണമായി നീക്കം ചെയ്തു!
 
-        # 2. Multi-Dimensional Conflict Detection
+        # 3. ടൈംടേബിൾ കോൺഫ്ലിക്റ്റ് ഡിറ്റക്ഷൻ (ക്ലാഷ് ഉണ്ടെങ്കിൽ മാത്രം)
         exclude_id = self.instance.id if self.instance else None
         conflicts = TimetableConflictService.check_conflicts(
             period=period,

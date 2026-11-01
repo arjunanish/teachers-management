@@ -5,7 +5,8 @@ import {
   ArrowLeft, Save, RefreshCw, BarChart2, ChevronLeft, ChevronRight,
   Check, X, Ban, Download, FileText, Clock, Info
 } from 'lucide-react';
-import { teacherService } from '../../api/teacherService';
+import { teacherService } from '../../../api/teacherService';
+import apiClient from '../../../api/client';
 
 export default function TeacherAttendance() {
   const [loading, setLoading] = useState(true);

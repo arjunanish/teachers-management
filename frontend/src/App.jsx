@@ -17,10 +17,19 @@ import StudentDashboard from './pages/StudentDashboard';
 import HodLayout from './layouts/HodLayout';
 import HodDashboard from './pages/hod/HodDashboard';
 import HodCollegeBasket from './pages/hod/HodCollegeBasket';
-import HodStudents from './pages/hod/HodStudents';
 import HodPendingApprovals from './pages/hod/HodPendingApprovals';
 import HodAnnouncements from './pages/hod/HodAnnouncements';
 import HodTimetable from './pages/hod/HodTimetable';
+
+// Modular HOD Students Pages
+import HodStudents from './pages/hod/students/HodStudents';
+import HodStudentAttendance from './pages/hod/students/HodStudentAttendance';
+import HodStudentProfile from './pages/hod/students/HodStudentProfile';
+import HodStudentCourseRegistration from './pages/hod/students/HodStudentCourseRegistration';
+import HodStudentNotes from './pages/hod/students/HodStudentNotes';
+import HodStudentInternals from './pages/hod/students/HodStudentInternals';
+import HodStudentResults from './pages/hod/students/HodStudentResults';
+import HodStudentDisciplinary from './pages/hod/students/HodStudentDisciplinary';
 
 // Modular HOD Faculty Pages
 import HodFaculty from './pages/hod/HodFaculty';
@@ -30,28 +39,31 @@ import WorkloadManagement from './pages/hod/faculty/WorkloadManagement';
 import ClassTeacherAssignment from './pages/hod/faculty/ClassTeacherAssignment';
 import LeaveManagement from './pages/hod/faculty/LeaveManagement';
 import HodSubjectAllocation from './pages/hod/HodSubjectAllocation';
-import TeacherNotes from './pages/teacher/TeacherNotes';
 
-// Teacher Layout & Pages
+// Class Teacher Layout & Direct Module Pages (src/pages/class_teacher/)
 import TeacherLayout from './layouts/TeacherLayout';
-import TeacherDashboard from './pages/teacher/TeacherDashboard';
-import MySubjectClasses from './pages/teacher/MySubjectClasses';
-import TeacherAttendance from './pages/teacher/TeacherAttendance';
-import TeacherTimetable from './pages/teacher/TeacherTimetable';
-import TeacherStudents from './pages/teacher/TeacherStudents';
-import TeacherApprovals from './pages/teacher/TeacherApprovals';
-import TeacherMarks from './pages/teacher/TeacherMarks';
-import TeacherSettings from './pages/teacher/TeacherSettings';
-import TeacherNotices from './pages/teacher/TeacherNotices';
-import TeacherProfile from './pages/teacher/TeacherProfile';
-import TeacherFine from './pages/teacher/TeacherFine';
-import CourseRegistration from './pages/teacher/CourseRegistration';
+import TeacherDashboard from './pages/class_teacher/TeacherDashboard';
+import MySubjectClasses from './pages/class_teacher/MySubjectClasses';
+import TeacherApprovals from './pages/class_teacher/TeacherApprovals';
+import TeacherFine from './pages/class_teacher/TeacherFine';
+import TeacherNotices from './pages/class_teacher/TeacherNotices';
+import TeacherProfile from './pages/class_teacher/TeacherProfile';
+import TeacherSettings from './pages/class_teacher/TeacherSettings';
+import TeacherTimetable from './pages/class_teacher/TeacherTimetable';
+
+// Student Sub-Module Pages (src/pages/class_teacher/student/)
+import TeacherStudents from './pages/class_teacher/student/TeacherStudents';
+import TeacherAttendance from './pages/class_teacher/student/TeacherAttendance';
+import TeacherMarks from './pages/class_teacher/student/TeacherMarks';
+import CourseRegistration from './pages/class_teacher/student/CourseRegistration';
+import TeacherNotes from './pages/class_teacher/student/TeacherNotes';
+import StudentDirectory from './pages/class_teacher/student/StudentDirectory';
+import StudentProfileDetail from './pages/class_teacher/student/StudentProfileDetail';
 
 // Principal Portal Layout & Pages
 import PrincipalLayout from './layouts/PrincipalLayout';
 import PrincipalDashboard from './pages/principal/PrincipalDashboard';
 import PrincipalHODs from './pages/principal/PrincipalHODs';
-<Route path="notes" element={<TeacherNotes />} />
 
 export default function App() {
   return (
@@ -75,7 +87,16 @@ export default function App() {
               <Route index element={<Navigate to="/hod/dashboard" replace />} />
               <Route path="dashboard" element={<HodDashboard />} />
               <Route path="college-basket" element={<HodCollegeBasket />} />
+
+              {/* Modular HOD Students Section */}
               <Route path="students" element={<HodStudents />} />
+              <Route path="students/attendance" element={<HodStudentAttendance />} />
+              <Route path="students/profile" element={<HodStudentProfile />} />
+              <Route path="students/course-registration" element={<HodStudentCourseRegistration />} />
+              <Route path="students/notes" element={<HodStudentNotes />} />
+              <Route path="students/internals" element={<HodStudentInternals />} />
+              <Route path="students/results" element={<HodStudentResults />} />
+              <Route path="students/disciplinary" element={<HodStudentDisciplinary />} />
 
               {/* Modular Faculty Section with Sub-Routes */}
               <Route path="faculty" element={<HodFaculty />}>
@@ -93,25 +114,28 @@ export default function App() {
             </Route>
           </Route>
 
-          {/* Faculty / Teacher Nested Scope */}
+          {/* Class Teacher Nested Scope */}
           <Route element={<ProtectedRoute allowedRoles={['TEACHER']} />}>
             <Route path="/teacher" element={<TeacherLayout />}>
               <Route index element={<Navigate to="/teacher/dashboard" replace />} />
               <Route path="dashboard" element={<TeacherDashboard />} />
               <Route path="my-subject-classes" element={<MySubjectClasses />} />
-              <Route path="attendance" element={<TeacherAttendance />} />
-              <Route path="timetable" element={<TeacherTimetable />} />
-              <Route path="students" element={<TeacherStudents />} />
               <Route path="approvals" element={<TeacherApprovals />} />
-              <Route path="marks" element={<TeacherMarks />} />
+              <Route path="timetable" element={<TeacherTimetable />} />
+              <Route path="notices" element={<TeacherNotices />} />
+              <Route path="profile" element={<TeacherProfile />} />
               <Route path="settings" element={<TeacherSettings />} />
-          <Route path="notices" element={<TeacherNotices />} />
-          <Route path="profile" element={<TeacherProfile />} />
-          <Route path="fine" element={<TeacherFine />} />
-          <Route path="course-registration" element={<CourseRegistration />} />
+              <Route path="fine" element={<TeacherFine />} />
+
+              {/* Class Teacher Student Sub-Modules */}
+              <Route path="students" element={<TeacherStudents />} />
+              <Route path="attendance" element={<TeacherAttendance />} />
+              <Route path="marks" element={<TeacherMarks />} />
+              <Route path="course-registration" element={<CourseRegistration />} />
+              <Route path="notes" element={<TeacherNotes />} />
             </Route>
           </Route>
-    
+
           {/* Principal Scope */}
           <Route element={<ProtectedRoute allowedRoles={['PRINCIPAL']} />}>
             <Route path="/principal" element={<PrincipalLayout />}>
@@ -126,6 +150,7 @@ export default function App() {
             <Route path="/student/dashboard" element={<StudentDashboard />} />
           </Route>
 
+          {/* Fallback to Login */}
           <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
       </BrowserRouter>
