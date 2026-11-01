@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import ProtectedRoute from './components/ProtectedRoute';
 
+
 // Auth Pages
 import Login from './pages/Login';
 import Register from './pages/Register';
@@ -87,6 +88,7 @@ export default function App() {
               <Route index element={<Navigate to="/hod/dashboard" replace />} />
               <Route path="dashboard" element={<HodDashboard />} />
               <Route path="college-basket" element={<HodCollegeBasket />} />
+              <Route path="faculty/class-teacher" element={<ClassTeacherAssignment />} />
 
               {/* Modular HOD Students Section */}
               <Route path="students" element={<HodStudents />} />

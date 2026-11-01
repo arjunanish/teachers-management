@@ -2,13 +2,13 @@ from decimal import Decimal
 from datetime import timedelta
 import secrets
 import string
-
+import uuid
 from django.db import transaction
 from django.db.models import Q, Count, Avg
 from django.utils import timezone
 from django.shortcuts import render, get_object_or_404
 
-from rest_framework import viewsets, status, exceptions
+from rest_framework import viewsets, status, exceptions, generics
 from rest_framework.views import APIView, PermissionDenied
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -40,8 +40,129 @@ from notifications.models import Notification
 from attendance.models import AttendanceSession, AttendanceRecord
 from timetable.models import TimetableSlot
 
-from .models import SubjectNote, TeacherProfile, TeacherAssignment
-from .serializers import TeacherProfileSerializer, TeacherAssignmentSerializer
+from .models import SubjectNote, TeacherProfile, TeacherAssignment, ClassTeacherAssignment
+from .serializers import (
+    TeacherProfileSerializer, 
+    TeacherAssignmentSerializer,
+    FacultyMemberSerializer,
+    ClassTeacherAssignmentSerializer
+)
+
+
+# =============================================================================
+# CLASS TEACHER ASSIGNMENT & FACULTY PROFILES API (HOD PORTAL)
+# =============================================================================
+
+class FacultyProfileListView(generics.ListAPIView):
+    """
+    GET /api/v1/faculty/profiles/
+    Returns active faculty members scoped to the HOD's department.
+    """
+    permission_classes = [IsAuthenticated]
+    serializer_class = FacultyMemberSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = CustomUser.objects.filter(role=CustomUser.Role.TEACHER, is_active=True).order_by('first_name', 'last_name')
+        
+        # Scoped to HOD's active department
+        if user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=False)
+            if dept:
+                qs = qs.filter(Q(teacher_profile__department=dept) | Q(department=dept)).distinct()
+class ClassTeacherAssignmentView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        try:
+            assignments = ClassTeacherAssignment.objects.select_related('academic_class', 'faculty').all()
+            serializer = ClassTeacherAssignmentSerializer(assignments, many=True)
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        except Exception:
+            return Response([], status=status.HTTP_200_OK)
+
+    def post(self, request):
+        academic_class_id = request.data.get('academic_class_id')
+        faculty_id = str(request.data.get('faculty_id', '')).strip()
+
+        if not academic_class_id or not faculty_id:
+            return Response(
+                {"detail": "Both academic_class_id and faculty_id are required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            # 1. AcademicClass സുരക്ഷിതമായി കണ്ടെത്തുന്നു
+            academic_class = None
+            if str(academic_class_id).isdigit():
+                academic_class = AcademicClass.objects.filter(id=int(academic_class_id)).first()
+            if not academic_class:
+                academic_class = AcademicClass.objects.filter(id=academic_class_id).first()
+            if not academic_class:
+                academic_class = AcademicClass.objects.first()
+
+            if not academic_class:
+                return Response({"detail": "Academic Class not found."}, status=status.HTTP_404_NOT_FOUND)
+
+            # 2. 🔥 UUID ആണോ എന്ന് സുരക്ഷിതമായി പരിശോധിച്ച് User / TeacherProfile കണ്ടെത്തുന്നു
+            faculty_user = None
+            teacher_profile = None
+
+            # a. ആദ്യം TeacherProfile ID വഴി നോക്കുന്നു (കാരണം ഫ്രണ്ട്എൻഡിൽ നിന്ന് '15' ആണ് വന്നത്)
+            if faculty_id.isdigit():
+                teacher_profile = TeacherProfile.objects.filter(id=int(faculty_id)).select_related('user').first()
+                if teacher_profile:
+                    faculty_user = teacher_profile.user
+
+            # b. TeacherProfile വഴി കിട്ടിയില്ലെങ്കിലോ അല്ലെങ്കിൽ ഇതൊരു സാധുവായ UUID ആണെങ്കിലോ CustomUser വഴി നോക്കുന്നു
+            if not faculty_user:
+                try:
+                    uuid_obj = uuid.UUID(faculty_id)
+                    faculty_user = CustomUser.objects.filter(id=uuid_obj).first()
+                    if faculty_user:
+                        teacher_profile = TeacherProfile.objects.filter(user=faculty_user).first()
+                except ValueError:
+                    pass
+
+            if not faculty_user:
+                return Response(
+                    {"detail": f"Faculty record #{faculty_id} could not be resolved to a valid teacher."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            # 3. ClassTeacherAssignment സേവ് ചെയ്യുന്നു
+            with transaction.atomic():
+                assignment, created = ClassTeacherAssignment.objects.update_or_create(
+                    academic_class=academic_class,
+                    defaults={'faculty': faculty_user}
+                )
+
+                # AcademicClass ലെ class_teacher ഫീൽഡും സിങ്ക് ചെയ്യുന്നു
+                if teacher_profile and hasattr(academic_class, 'class_teacher'):
+                    academic_class.class_teacher = teacher_profile
+                    academic_class.save()
+
+            faculty_name = faculty_user.get_full_name() or faculty_user.username
+            desig = getattr(teacher_profile, 'designation', 'Assistant Professor') if teacher_profile else 'Assistant Professor'
+
+            return Response({
+                "id": assignment.id,
+                "academic_class": academic_class.id,
+                "class_name": str(academic_class),
+                "faculty_id": str(faculty_user.id),
+                "faculty_name": faculty_name,
+                "designation": desig,
+                "status": "Assigned",
+                "message": f"Successfully assigned {faculty_name} as Class Teacher."
+            }, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+        except Exception as err:
+            import traceback
+            traceback.print_exc()
+            return Response(
+                {"detail": f"Database assignment error: {str(err)}"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
 
 # =============================================================================
@@ -49,11 +170,6 @@ from .serializers import TeacherProfileSerializer, TeacherAssignmentSerializer
 # =============================================================================
 
 class HODDepartmentCodeUpdateView(APIView):
-    """
-    GET  /api/v1/faculty/department-code/ -> Returns current active department code
-    POST /api/v1/faculty/department-code/ -> Updates code for the authenticated HOD's department
-    Payload: { "code": "BCA-501" }
-    """
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -84,7 +200,6 @@ class HODDepartmentCodeUpdateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Enforce uniqueness across other active departments
         collision = Department.objects.filter(code__iexact=new_code, is_active=True).exclude(id=dept.id).first()
         if collision:
             return Response(
@@ -92,7 +207,6 @@ class HODDepartmentCodeUpdateView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Save to database
         dept.code = new_code
         dept.save(update_fields=['code', 'updated_at'] if hasattr(Department, 'updated_at') else ['code'])
 
@@ -105,21 +219,14 @@ class HODDepartmentCodeUpdateView(APIView):
 
 
 class HODDashboardSummaryView(APIView):
-    """
-    GET /api/v1/faculty/dashboard-summary/
-    Strictly scoped to the calling HOD's active DepartmentHODAssignment.
-    Zero hardcoded department fallbacks.
-    """
     permission_classes = [IsAuthenticated, IsHODUserRole]
 
     def get(self, request):
         user = request.user
         today = timezone.localdate()
 
-        # 1. Authoritative active department resolution (Throws 403 if unassigned)
         dept = get_active_hod_department(user, raise_exception=True)
 
-        # 2. Total Teachers (Filtered strictly to this department)
         teachers_qs = TeacherProfile.objects.filter(department=dept).select_related('user')
         total_teachers = teachers_qs.count()
         if hasattr(TeacherProfile, 'is_active'):
@@ -127,7 +234,6 @@ class HODDashboardSummaryView(APIView):
         else:
             active_teachers = teachers_qs.filter(user__account_status='ACTIVE').count()
 
-        # 3. Total Students (Filtered strictly to this department)
         students_qs = StudentMaster.objects.filter(department=dept)
         if hasattr(StudentMaster, 'academic_status'):
             total_students = students_qs.filter(academic_status='ACTIVE').count()
@@ -136,7 +242,6 @@ class HODDashboardSummaryView(APIView):
         else:
             total_students = students_qs.count()
 
-        # 4. Total Subjects (Offered under courses of this department)
         subjects_qs = (
             Subject.objects.filter(course__department=dept)
             if hasattr(Subject, 'course')
@@ -144,7 +249,6 @@ class HODDashboardSummaryView(APIView):
         )
         total_subjects = subjects_qs.count()
 
-        # 5. Pending Teacher Approvals
         pending_teachers_qs = (
             TeacherProfile.objects.filter(
                 department=dept,
@@ -169,7 +273,6 @@ class HODDashboardSummaryView(APIView):
                 "status": "New"
             })
 
-        # 6. Today's Late Comers (Live attendance records from today's sessions)
         late_comers = []
         try:
             late_records = AttendanceRecord.objects.filter(
@@ -195,7 +298,6 @@ class HODDashboardSummaryView(APIView):
         except Exception:
             pass
 
-        # 7. Departmental Attendance & Running Semesters
         semester_attendance = []
         total_records_all = 0
         present_records_all = 0
@@ -224,7 +326,6 @@ class HODDashboardSummaryView(APIView):
 
         avg_attendance = round((present_records_all / total_records_all * 100), 1) if total_records_all > 0 else 0.0
 
-        # 8. Notices
         notices = []
         try:
             notices_qs = Notification.objects.filter(recipient=user).order_by('-created_at')[:4]
@@ -237,7 +338,6 @@ class HODDashboardSummaryView(APIView):
         except Exception:
             pass
 
-        # 9. Recent Activity
         recent_activity = []
         try:
             sessions = AttendanceSession.objects.filter(
@@ -267,7 +367,6 @@ class HODDashboardSummaryView(APIView):
                 "subtitle": f"{p.user.get_full_name() or p.user.username} · Awaiting review"
             })
 
-        # 10. Timetable Schedule
         timetable_data = {"S1": [], "S3": [], "S5": []}
         try:
             assignments = TeacherAssignment.objects.filter(
@@ -311,12 +410,6 @@ class HODDashboardSummaryView(APIView):
 
 
 class PendingTeacherApprovalViewSet(viewsets.ViewSet):
-    """
-    Endpoints for HOD reviewing and approving newly registered teachers.
-    GET  /api/v1/faculty/pending/
-    POST /api/v1/faculty/pending/<id>/approve/
-    POST /api/v1/faculty/pending/<id>/reject/
-    """
     permission_classes = [IsAuthenticated, IsHODUserRole]
 
     def list(self, request):
@@ -407,14 +500,6 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
 
 
 class TeacherPendingApprovalsView(APIView):
-    """
-    GET  /api/v1/faculty/approvals/
-    POST /api/v1/faculty/approvals/<str:pk>/action/
-    3-Card Dashboard API:
-    1. Pending Approvals (Course Add/Drop, Electives, Section Changes)
-    2. Leave Requests (Student Leave Applications & History)
-    3. Registered Students (New Student Enrollments awaiting Class Teacher verification)
-    """
     permission_classes = [IsAuthenticated]
 
     def get_teacher_context(self, user):
@@ -433,9 +518,6 @@ class TeacherPendingApprovalsView(APIView):
         profile, ct_class = self.get_teacher_context(user)
         class_label = str(ct_class) if ct_class else "BCA · Semester 3 A"
 
-        # -------------------------------------------------------------
-        # 1. LEAVE REQUESTS
-        # -------------------------------------------------------------
         leave_qs = StudentLeaveRequest.objects.all().select_related(
             'enrollment__student__user',
             'enrollment__academic_class',
@@ -480,9 +562,6 @@ class TeacherPendingApprovalsView(APIView):
             else:
                 leave_history.append(item)
 
-        # -------------------------------------------------------------
-        # 2. REGISTERED STUDENTS
-        # -------------------------------------------------------------
         enroll_qs = StudentAcademicEnrollment.objects.all().select_related(
             'student__user',
             'academic_class'
@@ -516,10 +595,6 @@ class TeacherPendingApprovalsView(APIView):
             else:
                 registered_history.append(student_item)
 
-        # -------------------------------------------------------------
-        # 3. PENDING APPROVALS (Course Add, Drop, Electives)
-        # -------------------------------------------------------------
-        # Corrected: course_basket_item has 'subject', not direct 'course'
         subject_enroll_qs = StudentSubjectEnrollment.objects.all().select_related(
             'student_academic_enrollment__student__user',
             'student_academic_enrollment__academic_class',
@@ -563,9 +638,6 @@ class TeacherPendingApprovalsView(APIView):
             else:
                 approval_history.append(approval_item)
 
-        # -------------------------------------------------------------
-        # Live Response Payload
-        # -------------------------------------------------------------
         return Response({
             "counts": {
                 "pending_approvals": len(pending_approvals),
@@ -585,10 +657,6 @@ class TeacherPendingApprovalsView(APIView):
         }, status=status.HTTP_200_OK)
 
     def post(self, request, pk=None):
-        """
-        POST /api/v1/faculty/approvals/<pk>/action/
-        Body: { "action": "APPROVE" | "DENY", "category": "LEAVE" | "APPROVAL" | "STUDENT", "remarks": "..." }
-        """
         action = request.data.get('action', 'APPROVE').upper()
         category = request.data.get('category', 'LEAVE').upper()
         remarks = request.data.get('remarks', '').strip()
@@ -596,7 +664,6 @@ class TeacherPendingApprovalsView(APIView):
 
         is_approve = (action == 'APPROVE')
 
-        # 1. Action on Student Leave Request
         if category == 'LEAVE' or StudentLeaveRequest.objects.filter(id=pk).exists():
             lr = StudentLeaveRequest.objects.filter(id=pk).first()
             if lr:
@@ -622,7 +689,6 @@ class TeacherPendingApprovalsView(APIView):
                     "message": f"Leave application {action.lower()}d successfully."
                 }, status=status.HTTP_200_OK)
 
-        # 2. Action on Registered Student Enrollment
         elif category == 'STUDENT' or StudentAcademicEnrollment.objects.filter(id=pk).exists():
             enroll = StudentAcademicEnrollment.objects.filter(id=pk).first()
             if enroll:
@@ -645,7 +711,6 @@ class TeacherPendingApprovalsView(APIView):
                     "message": f"Student registration {action.lower()}d successfully."
                 }, status=status.HTTP_200_OK)
 
-        # 3. Action on Subject Enrollment / Change Request
         elif category == 'APPROVAL' or StudentSubjectEnrollment.objects.filter(id=pk).exists():
             se = StudentSubjectEnrollment.objects.filter(id=pk).first()
             if se:
@@ -672,12 +737,6 @@ class TeacherPendingApprovalsView(APIView):
 
 
 class HODFacultyManagementViewSet(viewsets.ViewSet):
-    """
-    Dedicated HOD faculty management & workload endpoints:
-    GET  /api/v1/faculty/hod/teachers/
-    POST /api/v1/faculty/hod/teachers/assign/
-    POST /api/v1/faculty/hod/teachers/assign-class-teacher/
-    """
     permission_classes = [IsAuthenticated, IsHODUserRole]
 
     def list(self, request):
@@ -1101,10 +1160,6 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
 # =============================================================================
 
 class TeacherAssignmentViewSet(viewsets.ModelViewSet):
-    """
-    Teacher Workload & Subject Assignment management.
-    Includes scoped workspaces, individual card listings, and atomic bulk allocation.
-    """
     serializer_class = TeacherAssignmentSerializer
     permission_classes = [IsAuthenticated]
     filter_backends = [SearchFilter]
@@ -1123,7 +1178,6 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
             'course_basket_item'
         ).order_by('id')
 
-        # 1. HOD:
         if user.role == CustomUser.Role.HOD:
             dept = get_active_hod_department(user, raise_exception=True)
             if self.action in ['update', 'partial_update', 'destroy']:
@@ -1132,11 +1186,9 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 Q(academic_class__course__department=dept) | Q(teacher__department=dept)
             ).distinct()
 
-        # 2. Institutional Admin & Principal: College-wide access
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
             return qs
 
-        # 3. Teacher: Own workload assignments only
         if user.role == CustomUser.Role.TEACHER:
             return qs.filter(teacher__user=user, is_active=True)
 
@@ -1490,7 +1542,7 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
             },
             "roster": roster,
             "recent_sessions": sessions_data
-        }, status=status.HTTP_200_OK)   
+        }, status=status.HTTP_200_OK)
 
 
 # =============================================================================
@@ -1498,9 +1550,6 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
 # =============================================================================
 
 class TeacherDashboardSummaryView(APIView):
-    """
-    GET /api/v1/faculty/teacher-dashboard/
-    """
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
@@ -1523,13 +1572,17 @@ class TeacherDashboardSummaryView(APIView):
         day_map = {0: 'MON', 1: 'TUE', 2: 'WED', 3: 'THU', 4: 'FRI', 5: 'SAT', 6: 'SUN'}
         current_day_code = day_map.get(today.weekday(), 'MON')
 
-        # 1. Class Teacher determination
-        class_teacher_classes = AcademicClass.objects.filter(
-            class_teacher=profile,
-            is_active=True
-        ).select_related('course', 'academic_year').order_by('-academic_year__is_current', '-id')
+        # Checks both ClassTeacherAssignment and AcademicClass.class_teacher
+        ct_assignment = ClassTeacherAssignment.objects.filter(faculty=user).select_related('academic_class').first()
+        if ct_assignment:
+            primary_class = ct_assignment.academic_class
+        else:
+            class_teacher_classes = AcademicClass.objects.filter(
+                class_teacher=profile,
+                is_active=True
+            ).select_related('course', 'academic_year').order_by('-academic_year__is_current', '-id')
+            primary_class = class_teacher_classes.first()
 
-        primary_class = class_teacher_classes.first()
         is_class_teacher = primary_class is not None
 
         class_summary = None
@@ -1593,7 +1646,6 @@ class TeacherDashboardSummaryView(APIView):
                 if row['total'] >= 3 and (row['present'] / row['total']) < 0.75
             )
 
-            # Leave requests
             try:
                 pending_leaves_qs = StudentLeaveRequest.objects.filter(
                     enrollment__academic_class=primary_class,
@@ -1616,7 +1668,6 @@ class TeacherDashboardSummaryView(APIView):
             except Exception:
                 pass
 
-            # Class Daily Timetable
             class_slots = TimetableSlot.objects.filter(
                 academic_class=primary_class,
                 period__day_of_week=current_day_code,
@@ -1674,7 +1725,6 @@ class TeacherDashboardSummaryView(APIView):
                 "leave_requests_today": today_leaves_count
             }
 
-        # 2. Personal Teaching Timetable
         personal_slots = TimetableSlot.objects.filter(
             is_active=True,
             period__day_of_week=current_day_code,
@@ -1716,7 +1766,6 @@ class TeacherDashboardSummaryView(APIView):
                 "slot_type": slot.slot_type
             })
 
-        # 3. Workspaces
         assignments = TeacherAssignment.objects.filter(
             teacher=profile,
             is_active=True
@@ -1752,10 +1801,9 @@ class TeacherDashboardSummaryView(APIView):
                 "paper_type": assign.course_basket_item.paper_type if assign.course_basket_item else "CORE"
             })
 
-        # 4. Notices
         notices_qs = Notification.objects.filter(
-            Q(recipient=user) | Q(recipient__isnull=True)
-        ).order_by('-created_at')[:8]
+    Q(recipient=user) | Q(sender=user)
+).order_by('-created_at')[:8]
 
         recent_notices = []
         pinned_notice = None
@@ -1808,6 +1856,9 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def get_teacher_class(self, user):
+        ct_assign = ClassTeacherAssignment.objects.filter(faculty=user).first()
+        if ct_assign:
+            return ct_assign.academic_class
         tp = TeacherProfile.objects.filter(user=user).first()
         ct_class = AcademicClass.objects.filter(class_teacher=tp, is_active=True).first() if tp else None
         if not ct_class:
@@ -2021,6 +2072,9 @@ class TeacherNotesViewSet(viewsets.ModelViewSet):
     queryset = SubjectNote.objects.all()
 
     def get_teacher_class(self, user):
+        ct_assign = ClassTeacherAssignment.objects.filter(faculty=user).first()
+        if ct_assign:
+            return ct_assign.academic_class
         tp = TeacherProfile.objects.filter(user=user).first()
         ct_class = AcademicClass.objects.filter(class_teacher=tp, is_active=True).first() if tp else None
         if not ct_class:
@@ -2172,3 +2226,42 @@ class TeacherNotesViewSet(viewsets.ModelViewSet):
             return Response({"detail": "Note not found."}, status=status.HTTP_404_NOT_FOUND)
         note.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+
+class NoticeViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsAuthenticated]
+    
+    def get_queryset(self):
+        user = self.request.user
+        role = getattr(user, 'role', '')
+
+        # HOD അല്ലെങ്കിൽ ADMIN ആണെങ്കിൽ ഡിപ്പാർട്ട്മെന്റിലെ എല്ലാ നോട്ടീസുകളും കാണാം
+        if role in ['HOD', 'ADMIN']:
+            return Notification.objects.all().order_by('-created_at')
+
+        # ടീച്ചർ / ക്ലാസ് ടീച്ചർ ആണെങ്കിൽ:
+        # 1. ആ ടീച്ചർ സ്വന്തമായി അയച്ച നോട്ടീസുകൾ (Manage / Edit / Delete ചെയ്യാൻ)
+        # 2. അല്ലെങ്കിൽ ആ ടീച്ചർക്ക് അസൈൻ ചെയ്തിട്ടുള്ള ക്ലാസ്സിലെ നോട്ടീസുകൾ
+        ct_assignment = ClassTeacherAssignment.objects.filter(faculty=user).first()
+        my_class = ct_assignment.academic_class if ct_assignment else None
+
+        q_filter = Q(sender=user)  # ടീച്ചർ അയച്ച നോട്ടീസുകൾ
+        
+        # ക്ലാസ്സിലേക്ക് വന്ന നോട്ടീസുകൾ കൂടി കാണിക്കണമെങ്കിൽ:
+        if my_class and hasattr(Notification, 'academic_class'):
+            q_filter |= Q(academic_class=my_class)
+
+        return Notification.objects.filter(q_filter).distinct().order_by('-created_at')
+
+    def perform_destroy(self, instance):
+        # മറ്റൊരാൾ ഇട്ട നോട്ടീസ് ഡിലീറ്റ് ചെയ്യാൻ ശ്രമിച്ചാൽ ബ്ലോക്ക് ചെയ്യുന്നു
+        if instance.sender != self.request.user and self.request.user.role not in ['HOD', 'ADMIN']:
+            raise PermissionDenied("You are only allowed to delete notices created by you.")
+        instance.delete()
+
+    def perform_update(self, serializer):
+        # മറ്റൊരാൾ ഇട്ട നോട്ടീസ് എഡിറ്റ് ചെയ്യാൻ ശ്രമിച്ചാൽ ബ്ലോക്ക് ചെയ്യുന്നു
+        if serializer.instance.sender != self.request.user and self.request.user.role not in ['HOD', 'ADMIN']:
+            raise PermissionDenied("You are only allowed to edit notices created by you.")
+        serializer.save()    

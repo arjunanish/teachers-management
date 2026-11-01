@@ -25,6 +25,7 @@ export default function TeacherNotices() {
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [currentUser, setCurrentUser] = useState(null);
 
   // Filter & Search State
   const [activeTab, setActiveTab] = useState('ALL'); // ALL | PUBLISHED | DRAFT | PINNED
@@ -44,14 +45,19 @@ export default function TeacherNotices() {
 
   const formRef = useRef(null);
 
-  // 1. Fetch Notices and Class Roster from Real API
+  // 1. Fetch Current User, Managed Notices, and Class Roster
   const loadNoticesData = async () => {
     try {
       setLoading(true);
-      const [noticesRes, studentsRes] = await Promise.all([
-        apiClient.get('/notifications/'),
+      const [userRes, noticesRes, studentsRes] = await Promise.all([
+        apiClient.get('/auth/users/me/').catch(() => ({ data: null })),
+        apiClient.get('/notifications/?scope=manage'), // 🔥 സ്വന്തം നോട്ടീസുകൾ മാത്രം മാനേജ് ചെയ്യാനുള്ള കോൾ
         apiClient.get('/notifications/class-students/')
       ]);
+
+      if (userRes?.data) {
+        setCurrentUser(userRes.data);
+      }
 
       const nData = Array.isArray(noticesRes.data)
         ? noticesRes.data
@@ -187,6 +193,11 @@ export default function TeacherNotices() {
       setNotices((prev) => prev.filter((n) => n.id !== noticeId));
     } catch (err) {
       console.error('Failed to delete notice:', err);
+      if (err.response?.status === 403) {
+        alert('Permission Denied: You can only delete notices created by you.');
+      } else {
+        alert('Failed to delete notice.');
+      }
     }
   };
 
@@ -299,6 +310,11 @@ export default function TeacherNotices() {
                 const isDraft = n.status === 'DRAFT';
                 const isPinnedNotice = Boolean(n.is_pinned);
 
+                // 🔥 ലോഗിൻ ചെയ്ത യൂസർ ആണോ ഈ നോട്ടീസ് ഉണ്ടാക്കിയത് എന്ന് സുരക്ഷിതമായി പരിശോധിക്കുന്നു
+                const isOwner = currentUser
+                  ? String(n.sender_id || n.sender?.id || n.sender) === String(currentUser.id)
+                  : true;
+
                 return (
                   <div
                     key={n.id}
@@ -344,31 +360,39 @@ export default function TeacherNotices() {
                         </span>
                       </div>
 
-                      {/* Action Buttons */}
+                      {/* Action Buttons: സ്വന്തം നോട്ടീസുകൾക്ക് മാത്രം Edit/Delete */}
                       <div className="flex items-center gap-1.5 self-end sm:self-auto">
-                        <button
-                          onClick={() => handleTogglePin(n.id)}
-                          className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
-                        >
-                          <Pin className={`w-3.5 h-3.5 ${isPinnedNotice ? 'fill-slate-700' : ''}`} />
-                          <span>{isPinnedNotice ? 'Unpin' : 'Pin'}</span>
-                        </button>
+                        {isOwner ? (
+                          <>
+                            <button
+                              onClick={() => handleTogglePin(n.id)}
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <Pin className={`w-3.5 h-3.5 ${isPinnedNotice ? 'fill-slate-700' : ''}`} />
+                              <span>{isPinnedNotice ? 'Unpin' : 'Pin'}</span>
+                            </button>
 
-                        <button
-                          onClick={() => handleStartEdit(n)}
-                          className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
-                        >
-                          <Edit2 className="w-3.5 h-3.5 text-slate-500" />
-                          <span>Edit</span>
-                        </button>
+                            <button
+                              onClick={() => handleStartEdit(n)}
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <Edit2 className="w-3.5 h-3.5 text-slate-500" />
+                              <span>Edit</span>
+                            </button>
 
-                        <button
-                          onClick={() => handleDeleteNotice(n.id)}
-                          className="px-2.5 py-1 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-700 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
-                        </button>
+                            <button
+                              onClick={() => handleDeleteNotice(n.id)}
+                              className="px-2.5 py-1 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-700 text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[10px] font-bold text-slate-400 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-md">
+                            Read Only
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -413,7 +437,7 @@ export default function TeacherNotices() {
               />
             </div>
 
-            {/* Target Audience Selector (With Multi-role support) */}
+            {/* Target Audience Selector */}
             <div>
               <label className="font-bold text-slate-700 block mb-1.5">Target audience</label>
               <div className="grid grid-cols-2 gap-2">
@@ -442,7 +466,7 @@ export default function TeacherNotices() {
                 </button>
               </div>
 
-              {/* Advanced Authority Scope (HOD, Dept Faculty, Principal, College-Wide) */}
+              {/* Advanced Authority Scope */}
               <div className="mt-2 pt-2 border-t border-slate-100">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5">
                   Or target faculty & administration
@@ -461,13 +485,9 @@ export default function TeacherNotices() {
                   <option value="COLLEGE_ALL">Entire College (Admin, HOD, All Faculty & Students)</option>
                 </select>
               </div>
-
-              <span className="text-[10px] text-slate-400 mt-1 block">
-                Class: BCA · Semester 5 · Section A
-              </span>
             </div>
 
-            {/* Selected Students Dropdown & Tag Chips */}
+            {/* Selected Students Dropdown */}
             {targetAudience === 'SELECTED_STUDENTS' && (
               <div className="space-y-2">
                 <label className="font-bold text-slate-700 block">Select students</label>
@@ -521,7 +541,6 @@ export default function TeacherNotices() {
                   )}
                 </div>
 
-                {/* Multi-select Tags */}
                 {selectedStudentIds.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     {selectedStudentIds.map((id) => {
@@ -568,7 +587,7 @@ export default function TeacherNotices() {
               <span className="font-bold text-slate-700 text-xs">Pin to notice board</span>
             </label>
 
-            {/* Action Buttons: Save Draft & Publish Notice */}
+            {/* Action Buttons */}
             <div className="flex items-center justify-between gap-3 pt-2">
               <button
                 type="button"
@@ -589,10 +608,6 @@ export default function TeacherNotices() {
                 <span>Publish notice</span>
               </button>
             </div>
-
-            <p className="text-[10px] text-slate-400 text-center pt-1">
-              Recipients receive a portal notification when this notice is published.
-            </p>
           </div>
         </div>
       </div>

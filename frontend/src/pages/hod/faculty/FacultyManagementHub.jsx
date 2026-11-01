@@ -17,6 +17,7 @@ export default function FacultyManagementHub() {
   const [faculty, setFaculty] = useState([]);
   const [assignments, setAssignments] = useState([]);
   const [classes, setClasses] = useState([]);
+  const [classTeachers, setClassTeachers] = useState([]);
   const [loading, setLoading] = useState(false);
   const [fetchError, setFetchError] = useState(null);
 
@@ -24,15 +25,17 @@ export default function FacultyManagementHub() {
     try {
       setLoading(true);
       setFetchError(null);
-      const [fData, aData, cData] = await Promise.all([
+      const [fData, aData, cData, ctData] = await Promise.all([
         hodService.getFacultyProfiles().catch(() => []),
         hodService.getFacultyAssignments().catch(() => []),
-        hodService.getClasses().catch(() => [])
+        hodService.getClasses().catch(() => []),
+        hodService.getClassTeacherAssignments?.().catch(() => []) || Promise.resolve([])
       ]);
 
       setFaculty(Array.isArray(fData) ? fData : fData?.results || []);
       setAssignments(Array.isArray(aData) ? aData : aData?.results || []);
       setClasses(Array.isArray(cData) ? cData : cData?.results || []);
+      setClassTeachers(Array.isArray(ctData) ? ctData : ctData?.results || []);
     } catch (err) {
       console.error('Failed to load hub data:', err);
       setFetchError('Unable to load departmental faculty records.');
@@ -76,7 +79,9 @@ export default function FacultyManagementHub() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-6">
+      {/* 5 Cards Grid Layout */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-5 sm:gap-6">
+        {/* Card 1: Teachers Profiles */}
         <div className="bg-white rounded-2xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.03)] hover:shadow-lg transition flex flex-col justify-between group min-h-[220px]">
           <div>
             <div className="flex items-center justify-between mb-5">
@@ -89,7 +94,7 @@ export default function FacultyManagementHub() {
             </div>
             <h3 className="text-sm font-bold text-slate-900 mb-1.5">Teachers Profiles</h3>
             <p className="text-[11.5px] leading-relaxed text-slate-500">
-              View employee records, designations, academic qualifications, and departmental contact information.
+              View employee records, designations, academic qualifications, and departmental contact info.
             </p>
           </div>
           <button
@@ -100,6 +105,7 @@ export default function FacultyManagementHub() {
           </button>
         </div>
 
+        {/* Card 2: Workload Management */}
         <div className="bg-white rounded-2xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.03)] hover:shadow-lg transition flex flex-col justify-between group min-h-[220px]">
           <div>
             <div className="flex items-center justify-between mb-5">
@@ -112,7 +118,7 @@ export default function FacultyManagementHub() {
             </div>
             <h3 className="text-sm font-bold text-slate-900 mb-1.5">Workload Management</h3>
             <p className="text-[11.5px] leading-relaxed text-slate-500">
-              Analyze teaching workload by faculty member, class cohort, or subject to ensure balanced distribution.
+              Analyze teaching workload by faculty member, class cohort, or subject to ensure balance.
             </p>
           </div>
           <button
@@ -123,6 +129,7 @@ export default function FacultyManagementHub() {
           </button>
         </div>
 
+        {/* Card 3: Subject Allocation */}
         <div className="bg-white rounded-2xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.03)] hover:shadow-lg transition flex flex-col justify-between group min-h-[220px]">
           <div>
             <div className="flex items-center justify-between mb-5">
@@ -135,7 +142,7 @@ export default function FacultyManagementHub() {
             </div>
             <h3 className="text-sm font-bold text-slate-900 mb-1.5">Subject Allocation</h3>
             <p className="text-[11.5px] leading-relaxed text-slate-500">
-              Launch the 3-step Subject Allocation Wizard to map semester basket subjects to qualified instructors.
+              Launch the 3-step Subject Allocation Wizard to map semester basket subjects to instructors.
             </p>
           </div>
           <button
@@ -146,6 +153,31 @@ export default function FacultyManagementHub() {
           </button>
         </div>
 
+        {/* Card 4: Class Teacher Assignment (NEW PROMINENT CARD) */}
+        <div className="bg-white rounded-2xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.03)] hover:shadow-lg transition flex flex-col justify-between group min-h-[220px]">
+          <div>
+            <div className="flex items-center justify-between mb-5">
+              <div className="w-11 h-11 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center group-hover:scale-105 transition-transform">
+                <GraduationCap className="w-5 h-5 stroke-[2]" />
+              </div>
+              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-teal-50 text-teal-800">
+                {classTeachers.length} Active
+              </span>
+            </div>
+            <h3 className="text-sm font-bold text-slate-900 mb-1.5">Class Teacher Assignment</h3>
+            <p className="text-[11.5px] leading-relaxed text-slate-500">
+              Designate primary cohort mentors and administrative class advisors for student batches.
+            </p>
+          </div>
+          <button
+            onClick={() => navigate('/hod/faculty/class-teacher')}
+            className="mt-6 flex items-center gap-1.5 text-xs font-bold text-teal-700 hover:text-teal-800 transition cursor-pointer"
+          >
+            Manage assignments <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Card 5: Leave Management */}
         <div className="bg-white rounded-2xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.03)] hover:shadow-lg transition flex flex-col justify-between group min-h-[220px]">
           <div>
             <div className="flex items-center justify-between mb-5">
@@ -168,24 +200,6 @@ export default function FacultyManagementHub() {
             Review leaves <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
-      </div>
-
-      <div className="bg-slate-50/80 rounded-2xl p-5 border border-slate-200/80 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
-            <GraduationCap className="w-5 h-5" />
-          </div>
-          <div>
-            <h4 className="text-xs font-bold text-slate-900">Class Teacher Responsibilities</h4>
-            <p className="text-[11px] text-slate-500">Designate primary cohort mentors and administrative class advisors.</p>
-          </div>
-        </div>
-        <button
-          onClick={() => navigate('/hod/faculty/class-teacher')}
-          className="px-4 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer shrink-0"
-        >
-          Manage Class Teachers
-        </button>
       </div>
     </div>
   );

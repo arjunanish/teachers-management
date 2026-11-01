@@ -481,6 +481,17 @@ export const hodService = {
     const res = await apiClient.post('/students/disciplinary/', payload);
     return res.data;
   },
+  // Class Teacher Assignment APIs
+  getClassTeacherAssignments: () => {
+    return apiClient.get('/faculty/class-teacher-assignments/');
+  },
+
+  assignClassTeacher: (academicClassId, facultyId) => {
+    return apiClient.post('/faculty/class-teacher-assignments/', {
+      academic_class_id: academicClassId,
+      faculty_id: facultyId
+    });
+  },
 };
 
 export default hodService;

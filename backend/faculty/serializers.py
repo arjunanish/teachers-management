@@ -1,7 +1,9 @@
 from rest_framework import serializers
 from academics.models import AcademicClass, Subject, CourseBasketItem, Department
-from accounts import apps
-from .models import TeacherProfile, TeacherAssignment
+from .models import TeacherProfile, TeacherAssignment, ClassTeacherAssignment
+from django.contrib.auth import get_user_model
+
+User = get_user_model()
 
 
 class TeacherProfileSerializer(serializers.ModelSerializer):
@@ -20,14 +22,14 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
 
     class_teacher_classes = serializers.SerializerMethodField()
 
-    # Workload Metrics (Image 3 & 4)
+    # Workload Metrics
     assigned_subjects_count = serializers.SerializerMethodField()
     assigned_classes_count = serializers.SerializerMethodField()
     weekly_teaching_periods = serializers.SerializerMethodField()
     total_workload = serializers.SerializerMethodField()
     workload_status = serializers.SerializerMethodField()
 
-    # Detailed breakdown (Image 2)
+    # Detailed breakdown
     assigned_subjects = serializers.SerializerMethodField()
     assigned_classes = serializers.SerializerMethodField()
     documents = serializers.SerializerMethodField()
@@ -104,7 +106,6 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         except Exception:
             return []
 
-    # 100% സുരക്ഷിതമായി TeacherAssignment മോഡൽ ക്വറി ചെയ്യുന്നു
     def _get_active_assignments(self, obj):
         try:
             return list(TeacherAssignment.objects.filter(
@@ -256,3 +257,62 @@ class TeacherAssignmentSerializer(serializers.ModelSerializer):
                     "subject": f"Subject '{subject.code}' does not belong to course '{academic_class.course.code}'."
                 })
         return attrs
+
+
+# 🔥 ശരിയാക്കിയ ഫാക്കൽറ്റി മെമ്പർ സീരിയലൈസർ (User + TeacherProfile സേഫ് കണക്ഷൻ)
+class FacultyMemberSerializer(serializers.ModelSerializer):
+    full_name = serializers.SerializerMethodField()
+    designation = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = ['id', 'username', 'first_name', 'last_name', 'full_name', 'email', 'designation']
+
+    def get_full_name(self, obj):
+        name = f"{obj.first_name or ''} {obj.last_name or ''}".strip()
+        return name or obj.username
+
+    def get_designation(self, obj):
+        # TeacherProfile-ൽ നിന്നോ User-ൽ നിന്നോ സുരക്ഷിതമായി designation എടുക്കുന്നു
+        profile = getattr(obj, 'teacher_profile', None) or getattr(obj, 'teacherprofile', None)
+        if profile and getattr(profile, 'designation', None):
+            return profile.designation
+        return getattr(obj, 'designation', 'Assistant Professor')
+
+
+# 🔥 ശരിയാക്കിയ ക്ലാസ് ടീച്ചർ അസൈൻമെന്റ് സീരിയലൈസർ
+class ClassTeacherAssignmentSerializer(serializers.ModelSerializer):
+    faculty_name = serializers.SerializerMethodField()
+    designation = serializers.SerializerMethodField()
+    class_name = serializers.SerializerMethodField()
+    assigned_date = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ClassTeacherAssignment
+        fields = ['id', 'academic_class', 'faculty', 'faculty_name', 'designation', 'class_name', 'assigned_date']
+
+    def get_faculty_name(self, obj):
+        fac = getattr(obj, 'faculty', None)
+        if fac:
+            # fac User ആണെങ്കിലും TeacherProfile ആണെങ്കിലും സേഫ് ആയി പേര് എടുക്കുന്നു
+            user = getattr(fac, 'user', fac)
+            name = f"{getattr(user, 'first_name', '')} {getattr(user, 'last_name', '')}".strip()
+            return name or getattr(user, 'username', 'Faculty')
+        return 'N/A'
+
+    def get_designation(self, obj):
+        fac = getattr(obj, 'faculty', None)
+        if fac:
+            profile = getattr(fac, 'teacher_profile', None) or getattr(fac, 'teacherprofile', None)
+            if profile and getattr(profile, 'designation', None):
+                return profile.designation
+            return getattr(fac, 'designation', 'Assistant Professor')
+        return 'Assistant Professor'
+
+    def get_class_name(self, obj):
+        ac = getattr(obj, 'academic_class', None)
+        return str(ac) if ac else 'N/A'
+
+    def get_assigned_date(self, obj):
+        date_val = getattr(obj, 'created_at', None) or getattr(obj, 'assigned_at', None)
+        return date_val.strftime('%d %b %Y') if date_val else 'Active'

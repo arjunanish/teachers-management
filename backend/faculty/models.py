@@ -118,4 +118,31 @@ class SubjectNote(models.Model):
 
     def __str__(self):
         return f"{self.subject.code} - {self.title} ({self.module})"
+
+
+class ClassTeacherAssignment(models.Model):
+    academic_class = models.OneToOneField(
+        AcademicClass, 
+        on_delete=models.CASCADE, 
+        related_name='class_teacher_mapping'
+    )
+    faculty = models.ForeignKey(
+        settings.AUTH_USER_MODEL, 
+        on_delete=models.CASCADE, 
+        related_name='class_teacher_assignments',
+        limit_choices_to={'role': 'TEACHER'}
+    )
+    assigned_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'faculty_class_teacher_assignment'
+        verbose_name = 'Class Teacher Assignment'
+        verbose_name_plural = 'Class Teacher Assignments'
+
+    def __str__(self):
+        return f"{self.academic_class} - {self.faculty.get_full_name() or self.faculty.username}"
+    
+    
+    
     
