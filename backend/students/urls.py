@@ -19,6 +19,11 @@ router.register(
     StudentSubjectEnrollmentViewSet,
     basename='student-course-registration'
 )
+router.register(
+    r'subject-enrollments',
+    StudentSubjectEnrollmentViewSet,
+    basename='student-subject-enrollment'
+)
 
 urlpatterns = [
     path(

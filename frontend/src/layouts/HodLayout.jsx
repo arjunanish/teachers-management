@@ -3,6 +3,7 @@ import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { 
   LayoutDashboard, 
   ShoppingBag, 
+  Layers,
   GraduationCap, 
   Users, 
   CheckSquare, 
@@ -84,6 +85,7 @@ export default function HodLayout() {
   const navItems = [
     { name: 'Dashboard', path: '/hod/dashboard', icon: LayoutDashboard },
     { name: 'College Basket', path: '/hod/college-basket', icon: ShoppingBag },
+    { name: 'Department Basket', path: '/hod/course-basket', icon: Layers },
     { name: 'Students', path: '/hod/students', icon: GraduationCap },
     { 
       name: 'Faculty', 
@@ -112,6 +114,7 @@ export default function HodLayout() {
     if (path.includes('/hod/students')) return 'Students';
     if (path.includes('/hod/timetable')) return 'Timetable';
     if (path.includes('/hod/pending-approvals')) return 'Pending Approvals';
+    if (path.includes('/hod/course-basket')) return 'Course Basket';
     if (path.includes('/hod/college-basket')) return 'College Basket';
     return 'Dashboard';
   };
@@ -132,7 +135,6 @@ export default function HodLayout() {
     ? `Department of ${deptInfo.name} (${deptInfo.code})`
     : (deptInfo.name ? `Department of ${deptInfo.name}` : 'Department Portal');
 
-  // Matches visual badge format e.g. "HOD · BCA"
   const badgeDisplay = deptInfo.code 
     ? `HOD · ${deptInfo.code}` 
     : 'HOD';

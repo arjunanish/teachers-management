@@ -7,15 +7,19 @@ User = get_user_model()
 
 
 class TeacherProfileSerializer(serializers.ModelSerializer):
-    user_id = serializers.IntegerField(source='user.id', read_only=True)
+    user_id = serializers.CharField(source='user.id', read_only=True)
     username = serializers.CharField(source='user.username', read_only=True)
     first_name = serializers.CharField(source='user.first_name', required=False, allow_blank=True, default='')
     last_name = serializers.CharField(source='user.last_name', required=False, allow_blank=True, default='')
     full_name = serializers.SerializerMethodField()
+    name = serializers.SerializerMethodField()
     email = serializers.EmailField(source='user.email', required=False, allow_blank=True, default='')
     phone_number = serializers.SerializerMethodField()
     role = serializers.SerializerMethodField()
+    user = serializers.SerializerMethodField()
     
+    department = serializers.SerializerMethodField()
+    department_id = serializers.IntegerField(source='department.id', read_only=True)
     department_name = serializers.SerializerMethodField()
     department_code = serializers.SerializerMethodField()
     designation = serializers.SerializerMethodField()
@@ -37,9 +41,9 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = TeacherProfile
         fields = [
-            'id', 'user', 'user_id', 'username', 'first_name', 'last_name', 'full_name',
+            'id', 'user', 'user_id', 'username', 'first_name', 'last_name', 'full_name', 'name',
             'email', 'phone_number', 'role',
-            'employee_id', 'department', 'department_name', 'department_code',
+            'employee_id', 'department', 'department_id', 'department_name', 'department_code',
             'designation', 'qualification', 'specialization', 'joining_date', 'is_active',
             'class_teacher_classes',
             'assigned_subjects_count', 'assigned_classes_count',
@@ -47,7 +51,7 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
             'assigned_subjects', 'assigned_classes', 'documents',
             'created_at', 'updated_at'
         ]
-        read_only_fields = ['id', 'user_id', 'username', 'role', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'user', 'user_id', 'username', 'name', 'role', 'department', 'department_id', 'created_at', 'updated_at']
 
     def get_full_name(self, obj):
         user = getattr(obj, 'user', None)
@@ -55,6 +59,32 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
             name = f"{user.first_name or ''} {user.last_name or ''}".strip()
             return name or user.username
         return f"Faculty #{obj.id}"
+
+    def get_name(self, obj):
+        return self.get_full_name(obj)
+
+    def get_user(self, obj):
+        u = getattr(obj, 'user', None)
+        if not u:
+            return None
+        return {
+            'id': str(u.id),
+            'username': u.username,
+            'first_name': getattr(u, 'first_name', ''),
+            'last_name': getattr(u, 'last_name', ''),
+            'email': getattr(u, 'email', ''),
+            'role': getattr(u, 'role', 'TEACHER'),
+        }
+
+    def get_department(self, obj):
+        dept = getattr(obj, 'department', None)
+        if not dept:
+            return None
+        return {
+            'id': dept.id,
+            'name': dept.name,
+            'code': getattr(dept, 'code', '') or ''
+        }
 
     def get_role(self, obj):
         user = getattr(obj, 'user', None)
@@ -193,9 +223,9 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         return value.upper().strip() if value else None
 
     def update(self, instance, validated_data):
-        user_data = validated_data.pop('user', {})
+        user_data = self.initial_data.get('user') if hasattr(self, 'initial_data') and isinstance(self.initial_data.get('user'), dict) else validated_data.pop('user', {})
         user = getattr(instance, 'user', None)
-        if user and user_data:
+        if user and isinstance(user_data, dict):
             for field in ['first_name', 'last_name', 'email']:
                 if field in user_data:
                     setattr(user, field, user_data[field])
@@ -223,14 +253,29 @@ class TeacherAssignmentSerializer(serializers.ModelSerializer):
             'academic_class', 'academic_class_name',
             'subject', 'subject_code', 'subject_name',
             'course_basket_item', 'paper_type', 'basket_item_name',
+            'approval_status', 'is_cross_department', 'teacher_department', 'class_department',
             'is_active', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
+
+    is_cross_department = serializers.SerializerMethodField()
+    teacher_department = serializers.CharField(source='teacher.department.name', read_only=True)
+    class_department = serializers.CharField(source='academic_class.course.department.name', read_only=True)
+
+    def get_is_cross_department(self, obj):
+        try:
+            return obj.teacher.department_id != obj.academic_class.course.department_id
+        except Exception:
+            return False
 
     def get_teacher_name(self, obj):
         return obj.teacher.user.get_full_name() or obj.teacher.user.username
 
     def validate(self, attrs):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+
+        teacher = attrs.get('teacher') or (self.instance.teacher if self.instance else None)
         subject = attrs.get('subject') or (self.instance.subject if self.instance else None)
         academic_class = attrs.get('academic_class') or (self.instance.academic_class if self.instance else None)
         course_basket_item = attrs.get(
@@ -256,8 +301,45 @@ class TeacherAssignmentSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({
                     "subject": f"Subject '{subject.code}' does not belong to course '{academic_class.course.code}'."
                 })
-        return attrs
 
+        # --- Language Department Central Faculty Allocation Rules ---
+        if subject:
+            paper_type = (getattr(course_basket_item, 'paper_type', '') or '').upper().strip()
+            subj_dept_code = ''
+            if subject.course and subject.course.department:
+                subj_dept_code = (subject.course.department.code or '').upper().strip()
+
+            is_language_subject = (
+                subj_dept_code in ['LANG', 'LANGUAGE', 'ENG', 'ENGLISH'] or
+                paper_type in ['AEC', 'LANGUAGE'] or
+                any(lang in subject.name.upper() for lang in ['ENGLISH', 'MALAYALAM', 'HINDI', 'ARABIC'])
+            )
+
+            if is_language_subject and user and user.is_authenticated:
+                user_role = getattr(user, 'role', '')
+                is_admin = user.is_superuser or user_role in ['PRINCIPAL', 'ADMIN']
+                
+                # Check requesting HOD's department
+                user_dept_code = ''
+                if hasattr(user, 'department') and user.department:
+                    user_dept_code = (user.department.code or '').upper().strip()
+                elif hasattr(user, 'teacher_profile') and user.teacher_profile.department:
+                    user_dept_code = (user.teacher_profile.department.code or '').upper().strip()
+
+                if not is_admin and user_dept_code not in ['LANG', 'LANGUAGE', 'ENG', 'ENGLISH']:
+                    raise serializers.ValidationError({
+                        "subject": "Central Language Policy: Faculty allocation for General English and Second Languages (Malayalam, Hindi, Arabic) must be performed exclusively by the Department of Languages HOD."
+                    })
+
+                # Ensure assigned teacher also belongs to Language faculty
+                if teacher and teacher.department:
+                    teacher_dept_code = (teacher.department.code or '').upper().strip()
+                    if teacher_dept_code not in ['LANG', 'LANGUAGE', 'ENG', 'ENGLISH']:
+                        raise serializers.ValidationError({
+                            "teacher": "Language subjects must be assigned to faculty members from the Department of Languages."
+                        })
+
+        return attrs
 
 # 🔥 ശരിയാക്കിയ ഫാക്കൽറ്റി മെമ്പർ സീരിയലൈസർ (User + TeacherProfile സേഫ് കണക്ഷൻ)
 class FacultyMemberSerializer(serializers.ModelSerializer):
@@ -280,21 +362,21 @@ class FacultyMemberSerializer(serializers.ModelSerializer):
         return getattr(obj, 'designation', 'Assistant Professor')
 
 
-# 🔥 ശരിയാക്കിയ ക്ലാസ് ടീച്ചർ അസൈൻമെന്റ് സീരിയലൈസർ
 class ClassTeacherAssignmentSerializer(serializers.ModelSerializer):
     faculty_name = serializers.SerializerMethodField()
     designation = serializers.SerializerMethodField()
     class_name = serializers.SerializerMethodField()
     assigned_date = serializers.SerializerMethodField()
+    students_count = serializers.SerializerMethodField()
 
     class Meta:
         model = ClassTeacherAssignment
-        fields = ['id', 'academic_class', 'faculty', 'faculty_name', 'designation', 'class_name', 'assigned_date']
+        fields = ['id', 'academic_class', 'faculty', 'faculty_name', 'designation', 'class_name', 'assigned_date', 'students_count']
 
     def get_faculty_name(self, obj):
         fac = getattr(obj, 'faculty', None)
         if fac:
-            # fac User ആണെങ്കിലും TeacherProfile ആണെങ്കിലും സേഫ് ആയി പേര് എടുക്കുന്നു
+          
             user = getattr(fac, 'user', fac)
             name = f"{getattr(user, 'first_name', '')} {getattr(user, 'last_name', '')}".strip()
             return name or getattr(user, 'username', 'Faculty')
@@ -316,3 +398,13 @@ class ClassTeacherAssignmentSerializer(serializers.ModelSerializer):
     def get_assigned_date(self, obj):
         date_val = getattr(obj, 'created_at', None) or getattr(obj, 'assigned_at', None)
         return date_val.strftime('%d %b %Y') if date_val else 'Active'
+
+    def get_students_count(self, obj):
+        ac = getattr(obj, 'academic_class', None)
+        if not ac:
+            return 0
+        from students.models import StudentAcademicEnrollment
+        return StudentAcademicEnrollment.objects.filter(
+            academic_class=ac,
+            status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
+        ).count()

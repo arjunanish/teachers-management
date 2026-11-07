@@ -153,3 +153,93 @@ class TimetableAttendanceIntegrationTests(TestCase):
         res = self.client.post('/api/v1/attendance/sessions/', payload, format='json')
         self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('records', res.data)
+
+class DedicatedClassDailyAttendanceTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+        self.dept = Department.objects.create(name='Computer Science', code='CS_TEST')
+        self.acad_year = AcademicYear.objects.create(
+            name='2026-27', start_date=date(2026, 6, 1), end_date=date(2027, 3, 31), is_current=True
+        )
+        self.course = Course.objects.create(name='BCA', code='BCA_TEST', department=self.dept, total_semesters=6)
+        
+        self.teacher_user = User.objects.create_user(
+            username='ct_teacher', email='ct@test.edu', role=User.Role.TEACHER, account_status='ACTIVE'
+        )
+        self.profile = TeacherProfile.objects.create(user=self.teacher_user, department=self.dept)
+
+        self.other_user = User.objects.create_user(
+            username='other_teacher', email='other@test.edu', role=User.Role.TEACHER, account_status='ACTIVE'
+        )
+        self.other_profile = TeacherProfile.objects.create(user=self.other_user, department=self.dept)
+
+        self.class_obj = AcademicClass.objects.create(
+            academic_year=self.acad_year, course=self.course, year_number=1,
+            class_teacher=self.profile, is_active=True
+        )
+
+        # Enrolled Students
+        self.std_user1 = User.objects.create_user(username='std1', email='std1@test.edu', role=User.Role.STUDENT, first_name='Alice')
+        self.std_master1 = StudentMaster.objects.create(user=self.std_user1, admission_number='ADM001', register_number='REG001', department=self.dept)
+        self.enr1 = StudentAcademicEnrollment.objects.create(
+            student=self.std_master1, academic_class=self.class_obj, roll_number='1', status='ENROLLED'
+        )
+
+        self.std_user2 = User.objects.create_user(username='std2', email='std2@test.edu', role=User.Role.STUDENT, first_name='Bob')
+        self.std_master2 = StudentMaster.objects.create(user=self.std_user2, admission_number='ADM002', register_number='REG002', department=self.dept)
+        self.enr2 = StudentAcademicEnrollment.objects.create(
+            student=self.std_master2, academic_class=self.class_obj, roll_number='2', status='ENROLLED'
+        )
+
+    def test_daily_session_get_and_mark_success(self):
+        self.client.force_authenticate(user=self.teacher_user)
+
+        # 1. GET daily session
+        res_get = self.client.get(f'/api/v1/attendance/daily-session/?academic_class_id={self.class_obj.id}&date=2026-11-04')
+        self.assertEqual(res_get.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_get.data['records']), 2)
+        self.assertEqual(res_get.data['class_info']['id'], self.class_obj.id)
+
+        # 2. POST mark daily attendance
+        payload = {
+            'academic_class_id': self.class_obj.id,
+            'date': '2026-11-04',
+            'records': [
+                {'enrollment_id': self.enr1.id, 'status': 'PRESENT', 'remarks': 'On time'},
+                {'enrollment_id': self.enr2.id, 'status': 'ABSENT', 'remarks': 'Medical'}
+            ]
+        }
+        res_post = self.client.post('/api/v1/attendance/daily-session/mark/', payload, format='json')
+        self.assertEqual(res_post.status_code, status.HTTP_200_OK)
+
+        # 3. Verify session in DB
+        session = AttendanceSession.objects.filter(
+            academic_class=self.class_obj, session_date='2026-11-04', session_type='CLASS_DAILY'
+        ).first()
+        self.assertIsNotNone(session)
+        self.assertIsNone(session.assignment)
+        self.assertIsNone(session.period_number)
+        self.assertEqual(session.marked_by, self.teacher_user)
+
+        # 4. Verify records
+        rec1 = AttendanceRecord.objects.get(session=session, enrollment=self.enr1)
+        self.assertEqual(rec1.status, 'PRESENT')
+        self.assertEqual(rec1.remarks, 'On time')
+
+        rec2 = AttendanceRecord.objects.get(session=session, enrollment=self.enr2)
+        self.assertEqual(rec2.status, 'ABSENT')
+        self.assertEqual(rec2.remarks, 'Medical')
+
+    def test_unauthorized_teacher_cannot_mark_daily_session(self):
+        self.client.force_authenticate(user=self.other_user)
+
+        payload = {
+            'academic_class_id': self.class_obj.id,
+            'date': '2026-11-04',
+            'records': [
+                {'enrollment_id': self.enr1.id, 'status': 'PRESENT'}
+            ]
+        }
+        res_post = self.client.post('/api/v1/attendance/daily-session/mark/', payload, format='json')
+        self.assertEqual(res_post.status_code, status.HTTP_403_FORBIDDEN)

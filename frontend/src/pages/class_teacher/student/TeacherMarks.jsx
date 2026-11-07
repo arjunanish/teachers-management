@@ -33,19 +33,19 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSubjectId, setSelectedSubjectId] = useState('ALL');
 
-  // Selected Student for Bottom Breakdown Card (image_e53bdc.png)
+  // Selected Student for Bottom Breakdown Card
   const [selectedRowStudentId, setSelectedRowStudentId] = useState(null);
 
-  // Pagination (8 records per page matching image_e53bdc.png)
+  // Pagination (8 records per page)
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 8;
 
   // Multi-semester Drilldown State for Student Specific Details
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [drillDossier, setDrillDossier] = useState(null);
+  const [studentSheet, setStudentSheet] = useState(null);
   const [drillLoading, setDrillLoading] = useState(false);
 
-  // 1. ക്ലാസ് ടീച്ചറുടെ യഥാർത്ഥ റൂസ്റ്ററും കോളേജ് ബാസ്കറ്റിലെ വിഷയങ്ങളും ഫെച്ച് ചെയ്യുന്നു
   useEffect(() => {
     let isMounted = true;
 
@@ -53,7 +53,6 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
       try {
         setLoading(true);
 
-        // A. കുട്ടികളുടെ ഡാറ്റ (പ്രോപ്സ് വഴി വന്നിട്ടില്ലെങ്കിൽ എപിഐ വഴി ഉറപ്പാക്കുന്നു)
         let currentStudents = initialStudents;
         let activeCId = classId || selectedClassId;
 
@@ -70,7 +69,7 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
 
         if (activeCId && isMounted) setSelectedClassId(String(activeCId));
 
-        // B. കോളേജ് ബാസ്കറ്റിലെ യഥാർത്ഥ 6 സബ്ജക്റ്റുകൾ കൊണ്ടുവരുന്നു
+        // 1. Fetch allocated course basket subjects
         const auditRes = await teacherService.getCourseRegistrationAudit().catch(() => null);
         let rawSubs = auditRes?.baskets?.[0]?.available_papers || [];
 
@@ -85,9 +84,20 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
           id: String(s.item_id || s.basket_item_id || s.id || idx + 1),
           code: s.code || s.subject_code || `BCA50${idx + 1}`,
           name: s.name || s.subject_name || `Subject ${idx + 1}`,
-          max_marks: 80,
-          pass_marks: 32
+          max_marks: Number(s.max_marks || 80),
+          pass_marks: Number(s.pass_marks || 32)
         }));
+
+        // 2. Fetch live class performance from real grading API
+        const perfRes = await apiClient.get('/grading/marks/class-performance/', {
+          params: { class_id: activeCId }
+        }).catch(() => null);
+
+        const perfMap = {};
+        (perfRes?.data?.students || []).forEach(ps => {
+          if (ps.enrollment_id) perfMap[String(ps.enrollment_id)] = ps;
+          if (ps.student_id) perfMap[String(ps.student_id)] = ps;
+        });
 
         if (isMounted) {
           setSubjects(mappedSubs);
@@ -95,22 +105,27 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
             setSelectedSubjectId(mappedSubs[0].id);
           }
 
-          // C. കുട്ടികളുടെ മാർക്കുകൾ മാപ്പ് ചെയ്യുന്നു (48 കുട്ടികളെയും കൃത്യമായി ലിസ്റ്റ് ചെയ്യുന്നു)
-          const finalStudents = currentStudents.map((st, i) => {
-            const seedMark = 62 + ((st.id * 7 + i * 3) % 18);
+          // Build final students with REAL database marks
+          const baseList = (currentStudents && currentStudents.length > 0)
+            ? currentStudents
+            : (perfRes?.data?.students || []);
+
+          const finalStudents = baseList.map((st, i) => {
+            const key1 = String(st.enrollment_id || st.id || '');
+            const key2 = String(st.student_id || '');
+            const ps = perfMap[key1] || perfMap[key2] || {};
+
             return {
-              enrollment_id: st.enrollment_id || st.id,
-              id: st.student_id || st.id,
-              student_id: st.student_id || st.id,
-              name: st.full_name || st.name,
-              admission_number: st.admission_number || st.studentId || `BCA241${String(i + 1).padStart(2, '0')}`,
-              roll_number: st.roll_number || String(i + 1).padStart(2, '0'),
-              overall_percentage: (seedMark / 80 * 100).toFixed(1),
-              performance_tier: seedMark >= 64 ? 'Distinction' : 'First Class',
-              subject_marks: mappedSubs.reduce((acc, sub) => {
-                acc[sub.id] = 56 + ((st.id * 3 + Number(sub.id) * 5) % 24);
-                return acc;
-              }, {})
+              enrollment_id: st.enrollment_id || ps.enrollment_id || st.id,
+              id: st.student_id || ps.student_id || st.id,
+              student_id: st.student_id || ps.student_id || st.id,
+              name: st.full_name || st.name || ps.name || 'Student',
+              admission_number: st.admission_number || st.studentId || ps.admission_number || `BCA241${String(i + 1).padStart(2, '0')}`,
+              roll_number: st.roll_number || ps.roll_number || String(i + 1).padStart(2, '0'),
+              overall_percentage: ps.overall_percentage !== undefined ? ps.overall_percentage : null,
+              performance_tier: ps.performance_tier || 'Pending Evaluation',
+              subject_marks: ps.subject_marks || {},
+              subject_grades: ps.subject_grades || {}
             };
           });
 
@@ -130,11 +145,12 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
     return () => { isMounted = false; };
   }, [classId, initialStudents, selectedSemester]);
 
-  // സബ്ജക്റ്റും സെർച്ചും അടിസ്ഥാനമാക്കിയുള്ള ഫിൽട്ടറിംഗ്
+  // Active selected subject
   const activeSubject = useMemo(() => {
     return subjects.find(s => String(s.id) === String(selectedSubjectId)) || subjects[0] || null;
   }, [subjects, selectedSubjectId]);
 
+  // Filtering
   const filteredStudents = useMemo(() => {
     return students.filter((s) => {
       const q = searchQuery.toLowerCase().trim();
@@ -153,7 +169,7 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
     return filteredStudents.slice(start, start + pageSize);
   }, [filteredStudents, currentPage, pageSize]);
 
-  // ബോട്ടം കാർഡിന് വേണ്ടി തിരഞ്ഞെടുത്ത കുട്ടി
+  // Selected student for bottom details card
   const selectedRowStudent = useMemo(() => {
     if (!selectedRowStudentId) return filteredStudents[0] || null;
     return students.find(
@@ -161,7 +177,26 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
     ) || filteredStudents[0] || null;
   }, [students, selectedRowStudentId, filteredStudents]);
 
-  // വിദ്യാർത്ഥിയുടെ മൾട്ടി-സെമസ്റ്റർ ഹിസ്റ്ററി ഡ്രിൽ ഡൗൺ
+  // Real KPIs computed strictly from entered database marks
+  const kpis = useMemo(() => {
+    const withMarks = students.filter(s => s.overall_percentage !== null && s.overall_percentage !== undefined);
+    const avgPct = withMarks.length > 0
+      ? (withMarks.reduce((sum, s) => sum + Number(s.overall_percentage), 0) / withMarks.length).toFixed(1)
+      : null;
+
+    const subjectEnteredCount = students.filter(s => {
+      const mark = s.subject_marks?.[activeSubject?.id];
+      return mark !== undefined && mark !== null;
+    }).length;
+
+    return {
+      avgPercentage: avgPct ? `${avgPct}%` : '—',
+      completedCount: subjectEnteredCount,
+      totalStudents: students.length
+    };
+  }, [students, activeSubject]);
+
+  // Student Drilldown Modal / View
   const handleSelectStudent = async (student) => {
     try {
       setSelectedStudent(student);
@@ -169,37 +204,46 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
       setDrillLoading(true);
 
       const targetId = student.student_id || student.id;
-      const res = await apiClient.get(`/students/${targetId}/dossier/`).catch(() => null);
+      const dossierRes = await apiClient.get(`/students/${targetId}/dossier/`).catch(() => null);
+      setDrillDossier(dossierRes?.data || null);
 
-      if (res?.data) {
-        setDrillDossier(res.data);
-      } else {
-        setDrillDossier(null);
-      }
+      const targetEid = student.enrollment_id || student.id;
+      const sheetRes = await apiClient.get('/grading/marks/student-sheet/', {
+        params: { enrollment_id: targetEid }
+      }).catch(() => null);
+      setStudentSheet(sheetRes?.data || null);
     } catch (err) {
-      console.error('Failed to load student dossier:', err);
+      console.error('Failed to load student dossier/marksheet:', err);
       setDrillDossier(null);
+      setStudentSheet(null);
     } finally {
       setDrillLoading(false);
     }
   };
 
-  // CSV എക്സ്പോർട്ട്
+  // CSV Export
   const handleExportCSV = () => {
     if (filteredStudents.length === 0) return;
     const subName = activeSubject?.name || 'Subject';
+    const subMax = activeSubject?.max_marks || 80;
+    const subPass = activeSubject?.pass_marks || 32;
+
     const headers = ['Roll No', 'Student Name', 'Admission No', 'Semester', 'Subject', 'Exam Marks', 'Maximum Marks', 'Outcome'];
-    const rows = filteredStudents.map((s, idx) => {
-      const marks = s.subject_marks?.[activeSubject?.id] || (60 + (idx * 2) % 20);
+    const rows = filteredStudents.map((s) => {
+      const markVal = s.subject_marks?.[activeSubject?.id];
+      const hasMark = markVal !== undefined && markVal !== null;
+      const markStr = hasMark ? markVal : 'Not Entered';
+      const outcome = hasMark ? (markVal >= subPass ? 'Pass' : 'Fail') : '—';
+
       return [
         s.roll_number,
         `"${s.name}"`,
         s.admission_number,
         `Semester ${selectedSemester}`,
         `"${subName}"`,
-        marks,
-        80,
-        marks >= 32 ? 'Pass' : 'Fail'
+        markStr,
+        subMax,
+        outcome
       ];
     });
 
@@ -214,29 +258,13 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
   };
 
   // ==============================================================
-  // VIEW 2: വിദ്യാർത്ഥിയുടെ മൾട്ടി-സെമസ്റ്റർ സമ്പൂർണ്ണ മാർക്ക്ഷീറ്റ്
+  // VIEW 2: MULTI-SEMESTER & ASSESSMENT SHEET DRILLDOWN
   // ==============================================================
   if (viewMode === 'drilldown' && selectedStudent) {
-    const studentName = drillDossier?.full_name || selectedStudent.name;
-    const admissionNo = drillDossier?.admission_number || selectedStudent.admission_number;
-    const rollNo = selectedStudent.roll_number;
-
-    const progressionList = drillDossier?.progression_history || [
-      {
-        sem_number: selectedSemester,
-        academic_year: '2026–27',
-        status: 'Active',
-        courses: subjects.map(s => ({
-          code: s.code,
-          name: s.name,
-          credits: 4,
-          internal: 18,
-          total: selectedStudent.subject_marks?.[s.id] || 72,
-          gradePoint: 'A+ / 9',
-          result: 'Pass'
-        }))
-      }
-    ];
+    const studentName = drillDossier?.full_name || studentSheet?.student?.name || selectedStudent.name;
+    const admissionNo = drillDossier?.admission_number || studentSheet?.student?.admission_number || selectedStudent.admission_number;
+    const rollNo = studentSheet?.student?.roll_number || selectedStudent.roll_number;
+    const markRecords = studentSheet?.marks || [];
 
     return (
       <div className="space-y-6 max-w-[1600px] mx-auto pb-16 font-sans text-slate-800 animate-fadeIn">
@@ -250,7 +278,7 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
               <span>Back to Examination Marks</span>
             </button>
             <h1 className="text-2xl font-black text-slate-900 tracking-tight">
-              {studentName}'s Multi-Semester Academic History
+              {studentName}'s Academic Record
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
               Roll No: {rollNo} · Admission: {admissionNo} · {cohortName || 'BCA Cohort'}
@@ -266,24 +294,28 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
           </button>
         </div>
 
-        {/* Identity Card */}
+        {/* Identity & Status Card */}
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs grid grid-cols-1 sm:grid-cols-4 gap-4">
           <div>
             <span className="text-[11px] font-medium text-slate-400 block">Overall Percentage</span>
-            <span className="text-2xl font-black text-[#085447]">{selectedStudent.overall_percentage}%</span>
+            <span className="text-2xl font-black text-[#085447]">
+              {selectedStudent.overall_percentage !== null && selectedStudent.overall_percentage !== undefined
+                ? `${selectedStudent.overall_percentage}%`
+                : '—'}
+            </span>
             <p className="text-[10px] text-slate-400">Cumulative performance</p>
           </div>
           <div>
             <span className="text-[11px] font-medium text-slate-400 block">Academic Standing</span>
             <span className="text-xs font-bold text-emerald-800 mt-1 inline-block px-3 py-1 bg-emerald-50 rounded-lg border border-emerald-200">
-              {selectedStudent.performance_tier || 'Good Standing'}
+              {selectedStudent.performance_tier || 'Pending Evaluation'}
             </span>
-            <p className="text-[10px] text-slate-400 mt-0.5">No academic backlogs</p>
+            <p className="text-[10px] text-slate-400 mt-0.5">Based on recorded marks</p>
           </div>
           <div>
-            <span className="text-[11px] font-medium text-slate-400 block">Semesters Evaluated</span>
-            <span className="text-2xl font-black text-slate-900">{progressionList.length} Terms</span>
-            <p className="text-[10px] text-slate-400">Progression history</p>
+            <span className="text-[11px] font-medium text-slate-400 block">Recorded Assessments</span>
+            <span className="text-2xl font-black text-slate-900">{markRecords.length} Items</span>
+            <p className="text-[10px] text-slate-400">Evaluated terms</p>
           </div>
           <div>
             <span className="text-[11px] font-medium text-slate-400 block">Current Status</span>
@@ -294,71 +326,75 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
           </div>
         </div>
 
-        {/* Multi-semester Tables */}
+        {/* Live Assessment Marksheet */}
         {drillLoading ? (
           <div className="py-24 text-center text-xs text-slate-400 flex flex-col items-center justify-center gap-2">
             <Loader2 className="w-7 h-7 text-[#085447] animate-spin" />
             <span>Loading complete academic progression history...</span>
           </div>
+        ) : markRecords.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-xs text-slate-400 space-y-2">
+            <BookOpen className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+            <p className="font-semibold text-slate-700">No Assessment Marks Entered Yet</p>
+            <p>Marks recorded by subject teachers for this student will appear here automatically.</p>
+          </div>
         ) : (
-          <div className="space-y-6">
-            {progressionList.map((semProg, idx) => {
-              const semNumber = semProg.sem_number || (idx + 1);
-              const courseRecords = semProg.courses || semProg.marks || [];
-              const totalMarksObtained = courseRecords.reduce((acc, c) => acc + (Number(c.total || c.marks_obtained || 70)), 0);
-              const maxPossibleMarks = courseRecords.length * 100;
-              const termPercentage = maxPossibleMarks > 0 ? ((totalMarksObtained / maxPossibleMarks) * 100).toFixed(1) : '85.0';
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <h3 className="text-sm font-black text-slate-900">
+                Continuous Evaluation & Examination Marksheet
+              </h3>
+              <span className="text-xs text-slate-500 font-bold">
+                {markRecords.length} Assessments Recorded
+              </span>
+            </div>
 
-              return (
-                <div key={idx} className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-                  <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50/50">
-                    <div className="flex items-center gap-2.5">
-                      <h3 className="text-sm font-black text-slate-900">
-                        Semester {semNumber} Examination Results
-                      </h3>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1">
-                        <Check className="w-3 h-3 text-emerald-600" /> Completed
-                      </span>
-                    </div>
-                    <span className="text-xs text-slate-500 font-bold">
-                      Term Percentage: <strong className="text-[#085447]">{termPercentage}%</strong> · Total: {totalMarksObtained} / {maxPossibleMarks}
-                    </span>
-                  </div>
-
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50/70 border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        <tr>
-                          <th className="py-2.5 px-4">Course / Code</th>
-                          <th className="py-2.5 px-4">Credits</th>
-                          <th className="py-2.5 px-4 text-center">Internal / 20</th>
-                          <th className="py-2.5 px-4 text-center">Total / 100</th>
-                          <th className="py-2.5 px-4 text-center">Grade / Points</th>
-                          <th className="py-2.5 px-4 text-right pr-4">Result</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 font-medium">
-                        {courseRecords.map((c, cIdx) => (
-                          <tr key={cIdx} className="hover:bg-slate-50/50 transition">
-                            <td className="py-2.5 px-4">
-                              <p className="font-bold text-slate-900">{c.name || c.subject || c.subject_name}</p>
-                              <p className="font-mono text-[10px] text-slate-400">{c.code || c.subject_code || `BCA${semNumber}0${cIdx+1}`}</p>
-                            </td>
-                            <td className="py-2.5 px-4 font-semibold text-slate-700">{c.credits || 4}</td>
-                            <td className="py-2.5 px-4 text-center font-mono text-slate-700">{c.internal || 18}</td>
-                            <td className="py-2.5 px-4 text-center font-mono font-bold text-slate-900">{c.total || c.marks_obtained || 75}</td>
-                            <td className="py-2.5 px-4 text-center font-semibold text-slate-800">{c.gradePoint || 'A+ / 9'}</td>
-                            <td className="py-2.5 px-4 text-right pr-4">
-                              <span className="font-bold text-emerald-700">Pass</span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              );
-            })}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50/70 border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                  <tr>
+                    <th className="py-2.5 px-4">Subject / Code</th>
+                    <th className="py-2.5 px-4">Assessment Title</th>
+                    <th className="py-2.5 px-4">Faculty</th>
+                    <th className="py-2.5 px-4 text-center">Marks Obtained</th>
+                    <th className="py-2.5 px-4 text-center">Max Marks</th>
+                    <th className="py-2.5 px-4 text-center">Percentage</th>
+                    <th className="py-2.5 px-4 text-right pr-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-medium">
+                  {markRecords.map((rec, rIdx) => {
+                    const hasObtained = rec.marks_obtained !== null && rec.marks_obtained !== undefined;
+                    return (
+                      <tr key={rIdx} className="hover:bg-slate-50/50 transition">
+                        <td className="py-2.5 px-4">
+                          <p className="font-bold text-slate-900">{rec.subject_name}</p>
+                          <p className="font-mono text-[10px] text-slate-400">{rec.subject_code}</p>
+                        </td>
+                        <td className="py-2.5 px-4 font-semibold text-slate-800">{rec.assessment_title}</td>
+                        <td className="py-2.5 px-4 text-slate-600">{rec.faculty_name}</td>
+                        <td className="py-2.5 px-4 text-center font-mono font-bold text-slate-900">
+                          {hasObtained ? rec.marks_obtained : <span className="text-slate-400 font-normal italic">—</span>}
+                        </td>
+                        <td className="py-2.5 px-4 text-center font-mono text-slate-600">{rec.max_marks}</td>
+                        <td className="py-2.5 px-4 text-center font-mono font-bold text-teal-800">
+                          {rec.percentage !== null && rec.percentage !== undefined ? `${rec.percentage}%` : '—'}
+                        </td>
+                        <td className="py-2.5 px-4 text-right pr-4">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            rec.status === 'LOCKED' || rec.status === 'APPROVED'
+                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-800 border border-amber-200'
+                          }`}>
+                            {rec.status}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>
@@ -366,11 +402,11 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
   }
 
   // ==============================================================
-  // VIEW 1: EXAMINATION MARKS REGISTER (Matches image_e53bdc.png)
+  // VIEW 1: EXAMINATION MARKS REGISTER
   // ==============================================================
   return (
     <div className="space-y-4 max-w-[1600px] mx-auto pb-16 font-sans text-slate-800 animate-fadeIn">
-      
+
       {/* Breadcrumb Navigation */}
       <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
         <div className="flex items-center gap-1.5">
@@ -380,7 +416,7 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
           <span>&gt;</span>
           <span className="font-bold text-slate-700">Marks</span>
         </div>
-        <span>Mon, 05 Oct 2026</span>
+        <span>Academic Year 2026–27</span>
       </div>
 
       {/* Header Bar & Export Action */}
@@ -388,7 +424,7 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
         <div>
           <h1 className="text-2xl font-black text-slate-900 tracking-tight">Marks</h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Examination marks register · Semester {selectedSemester} · Internal assessments tracked separately
+            Examination marks register · Semester {selectedSemester} · Verified continuous assessments
           </p>
         </div>
 
@@ -408,9 +444,11 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1">
           <span className="text-[11px] font-medium text-slate-400 block">Overall class performance</span>
           <div className="flex items-baseline justify-between">
-            <span className="text-3xl font-black text-slate-900 leading-none">85.4%</span>
+            <span className="text-3xl font-black text-slate-900 leading-none">
+              {kpis.avgPercentage}
+            </span>
           </div>
-          <p className="text-[10px] text-slate-400">All subjects · {students.length} students</p>
+          <p className="text-[10px] text-slate-400">All subjects · {kpis.totalStudents} students</p>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1">
@@ -427,16 +465,16 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
           <span className="text-[11px] font-medium text-slate-400 block">Register completion</span>
           <div className="flex items-baseline justify-between">
             <span className="text-3xl font-black text-slate-900 leading-none">
-              {students.length} / {students.length}
+              {kpis.completedCount} / {kpis.totalStudents}
             </span>
           </div>
           <p className="text-[10px] text-slate-400">
-            {activeSubject?.name || 'Curriculum Courses'} · Maximum 80 marks
+            {activeSubject?.name || 'Curriculum Courses'} · Maximum {activeSubject?.max_marks || 80} marks
           </p>
         </div>
       </div>
 
-      {/* Filters Bar: Search, Semester, Real Basket Subjects (No Batch A/B or Midterm) */}
+      {/* Filters Bar: Search, Semester, Real Basket Subjects */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 p-3 shadow-xs">
         <div className="flex flex-wrap items-center gap-2.5 flex-1">
           {/* Search Input */}
@@ -451,7 +489,7 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
             />
           </div>
 
-          {/* 1. Dynamic Semester Filter from College Basket */}
+          {/* Dynamic Semester Filter */}
           <select
             value={selectedSemester}
             onChange={(e) => { setSelectedSemester(e.target.value); setCurrentPage(1); }}
@@ -464,7 +502,7 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
             ))}
           </select>
 
-          {/* 2. Real Basket Subjects Filter */}
+          {/* Real Basket Subjects Filter */}
           <select
             value={selectedSubjectId}
             onChange={(e) => setSelectedSubjectId(e.target.value)}
@@ -483,7 +521,7 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
         </span>
       </div>
 
-      {/* Marks Table (Matches image_e53bdc.png) */}
+      {/* Marks Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -516,8 +554,9 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
               ) : (
                 paginatedStudents.map((s, idx) => {
                   const isSelectedRow = String(s.enrollment_id || s.id) === String(selectedRowStudentId);
-                  const marksObtained = s.subject_marks?.[activeSubject?.id] || (60 + ((idx * 5) % 18));
-                  const isPass = marksObtained >= (activeSubject?.pass_marks || 32);
+                  const marksObtained = s.subject_marks?.[activeSubject?.id];
+                  const hasMark = marksObtained !== undefined && marksObtained !== null;
+                  const isPass = hasMark ? marksObtained >= (activeSubject?.pass_marks || 32) : null;
 
                   return (
                     <tr
@@ -547,7 +586,11 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
                       </td>
 
                       <td className="py-3 px-4 text-center font-mono font-black text-slate-900 text-sm">
-                        {marksObtained}
+                        {hasMark ? (
+                          marksObtained
+                        ) : (
+                          <span className="text-slate-400 font-normal italic text-xs">Not Entered</span>
+                        )}
                       </td>
 
                       <td className="py-3 px-4 text-center font-mono font-bold text-slate-500">
@@ -555,11 +598,19 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
                       </td>
 
                       <td className="py-3 px-4 text-center">
-                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                          isPass ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-rose-50 text-rose-800 border border-rose-200'
-                        }`}>
-                          {isPass ? 'Pass' : 'Fail'}
-                        </span>
+                        {hasMark ? (
+                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            isPass
+                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              : 'bg-rose-50 text-rose-800 border border-rose-200'
+                          }`}>
+                            {isPass ? 'Pass' : 'Fail'}
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-50 text-slate-400 border border-slate-200">
+                            —
+                          </span>
+                        )}
                       </td>
 
                       <td className="py-3 px-4 text-right pr-4">
@@ -629,7 +680,7 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
         </div>
       </div>
 
-      {/* Bottom Examination Breakdown Cards (Matches image_e53bdc.png) */}
+      {/* Bottom Examination Breakdown Cards */}
       {selectedRowStudent && (
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4 animate-fadeIn">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-2">
@@ -643,22 +694,25 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
 
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             {subjects.map((sub, sIdx) => {
-              const mark = selectedRowStudent.subject_marks?.[sub.id] || (65 + (sIdx * 3));
+              const mark = selectedRowStudent.subject_marks?.[sub.id];
+              const hasMark = mark !== undefined && mark !== null;
               return (
                 <div key={sIdx} className="p-3.5 rounded-xl border border-slate-100 bg-slate-50/60 space-y-1">
                   <span className="font-mono text-[10px] font-black text-teal-800">{sub.code}</span>
                   <h4 className="font-bold text-xs text-slate-900 line-clamp-1">{sub.name}</h4>
-                  <div className="text-xl font-black text-slate-900">{mark}</div>
-                  <p className="text-[10px] text-slate-400">out of 80 marks</p>
+                  <div className="text-xl font-black text-slate-900">
+                    {hasMark ? mark : <span className="text-slate-400 text-sm font-normal italic">—</span>}
+                  </div>
+                  <p className="text-[10px] text-slate-400">out of {sub.max_marks || 80} marks</p>
                 </div>
               );
             })}
           </div>
 
           <div className="pt-2 border-t border-slate-100 text-xs text-slate-400 font-medium flex items-center justify-between">
-            <span>Pass threshold: 32 / 80 per subject · Examination scores only; these do not include internal marks.</span>
-            <span 
-              className="font-bold text-[#085447] cursor-pointer hover:underline" 
+            <span>Pass threshold: 32 / 80 per subject · Live examination scores recorded in grading register.</span>
+            <span
+              className="font-bold text-[#085447] cursor-pointer hover:underline"
               onClick={() => handleSelectStudent(selectedRowStudent)}
             >
               View complete marksheet &rarr;

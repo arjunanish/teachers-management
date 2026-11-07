@@ -14,7 +14,8 @@ import {
   ShieldAlert, 
   X,
   Sliders,
-  GraduationCap
+  GraduationCap,
+  AlertTriangle
 } from 'lucide-react';
 import { hodService } from '../../api/hodService';
 import { useAuth } from '../../context/AuthContext';
@@ -24,6 +25,8 @@ export default function HodTimetable() {
   const [viewMode, setViewMode] = useState('class');
 
   // Master Academic Datasets
+  const [departmentInfo, setDepartmentInfo] = useState({ name: '', code: '' });
+  const [programmes, setProgrammes] = useState([]);
   const [classes, setClasses] = useState([]);
   const [baskets, setBaskets] = useState([]);
   const [periods, setPeriods] = useState([]);
@@ -37,7 +40,7 @@ export default function HodTimetable() {
 
   // Selectors
   const [selectedClassId, setSelectedClassId] = useState('');
-  const [selectedSemester, setSelectedSemester] = useState('5');
+  const [selectedSemester, setSelectedSemester] = useState('1');
   const [selectedTeacherId, setSelectedTeacherId] = useState('');
 
   // UI State
@@ -82,10 +85,17 @@ export default function HodTimetable() {
         hodService.getFacultyProfiles ? hodService.getFacultyProfiles() : Promise.resolve([])
       ]);
 
+      if (configData?.department) {
+        setDepartmentInfo(configData.department);
+      }
+      if (configData?.programmes) {
+        setProgrammes(configData.programmes);
+      }
+
       const basketList = Array.isArray(basketsRes) ? basketsRes : basketsRes?.results || [];
       const pList = Array.isArray(periodsRes) ? periodsRes : periodsRes?.results || [];
       const fList = Array.isArray(facRes) ? facRes : facRes?.results || [];
-      const cohortList = configData.cohorts || [];
+      const cohortList = configData?.cohorts || [];
 
       setBaskets(basketList);
       setPeriods(pList);
@@ -93,7 +103,7 @@ export default function HodTimetable() {
       setClasses(cohortList);
 
       let defaultClassId = '';
-      if (configData.selected_class?.id) {
+      if (configData?.selected_class?.id) {
         defaultClassId = String(configData.selected_class.id);
       } else if (cohortList.length > 0) {
         defaultClassId = String(cohortList[0].id);
@@ -117,21 +127,26 @@ export default function HodTimetable() {
 
   // 2. Active Selected Class Object
   const activeClass = useMemo(() => {
-    return classes.find(c => String(c.id) === String(selectedClassId)) || classes[0];
+    return classes.find(c => String(c.id) === String(selectedClassId)) || classes[0] || null;
   }, [classes, selectedClassId]);
 
-  // 3. Dynamic Semesters for Selected Batch
+  // 3. Dynamic Semesters for Selected Batch (Strict Integer Parsing & Deduplication)
   const availableSemesters = useMemo(() => {
-    if (!selectedClassId) return [5];
+    if (!selectedClassId) return [1];
     const matchingBaskets = baskets.filter(b => 
       String(b.academic_class || b.academic_class_id) === String(selectedClassId)
     );
-    const sems = Array.from(new Set(matchingBaskets.map(b => Number(b.semester_number)))).sort((a, b) => a - b);
-    if (sems.length === 0 && activeClass?.year_number) {
-      const defaultSem = activeClass.year_number * 2 - 1;
+    const parsedSems = matchingBaskets
+      .map(b => parseInt(b.semester_number, 10))
+      .filter(num => !isNaN(num) && num > 0);
+
+    const uniqueSems = Array.from(new Set(parsedSems)).sort((a, b) => a - b);
+    if (uniqueSems.length === 0 && activeClass?.year_number) {
+      const parsedYear = parseInt(activeClass.year_number, 10);
+      const defaultSem = !isNaN(parsedYear) ? parsedYear * 2 - 1 : 1;
       return [defaultSem];
     }
-    return sems.length > 0 ? sems : [5];
+    return uniqueSems.length > 0 ? uniqueSems : [1];
   }, [baskets, selectedClassId, activeClass]);
 
   useEffect(() => {
@@ -140,9 +155,9 @@ export default function HodTimetable() {
         setSelectedSemester(String(availableSemesters[0]));
       }
     }
-  }, [availableSemesters]);
+  }, [availableSemesters, selectedSemester]);
 
-  // 4. Fetch Allocated Subjects Safely
+  // 4. Fetch Allocated Subjects with Cross-Dept Protection
   useEffect(() => {
     const fetchAllocatedSubjects = async () => {
       if (!selectedClassId) {
@@ -156,7 +171,7 @@ export default function HodTimetable() {
         if (typeof hodService.getCourseBasketByContext === 'function') {
           const res = await hodService.getCourseBasketByContext({
             academic_class_id: selectedClassId,
-            semester: selectedSemester || '5'
+            semester: selectedSemester || '1'
           });
           allocList = res?.allocated_subjects || res?.subjects?.filter(s => s.is_allocated) || [];
         }
@@ -164,7 +179,7 @@ export default function HodTimetable() {
         if (allocList.length === 0) {
           const configRes = await hodService.getTimetableConfig({
             academic_class: selectedClassId,
-            semester: selectedSemester || '5'
+            semester: selectedSemester || '1'
           });
           allocList = configRes?.allocated_subjects || [];
         }
@@ -208,7 +223,7 @@ export default function HodTimetable() {
     fetchSlots();
   }, [selectedClassId, selectedSemester]);
 
-  // 6. 🔥 Fetch Teacher Schedule Slots when Teacher changes or Tab switches
+  // 6. Fetch Teacher Schedule Slots
   const fetchTeacherSlots = async () => {
     if (!selectedTeacherId) return;
     try {
@@ -261,7 +276,7 @@ export default function HodTimetable() {
     return matrix;
   }, [slots]);
 
-  // 9. 🔥 Teacher Slot Matrix
+  // 9. Teacher Slot Matrix
   const teacherSlotMatrix = useMemo(() => {
     const matrix = {};
     teacherSlots.forEach(s => {
@@ -275,7 +290,6 @@ export default function HodTimetable() {
     return matrix;
   }, [teacherSlots]);
 
-  // Selected Teacher Info
   const activeTeacher = useMemo(() => {
     return faculty.find(f => String(f.id) === String(selectedTeacherId));
   }, [faculty, selectedTeacherId]);
@@ -317,6 +331,14 @@ export default function HodTimetable() {
         a => String(a.assignment_id || a.id) === String(selectedAssignmentId)
       );
 
+      if (matchedAssigned && matchedAssigned.is_schedulable === false) {
+        setConflictErrors([
+          `Cannot schedule ${matchedAssigned.teacher_name}. This allocation is currently '${matchedAssigned.approval_status}' awaiting approval from ${matchedAssigned.teacher_department || 'Home Department'}.`
+        ]);
+        setFormSubmitting(false);
+        return;
+      }
+
       const payload = {
         period: Number(targetPeriod.id),
         slot_type: 'CORE',
@@ -344,6 +366,9 @@ export default function HodTimetable() {
       const parsedErrors = [];
       if (typeof resData === 'string') parsedErrors.push(resData);
       else if (resData?.detail) parsedErrors.push(resData.detail);
+      else if (resData?.teacher_assignment) {
+        parsedErrors.push(Array.isArray(resData.teacher_assignment) ? resData.teacher_assignment.join(', ') : resData.teacher_assignment);
+      }
       else if (resData?.non_field_errors) parsedErrors.push(...resData.non_field_errors);
       else if (resData && typeof resData === 'object') {
         Object.entries(resData).forEach(([field, msg]) => {
@@ -371,7 +396,7 @@ export default function HodTimetable() {
     }
   };
 
-  // Timing Modal
+  // Timing Modal Handlers
   const handleOpenTimingModal = () => {
     setTimingFormData(
       periodColumns.map(p => ({
@@ -415,11 +440,12 @@ export default function HodTimetable() {
 
   return (
     <div className="w-full max-w-[1600px] mx-auto space-y-4 animate-fadeIn pb-12 font-sans text-slate-800">
-      {/* 1. Header Bar */}
+      
+      {/* 1. Dynamic Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
-            ACADEMIC OPERATIONS · DEPARTMENT OF BCA
+            ACADEMIC OPERATIONS · {departmentInfo.name?.toUpperCase() || (departmentInfo.code ? `DEPARTMENT OF ${departmentInfo.code.toUpperCase()}` : 'DEPARTMENT TIMETABLE')}
           </p>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
             Timetable
@@ -487,7 +513,7 @@ export default function HodTimetable() {
         </div>
       )}
 
-      {/* 2. Class Selectors (Shown only in Class Mode) */}
+      {/* 2. Class Selectors with Dynamic Programme */}
       {viewMode === 'class' && (
         <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-[0_1px_8px_rgba(0,0,0,0.02)] space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -500,8 +526,8 @@ export default function HodTimetable() {
                 onChange={(e) => setSelectedClassId(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
               >
-                {classes.map(cls => (
-                  <option key={cls.id} value={cls.id}>
+                {classes.map((cls, idx) => (
+                  <option key={`cls-cohort-${cls.id || idx}`} value={cls.id}>
                     {cls.year_display || `${cls.year_number} Year`} ({cls.academic_year_name || 'Active Batch'})
                   </option>
                 ))}
@@ -512,8 +538,8 @@ export default function HodTimetable() {
               <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
                 2. Programme
               </label>
-              <div className="w-full px-3 py-2 bg-teal-50/50 border border-teal-200 rounded-xl text-xs font-bold text-[#0f766e]">
-                Bachelor of Computer Applications (BCA)
+              <div className="w-full px-3 py-2 bg-teal-50/50 border border-teal-200 rounded-xl text-xs font-bold text-[#0f766e] truncate">
+                {activeClass?.course_name || programmes[0]?.name || departmentInfo.name || 'Academic Programme'}
               </div>
             </div>
 
@@ -526,8 +552,8 @@ export default function HodTimetable() {
                 onChange={(e) => setSelectedSemester(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
               >
-                {availableSemesters.map(semNum => (
-                  <option key={semNum} value={semNum}>
+                {availableSemesters.map((semNum, idx) => (
+                  <option key={`sem-opt-${selectedClassId}-${semNum}-${idx}`} value={semNum}>
                     Semester {semNum}
                   </option>
                 ))}
@@ -538,7 +564,7 @@ export default function HodTimetable() {
           <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between text-xs text-slate-500 gap-2">
             <div className="flex items-center gap-2">
               <span className="font-bold text-slate-800">
-                BCA · {activeClass?.year_display || 'Cohort'} ({activeClass?.academic_year_name || ''})
+                {departmentInfo.code || 'DEPT'} · {activeClass?.year_display || 'Cohort'} ({activeClass?.academic_year_name || ''})
               </span>
               <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 font-bold text-[10px] border border-teal-200">
                 Semester {selectedSemester}
@@ -566,8 +592,8 @@ export default function HodTimetable() {
               <thead>
                 <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400">
                   <th className="py-2.5 px-3 w-28 bg-slate-50/70 rounded-l-xl">Day</th>
-                  {periodColumns.map((col) => (
-                    <th key={col.period_number} className="py-2.5 px-2.5 text-center">
+                  {periodColumns.map((col, idx) => (
+                    <th key={`grid-col-${col.period_number}-${idx}`} className="py-2.5 px-2.5 text-center">
                       <span className="block text-slate-800 font-bold">{col.name}</span>
                       <span className="block text-[9.5px] text-teal-700 font-mono mt-0.5 font-bold">
                         {col.start_time}–{col.end_time}
@@ -578,18 +604,18 @@ export default function HodTimetable() {
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium">
                 {DAYS_OF_WEEK.map((day) => (
-                  <tr key={day.code} className="hover:bg-slate-50/30 transition-colors">
+                  <tr key={`day-row-${day.code}`} className="hover:bg-slate-50/30 transition-colors">
                     <td className="py-3 px-3 font-bold text-slate-800 bg-slate-50/50">
                       {day.label}
                     </td>
 
-                    {periodColumns.map((col) => {
+                    {periodColumns.map((col, pIdx) => {
                       const cellKey = `${day.code}_${col.period_number}`;
                       const slot = slotMatrix[cellKey];
 
                       if (col.is_break) {
                         return (
-                          <td key={col.period_number} className="p-1 text-center bg-slate-50/80">
+                          <td key={`break-${day.code}-${col.period_number}-${pIdx}`} className="p-1 text-center bg-slate-50/80">
                             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                               Break
                             </span>
@@ -601,14 +627,23 @@ export default function HodTimetable() {
                         const subCode = slot.subject_code || slot.teacher_assignment_detail?.subject_code || '';
                         const subName = slot.subject_name || slot.teacher_assignment_detail?.subject_name || 'Subject';
                         const teacherName = slot.teacher_name || slot.teacher_assignment_detail?.teacher_name || 'Faculty Assigned';
+                        const isExternal = Boolean(slot.is_cross_department || slot.teacher_assignment_detail?.is_cross_department);
+                        const extDept = slot.teacher_department_code || slot.teacher_assignment_detail?.teacher_department_code;
 
                         return (
-                          <td key={col.period_number} className="p-1.5 align-top">
+                          <td key={`slot-${slot.id || cellKey}-${pIdx}`} className="p-1.5 align-top">
                             <div className="p-2.5 rounded-xl border border-teal-200 bg-teal-50/60 text-teal-950 flex flex-col justify-between h-[95px] transition-all group">
                               <div className="space-y-0.5">
-                                <span className="font-mono text-[9.5px] font-bold text-teal-800">
-                                  {subCode}
-                                </span>
+                                <div className="flex items-center justify-between">
+                                  <span className="font-mono text-[9.5px] font-bold text-teal-800">
+                                    {subCode}
+                                  </span>
+                                  {isExternal && (
+                                    <span className="text-[8px] font-bold px-1 rounded bg-purple-100 text-purple-800 border border-purple-200">
+                                      {extDept || 'EXT'}
+                                    </span>
+                                  )}
+                                </div>
                                 <p className="font-bold text-[11px] leading-tight line-clamp-2">
                                   {subName}
                                 </p>
@@ -643,7 +678,7 @@ export default function HodTimetable() {
                       }
 
                       return (
-                        <td key={col.period_number} className="p-1.5 align-middle">
+                        <td key={`free-${day.code}-${col.period_number}-${pIdx}`} className="p-1.5 align-middle">
                           <button
                             type="button"
                             onClick={() => handleOpenCreateSlot(day.code, col)}
@@ -665,7 +700,7 @@ export default function HodTimetable() {
         </div>
       )}
 
-      {/* 4. 🔥 Complete Teacher Weekly Schedule View (Working Table) */}
+      {/* 4. Complete Teacher Weekly Schedule View */}
       {viewMode === 'teacher' && (
         <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-[0_1px_8px_rgba(0,0,0,0.02)] space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-3">
@@ -680,11 +715,10 @@ export default function HodTimetable() {
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Weekly scheduled lectures across all BCA batches and semesters. Total Weekly Hours: <strong>{teacherSlots.length}</strong>
+                Weekly scheduled lectures across all batches and semesters. Total Weekly Hours: <strong>{teacherSlots.length}</strong>
               </p>
             </div>
 
-            {/* Right Dropdown */}
             <div className="flex items-center gap-2">
               <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Select Faculty:</label>
               <select
@@ -692,8 +726,8 @@ export default function HodTimetable() {
                 onChange={(e) => setSelectedTeacherId(e.target.value)}
                 className="px-3 py-1.5 bg-slate-50 border border-teal-300 rounded-xl text-xs font-bold text-[#0f766e] outline-none cursor-pointer focus:ring-1 focus:ring-teal-500 min-w-[200px]"
               >
-                {faculty.map(f => (
-                  <option key={f.id} value={f.id}>
+                {faculty.map((f, idx) => (
+                  <option key={`fac-opt-${f.id || idx}`} value={f.id}>
                     {f.full_name || f.username} ({f.employee_id || 'Faculty'})
                   </option>
                 ))}
@@ -712,8 +746,8 @@ export default function HodTimetable() {
                 <thead>
                   <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400">
                     <th className="py-2.5 px-3 w-28 bg-slate-50/70 rounded-l-xl">Day</th>
-                    {periodColumns.map((col) => (
-                      <th key={col.period_number} className="py-2.5 px-2.5 text-center">
+                    {periodColumns.map((col, idx) => (
+                      <th key={`teacher-col-${col.period_number}-${idx}`} className="py-2.5 px-2.5 text-center">
                         <span className="block text-slate-800 font-bold">{col.name}</span>
                         <span className="block text-[9.5px] text-teal-700 font-mono mt-0.5 font-bold">
                           {col.start_time}–{col.end_time}
@@ -724,18 +758,18 @@ export default function HodTimetable() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium">
                   {DAYS_OF_WEEK.map((day) => (
-                    <tr key={day.code} className="hover:bg-slate-50/30 transition-colors">
+                    <tr key={`teacher-day-${day.code}`} className="hover:bg-slate-50/30 transition-colors">
                       <td className="py-3 px-3 font-bold text-slate-800 bg-slate-50/50">
                         {day.label}
                       </td>
 
-                      {periodColumns.map((col) => {
+                      {periodColumns.map((col, pIdx) => {
                         const cellKey = `${day.code}_${col.period_number}`;
                         const slot = teacherSlotMatrix[cellKey];
 
                         if (col.is_break) {
                           return (
-                            <td key={col.period_number} className="p-1 text-center bg-slate-50/80">
+                            <td key={`teacher-break-${day.code}-${col.period_number}-${pIdx}`} className="p-1 text-center bg-slate-50/80">
                               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                                 Break
                               </span>
@@ -746,10 +780,10 @@ export default function HodTimetable() {
                         if (slot) {
                           const subCode = slot.subject_code || slot.teacher_assignment_detail?.subject_code || '';
                           const subName = slot.subject_name || slot.teacher_assignment_detail?.subject_name || 'Subject';
-                          const className = slot.academic_class_name || 'BCA Batch';
+                          const className = slot.academic_class_name || 'Class Batch';
 
                           return (
-                            <td key={col.period_number} className="p-1.5 align-top">
+                            <td key={`teacher-slot-${slot.id || cellKey}-${pIdx}`} className="p-1.5 align-top">
                               <div className="p-2.5 rounded-xl border border-teal-300 bg-teal-50/80 text-teal-950 flex flex-col justify-between h-[95px] shadow-2xs">
                                 <div className="space-y-0.5">
                                   <div className="flex items-center justify-between">
@@ -776,9 +810,8 @@ export default function HodTimetable() {
                           );
                         }
 
-                        // ഒഴിഞ്ഞ പീരിയഡ് ആണെങ്കിൽ Free എന്ന് വൃത്തിയായി കാണിക്കുന്നു
                         return (
-                          <td key={col.period_number} className="p-1.5 align-middle">
+                          <td key={`teacher-free-${day.code}-${col.period_number}-${pIdx}`} className="p-1.5 align-middle">
                             <div className="w-full h-[95px] rounded-xl border border-dashed border-slate-100 bg-slate-50/30 flex items-center justify-center">
                               <span className="text-[10px] font-semibold text-slate-300">
                                 Free
@@ -796,7 +829,7 @@ export default function HodTimetable() {
         </div>
       )}
 
-      {/* 5. Slot Scheduling Modal */}
+      {/* 5. Slot Scheduling Modal with Cross-Department Guard */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 animate-fadeIn border border-slate-100">
@@ -822,11 +855,11 @@ export default function HodTimetable() {
               <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs space-y-1">
                 <div className="flex items-center gap-1.5 font-bold">
                   <ShieldAlert className="w-4 h-4 text-rose-600" />
-                  <span>Timetable Clash Detected:</span>
+                  <span>Scheduling Conflict / Restriction:</span>
                 </div>
                 <ul className="list-disc pl-5 text-[11px] space-y-0.5 font-medium">
                   {conflictErrors.map((err, idx) => (
-                    <li key={idx}>{err}</li>
+                    <li key={`conflict-item-${idx}`}>{err}</li>
                   ))}
                 </ul>
               </div>
@@ -857,14 +890,23 @@ export default function HodTimetable() {
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold outline-none focus:border-teal-700 cursor-pointer"
                   >
                     <option value="">Choose subject and instructor...</option>
-                    {allocatedSubjects.map(a => {
+                    {allocatedSubjects.map((a, idx) => {
                       const assignId = a.assignment_id || a.id;
                       const code = a.subject_code || a.code;
                       const name = a.subject_name || a.name;
                       const teacher = a.teacher_name || a.assigned_teacher_name;
+                      const isPending = a.is_cross_department && a.approval_status !== 'APPROVED';
+                      const isBlocked = a.is_schedulable === false || isPending;
+
                       return (
-                        <option key={assignId} value={assignId}>
+                        <option 
+                          key={`assign-opt-${assignId || idx}`} 
+                          value={assignId} 
+                          disabled={isBlocked}
+                          className={isBlocked ? 'text-slate-400 bg-slate-100' : 'text-slate-800 font-bold'}
+                        >
                           {code} · {name} — Faculty: {teacher}
+                          {isPending ? ` [Approval Pending - ${a.teacher_department || 'External'}]` : ''}
                         </option>
                       );
                     })}
@@ -920,7 +962,7 @@ export default function HodTimetable() {
             <form onSubmit={handleSaveTimings} className="space-y-3 text-xs">
               <div className="max-h-[350px] overflow-y-auto space-y-2.5 pr-1">
                 {timingFormData.map((p, idx) => (
-                  <div key={p.period_number} className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 flex items-center justify-between gap-3">
+                  <div key={`period-timing-${p.period_number}-${idx}`} className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 flex items-center justify-between gap-3">
                     <div className="w-28 font-bold text-slate-800">
                       <span>Period {p.period_number}</span>
                     </div>
@@ -979,6 +1021,7 @@ export default function HodTimetable() {
           </div>
         </div>
       )}
+
     </div>
   );
 }

@@ -70,6 +70,7 @@ export default function FacultyManagementHub() {
           <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${loading ? 'animate-spin' : ''}`} /> Refresh
         </button>
       </div>
+      
 
       {fetchError && (
         <div className="p-4 bg-rose-50 border border-rose-200 text-rose-800 rounded-2xl text-xs font-semibold flex items-center gap-2">

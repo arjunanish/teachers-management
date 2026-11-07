@@ -8,7 +8,6 @@ from rest_framework import serializers
 
 from accounts.models import CustomUser
 from common.utils import get_active_hod_department
-from common.utils import get_active_hod_department
 from .models import (
     Department,
     Course,
@@ -24,12 +23,11 @@ from .models import (
 
 def normalize_subject_type(raw_type):
     """
-    Dynamically maps manual text inputs (e.g., 'Core', 'eletive', 'practical')
-    to valid choice keys defined on Subject.subject_type so that
-    Subject.full_clean() succeeds without schema conflicts.
+    Dynamically maps manual text inputs (e.g., 'Core', 'Minor 1', 'Practical')
+    to valid choice keys defined on Subject.subject_type (e.g., THEORY, PRACTICAL).
     """
     if not raw_type:
-        raw_type = "Core"
+        raw_type = "THEORY"
     val = str(raw_type).strip()
 
     try:
@@ -49,81 +47,113 @@ def normalize_subject_type(raw_type):
             if str(lbl).upper() == val_upper:
                 return k
 
-        # 3. Fuzzy match for common inputs & typos
+        # 3. Fuzzy match for practical / lab / project / seminar
         clean = re.sub(r'[^a-zA-Z]', '', val.lower())
-        for k, lbl in choices:
-            k_str = str(k).lower()
-            lbl_str = str(lbl).lower()
-            if any(x in clean for x in ['elec', 'elet', 'opt']) and 'elec' in k_str:
-                return k
-            if 'cor' in clean and 'cor' in k_str:
-                return k
-            if any(x in clean for x in ['prac', 'lab']) and any(x in k_str for x in ['prac', 'lab']):
-                return k
-            if 'found' in clean and 'found' in k_str:
-                return k
-            if clean in k_str or clean in lbl_str:
-                return k
+        if any(x in clean for x in ['prac', 'lab']):
+            for k, _ in choices:
+                if 'PRAC' in str(k).upper():
+                    return k
+        if 'proj' in clean:
+            for k, _ in choices:
+                if 'PROJ' in str(k).upper():
+                    return k
+        if 'sem' in clean:
+            for k, _ in choices:
+                if 'SEM' in str(k).upper():
+                    return k
 
-        # 4. Safe fallback to CORE or the first available choice
+        # 4. Fallback to THEORY or first choice
         for k, _ in choices:
-            if str(k).upper() == 'CORE':
+            if str(k).upper() in ['THEORY', 'CORE']:
                 return k
         return choices[0][0]
     except Exception:
-        return val.upper()
+        return 'THEORY'
 
 
 def normalize_paper_type(raw_type):
     """
-    Normalizes manual text inputs to valid CourseBasketItem.PaperType choice keys.
+    Strict 1-to-1 canonical mapper for CourseBasketItem.paper_type choice keys.
+    Preserves exact individual categories (CORE, DSE, SEC, VAC, MDC, ELECTIVE,
+    MINOR 1, MINOR 2, AEC, LANGUAGE, PRACTICAL) without cross-collapsing.
     """
     if not raw_type:
         return 'CORE'
-    val = str(raw_type).strip()
-    val_upper = val.upper()
 
-    try:
-        field = CourseBasketItem._meta.get_field('paper_type')
-        choices = getattr(field, 'choices', None)
-        if not choices:
-            return val_upper
+    val_clean = str(raw_type).strip().upper()
 
-        choice_map = {str(k).upper(): k for k, _ in choices}
-        label_map = {str(lbl).upper(): k for k, lbl in choices}
+    # Canonical dictionary mapping
+    canonical_map = {
+        'CORE': 'CORE',
+        'MAJOR': 'CORE',
+        'CORE / MAJOR': 'CORE',
+        'CORE/MAJOR': 'CORE',
+        'DSC': 'CORE',
+        'DSE': 'DSE',
+        'DISCIPLINE SPECIFIC ELECTIVE': 'DSE',
+        'ELECTIVE': 'ELECTIVE',
+        'GENERIC ELECTIVE': 'ELECTIVE',
+        'OPEN ELECTIVE': 'ELECTIVE',
+        'SEC': 'SEC',
+        'SKILL ENHANCEMENT': 'SEC',
+        'SKILL ENHANCEMENT COURSE': 'SEC',
+        'VAC': 'VAC',
+        'VALUE ADDED': 'VAC',
+        'VALUE ADDED COURSE': 'VAC',
+        'MDC': 'MDC',
+        'MULTIDISCIPLINARY': 'MDC',
+        'MULTIDISCIPLINARY COURSE': 'MDC',
+        'AEC': 'AEC',
+        'ABILITY ENHANCEMENT': 'AEC',
+        'ENGLISH': 'AEC',
+        'AEC / ENGLISH': 'AEC',
+        'LANGUAGE': 'LANGUAGE',
+        'SECOND LANGUAGE': 'LANGUAGE',
+        'OTHER LANGUAGE': 'LANGUAGE',
+        'MINOR 1': 'MINOR 1',
+        'MINOR-1': 'MINOR 1',
+        'MINOR1': 'MINOR 1',
+        'M1': 'MINOR 1',
+        'MINOR 2': 'MINOR 2',
+        'MINOR-2': 'MINOR 2',
+        'MINOR2': 'MINOR 2',
+        'M2': 'MINOR 2',
+        'MINOR': 'MINOR 1',
+        'PRACTICAL': 'PRACTICAL',
+        'LAB': 'PRACTICAL',
+        'FOUNDATION': 'FOUNDATION',
+    }
 
-        # 1. Exact match on Key or Label
-        if val_upper in choice_map:
-            return choice_map[val_upper]
-        if val_upper in label_map:
-            return label_map[val_upper]
+    if val_clean in canonical_map:
+        return canonical_map[val_clean]
 
-        clean = re.sub(r'[^a-zA-Z]', '', val.lower())
+    # Regex normalized fallback for composite or dirty text
+    clean_stripped = re.sub(r'[^A-Z0-9]', '', val_clean)
 
-        # 2. Semantic Academic Synonym Matching
-        if any(x in clean for x in ['core', 'major', 'main', 'dsc']):
-            return 'CORE' if 'CORE' in choice_map else 'MAJOR'
-        if any(x in clean for x in ['elec', 'elet', 'opt', 'dse']):
-            return 'ELECTIVE' if 'ELECTIVE' in choice_map else 'DSE'
-        if 'sec' in clean or 'skill' in clean:
-            return 'SEC'
-        if 'aec' in clean or 'ability' in clean:
-            return 'AEC'
-        if 'vac' in clean or 'value' in clean:
-            return 'VAC'
-        if 'mdc' in clean or 'multi' in clean:
-            return 'MDC'
-        if 'minor' in clean:
-            return 'MINOR'
-        if any(x in clean for x in ['prac', 'lab']):
-            return 'PRACTICAL'
-        if 'found' in clean:
-            return 'FOUNDATION'
+    if 'MINOR1' in clean_stripped or clean_stripped == 'M1':
+        return 'MINOR 1'
+    if 'MINOR2' in clean_stripped or clean_stripped == 'M2':
+        return 'MINOR 2'
+    if 'DSE' in clean_stripped:
+        return 'DSE'
+    if 'SEC' in clean_stripped or 'SKILL' in clean_stripped:
+        return 'SEC'
+    if 'VAC' in clean_stripped or 'VALUE' in clean_stripped:
+        return 'VAC'
+    if 'MDC' in clean_stripped or 'MULTI' in clean_stripped:
+        return 'MDC'
+    if 'AEC' in clean_stripped or 'ABILITY' in clean_stripped:
+        return 'AEC'
+    if 'LANG' in clean_stripped:
+        return 'LANGUAGE'
+    if 'ELEC' in clean_stripped:
+        return 'ELECTIVE'
+    if 'PRAC' in clean_stripped or 'LAB' in clean_stripped:
+        return 'PRACTICAL'
+    if any(k in clean_stripped for k in ['CORE', 'MAJOR', 'MAIN', 'DSC']):
+        return 'CORE'
 
-        # 3. Fallback to CORE or first choice
-        return choice_map.get('CORE', choices[0][0])
-    except Exception:
-        return val_upper
+    return 'CORE'
 
 
 def parse_year_of_study(value):
@@ -201,6 +231,7 @@ def parse_semester_number(value):
         "semester": f"Invalid Semester: '{value}'. Expected values like 'Semester 1', 'Semester 3', or 'Sem 4'."
     })
 
+
 class DepartmentHODAssignmentSerializer(serializers.ModelSerializer):
     hod_name = serializers.CharField(source='hod.get_full_name', read_only=True)
     hod_email = serializers.CharField(source='hod.email', read_only=True)
@@ -216,7 +247,7 @@ class DepartmentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Department
-        fields = ['id', 'name', 'code', 'current_hod', 'is_active', 'created_at', 'updated_at']
+        fields = ['id', 'name', 'code', 'is_language_department', 'current_hod', 'is_active', 'created_at', 'updated_at']
         read_only_fields = ['id', 'created_at', 'updated_at']
 
     def get_current_hod(self, obj):
@@ -321,6 +352,8 @@ class CourseBasketItemSerializer(serializers.ModelSerializer):
     admission_batch = serializers.SerializerMethodField()
     registered_count = serializers.SerializerMethodField()
 
+    paper_type = serializers.CharField(required=False, max_length=50)
+
     class Meta:
         model = CourseBasketItem
         fields = [
@@ -345,6 +378,15 @@ class CourseBasketItemSerializer(serializers.ModelSerializer):
             'updated_at',
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and 'paper_type' in data:
+            data = data.copy()
+            data['paper_type'] = normalize_paper_type(data['paper_type'])
+        return super().to_internal_value(data)
+
+    def validate_paper_type(self, value):
+        return normalize_paper_type(value)
 
     def get_admission_batch(self, obj):
         try:
@@ -439,6 +481,7 @@ class CourseBasketSerializer(serializers.ModelSerializer):
             'curriculum_scheme',
             'registration_start',
             'registration_end',
+            'required_courses_count',
             'is_active',
             'items_count',
             'total_credits',
@@ -483,6 +526,7 @@ class CourseBasketSerializer(serializers.ModelSerializer):
             rep['items'] = []
         return rep
 
+
 class ManualSubjectCreationSerializer(serializers.Serializer):
     semester = serializers.CharField(max_length=50)
     year_of_study = serializers.CharField(max_length=50)
@@ -500,7 +544,6 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
         request = self.context['request']
         user = request.user
 
-        # 1. Resilient Department Scoping
         dept = None
         try:
             dept = get_active_hod_department(user, raise_exception=False)
@@ -518,13 +561,11 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
         if not dept:
             raise serializers.ValidationError({"department": "Could not identify an authorized department for this user."})
 
-        # 2. Parse text inputs
         sem_int = parse_semester_number(self.validated_data['semester'])
         year_int = parse_year_of_study(self.validated_data['year_of_study'])
         batch_str = self.validated_data['admission_batch'].strip()
         scheme_str = self.validated_data.get('curriculum_scheme', '2025 scheme').strip()
 
-        # 3. Resolve Academic Course (Programme)
         courses = Course.objects.filter(department=dept, is_active=True)
         requested_course_id = self.validated_data.get('course_id')
 
@@ -562,7 +603,6 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
             if updated_course_fields:
                 course.save(update_fields=updated_course_fields)
 
-        # 4. Resolve Admission Batch (AcademicYear)
         clean_batch = batch_str.replace('–', '-').replace('—', '-').strip()
         batch_obj = AcademicYear.objects.filter(
             Q(name__iexact=batch_str) | Q(name__iexact=clean_batch)
@@ -579,7 +619,6 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
                 is_current=True
             )
 
-        # 5. AcademicClass Introspection
         academic_class = AcademicClass.objects.filter(
             course=course,
             academic_year=batch_obj,
@@ -601,7 +640,6 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
 
             academic_class = AcademicClass.objects.create(**class_kwargs)
 
-        # 6. CourseBasket Introspection & Retrieval
         basket_name = f"Semester {sem_int} basket - {scheme_str}"
         basket = CourseBasket.objects.filter(
             academic_class=academic_class,
@@ -637,7 +675,6 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
             if basket_updates:
                 basket.save(update_fields=basket_updates)
 
-        # 7. Collect Items (Draft Batch or Single Item)
         incoming_items = self.validated_data.get('items', [])
         if not incoming_items and self.validated_data.get('name') and self.validated_data.get('code'):
             incoming_items = [{
@@ -702,10 +739,12 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
             saved_basket_items.append(basket_item)
 
         return saved_basket_items[0] if len(saved_basket_items) == 1 and not self.validated_data.get('items') else basket
+
+
 class SubjectAllocationItemSerializer(serializers.Serializer):
     """
     Validates each individual subject-to-teacher mapping.
-    Accepts both 'course_basket_item_id' and 'basket_item_id' for frontend resilience.
+    Accepts both 'course_basket_item_id' and 'basket_item_id'.
     """
     course_basket_item_id = serializers.IntegerField(required=False)
     basket_item_id = serializers.IntegerField(required=False)
@@ -731,7 +770,6 @@ class BulkSubjectAllocationSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError("At least one faculty allocation mapping must be provided.")
 
-        # Duplicate check within the submitted payload
         basket_item_ids = [item['course_basket_item_id'] for item in value]
         if len(basket_item_ids) != len(set(basket_item_ids)):
             duplicates = [str(x) for x in basket_item_ids if basket_item_ids.count(x) > 1]
@@ -754,7 +792,6 @@ class BulkSubjectAllocationSerializer(serializers.Serializer):
                 "academic_class_id": f"Academic class with ID {academic_class_id} does not exist."
             })
 
-        # Department isolation check using common.utils (avoids importing from views.py)
         request = self.context.get('request')
         if request and request.user and request.user.is_authenticated:
             try:

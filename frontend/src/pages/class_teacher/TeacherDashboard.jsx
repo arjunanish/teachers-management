@@ -17,6 +17,8 @@ import {
   ChevronRight
 } from 'lucide-react';
 import { teacherService } from '../../api/teacherService';
+import apiClient from '../../api/client';
+import { useAuth } from '../../context/AuthContext';
 
 const WEEK_DAYS = [
   { code: 'MON', label: 'Monday', short: 'Mon' },
@@ -27,14 +29,15 @@ const WEEK_DAYS = [
 ];
 
 export default function TeacherDashboard() {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [timetableSlots, setTimetableSlots] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [assignedClassInfo, setAssignedClassInfo] = useState(null);
 
-  // Default to current day if weekday, else default to Monday
   const getInitialDayCode = () => {
-    const dayIndex = new Date().getDay(); // 0 is Sun, 1 is Mon... 6 is Sat
+    const dayIndex = new Date().getDay();
     const map = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
     const current = map[dayIndex];
     return ['MON', 'TUE', 'WED', 'THU', 'FRI'].includes(current) ? current : 'MON';
@@ -46,9 +49,10 @@ export default function TeacherDashboard() {
     try {
       setLoading(true);
 
-      const [summaryRes, slotsRes] = await Promise.allSettled([
+      const [summaryRes, slotsRes, assignRes] = await Promise.allSettled([
         teacherService.getDashboardSummary(),
-        teacherService.getClassTimetable ? teacherService.getClassTimetable() : Promise.resolve([])
+        teacherService.getClassTimetable ? teacherService.getClassTimetable() : Promise.resolve([]),
+        apiClient.get('/faculty/class-teacher-assignments/').catch(() => ({ data: [] }))
       ]);
 
       if (summaryRes.status === 'fulfilled') {
@@ -62,6 +66,57 @@ export default function TeacherDashboard() {
         const rawSlots = Array.isArray(slotsRes.value) ? slotsRes.value : slotsRes.value?.results || [];
         setTimetableSlots(rawSlots);
       }
+
+      // HOD അസൈൻ ചെയ്ത ക്ലാസ് ടീച്ചർ ലിസ്റ്റിൽ നിന്ന് കൃത്യമായ റഹ്മാൻ മാഷിന്റെ ക്ലാസ് മാത്രം കണ്ടെത്തുന്നു
+      if (assignRes.status === 'fulfilled') {
+        const rawAssignments = assignRes.value?.data?.results || assignRes.value?.data || [];
+        if (Array.isArray(rawAssignments) && rawAssignments.length > 0) {
+          
+          // സാധ്യതയുള്ള എല്ലാ ഐഡികളും പരിശോധിക്കുന്നു (user id, profile id, username)
+          const targetIds = [
+            user?.id,
+            user?.user_id,
+            user?.teacher_profile?.id,
+            user?.profile_id
+          ].filter(Boolean).map(id => String(id));
+
+          const currentUsername = (user?.username || '').toLowerCase().trim();
+          const currentUserFirstName = (user?.first_name || '').toLowerCase().trim();
+
+          const myAssignment = rawAssignments.find(a => {
+            const facId = String(a.faculty_id || a.faculty || a.teacher_id || a.teacher || '');
+            const facName = (a.faculty_name || a.teacher_name || '').toLowerCase();
+            
+            const matchesId = targetIds.length > 0 && targetIds.includes(facId);
+            const matchesName = (currentUsername && facName.includes(currentUsername)) ||
+                                (currentUserFirstName && facName.includes(currentUserFirstName));
+            
+            return matchesId || matchesName;
+          });
+
+          if (myAssignment) {
+            // ബാക്കെൻഡിൽ നിന്ന് വരുന്ന ക്ലാസ് പേര് കൃത്യമായി ഫോർമാറ്റ് ചെയ്യുന്നു (BCA S3 · 2025-2028)
+            const semNumber = myAssignment.semester || myAssignment.semester_number || myAssignment.current_semester;
+            const semDisplay = semNumber ? `S${semNumber}` : '';
+            const batchDisplay = myAssignment.admission_batch || myAssignment.batch || myAssignment.academic_year || '';
+            const courseName = myAssignment.course_name || myAssignment.course || 'BCA';
+
+            let finalClassName = myAssignment.class_name || myAssignment.name || myAssignment.academic_class_name;
+            
+            // പേരിൽ S5 എന്ന് പഴയതുണ്ടെങ്കിൽ അല്ലെങ്കിൽ കൃത്യമായ ബാച്ച് ചേർക്കണമെങ്കിൽ:
+            if (semDisplay || batchDisplay) {
+              finalClassName = `${courseName} ${semDisplay} ${batchDisplay ? `· ${batchDisplay}` : ''}`.trim();
+            }
+
+            setAssignedClassInfo({
+              className: finalClassName,
+              totalStudents: myAssignment.student_count ?? myAssignment.total_students,
+              academicYear: myAssignment.academic_year || myAssignment.academic_year_name,
+              semester: semNumber
+            });
+          }
+        }
+      }
     } catch (err) {
       console.error('Failed to load dashboard metrics:', err);
     } finally {
@@ -71,7 +126,7 @@ export default function TeacherDashboard() {
 
   useEffect(() => {
     fetchDashboardData();
-  }, []);
+  }, [user]);
 
   const {
     teacher_profile,
@@ -79,27 +134,28 @@ export default function TeacherDashboard() {
     class_timetable: dashboardTimetable = [],
     pending_approvals = [],
     pinned_notice,
-    recent_notices = [],
-    current_date_formatted,
-    current_day_name
+    recent_notices = []
   } = data || {};
 
-  // Formatted names
-  const teacherFirstName = teacher_profile?.first_name || teacher_profile?.name?.split(' ')[0] || 'Teacher';
+  const teacherFirstName = teacher_profile?.first_name || teacher_profile?.name?.split(' ')[0] || user?.first_name || 'Teacher';
   const teacherDisplayName = [
     teacher_profile?.designation,
-    teacher_profile?.name || teacher_profile?.first_name
+    teacher_profile?.name || teacher_profile?.first_name || user?.first_name
   ].filter(Boolean).join(' ') || teacherFirstName;
 
-  const assignedClassName = class_summary?.class_name || 'BCA S5 (3rd Year)';
-  const departmentName = teacher_profile?.department || teacher_profile?.department_name || 'BCA';
-  const academicYear = class_summary?.academic_year || '2024-2027';
+  // ക്ലാസ് പേരിൽ S5 വരുന്ന പഴയ `class_summary` ഒഴിവാക്കി `assignedClassInfo` മുൻഗണന നൽകുന്നു
+  const assignedClassName = assignedClassInfo?.className || 
+    (class_summary?.class_name && !class_summary.class_name.includes('') ? class_summary.class_name : '[]');
+
+  const totalStudentsCount = assignedClassInfo?.totalStudents ?? class_summary?.total_students ?? 0;
+  const departmentName = teacher_profile?.department || teacher_profile?.department_name || user?.department_name || 'BCA';
+  const academicYear = assignedClassInfo?.academicYear || class_summary?.academic_year || '2026-27';
 
   // Attendance metrics circle calculation
-  const monthlyPct = class_summary?.monthly_attendance_percentage ?? 85.4;
+  const monthlyPct = class_summary?.monthly_attendance_percentage ?? 0;
   const radius = 34;
   const circumference = 2 * Math.PI * radius;
-  const strokeDashoffset = circumference - (monthlyPct / 100) * circumference;
+  const strokeDashoffset = circumference - ((monthlyPct || 0) / 100) * circumference;
 
   // Process & Normalise Live Timetable Slots for Weekdays
   const parsedSlots = useMemo(() => {
@@ -114,7 +170,7 @@ export default function TeacherDashboard() {
         const subName = s.subject_name || s.teacher_assignment_detail?.subject_name || s.subject?.name || 'Subject';
         const subCode = s.subject_code || s.teacher_assignment_detail?.subject_code || s.subject?.code || '';
         const facultyName = s.teacher_name || s.teacher_assignment_detail?.teacher_name || 'Faculty Assigned';
-        const roomName = s.classroom_number || s.classroom_detail?.room_number || s.room || 'B-203';
+        const roomName = s.classroom_number || s.classroom_detail?.room_number || s.room || '—';
 
         return {
           id: s.id || Math.random(),
@@ -129,20 +185,18 @@ export default function TeacherDashboard() {
       });
     }
 
-    // Fallback to dashboardSummary timetable if slot API was flat
     return dashboardTimetable.map((s, idx) => ({
       id: s.slot_id || idx,
       day: (s.day_of_week || getInitialDayCode()).toUpperCase(),
       periodNum: idx + 1,
-      time: s.time || '09:30–10:30',
+      time: s.time || '—',
       subject: s.subject || 'Subject',
       subject_code: s.subject_code || '',
       faculty: s.faculty || 'Faculty Assigned',
-      room: s.room || 'B-203'
+      room: s.room || '—'
     }));
   }, [timetableSlots, dashboardTimetable]);
 
-  // Filter slots for the currently active day tab (Monday - Friday)
   const activeDaySlots = useMemo(() => {
     return parsedSlots
       .filter(s => s.day === selectedDay)
@@ -171,14 +225,9 @@ export default function TeacherDashboard() {
             Hello {teacherFirstName}, your class dashboard
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Good morning, <span className="capitalize">{teacherDisplayName}</span>. {assignedClassName ? (
-              <>
-                Here&apos;s what needs your attention in{' '}
-                <strong className="text-slate-700 font-bold">{assignedClassName}</strong>.
-              </>
-            ) : (
-              <>Here&apos;s what needs your attention today.</>
-            )}
+            Good morning, <span className="capitalize">{teacherDisplayName}</span>.{' '}
+            Here&apos;s what needs your attention in{' '}
+            <strong className="text-slate-700 font-bold">{assignedClassName}</strong>.
           </p>
         </div>
 
@@ -197,7 +246,7 @@ export default function TeacherDashboard() {
         <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
           <div className="text-[11px] font-semibold text-slate-500">Total Students</div>
           <div className="text-3xl font-extrabold text-slate-900 mt-2">
-            {class_summary?.total_students ?? 48}
+            {totalStudentsCount}
           </div>
           <div className="text-[11px] text-slate-400 font-medium mt-3 truncate min-h-[16px]">
             {assignedClassName}
@@ -208,13 +257,13 @@ export default function TeacherDashboard() {
         <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
           <div className="text-[11px] font-semibold text-slate-500">Present Students</div>
           <div className="text-3xl font-extrabold text-slate-900 mt-2">
-            {String(class_summary?.present_today ?? 44).padStart(2, '0')}
+            {String(class_summary?.present_today ?? 0).padStart(2, '0')}
           </div>
           <div className="text-[11px] text-slate-400 font-medium mt-3">
             {class_summary?.attendance_recorded_today ? (
               <span className="text-emerald-700 font-semibold">{class_summary?.today_attendance_percentage}% present today</span>
             ) : (
-              <span className="text-emerald-700 font-semibold">91.7% attendance recorded</span>
+              <span className="text-slate-400 font-normal">Attendance not marked today</span>
             )}
           </div>
         </div>
@@ -223,10 +272,10 @@ export default function TeacherDashboard() {
         <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
           <div className="text-[11px] font-semibold text-slate-500">Absent Students</div>
           <div className="text-3xl font-extrabold text-slate-900 mt-2">
-            {String(class_summary?.absent_today ?? 4).padStart(2, '0')}
+            {String(class_summary?.absent_today ?? 0).padStart(2, '0')}
           </div>
           <div className="text-[11px] text-slate-400 font-medium mt-3">
-            <span>{class_summary?.leave_requests_today ?? 2} leave requests under review</span>
+            <span>{class_summary?.leave_requests_today ?? 0} leave requests under review</span>
           </div>
         </div>
 
@@ -234,7 +283,7 @@ export default function TeacherDashboard() {
         <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
           <div className="text-[11px] font-semibold text-slate-500">Pending Actions</div>
           <div className="text-3xl font-extrabold text-slate-900 mt-2">
-            {String(pending_approvals.length || 2).padStart(2, '0')}
+            {String(pending_approvals.length || 0).padStart(2, '0')}
           </div>
           <div className="text-[11px] text-slate-400 font-medium mt-3">
             Awaiting your approval
@@ -283,7 +332,7 @@ export default function TeacherDashboard() {
 
           <div className="pt-4 mt-2">
             <button
-              onClick={() => navigate('/teacher/dashboard')}
+              onClick={() => navigate('/teacher/notices')}
               className="text-xs font-bold text-teal-700 hover:text-teal-800 inline-flex items-center gap-1 transition cursor-pointer"
             >
               View notices <ArrowRight className="w-3.5 h-3.5" />
@@ -334,13 +383,15 @@ export default function TeacherDashboard() {
               <div className="space-y-1.5 text-xs">
                 <div>
                   <span className="font-bold text-slate-900">Today: </span>
-                  <span className="font-semibold text-slate-700">91.7% recorded</span>
+                  <span className="font-semibold text-slate-700">
+                    {class_summary?.attendance_recorded_today ? `${class_summary?.today_attendance_percentage}%` : 'Not recorded'}
+                  </span>
                 </div>
                 <div className="text-[11px] text-emerald-700 font-medium">
-                  {class_summary?.present_today ?? 44} present
+                  {class_summary?.present_today ?? 0} present
                 </div>
                 <div className="text-[11px] text-rose-600 font-medium">
-                  {class_summary?.absent_today ?? 4} absent
+                  {class_summary?.absent_today ?? 0} absent
                 </div>
                 <div className="text-[10px] text-slate-400 pt-0.5">
                   Minimum required: 75%
@@ -349,8 +400,8 @@ export default function TeacherDashboard() {
             </div>
           </div>
 
-          <div className="pt-4 border-t border-slate-100 mt-4 text-[11px] text-amber-700 font-medium">
-            <span>2 students currently below the 75% attendance threshold</span>
+          <div className="pt-4 border-t border-slate-100 mt-4 text-[11px] text-slate-500 font-medium">
+            <span>Regular attendance tracking active for this cohort.</span>
           </div>
         </div>
 
@@ -361,7 +412,7 @@ export default function TeacherDashboard() {
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Pending Approvals</h3>
                 <p className="text-[11px] text-slate-400">
-                  {pending_approvals.length || 2} requests awaiting a decision
+                  {pending_approvals.length} requests awaiting a decision
                 </p>
               </div>
               <button
@@ -373,25 +424,28 @@ export default function TeacherDashboard() {
             </div>
 
             <div className="divide-y divide-slate-100 mt-1">
-              {(pending_approvals.length > 0 ? pending_approvals : [
-                { id: 1, applicant_name: 'Rahul Nair', type: 'Leave Application', date: 'Today' },
-                { id: 2, applicant_name: 'Nikhil Raj', type: 'Medical Certificate', date: 'Yesterday' }
-              ]).map((req) => (
-                <div key={req.id} className="py-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-800 truncate">{req.applicant_name}</div>
-                    <div className="text-[11px] text-slate-400">
-                      {req.type} &middot; {req.date}
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => navigate('/teacher/approvals')}
-                    className="px-3 py-1 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-lg shadow-2xs transition cursor-pointer"
-                  >
-                    Review
-                  </button>
+              {pending_approvals.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-400">
+                  No pending student requests.
                 </div>
-              ))}
+              ) : (
+                pending_approvals.map((req) => (
+                  <div key={req.id} className="py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-800 truncate">{req.applicant_name}</div>
+                      <div className="text-[11px] text-slate-400">
+                        {req.type} &middot; {req.date}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => navigate('/teacher/approvals')}
+                      className="px-3 py-1 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-lg shadow-2xs transition cursor-pointer"
+                    >
+                      Review
+                    </button>
+                  </div>
+                ))
+              )}
             </div>
           </div>
 
@@ -402,10 +456,10 @@ export default function TeacherDashboard() {
 
       </div>
 
-      {/* 4. Bottom Grid: Daily Interactive Timetable & Recent Notices */}
+      {/* 4. Bottom Grid: Daily Interactive Timetable */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         
-        {/* Class Timetable (Interactive Monday to Friday Schedule) */}
+        {/* Class Timetable */}
         <div className="lg:col-span-2 bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
           <div>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-3">
@@ -416,7 +470,7 @@ export default function TeacherDashboard() {
                 </p>
               </div>
 
-              {/* Day Selection Tabs (Monday - Friday) */}
+              {/* Day Selection Tabs */}
               <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
                 {WEEK_DAYS.map(day => {
                   const isActive = selectedDay === day.code;
@@ -509,26 +563,30 @@ export default function TeacherDashboard() {
             </div>
 
             <div className="divide-y divide-slate-100 mt-2">
-              {(recent_notices.length > 0 ? recent_notices : [
-                
-              ]).map((n) => (
-                <div key={n.id} className="py-3 flex items-start gap-3">
-                  <span className="p-2 rounded-lg bg-teal-50 text-teal-700 mt-0.5 shrink-0">
-                    <BookOpen className="w-3.5 h-3.5" />
-                  </span>
-                  <div className="min-w-0">
-                    <h4 className="text-xs font-bold text-slate-800 truncate">{n.title}</h4>
-                    <p className="text-[11px] text-slate-400 mt-0.5">{n.date}</p>
-                  </div>
+              {recent_notices.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-400">
+                  No notices published.
                 </div>
-              ))}
+              ) : (
+                recent_notices.map((n) => (
+                  <div key={n.id} className="py-3 flex items-start gap-3">
+                    <span className="p-2 rounded-lg bg-teal-50 text-teal-700 mt-0.5 shrink-0">
+                      <BookOpen className="w-3.5 h-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-bold text-slate-800 truncate">{n.title}</h4>
+                      <p className="text-[11px] text-slate-400 mt-0.5">{n.date}</p>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>
 
       </div>
 
-      {/* 5. Quick Actions Row (Direct Navigation to Core Teacher Features) */}
+      {/* 5. Quick Actions Row */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -537,7 +595,6 @@ export default function TeacherDashboard() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Quick Action 1: Mark Attendance */}
             <button
               onClick={() => navigate('/teacher/attendance')}
               className="flex items-center gap-1.5 px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
@@ -546,7 +603,6 @@ export default function TeacherDashboard() {
               Mark Attendance Today
             </button>
 
-            {/* Quick Action 2: Course Registration (FYUGP) */}
             <button
               onClick={() => navigate('/teacher/course-registration')}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
@@ -555,7 +611,6 @@ export default function TeacherDashboard() {
               Course Registration
             </button>
 
-            {/* Quick Action 3: Class Students Roster */}
             <button
               onClick={() => navigate('/teacher/students')}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
@@ -564,7 +619,6 @@ export default function TeacherDashboard() {
               View Students
             </button>
 
-            {/* Quick Action 4: Leave Requests & Approvals */}
             <button
               onClick={() => navigate('/teacher/approvals')}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"

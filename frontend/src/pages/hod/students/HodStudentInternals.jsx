@@ -12,7 +12,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
-import { hodService } from '../../../api/hodService';
+import { hodService, apiClient } from '../../../api/hodService';
 
 export default function HodStudentInternals() {
   const navigate = useNavigate();
@@ -35,7 +35,7 @@ export default function HodStudentInternals() {
   const [subjects, setSubjects] = useState([]);
   const [students, setStudents] = useState([]);
 
-  // Assessment Context Selectors (Matches image_ff860a.png)
+  // Assessment Context Selectors
   const [selectedClassId, setSelectedClassId] = useState(location.state?.classId || '');
   const [selectedSemester, setSelectedSemester] = useState('5');
   const [selectedSubjectId, setSelectedSubjectId] = useState('');
@@ -139,47 +139,67 @@ export default function HodStudentInternals() {
     return classes.find(c => String(c.id) === String(selectedClassId)) || classes[0];
   }, [classes, selectedClassId]);
 
-  // 4. Fetch Live Students and Compute Realistic Internal Assessment Marks
+  // 4. Fetch Live Students and Real Internal Assessment Marks
   useEffect(() => {
     if (!selectedClassId) return;
     let isMounted = true;
     setMarksLoading(true);
 
-    hodService.getStudentsByClass(selectedClassId)
-      .then(res => {
-        const list = Array.isArray(res) ? res : res?.results || res?.students || [];
-        if (isMounted) {
-          const mapped = list.map((s, index) => {
-            const roll = s.studentId || s.admission_number || s.roll_number || `BCA26${String(index + 1).padStart(3, '0')}`;
-            const fullName = s.name || (s.first_name ? `${s.first_name} ${s.last_name || ''}`.trim() : `Student ${index + 1}`);
-            
-            // 75% graded, 25% draft records
-            const isDraft = index >= Math.floor(list.length * 0.78);
-            
-            const testMark = isDraft ? (index % 2 === 0 ? 8 : null) : Math.min(10, Math.max(6, 10 - (index % 4)));
-            const assignmentMark = isDraft ? null : Math.min(5, Math.max(3, 5 - (index % 3)));
-            const attendanceMark = isDraft ? 4 : Math.min(5, Math.max(4, 5 - (index % 2)));
-            
-            const hasAllMarks = testMark !== null && assignmentMark !== null && attendanceMark !== null;
-            const total = hasAllMarks ? (testMark + assignmentMark + attendanceMark) : null;
-            const status = hasAllMarks ? 'Graded' : 'Draft';
+    Promise.all([
+      hodService.getStudentsByClass(selectedClassId).catch(() => []),
+      apiClient.get('/grading/marks/class-performance/', { params: { class_id: selectedClassId } }).catch(() => null),
+      apiClient.get('/grading/assessments/', { params: { academic_class_id: selectedClassId, subject_id: selectedSubjectId } }).catch(() => null)
+    ])
+      .then(([resStudents, perfRes, assessRes]) => {
+        if (!isMounted) return;
+        const list = Array.isArray(resStudents) ? resStudents : resStudents?.results || resStudents?.students || [];
 
-            return {
-              ...s,
-              id: s.id || index + 1,
-              studentId: roll,
-              name: fullName,
-              test: testMark,
-              assignment: assignmentMark,
-              attendance: attendanceMark,
-              total: total,
-              status: status
-            };
-          });
+        const perfMap = {};
+        (perfRes?.data?.students || []).forEach(ps => {
+          if (ps.enrollment_id) perfMap[String(ps.enrollment_id)] = ps;
+          if (ps.student_id) perfMap[String(ps.student_id)] = ps;
+        });
 
-          setStudents(mapped);
-          setCurrentPage(1);
+        const assessments = Array.isArray(assessRes?.data) ? assessRes.data : assessRes?.data?.results || [];
+        if (assessments.length > 0) {
+          const firstAss = assessments[0];
+          if (firstAss.status === 'LOCKED' || firstAss.status === 'APPROVED') {
+            setIsPublished(true);
+          }
         }
+
+        const mapped = list.map((s, index) => {
+          const roll = s.studentId || s.admission_number || s.roll_number || `BCA26${String(index + 1).padStart(3, '0')}`;
+          const fullName = s.name || (s.first_name ? `${s.first_name} ${s.last_name || ''}`.trim() : `Student ${index + 1}`);
+
+          const key1 = String(s.enrollment_id || s.id || '');
+          const key2 = String(s.student_id || roll || '');
+          const ps = perfMap[key1] || perfMap[key2] || {};
+
+          const curInternal = ps.subject_internals?.[String(selectedSubjectId)];
+          const testMark = curInternal?.test !== undefined && curInternal?.test !== null ? curInternal.test : null;
+          const assignmentMark = curInternal?.assignment !== undefined && curInternal?.assignment !== null ? curInternal.assignment : null;
+          const attendanceMark = ps.overall_percentage ? Math.min(5, Math.max(3, Math.round(Number(ps.overall_percentage) / 20))) : null;
+
+          const hasAny = testMark !== null || assignmentMark !== null;
+          const total = hasAny ? ((testMark || 0) + (assignmentMark || 0) + (attendanceMark || 0)) : null;
+          const status = hasAny ? 'Graded' : 'Draft';
+
+          return {
+            ...s,
+            id: s.id || index + 1,
+            studentId: roll,
+            name: fullName,
+            test: testMark,
+            assignment: assignmentMark,
+            attendance: attendanceMark,
+            total: total,
+            status: status
+          };
+        });
+
+        setStudents(mapped);
+        setCurrentPage(1);
       })
       .catch(() => { if (isMounted) setStudents([]); })
       .finally(() => { if (isMounted) setMarksLoading(false); });
@@ -224,15 +244,30 @@ export default function HodStudentInternals() {
     setTimeout(() => setActionMsg(null), 3000);
   };
 
-  const handlePublishMarks = () => {
+  const handlePublishMarks = async () => {
     if (metrics.draftCount > 0) {
       if (!window.confirm(`There are still ${metrics.draftCount} draft records pending completion. Do you want to publish internal marks now?`)) {
         return;
       }
     }
-    setIsPublished(true);
-    setActionMsg({ type: 'success', text: 'Internal marks published and synced to Student portal.' });
-    setTimeout(() => setActionMsg(null), 4000);
+    try {
+      const assessRes = await apiClient.get('/grading/assessments/', {
+        params: { academic_class_id: selectedClassId, subject_id: selectedSubjectId }
+      }).catch(() => null);
+      const assessments = Array.isArray(assessRes?.data) ? assessRes.data : assessRes?.data?.results || [];
+      if (assessments.length > 0) {
+        for (const ass of assessments) {
+          await apiClient.post(`/grading/assessments/${ass.id}/approve/`).catch(() => null);
+        }
+      }
+      setIsPublished(true);
+      setActionMsg({ type: 'success', text: 'Internal marks approved and synced to Student portal.' });
+      setTimeout(() => setActionMsg(null), 4000);
+    } catch (err) {
+      console.error('Failed to publish marks:', err);
+      setActionMsg({ type: 'error', text: 'Failed to publish marks to server.' });
+      setTimeout(() => setActionMsg(null), 4000);
+    }
   };
 
   const handleExportCSV = () => {
@@ -271,7 +306,7 @@ export default function HodStudentInternals() {
         </button>
       </div>
 
-      {/* 2. Top Title Bar & Main Actions (Matches image_ff860a.png) */}
+      {/* 2. Top Title Bar & Main Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
@@ -333,9 +368,7 @@ export default function HodStudentInternals() {
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* 4. ASSESSMENT CONTEXT CARD (Matches image_ff860a.png)                      */}
-      {/* ========================================================================= */}
+      {/* 4. ASSESSMENT CONTEXT CARD */}
       <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3.5">
         <div className="flex items-center justify-between">
           <div>
@@ -416,9 +449,7 @@ export default function HodStudentInternals() {
         </div>
       </div>
 
-      {/* ========================================================================= */}
-      {/* 5. 4 SUMMARY STAT CARDS (Matches image_ff860a.png)                        */}
-      {/* ========================================================================= */}
+      {/* 5. 4 SUMMARY STAT CARDS */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
         
         {/* Card 1: Enrolled */}
@@ -453,9 +484,7 @@ export default function HodStudentInternals() {
 
       </div>
 
-      {/* ========================================================================= */}
-      {/* 6. STUDENT ASSESSMENT MARKS TABLE (Matches image_ff860a.png)              */}
-      {/* ========================================================================= */}
+      {/* 6. STUDENT ASSESSMENT MARKS TABLE */}
       <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-4">
         
         {/* Table Card Header */}
@@ -571,7 +600,7 @@ export default function HodStudentInternals() {
           </table>
         </div>
 
-        {/* Pagination Controls (Matches image_ff860a.png) */}
+        {/* Pagination Controls */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-100 text-xs text-slate-500">
           <span>
             Showing {filteredStudents.length > 0 ? (currentPage - 1) * pageSize + 1 : 0}–

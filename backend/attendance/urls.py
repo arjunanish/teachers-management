@@ -1,10 +1,18 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from .views import AttendanceSessionViewSet
+from .views import (
+    AttendanceSessionViewSet,
+    TodayLateComersView,
+    DailyAttendanceSessionView,
+    DailyAttendanceMarkView
+)
 
 router = DefaultRouter()
 router.register(r'sessions', AttendanceSessionViewSet, basename='attendance-session')
 
 urlpatterns = [
+    path('today-late/', TodayLateComersView.as_view(), name='today-late'),
+    path('daily-session/', DailyAttendanceSessionView.as_view(), name='daily-attendance-session'),
+    path('daily-session/mark/', DailyAttendanceMarkView.as_view(), name='daily-attendance-mark'),
     path('', include(router.urls)),
 ]

@@ -3,13 +3,10 @@ import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
   Users,
-  Award,
   CheckSquare,
   Calendar,
   CheckCheck,
   Megaphone,
-  ShieldAlert,
-  CalendarX,
   Receipt,
   User,
   Settings,
@@ -17,11 +14,10 @@ import {
   Bell,
   Menu,
   X,
-  BookOpen,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { teacherService } from '../api/teacherService';
-
+import apiClient from '../api/client';
 
 export default function TeacherLayout() {
   const { user, logout } = useAuth();
@@ -32,40 +28,132 @@ export default function TeacherLayout() {
   const [leaveCount, setLeaveCount] = useState(0);
 
   const [meta, setMeta] = useState({
-    className: 'BCA S5 · 3rd Year',
-    totalStudents: 1,
-    academicYear: '2026-27',
-    teacherName: 'Prof. Daniya Jijo',
-    department: 'BCA'
+    isClassTeacher: false,
+    className: '',
+    totalStudents: 0,
+    academicYear: '',
+    teacherName: '',
+    department: '',
+    designation: 'Faculty Member'
   });
 
   useEffect(() => {
     const loadLayoutData = async () => {
       try {
-        const [summaryRes, approvalsRes] = await Promise.all([
+        const [summaryRes, approvalsRes, assignmentRes] = await Promise.all([
           teacherService.getDashboardSummary().catch(() => null),
-          teacherService.getPendingApprovals().catch(() => null)
+          teacherService.getPendingApprovals().catch(() => null),
+          apiClient.get('/faculty/class-teacher-assignments/').catch(() => null)
         ]);
 
-        if (summaryRes) {
-          const profile = summaryRes.teacher_profile;
-          const summary = summaryRes.class_summary;
-          const fullName = profile?.first_name
-            ? `${profile.designation || 'Prof.'} ${profile.first_name} ${profile.last_name || ''}`.trim()
-            : user?.first_name
-            ? `Prof. ${user.first_name}`
-            : user?.username || 'Prof. Faculty';
+        const rawAssignments = assignmentRes?.data?.results || assignmentRes?.data || [];
+        
+        // 1. ലോഗിൻ ചെയ്ത അധ്യാപകന്റെ യഥാർത്ഥ ഐഡികൾ
+        const targetIds = [
+          user?.id,
+          user?.user_id,
+          user?.teacher_profile?.id,
+          user?.profile_id
+        ].filter(Boolean).map(id => String(id));
 
-          setMeta({
-            className: summary?.class_name || 'BCA S5 · 3rd Year',
-            totalStudents: summary?.total_students ?? 0,
-            academicYear: summary?.academic_year || '2026-27',
-            teacherName: fullName,
-            department: profile?.department_name || user?.department_name || 'BCA'
-          });
+        const currentUsername = (user?.username || '').toLowerCase().trim();
+        const currentFirstName = (user?.first_name || '').toLowerCase().trim();
 
-          setLeaveCount(summary?.pending_leave_requests ?? 0);
+        // 2. ഈ അധ്യാപകനെ HOD ക്ലാസ് ടീച്ചറായി അസൈൻ ചെയ്തിട്ടുണ്ടോ എന്ന് പരിശോധിക്കുന്നു
+        const myAssignments = rawAssignments.filter(a => {
+          const facId = String(a.faculty_id || a.faculty || a.teacher_id || a.teacher || '');
+          const facName = (a.faculty_name || a.teacher_name || '').toLowerCase();
+
+          const idMatch = targetIds.length > 0 && targetIds.includes(facId);
+          const nameMatch = (currentUsername && facName.includes(currentUsername)) ||
+                            (currentFirstName && facName.includes(currentFirstName));
+          return idMatch || nameMatch;
+        });
+
+        // 3. ഒന്നിലധികം സെമസ്റ്റർ ഉണ്ടെങ്കിൽ ഏറ്റവും ഉയർന്ന ആക്ടീവ് സെമസ്റ്റർ എടുക്കുന്നു
+        let selectedAssignment = null;
+        if (myAssignments.length > 0) {
+          selectedAssignment = myAssignments.reduce((prev, current) => {
+            const extractSem = (obj) => {
+              if (obj.semester) return parseInt(obj.semester, 10);
+              if (obj.semester_number) return parseInt(obj.semester_number, 10);
+              if (obj.current_semester) return parseInt(obj.current_semester, 10);
+              const nameMatch = String(obj.class_name || obj.name || '').match(/S(\d+)/i);
+              return nameMatch ? parseInt(nameMatch[1], 10) : 0;
+            };
+
+            const prevSem = extractSem(prev);
+            const currentSem = extractSem(current);
+            return currentSem >= prevSem ? current : prev;
+          }, myAssignments[0]);
         }
+
+        // 4. അധ്യാപകൻ രജിസ്റ്റർ ചെയ്ത് അപ്രൂവ് ആയ യഥാർത്ഥ ഡിപ്പാർട്ട്‌മെന്റ് (ഡമ്മി 'BCA' ഒഴിവാക്കി)
+        const profile = summaryRes?.teacher_profile || {};
+        const realDepartment = profile.department_name || 
+                               profile.department?.name || 
+                               user?.department_name || 
+                               user?.department?.name || 
+                               (typeof user?.department === 'string' ? user.department : '') || 
+                               'Faculty';
+
+        // 5. ക്ലാസ് വിവരങ്ങൾ നിർണ്ണയിക്കുന്നു
+        let isClassTeacher = false;
+        let resolvedClassName = 'No Class Assigned';
+        let resolvedYear = '';
+        let resolvedStudentCount = 0;
+
+        if (selectedAssignment) {
+          isClassTeacher = true;
+          const course = selectedAssignment.course_code || 
+                         selectedAssignment.course_name || 
+                         selectedAssignment.course?.code || 
+                         realDepartment;
+          
+          let semNum = selectedAssignment.semester || 
+                       selectedAssignment.semester_number || 
+                       selectedAssignment.current_semester;
+          if (!semNum) {
+            const match = String(selectedAssignment.class_name || selectedAssignment.name || '').match(/S(\d+)/i);
+            semNum = match ? match[1] : '';
+          }
+
+          const batch = selectedAssignment.admission_batch || selectedAssignment.batch || selectedAssignment.academic_year || '';
+          const semDisplay = semNum ? `S${semNum}` : '';
+
+          resolvedClassName = `${course} ${semDisplay} ${batch ? `· ${batch}` : ''}`.trim();
+          resolvedYear = selectedAssignment.academic_year || selectedAssignment.academic_year_name || '';
+          resolvedStudentCount = summaryRes?.class_summary?.total_students ?? selectedAssignment.students_count ?? selectedAssignment.student_count ?? selectedAssignment.total_students ?? 0;
+        } else if (summaryRes?.class_summary?.class_name) {
+          // ഡാഷ്‌ബോർഡ് സമ്മറിയിൽ യഥാർത്ഥ ക്ലാസ് ഉണ്ടെങ്കിൽ മാത്രം
+          isClassTeacher = true;
+          resolvedClassName = summaryRes.class_summary.class_name;
+          resolvedYear = summaryRes.class_summary.academic_year || '';
+          resolvedStudentCount = summaryRes.class_summary.total_students || 0;
+        }
+
+        // Real teacher name
+        const fullName = profile.name ||
+                         user?.full_name ||
+                         (profile.first_name ? `${profile.first_name} ${profile.last_name || ''}`.trim() : null) ||
+                         (user?.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : null) ||
+                         user?.username ||
+                         'Faculty Member';
+
+        const resolvedDesignation = profile.designation || user?.designation || 'Faculty Member';
+
+        setMeta({
+          isClassTeacher,
+          className: resolvedClassName,
+          totalStudents: resolvedStudentCount,
+          academicYear: resolvedYear,
+          teacherName: fullName,
+          department: realDepartment,
+          designation: resolvedDesignation
+        });
+
+        const summary = summaryRes?.class_summary || {};
+        setLeaveCount(summary.pending_leave_requests ?? 0);
 
         if (approvalsRes?.counts?.pending_reviews !== undefined) {
           setPendingApprovalsCount(approvalsRes.counts.pending_reviews);
@@ -90,7 +178,12 @@ export default function TeacherLayout() {
   const navItems = [
     { name: 'Dashboard', path: '/teacher/dashboard', icon: LayoutDashboard },
     { name: 'Attendance', path: '/teacher/attendance', icon: CheckSquare },
-    { name: 'Students', path: '/teacher/students', icon: Users },
+    { 
+      name: 'Students', 
+      path: '/teacher/students', 
+      icon: Users,
+      badge: meta.isClassTeacher && meta.totalStudents > 0 ? meta.totalStudents : null
+    },
     { name: 'Timetable', path: '/teacher/timetable', icon: Calendar },
     {
       name: 'Pending Approvals',
@@ -102,18 +195,19 @@ export default function TeacherLayout() {
     { name: 'Profile', path: '/teacher/profile', icon: User },
     { name: 'Settings', path: '/teacher/settings', icon: Settings },
     { name: 'Fine', path: '/teacher/fine', icon: Receipt },
-   
   ];
 
-  const initials = meta.teacherName
-    .replace('Prof.', '')
+  const avatarUrl = user?.avatar || user?.avatar_url || user?.profile_picture || null;
+
+  const initials = (meta.teacherName || '')
+    .replace(/^(Prof\.|Dr\.|Mr\.|Ms\.)\s*/i, '')
     .trim()
-    .split(' ')
+    .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
     .map((n) => n[0])
     .join('')
-    .toUpperCase() || 'DJ';
+    .toUpperCase() || 'TR';
 
   return (
     <div className="flex h-screen w-screen bg-[#f4f7f6] text-slate-800 font-sans overflow-hidden">
@@ -138,7 +232,7 @@ export default function TeacherLayout() {
               </div>
               <div>
                 <h1 className="text-sm font-bold tracking-tight text-white leading-tight">CHMM College</h1>
-                <p className="text-[10px] text-emerald-200/70 font-medium">Academic administration</p>
+                <p className="text-[10px] text-emerald-200/70 font-medium">Department of {meta.department}</p>
               </div>
             </div>
 
@@ -154,13 +248,17 @@ export default function TeacherLayout() {
           <div className="px-4 py-2">
             <div className="p-3 rounded-xl bg-black/15 border border-white/10">
               <div className="text-[9px] font-bold uppercase tracking-wider text-emerald-300/90">
-                Class Teacher Module
+                {meta.isClassTeacher ? 'Class Teacher Module' : 'Faculty Module'}
               </div>
-              <div className="text-xs font-bold text-white mt-1 truncate">
+              <div className="text-xs font-bold text-white mt-1 truncate" title={meta.className}>
                 {meta.className}
               </div>
               <div className="text-[10px] text-emerald-100/70 mt-0.5">
-                {meta.totalStudents} student{meta.totalStudents !== 1 ? 's' : ''} - {meta.academicYear}
+                {meta.isClassTeacher ? (
+                  `${meta.totalStudents} student${meta.totalStudents !== 1 ? 's' : ''}${meta.academicYear ? ` · ${meta.academicYear}` : ''}`
+                ) : (
+                  `Department of ${meta.department}`
+                )}
               </div>
             </div>
           </div>
@@ -201,19 +299,25 @@ export default function TeacherLayout() {
         <div className="p-3 border-t border-white/10 space-y-2">
           <button
             onClick={handleLogout}
-            className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-emerald-100/70 hover:text-rose-300 hover:bg-rose-500/10 rounded-xl transition"
+            className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-emerald-100/70 hover:text-rose-300 hover:bg-rose-500/10 rounded-xl transition cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
             <span>Logout</span>
           </button>
 
           <NavLink to="/teacher/profile" className="flex items-center gap-2.5 p-2 rounded-xl bg-black/15 border border-white/5 hover:bg-black/25 transition cursor-pointer">
-            <div className="w-8 h-8 rounded-full bg-emerald-100 text-[#085447] flex items-center justify-center font-bold text-xs shrink-0">
-              {initials}
-            </div>
+            {avatarUrl ? (
+              <img src={avatarUrl} alt={meta.teacherName} className="w-8 h-8 rounded-full object-cover shrink-0 border border-white/20" />
+            ) : (
+              <div className="w-8 h-8 rounded-full bg-emerald-100 text-[#085447] flex items-center justify-center font-bold text-xs shrink-0">
+                {initials}
+              </div>
+            )}
             <div className="min-w-0">
               <p className="text-xs font-bold text-white truncate leading-tight">{meta.teacherName}</p>
-              <p className="text-[10px] text-emerald-200/70 truncate">Class teacher · {meta.department}</p>
+              <p className="text-[10px] text-emerald-200/70 truncate">
+                {meta.isClassTeacher ? `Class Teacher · ${meta.className}` : (meta.designation || `Faculty · ${meta.department}`)}
+              </p>
             </div>
           </NavLink>
         </div>
@@ -232,9 +336,11 @@ export default function TeacherLayout() {
             </button>
 
             <div className="flex items-center gap-1.5 text-xs">
-              <span className="text-slate-400 font-medium">Class teacher</span>
+              <span className="text-slate-400 font-medium">
+                {meta.isClassTeacher ? 'Class teacher' : 'Faculty'}
+              </span>
               <span className="text-slate-300">&rsaquo;</span>
-              <span className="text-slate-800 font-bold">Dashboard</span>
+              <span className="text-slate-800 font-bold">{meta.department}</span>
             </div>
           </div>
 
@@ -243,10 +349,12 @@ export default function TeacherLayout() {
               {new Date().toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
             </span>
 
-            <div className="flex items-center gap-1.5 px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-bold font-mono">
-              <Calendar className="w-3.5 h-3.5 text-emerald-600" />
-              <span>{meta.academicYear}</span>
-            </div>
+            {meta.academicYear && (
+              <div className="flex items-center gap-1.5 px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-bold font-mono">
+                <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{meta.academicYear}</span>
+              </div>
+            )}
 
             <button
               onClick={() => navigate('/teacher/approvals')}
@@ -259,9 +367,13 @@ export default function TeacherLayout() {
               )}
             </button>
 
-            <div className="w-7 h-7 rounded-full bg-teal-100 text-teal-800 flex items-center justify-center font-bold text-xs shrink-0 border border-teal-200">
-              {initials}
-            </div>
+            {avatarUrl ? (
+              <img src={avatarUrl} alt={meta.teacherName} className="w-7 h-7 rounded-full object-cover shrink-0 border border-teal-200" />
+            ) : (
+              <div className="w-7 h-7 rounded-full bg-teal-100 text-teal-800 flex items-center justify-center font-bold text-xs shrink-0 border border-teal-200">
+                {initials}
+              </div>
+            )}
           </div>
         </header>
 

@@ -87,7 +87,6 @@ export default function HodDashboard() {
     try {
       setActionLoading(id);
       await hodService.approveTeacher(id);
-      // Synchronize state with backend
       await fetchDashboard();
     } catch (err) {
       console.error('Approval failed:', err);
@@ -112,14 +111,13 @@ export default function HodDashboard() {
 
   const timetableSemesters = Object.keys(timetable);
 
-  // Helper to sanitize encoding artifacts in timestamps
   const cleanMeta = (text) => {
     if (!text) return '';
     return text.replace(/Â·/g, '·').trim();
   };
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto space-y-4 animate-fadeIn pb-12">
+    <div className="w-full max-w-[1600px] mx-auto space-y-4 animate-fadeIn pb-12 font-sans text-slate-800">
       
       {/* 1. Header with Refresh */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -135,7 +133,7 @@ export default function HodDashboard() {
         <button
           onClick={fetchDashboard}
           disabled={loading}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs self-start sm:self-auto transition"
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs self-start sm:self-auto transition cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${loading ? 'animate-spin' : ''}`} /> Refresh
         </button>
@@ -147,7 +145,7 @@ export default function HodDashboard() {
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
             <span>{fetchError}</span>
           </div>
-          <button onClick={fetchDashboard} className="font-bold underline text-rose-700">Retry</button>
+          <button onClick={fetchDashboard} className="font-bold underline text-rose-700 cursor-pointer">Retry</button>
         </div>
       )}
 
@@ -261,8 +259,8 @@ export default function HodDashboard() {
             {notices.length === 0 ? (
               <p className="py-6 text-center text-slate-400 text-xs">No active notices published.</p>
             ) : (
-              notices.map(item => (
-                <div key={item.id} className="p-2.5 bg-slate-50/80 rounded-xl space-y-0.5 border border-slate-100">
+              notices.map((item, idx) => (
+                <div key={`notice-${item.id || idx}`} className="p-2.5 bg-slate-50/80 rounded-xl space-y-0.5 border border-slate-100">
                   <p className="font-bold text-slate-800 text-[11px] truncate">{item.title}</p>
                   <p className="text-[10px] text-slate-400">Date: {item.date}</p>
                 </div>
@@ -291,7 +289,7 @@ export default function HodDashboard() {
             ) : (
               lateComers.slice(0, 5).map((student, idx) => (
                 <div 
-                  key={student.id || idx}
+                  key={`late-${student.id || student.student_id || idx}`}
                   className="py-1.5 px-2.5 rounded-xl bg-slate-50/70 border border-slate-100/80 flex items-center justify-between font-medium text-slate-700"
                 >
                   <div className="flex items-center gap-2 truncate pr-2">
@@ -332,7 +330,7 @@ export default function HodDashboard() {
 
               <div className="flex-1 space-y-2 text-[10px] font-semibold text-slate-600">
                 {semesterAttendance.map((sem, idx) => (
-                  <div key={sem.label || idx}>
+                  <div key={`sem-att-${sem.id || sem.label || 'sem'}-${idx}`}>
                     <div className="flex justify-between mb-0.5">
                       <span>{sem.label}</span>
                       <span>{sem.percentage}%</span>
@@ -373,8 +371,8 @@ export default function HodDashboard() {
             {recent_activity.length === 0 ? (
               <p className="py-6 text-center text-slate-400 text-xs">No recent operational activity recorded.</p>
             ) : (
-              recent_activity.map(act => (
-                <div key={act.id} className="flex items-start gap-2.5">
+              recent_activity.map((act, idx) => (
+                <div key={`act-${act.id || idx}`} className="flex items-start gap-2.5">
                   <div className="w-7 h-7 rounded-lg bg-teal-50 text-teal-700 flex items-center justify-center shrink-0 mt-0.5">
                     {act.type === 'attendance' ? <CheckCircle2 className="w-3.5 h-3.5" /> :
                      act.type === 'registration' ? <Users className="w-3.5 h-3.5" /> :
@@ -420,8 +418,8 @@ export default function HodDashboard() {
                     </td>
                   </tr>
                 ) : (
-                  pending_approvals_list.map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-50/50">
+                  pending_approvals_list.map((item, idx) => (
+                    <tr key={`pending-appr-${item.id || idx}`} className="hover:bg-slate-50/50">
                       <td className="py-2.5 font-bold text-slate-800">{item.request_type}</td>
                       <td className="py-2.5">
                         <p className="font-bold text-slate-800">{item.submitted_by}</p>
@@ -442,7 +440,7 @@ export default function HodDashboard() {
                         <button 
                           disabled={actionLoading === item.id}
                           onClick={() => handleApproveTeacher(item.id)}
-                          className="px-2.5 py-1 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-lg text-[10px] font-bold shadow-2xs transition disabled:opacity-50"
+                          className="px-2.5 py-1 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-lg text-[10px] font-bold shadow-2xs transition disabled:opacity-50 cursor-pointer"
                         >
                           {actionLoading === item.id ? 'Approving...' : 'Approve'}
                         </button>
@@ -485,13 +483,13 @@ export default function HodDashboard() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium text-[11px]">
-                {timetableSemesters.map((sem) => {
+                {timetableSemesters.map((sem, idx) => {
                   const subjectsForSem = timetable[sem] || [];
                   return (
-                    <tr key={sem}>
+                    <tr key={`tt-sem-row-${sem}-${idx}`}>
                       <td className="py-3 text-left font-bold text-slate-800">{sem}</td>
                       {[0, 1, 2, 3, 4].map((slotIdx) => (
-                        <td key={slotIdx} className="py-3 font-semibold text-slate-700">
+                        <td key={`tt-sem-${sem}-slot-${slotIdx}`} className="py-3 font-semibold text-slate-700">
                           {subjectsForSem[slotIdx] || '—'}
                         </td>
                       ))}

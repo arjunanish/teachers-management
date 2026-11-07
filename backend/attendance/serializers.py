@@ -37,7 +37,7 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
         model = AttendanceSession
         fields = [
             'id', 'timetable_slot', 'assignment', 'subject_code', 'subject_name',
-            'academic_class_name', 'session_date', 'period_number',
+            'academic_class_name', 'session_date', 'period_number', 'session_type',
             'is_locked', 'remarks', 'records', 'created_at'
         ]
         read_only_fields = ['id', 'created_at']

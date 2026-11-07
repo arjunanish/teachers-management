@@ -92,18 +92,12 @@ class StudentAcademicEnrollment(models.Model):
 
     def clean(self):
         super().clean()
-        if self.student_id and self.academic_class_id:
-            dept_id = getattr(self.academic_class, 'department_id', None)
-            if not dept_id and hasattr(self.academic_class, 'course'):
-                dept_id = self.academic_class.course.department_id
-
-            if dept_id and self.student.department_id != dept_id:
-                raise ValidationError({
-                    'academic_class': "Student's department does not match the academic class department."
-                })
+        if self.roll_number:
+            self.roll_number = self.roll_number.upper().strip()
 
     def save(self, *args, **kwargs):
-        self.roll_number = self.roll_number.upper().strip()
+        if self.roll_number:
+            self.roll_number = self.roll_number.upper().strip()
         self.full_clean()
         super().save(*args, **kwargs)
 
@@ -148,11 +142,11 @@ class StudentSubjectEnrollment(models.Model):
     def clean(self):
         super().clean()
         if self.student_academic_enrollment_id and self.course_basket_item_id:
-            paper_type = self.course_basket_item.paper_type
+            paper_type = str(self.course_basket_item.paper_type).upper().strip()
             student_class = self.student_academic_enrollment.academic_class
             basket = self.course_basket_item.course_basket
 
-            # Core & Elective must belong to student's own department / class
+            # Core & Elective must belong to student's own cohort
             if paper_type in ['CORE', 'ELECTIVE']:
                 if (
                     student_class.id != basket.academic_class_id
@@ -162,8 +156,8 @@ class StudentSubjectEnrollment(models.Model):
                         {'course_basket_item': 'Core and Elective papers must belong to the student department cohort.'}
                     )
 
-            # Minor / MDC / SEC / VAC are cross-departmental papers permitted under FYUGP
-            elif paper_type in ['MINOR', 'MDC', 'SEC', 'VAC']:
+            # Permitted cross-departmental papers under FYUGP
+            elif any(k in paper_type for k in ['MINOR', 'MDC', 'SEC', 'VAC', 'AEC', 'LANGUAGE', 'SECOND_LANG', 'LANG']):
                 pass
 
     def save(self, *args, **kwargs):
@@ -175,10 +169,7 @@ class StudentSubjectEnrollment(models.Model):
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return (
-            f"{self.student_academic_enrollment.student.register_number} - "
-            f"{self.course_basket_item.subject.code} ({self.status})"
-        )
+        return f"{self.student_academic_enrollment.student.register_number} - {self.course_basket_item.subject.code} ({self.status})"
 
 
 class ParentProfile(models.Model):
@@ -234,12 +225,18 @@ class ParentStudentLink(models.Model):
     def __str__(self):
         return f"{self.parent.user.username} -> {self.student.admission_number} ({self.relationship_type})"
 
+
 class StudentLeaveRequest(models.Model):
     class LeaveStatus(models.TextChoices):
         PENDING = 'PENDING', 'Pending'
         APPROVED = 'APPROVED', 'Approved'
         REJECTED = 'REJECTED', 'Rejected'
-    enrollment = models.ForeignKey(StudentAcademicEnrollment, on_delete=models.CASCADE, related_name='leave_requests')
+
+    enrollment = models.ForeignKey(
+        StudentAcademicEnrollment,
+        on_delete=models.CASCADE,
+        related_name='leave_requests'
+    )
     leave_type = models.CharField(max_length=50, default='Medical Leave')
     start_date = models.DateField(auto_now_add=True)
     end_date = models.DateField(auto_now_add=True)
@@ -253,6 +250,7 @@ class StudentLeaveRequest(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+
 
 class StudentFine(models.Model):
     class FineType(models.TextChoices):
@@ -271,7 +269,7 @@ class StudentFine(models.Model):
         WAIVED = 'Waived', 'Waived'
 
     enrollment = models.ForeignKey(
-        'students.StudentAcademicEnrollment',
+        StudentAcademicEnrollment,
         on_delete=models.CASCADE,
         related_name='fines'
     )
@@ -301,4 +299,4 @@ class StudentFine(models.Model):
         ordering = ['status', '-date', '-created_at']
 
     def __str__(self):
-        return f"{self.enrollment.student} - {self.fine_type} (₹{self.amount})"        
+        return f"{self.enrollment.student} - {self.fine_type} (₹{self.amount})"

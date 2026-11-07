@@ -193,6 +193,50 @@ export default function TeachersProfiles() {
         </div>
       </div>
 
+      {/* ========================================================================= */}
+      {/* FACULTY SUB-NAVIGATION TABS (Active: Teacher Profiles)                    */}
+      {/* ========================================================================= */}
+      {/* ========================================================================= */}
+      {/* FACULTY SUB-NAVIGATION TABS (Active: Teacher Profiles)                    */}
+      {/* ========================================================================= */}
+      <div className="flex items-center gap-6 border-b border-slate-200 text-xs font-bold text-slate-500 overflow-x-auto">
+  <button 
+    type="button"
+    onClick={() => navigate('/hod/faculty/profiles')} 
+    className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+  >
+    Teacher Profiles
+  </button>
+  <button 
+    type="button"
+    onClick={() => navigate('/hod/faculty/workload')} 
+    className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+  >
+    Workload
+  </button>
+  <button 
+    type="button"
+    onClick={() => navigate('/hod/faculty/subject-allocation')} 
+    className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+  >
+    Subject Allocation
+  </button>
+  <button 
+    type="button"
+    onClick={() => navigate('/hod/faculty/class-teacher')} 
+    className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+  >
+    Class Teacher Assignment
+  </button>
+  <button 
+    type="button"
+    onClick={() => navigate('/hod/faculty/leave')} 
+    className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+  >
+    Leave Management
+  </button>
+</div>
+
       {feedback && (
         <div className={`p-4 rounded-2xl text-xs font-bold transition-all flex items-center gap-2 ${
           feedback.type === 'success' 
@@ -205,7 +249,7 @@ export default function TeachersProfiles() {
       )}
 
       {/* ========================================================================= */}
-      {/* VIEW 1: TEACHERS DIRECTORY (CLEAN, NO DUPLICATE HEADERS)                  */}
+      {/* VIEW 1: TEACHERS DIRECTORY                                               */}
       {/* ========================================================================= */}
       {viewMode === 'DIRECTORY' && (
         <div className="space-y-6 animate-fadeIn">

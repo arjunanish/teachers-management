@@ -62,3 +62,38 @@ def is_hod_of_department(user, department):
     if not active_dept:
         return False
     return active_dept.id == department.id
+
+
+def ensure_hod_teacher_profile(user, department):
+    """
+    Ensures that an active HOD has an active TeacherProfile linked to their department.
+    Guarantees HODs are eligible for subject allocations, class assignments, and workload views.
+    """
+    if not user or not department:
+        return None
+    from faculty.models import TeacherProfile
+    profile = TeacherProfile.objects.filter(user=user).first()
+    if not profile:
+        try:
+            profile = TeacherProfile.objects.create(
+                user=user,
+                department=department,
+                employee_id=getattr(user, 'username', f"HOD_{user.id}"),
+                is_active=True
+            )
+        except Exception:
+            profile = TeacherProfile.objects.filter(user=user).first()
+    else:
+        changed = False
+        if not profile.is_active:
+            profile.is_active = True
+            changed = True
+        if profile.department_id != department.id:
+            profile.department = department
+            changed = True
+        if changed:
+            try:
+                profile.save(update_fields=['is_active', 'department', 'updated_at'])
+            except Exception:
+                pass
+    return profile

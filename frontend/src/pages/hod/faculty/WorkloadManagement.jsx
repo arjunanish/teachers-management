@@ -103,6 +103,47 @@ export default function WorkloadManagement() {
         </div>
       </div>
 
+      {/* ========================================================================= */}
+      {/* FACULTY SUB-NAVIGATION TABS (ആക്ടീവ് ടാബ്: Workload)                      */}
+      {/* ========================================================================= */}
+      <div className="flex items-center gap-6 border-b border-slate-200 text-xs font-bold text-slate-500 overflow-x-auto">
+        <button 
+          type="button"
+          onClick={() => navigate('/hod/faculty')} 
+          className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+        >
+          Overview
+        </button>
+        <button 
+          type="button"
+          onClick={() => navigate('/hod/faculty/profiles')} 
+          className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+        >
+          Teacher Profiles
+        </button>
+        <button 
+          type="button"
+          onClick={() => navigate('/hod/faculty/workload')} 
+          className="pb-3 border-b-2 border-[#107b70] text-[#107b70] font-black cursor-pointer whitespace-nowrap"
+        >
+          Workload
+        </button>
+        <button 
+          type="button"
+          onClick={() => navigate('/hod/faculty/subject-allocation')} 
+          className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+        >
+          Subject Allocation
+        </button>
+        <button 
+          type="button"
+          onClick={() => navigate('/hod/faculty/class-teacher-assignment')} 
+          className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+        >
+          Class Teacher Assignment
+        </button>
+      </div>
+
       {feedback && (
         <div className={`p-4 rounded-2xl text-xs font-bold transition-all ${
           feedback.type === 'success' 
@@ -114,7 +155,7 @@ export default function WorkloadManagement() {
       )}
 
       {/* ========================================================================= */}
-      {/* VIEW 1: WORKLOAD SUMMARY LIST (EXACT MATCH FOR IMAGE 3 - image_3331bf.png)*/}
+      {/* VIEW 1: WORKLOAD SUMMARY LIST                                            */}
       {/* ========================================================================= */}
       {viewMode === 'SUMMARY_LIST' && (
         <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-5 animate-fadeIn">
@@ -132,7 +173,7 @@ export default function WorkloadManagement() {
               </p>
             </div>
 
-            {/* Search Bar (Matching Image 3) */}
+            {/* Search Bar */}
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
               <input
@@ -144,7 +185,7 @@ export default function WorkloadManagement() {
               />
             </div>
 
-            {/* Table (Matching Image 3) */}
+            {/* Table */}
             <div className="overflow-x-auto w-full">
               <table className="w-full text-left text-xs min-w-[750px]">
                 <thead>
@@ -197,7 +238,7 @@ export default function WorkloadManagement() {
       )}
 
       {/* ========================================================================= */}
-      {/* VIEW 2: DETAILED WORKLOAD & CHART (MATCHING IMAGE 4 - image_3331e6.png)   */}
+      {/* VIEW 2: DETAILED WORKLOAD & CHART                                         */}
       {/* ========================================================================= */}
       {viewMode === 'DETAILED_VIEW' && selectedWorkload && (
         <div className="space-y-6 animate-fadeIn">
@@ -215,7 +256,7 @@ export default function WorkloadManagement() {
             <h3 className="text-2xl font-black text-slate-900 tracking-tight">Workload</h3>
           </div>
 
-          {/* 4 Cards (Matching Image 4) */}
+          {/* 4 Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
             <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)]">
               <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Faculty name</p>
@@ -238,10 +279,10 @@ export default function WorkloadManagement() {
             </div>
           </div>
 
-          {/* Main 2 Column Layout (Left: Breakdown, Right: Bar Chart - Matching Image 4) */}
+          {/* Main 2 Column Layout */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             
-            {/* Left 7 Columns: Workload summary & Breakdown */}
+            {/* Left 7 Columns */}
             <div className="lg:col-span-7 bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-6">
               <div>
                 <h4 className="text-sm font-bold text-slate-900">Workload summary</h4>
@@ -266,7 +307,7 @@ export default function WorkloadManagement() {
                 </div>
               </div>
 
-              {/* Workload Distribution Progress Bars (Matching Image 4) */}
+              {/* Workload Distribution Progress Bars */}
               <div className="space-y-3 pt-2">
                 <h5 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Workload distribution</h5>
                 <div className="space-y-2">
@@ -285,7 +326,7 @@ export default function WorkloadManagement() {
                 </div>
               </div>
 
-              {/* Assigned Subjects (Matching Image 4) */}
+              {/* Assigned Subjects */}
               <div className="space-y-3 pt-2 border-t border-slate-100">
                 <h5 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Assigned subjects</h5>
                 <div className="space-y-2 text-xs divide-y divide-slate-100">
@@ -298,7 +339,7 @@ export default function WorkloadManagement() {
                 </div>
               </div>
 
-              {/* Assigned Classes (Matching Image 4) */}
+              {/* Assigned Classes */}
               <div className="space-y-3 pt-2 border-t border-slate-100">
                 <h5 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Assigned classes</h5>
                 <div className="space-y-2 text-xs divide-y divide-slate-100">
@@ -312,7 +353,7 @@ export default function WorkloadManagement() {
               </div>
             </div>
 
-            {/* Right 5 Columns: Workload Bar Chart (Matching Image 4) */}
+            {/* Right 5 Columns: Workload Bar Chart */}
             <div className="lg:col-span-5 space-y-4">
               <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-6">
                 <div>
@@ -320,7 +361,6 @@ export default function WorkloadManagement() {
                   <p className="text-[11px] text-slate-400 mt-0.5">Weekly teaching periods by subject for the current semester.</p>
                 </div>
 
-                {/* SVG / CSS Vertical Bar Chart (Matching Image 4) */}
                 <div className="bg-slate-50/70 border border-slate-100 rounded-3xl p-6">
                   <div className="h-48 flex items-end justify-center gap-6 px-4">
                     {selectedWorkload.chart_bars.map((bar, idx) => {
@@ -340,7 +380,6 @@ export default function WorkloadManagement() {
                     })}
                   </div>
 
-                  {/* 3 Metric Pills beneath Chart (Matching Image 4) */}
                   <div className="grid grid-cols-3 gap-2 mt-6 pt-4 border-t border-slate-200/60 text-center">
                     <div>
                       <p className="text-[9px] font-bold text-slate-400 uppercase">Weekly periods</p>
@@ -357,7 +396,6 @@ export default function WorkloadManagement() {
                   </div>
                 </div>
 
-                {/* Workload Summary Meta Box (Matching Image 4) */}
                 <div className="space-y-3 pt-2 border-t border-slate-100 text-xs">
                   <h5 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Workload summary</h5>
                   <div className="space-y-2">

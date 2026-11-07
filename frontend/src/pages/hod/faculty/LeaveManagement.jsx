@@ -13,6 +13,43 @@ export default function LeaveManagement() {
       >
         <ArrowLeft className="w-3.5 h-3.5" /> Back to Faculty Hub
       </button>
+          <div className="flex items-center gap-6 border-b border-slate-200 text-xs font-bold text-slate-500 overflow-x-auto">
+  <button 
+    type="button"
+    onClick={() => navigate('/hod/faculty/profiles')} 
+    className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+  >
+    Teacher Profiles
+  </button>
+  <button 
+    type="button"
+    onClick={() => navigate('/hod/faculty/workload')} 
+    className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+  >
+    Workload
+  </button>
+  <button 
+    type="button"
+    onClick={() => navigate('/hod/faculty/subject-allocation')} 
+    className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+  >
+    Subject Allocation
+  </button>
+  <button 
+    type="button"
+    onClick={() => navigate('/hod/faculty/class-teacher')} 
+    className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+  >
+    Class Teacher Assignment
+  </button>
+  <button 
+    type="button"
+    onClick={() => navigate('/hod/faculty/leave')} 
+    className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+  >
+    Leave Management
+  </button>
+</div>
 
       <div className="bg-white rounded-2xl p-8 border border-slate-100 shadow-2xs max-w-xl mx-auto text-center space-y-4">
         <div className="w-12 h-12 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center mx-auto">

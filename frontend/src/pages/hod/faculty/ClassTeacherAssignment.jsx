@@ -2,29 +2,32 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
   Calendar, 
-  Download, 
+  Building,
   CheckCircle2, 
   AlertCircle, 
   Loader2, 
   X, 
-  Check, 
+  Check,
   UserCheck
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import apiClient from '../../../api/client';
+import { useAuth } from '../../../context/AuthContext';
 
 export default function ClassTeacherAssignment() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   
   // Real Backend Data States
   const [facultyList, setFacultyList] = useState([]);
   const [classes, setClasses] = useState([]);
   const [academicYears, setAcademicYears] = useState([]);
+  const [currentDepartment, setCurrentDepartment] = useState({ name: '', code: '', id: null });
   const [assignments, setAssignments] = useState([]);
 
   // Active Filters
-  const [selectedYear, setSelectedYear] = useState('');
+  const [selectedYear, setSelectedYear] = useState('ALL');
   const [selectedStatusFilter, setSelectedStatusFilter] = useState('ALL');
 
   // Modal State for Assigning / Changing Teacher
@@ -35,14 +38,14 @@ export default function ClassTeacherAssignment() {
   const [toastMsg, setToastMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  // 1. യഥാർത്ഥ എപിഐകൾ മാത്രം വിളിച്ച് ഡാറ്റ ലോഡ് ചെയ്യുന്നു
+  // 1. യഥാർത്ഥ ബാക്കെൻഡ് API-കളിൽ നിന്ന് ഡാറ്റ ലോഡ് ചെയ്യുന്നു
   const loadData = async () => {
     try {
       setLoading(true);
       setErrorMsg('');
 
-      // hodService.getFacultyProfiles() അല്ലെങ്കിൽ നിലവിലുള്ള /faculty/hod/teachers/ വഴിയും ഡാറ്റ എടുക്കാൻ സുരക്ഷിതമായ കോൾ
-      const [facRes, classesRes, yearsRes, assignRes] = await Promise.all([
+      const [structureRes, facRes, classesRes, assignRes] = await Promise.all([
+        hodService.getSavedStructure().catch(() => null),
         hodService.getFacultyProfiles().catch(() => 
           apiClient.get('/faculty/hod/teachers/').catch(() => 
             apiClient.get('/faculty/profiles/').catch(() => ({ data: [] }))
@@ -51,29 +54,53 @@ export default function ClassTeacherAssignment() {
         hodService.getClasses().catch(() => 
           apiClient.get('/academics/classes/').catch(() => ({ data: [] }))
         ),
-        apiClient.get('/academics/academic-years/').catch(() => ({ data: [] })),
         apiClient.get('/faculty/class-teacher-assignments/').catch(() => ({ data: [] }))
       ]);
 
-      // ഫാക്കൽറ്റി ഡാറ്റ എക്സ്ട്രാക്റ്റ് ചെയ്യുന്നു
+      // 1. HOD-യുടെ സ്വന്തം ഡിപ്പാർട്ട്‌മെന്റ് കണ്ടെത്തുന്നു
+      let deptInfo = { name: '', code: '', id: null };
+      if (structureRes?.department) {
+        deptInfo = {
+          name: structureRes.department.name || '',
+          code: structureRes.department.code || '',
+          id: structureRes.department.id || null
+        };
+      } else if (user?.department_name || user?.department_code || user?.department) {
+        deptInfo = {
+          name: user.department_name || (typeof user.department === 'string' ? user.department : 'Department'),
+          code: user.department_code || '',
+          id: user.department_id || (typeof user.department === 'number' ? user.department : null)
+        };
+      }
+      setCurrentDepartment(deptInfo);
+
+      // 2. ഫാക്കൽറ്റി ഡാറ്റ
       const rawFaculty = facRes?.data || facRes;
       const fList = Array.isArray(rawFaculty) ? rawFaculty : rawFaculty?.results || rawFaculty?.faculty || [];
       setFacultyList(fList);
 
-      // അക്കാദമിക് വർഷങ്ങൾ
-      const rawYears = yearsRes?.data || yearsRes;
-      const yList = Array.isArray(rawYears) ? rawYears : rawYears?.results || [];
-      setAcademicYears(yList);
-      if (yList.length > 0 && !selectedYear) {
-        setSelectedYear(yList[0].name || String(yList[0]));
-      }
-
-      // ക്ലാസുകൾ
+      // 3. ക്ലാസുകൾ
       const rawClasses = classesRes?.data || classesRes;
       const cList = Array.isArray(rawClasses) ? rawClasses : rawClasses?.results || [];
       setClasses(cList);
 
-      // അസൈൻമെന്റുകൾ
+      // 4. അക്കാദമിക് ബാച്ചുകൾ / വർഷങ്ങൾ
+      let validYears = [];
+      if (structureRes?.admission_batches?.length > 0) {
+        validYears = structureRes.admission_batches;
+      } else {
+        const extractedYears = cList
+          .map(cls => cls.academic_year_name || cls.academic_year?.name || cls.batch || cls.admission_batch)
+          .filter(Boolean);
+        validYears = Array.from(new Set(extractedYears));
+      }
+
+      setAcademicYears(validYears);
+      if (validYears.length > 0 && selectedYear === 'ALL') {
+        setSelectedYear(validYears[0]);
+      }
+
+      // 5. അസൈൻമെന്റുകൾ
       const rawAssign = assignRes?.data || assignRes;
       const aList = Array.isArray(rawAssign) ? rawAssign : rawAssign?.results || [];
       setAssignments(aList);
@@ -88,45 +115,78 @@ export default function ClassTeacherAssignment() {
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [user]);
 
-  // 2. ബാക്ക്എൻഡിലെ ക്ലാസുകളും അസൈൻമെന്റുകളും മാപ്പ് ചെയ്യുന്നു
+  // 2. ക്ലാസുകളും അസൈൻമെന്റുകളും മാപ്പ് ചെയ്യുന്നു (ഫിൽട്ടർ ലൂസ് ആക്കി ക്ലാസുകൾ കാണിക്കുന്നു)
   const mappedBatches = useMemo(() => {
-    return classes.map(cls => {
-      // ഈ ക്ലാസ്സിന് നിലവിൽ ടീച്ചർ ഉണ്ടോ എന്ന് പരിശോധിക്കുന്നു
-      const match = assignments.find(a => String(a.academic_class) === String(cls.id) || String(a.academic_class_id) === String(cls.id));
-      
-      let assignedTeacher = null;
-      if (match) {
-        const facId = match.faculty_id || match.faculty;
-        const facObj = facultyList.find(f => String(f.id || f.user_id) === String(facId));
-        const teacherName = match.faculty_name || facObj?.full_name || facObj?.name || 'Assigned Teacher';
-        const initials = teacherName.split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase();
+    return classes
+      .filter(cls => {
+        // ഡിപ്പാർട്ട്‌മെന്റ് ഫിൽട്ടർ: ഐഡിയോ അല്ലെങ്കിൽ പേരോ മാച്ച് ചെയ്താൽ മാത്രം എടുക്കുക
+        if (currentDepartment.id || currentDepartment.code) {
+          const classDeptId = cls.course?.department || cls.course?.department_id || cls.department || cls.department_id;
+          const classDeptCode = cls.course?.department_code || cls.department_code || cls.course_code || cls.course_name || '';
 
-        assignedTeacher = {
-          id: facId,
-          name: teacherName,
-          initials: initials || 'TR',
-          designation: match.designation || facObj?.designation || 'Teacher'
+          const matchesId = currentDepartment.id && String(classDeptId) === String(currentDepartment.id);
+          const matchesCode = currentDepartment.code && (
+            String(classDeptCode).toUpperCase().includes(String(currentDepartment.code).toUpperCase()) ||
+            String(currentDepartment.code).toUpperCase().includes(String(classDeptCode).toUpperCase())
+          );
+
+          // ഐഡിയോ കോഡോ ഉണ്ടെങ്കിൽ മാത്രം ഡിപ്പാർട്ട്മെന്റ് ഉറപ്പാക്കുന്നു
+          if (classDeptId && !matchesId && !matchesCode) {
+            return false;
+          }
+        }
+
+        // തിരഞ്ഞെടുത്ത വർഷം ഫിൽട്ടർ
+        if (selectedYear && selectedYear !== 'ALL') {
+          const classYear = cls.academic_year_name || cls.academic_year?.name || cls.batch || cls.admission_batch || '';
+          if (classYear && !classYear.includes(selectedYear) && !selectedYear.includes(classYear)) {
+            return false;
+          }
+        }
+
+        return true;
+      })
+      .map(cls => {
+        // ഈ ക്ലാസ്സിന് നിലവിൽ ടീച്ചർ അസൈൻ ചെയ്തിട്ടുണ്ടോ എന്ന് കണ്ടെത്തുന്നു
+        const match = assignments.find(a => 
+          String(a.academic_class) === String(cls.id) || 
+          String(a.academic_class_id) === String(cls.id)
+        );
+        
+        let assignedTeacher = null;
+        if (match) {
+          const facId = match.faculty_id || match.faculty;
+          const facObj = facultyList.find(f => String(f.id || f.user_id) === String(facId));
+          const teacherName = match.faculty_name || facObj?.full_name || facObj?.name || 'Assigned Teacher';
+          const initials = teacherName.split(' ').map(n => n[0]).slice(0, 2).join('').toUpperCase();
+
+          assignedTeacher = {
+            id: facId,
+            assignment_id: match.id,
+            name: teacherName,
+            initials: initials || 'TR',
+            designation: match.designation || facObj?.designation || 'Teacher'
+          };
+        }
+
+        const isAssigned = !!assignedTeacher;
+
+        return {
+          id: cls.id,
+          name: cls.name || `${cls.course_name || cls.course?.code || currentDepartment.code || 'Class'} Year ${cls.year_number || '1'}`,
+          subtext: `${cls.academic_year_name || cls.academic_year?.name || selectedYear || ''} · ${cls.student_count || 0} students`,
+          student_count: cls.student_count || 0,
+          assigned_teacher: assignedTeacher,
+          status: isAssigned ? 'Assigned' : 'Unassigned',
+          status_subtext: isAssigned ? (match.assigned_date || 'Active assignment') : 'Needs assignment',
+          academic_year_name: cls.academic_year_name || cls.academic_year?.name || selectedYear
         };
-      }
+      });
+  }, [classes, assignments, facultyList, selectedYear, currentDepartment]);
 
-      const isAssigned = !!assignedTeacher;
-
-      return {
-        id: cls.id,
-        name: cls.name || `${cls.course_name || 'BCA'} - Year ${cls.year_number || '1'}`,
-        subtext: `${cls.academic_year_name || selectedYear || ''} · ${cls.student_count || 0} students`,
-        student_count: cls.student_count || 0,
-        assigned_teacher: assignedTeacher,
-        status: isAssigned ? 'Assigned' : 'Unassigned',
-        status_subtext: isAssigned ? (match.assigned_date || 'Active assignment') : 'Needs assignment',
-        academic_year_name: cls.academic_year_name || selectedYear
-      };
-    });
-  }, [classes, assignments, facultyList, selectedYear]);
-
-  // ഫിൽട്ടർ ചെയ്ത ബാച്ചുകൾ
+  // സ്റ്റാറ്റസ് ഫിൽട്ടർ
   const filteredBatches = useMemo(() => {
     return mappedBatches.filter(b => {
       if (selectedStatusFilter === 'ASSIGNED') return b.status === 'Assigned';
@@ -137,11 +197,11 @@ export default function ClassTeacherAssignment() {
 
   // ബാഡ്ജ് മെട്രിക്സ്
   const badgeMetrics = useMemo(() => {
-    const total = mappedBatches.length;
-    const assigned = mappedBatches.filter(b => b.status === 'Assigned').length;
+    const total = filteredBatches.length;
+    const assigned = filteredBatches.filter(b => b.status === 'Assigned').length;
     const unassigned = total - assigned;
     return `${total} classes · ${assigned} assigned · ${unassigned} unassigned`;
-  }, [mappedBatches]);
+  }, [filteredBatches]);
 
   // മോഡൽ തുറക്കുമ്പോൾ
   const handleOpenAssignModal = (batch) => {
@@ -149,14 +209,15 @@ export default function ClassTeacherAssignment() {
     if (batch.assigned_teacher) {
       setSelectedFacultyId(String(batch.assigned_teacher.id));
     } else if (facultyList.length > 0) {
-      // user_id ഉണ്ടെങ്കിൽ അത്, അല്ലെങ്കിൽ id
       const firstFac = facultyList[0];
       setSelectedFacultyId(String(firstFac.user_id || firstFac.id));
+    } else {
+      setSelectedFacultyId('');
     }
     setModalOpen(true);
   };
 
-  // അസൈൻമെന്റ് സേവ് ചെയ്യുന്നു
+  // അസൈൻമെന്റ് സേവ് ചെയ്യുന്നു / ക്ലാസ് ടീച്ചറെ മാറ്റുന്നു (Update or Create)
   const handleSaveAssignment = async (e) => {
     e.preventDefault();
     if (!selectedFacultyId || !selectedClass) return;
@@ -169,7 +230,8 @@ export default function ClassTeacherAssignment() {
         faculty_id: selectedFacultyId
       };
 
-      const res = await apiClient.post('/faculty/class-teacher-assignments/', payload);
+      // ക്ലാസ് ടീച്ചർ മാറുമ്പോഴും ഒരേ API ഉപയോഗിച്ച് റീ-അസൈൻ ചെയ്യുന്നു (ഡാറ്റ ഭദ്രമായിരിക്കും)
+      await apiClient.post('/faculty/class-teacher-assignments/', payload);
       
       const chosenTeacher = facultyList.find(f => String(f.id || f.user_id) === String(selectedFacultyId));
       const teacherName = chosenTeacher?.full_name || chosenTeacher?.name || 'Teacher';
@@ -178,7 +240,7 @@ export default function ClassTeacherAssignment() {
       setTimeout(() => setToastMsg(''), 4500);
       
       setModalOpen(false);
-      loadData(); // പുതിയ ഡാറ്റ റീഫ്രഷ് ചെയ്യുന്നു
+      loadData();
     } catch (err) {
       alert('Failed to save assignment: ' + (err?.response?.data?.detail || err.message));
     } finally {
@@ -205,26 +267,46 @@ export default function ClassTeacherAssignment() {
         </p>
         <h1 className="text-2xl font-black text-slate-900 tracking-tight">Faculty Management</h1>
         <p className="text-xs text-slate-500 mt-0.5">
-          Manage faculty profiles, academic responsibilities, subjects, departments, and faculty information from one place.
+          Manage faculty profiles, academic responsibilities, subjects, and class teacher allocations for {currentDepartment.name || 'your department'}.
         </p>
       </div>
 
-      {/* Sub Navigation Tabs */}
-      <div className="flex items-center gap-6 border-b border-slate-200 text-xs font-bold text-slate-500">
-        <button onClick={() => navigate('/hod/faculty')} className="pb-3 hover:text-slate-800 transition cursor-pointer">
-          Overview
-        </button>
-        <button onClick={() => navigate('/hod/faculty/profiles')} className="pb-3 hover:text-slate-800 transition cursor-pointer">
+      {/* Sub Navigation */}
+      <div className="flex items-center gap-6 border-b border-slate-200 text-xs font-bold text-slate-500 overflow-x-auto">
+        <button 
+          type="button"
+          onClick={() => navigate('/hod/faculty/profiles')} 
+          className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+        >
           Teacher Profiles
         </button>
-        <button onClick={() => navigate('/hod/faculty/workload')} className="pb-3 hover:text-slate-800 transition cursor-pointer">
+        <button 
+          type="button"
+          onClick={() => navigate('/hod/faculty/workload')} 
+          className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+        >
           Workload
         </button>
-        <button onClick={() => navigate('/hod/faculty/subject-allocation')} className="pb-3 hover:text-slate-800 transition cursor-pointer">
+        <button 
+          type="button"
+          onClick={() => navigate('/hod/faculty/subject-allocation')} 
+          className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+        >
           Subject Allocation
         </button>
-        <button className="pb-3 border-b-2 border-[#085447] text-[#085447] font-black cursor-pointer">
+        <button 
+          type="button"
+          onClick={() => navigate('/hod/faculty/class-teacher')} 
+          className="pb-3 border-b-2 border-[#107b70] text-[#107b70] font-black cursor-pointer whitespace-nowrap"
+        >
           Class Teacher Assignment
+        </button>
+        <button 
+          type="button"
+          onClick={() => navigate('/hod/faculty/leave')} 
+          className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+        >
+          Leave Management
         </button>
       </div>
 
@@ -255,7 +337,7 @@ export default function ClassTeacherAssignment() {
               Class Teacher Assignment
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Assign a class teacher for each student batch and review current faculty assignments by academic year and department.
+              Assign or change class teachers for each student batch in {currentDepartment.name || 'Department'}.
             </p>
           </div>
 
@@ -273,23 +355,23 @@ export default function ClassTeacherAssignment() {
               <select
                 value={selectedYear}
                 onChange={(e) => setSelectedYear(e.target.value)}
-                className="bg-transparent outline-none cursor-pointer"
+                className="bg-transparent outline-none cursor-pointer font-bold text-slate-800"
               >
-                {academicYears.length === 0 ? (
-                  <option value="">No years found</option>
-                ) : (
-                  academicYears.map(y => (
-                    <option key={y.id || y.name} value={y.name || y}>
-                      {y.name || y}
-                    </option>
-                  ))
-                )}
+                <option value="ALL">All Batches</option>
+                {academicYears.map((yr, idx) => (
+                  <option key={idx} value={yr}>
+                    Batch: {yr}
+                  </option>
+                ))}
               </select>
             </div>
 
-            {/* Department */}
-            <div className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700">
-              BCA Department
+            {/* Department Badge */}
+            <div className="flex items-center gap-1.5 px-3.5 py-1.5 bg-teal-50/70 border border-teal-200/80 rounded-xl text-xs font-bold text-teal-900">
+              <Building className="w-3.5 h-3.5 text-teal-700" />
+              <span>
+                Department: {currentDepartment.name ? `${currentDepartment.name} (${currentDepartment.code || ''})` : (currentDepartment.code || 'Assigned Department')}
+              </span>
             </div>
 
             {/* Status Filter */}
@@ -321,7 +403,7 @@ export default function ClassTeacherAssignment() {
               {filteredBatches.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-12 text-center text-slate-400 font-medium">
-                    No active classes found for this academic period. Add classes in the College Basket first.
+                    No active classes found for {currentDepartment.name || 'this department'}. Ensure classes are configured in College Basket.
                   </td>
                 </tr>
               ) : (
@@ -375,12 +457,15 @@ export default function ClassTeacherAssignment() {
                         </p>
                       </td>
 
+                      {/* കൃത്യമായ ആക്ഷൻ ബട്ടൺ: അസൈൻ ചെയ്യാനും ടീച്ചറെ മാറ്റാനും സാധിക്കും */}
                       <td className="py-3.5 px-4 text-right pr-4">
                         <button
+                          type="button"
                           onClick={() => handleOpenAssignModal(b)}
-                          className="px-3.5 py-1.5 bg-[#0d9488] hover:bg-[#0f766e] text-white font-bold rounded-lg text-xs transition shadow-2xs cursor-pointer"
+                          className="px-3.5 py-1.5 bg-[#0d9488] hover:bg-[#0f766e] text-white font-bold rounded-lg text-xs transition shadow-2xs cursor-pointer inline-flex items-center gap-1"
                         >
-                          {isAssigned ? 'Change teacher' : 'Assign teacher'}
+                          <UserCheck className="w-3.5 h-3.5" />
+                          <span>{isAssigned ? 'Change teacher' : 'Assign teacher'}</span>
                         </button>
                       </td>
                     </tr>
@@ -393,7 +478,7 @@ export default function ClassTeacherAssignment() {
 
       </div>
 
-      {/* Assign Modal */}
+      {/* Assign / Change Class Teacher Modal */}
       {modalOpen && selectedClass && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-slate-100">
@@ -404,7 +489,11 @@ export default function ClassTeacherAssignment() {
                 </h3>
                 <p className="text-xs text-slate-500 font-medium">{selectedClass.name}</p>
               </div>
-              <button onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer">
+              <button 
+                type="button"
+                onClick={() => setModalOpen(false)} 
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -412,7 +501,7 @@ export default function ClassTeacherAssignment() {
             <form onSubmit={handleSaveAssignment} className="space-y-4 text-xs">
               <div>
                 <label className="font-bold text-slate-700 block mb-1.5">
-                  Select Department Faculty Member *
+                  Select {currentDepartment.name || currentDepartment.code || ''} Faculty Member *
                 </label>
                 <select
                   required
@@ -420,8 +509,9 @@ export default function ClassTeacherAssignment() {
                   onChange={(e) => setSelectedFacultyId(e.target.value)}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800 cursor-pointer"
                 >
+                  <option value="">-- Choose Faculty --</option>
                   {facultyList.length === 0 ? (
-                    <option value="">No teachers found in department</option>
+                    <option value="" disabled>No teachers found in department</option>
                   ) : (
                     facultyList.map(f => {
                       const id = f.id || f.user_id;
@@ -437,9 +527,9 @@ export default function ClassTeacherAssignment() {
                 </select>
               </div>
 
-              <div className="p-3 bg-teal-50 border border-teal-100 rounded-xl text-[11px] text-teal-800">
-                <span className="font-bold block mb-0.5">Class Teacher Role:</span>
-                Once saved, this teacher will automatically receive Class Teacher access and student cohort privileges upon logging in.
+              <div className="p-3 bg-teal-50 border border-teal-100 rounded-xl text-[11px] text-teal-800 leading-relaxed">
+                <span className="font-bold block mb-0.5">Data Preservation Note:</span>
+                Changing the class teacher preserves all student records, attendance, and internal marks linked to this batch.
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
@@ -452,8 +542,8 @@ export default function ClassTeacherAssignment() {
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
-                  className="px-5 py-2 bg-[#085447] hover:bg-[#064237] text-white font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+                  disabled={submitting || !selectedFacultyId}
+                  className="px-5 py-2 bg-[#085447] hover:bg-[#064237] disabled:opacity-50 text-white font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
                 >
                   {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
                   Confirm Assignment

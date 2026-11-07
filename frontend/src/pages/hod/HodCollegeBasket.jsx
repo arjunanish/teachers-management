@@ -1,1233 +1,712 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   ShoppingBag, 
   Plus, 
-  CheckCircle2, 
-  Loader2, 
-  BookOpen, 
-  Calendar, 
-  Building, 
-  Check, 
-  X, 
-  Pencil, 
-  ArrowRight, 
-  Layers, 
   Trash2, 
-  Bell,
-  Eye,
-  Search
+  Edit3, 
+  CheckCircle2, 
+  AlertCircle, 
+  Loader2, 
+  Search, 
+  RefreshCw,
+  X,
+  BookOpen,
+  ArrowRight
 } from 'lucide-react';
 import { hodService, manualCreateSubject } from '../../api/hodService';
-import apiClient from '../../api/client';
 
 export default function HodCollegeBasket() {
-  const navigate = useNavigate();
-
-  // Screen View: 'OVERVIEW' | 'ADD_COURSE' | 'EDIT_COURSE' | 'SAVED_OVERVIEW'
-  const [viewMode, setViewMode] = useState('OVERVIEW');
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [baskets, setBaskets] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [actionLoading, setActionLoading] = useState(false);
   const [feedback, setFeedback] = useState(null);
 
-  // Authenticated Department Context
-  const [departmentInfo, setDepartmentInfo] = useState({ name: 'Department of BCA', code: 'BCA' });
-  const [savedStructure, setSavedStructure] = useState({
-    admission_batches: [],
-    years_of_study: [],
-    semesters: [],
-    curriculum_schemes: []
-  });
+  // Top Filters
+  const [selectedBatch, setSelectedBatch] = useState('ALL');
+  const [selectedSem, setSelectedSem] = useState('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
 
-  // All Saved Baskets (Catalogue from DB)
-  const [allSavedBaskets, setAllSavedBaskets] = useState([]);
-  const [catalogSearch, setCatalogSearch] = useState('');
-  const [filterYear, setFilterYear] = useState('ALL');
-  const [filterBatch, setFilterBatch] = useState('ALL');
-
-  // Overview Active Basket Filters
-  const [selectedSemester, setSelectedSemester] = useState(5);
-  const [selectedScheme, setSelectedScheme] = useState('2025 scheme');
-  const [selectedBatch, setSelectedBatch] = useState('2024-2027');
-  const [selectedYearOfStudy, setSelectedYearOfStudy] = useState('Year 3');
-
-  // Persisted Database Records for Active Context
+  // Active Selected Basket
   const [activeBasketId, setActiveBasketId] = useState(null);
-  const [basketSubjects, setBasketSubjects] = useState([]);
 
-  // In-Memory Draft Queue for Step 1 & 2 Workflow
-  const [draftSubjects, setDraftSubjects] = useState([]);
-  const [editingDraftId, setEditingDraftId] = useState(null);
-  const [existingBasketNotice, setExistingBasketNotice] = useState(null);
+  // Modal States
+  const [showBasketModal, setShowBasketModal] = useState(false);
+  const [editingBasketId, setEditingBasketId] = useState(null);
+  const [deleteConfirmBasket, setDeleteConfirmBasket] = useState(null);
 
-  const getYearNameForSemester = useCallback((sem) => {
-    const s = parseInt(sem, 10) || 1;
-    const y = Math.floor((s - 1) / 2) + 1;
-    const names = {
-      1: 'First Year',
-      2: 'Second Year',
-      3: 'Third Year',
-      4: 'Fourth Year',
-      5: 'Fifth Year'
-    };
-    return names[y] || `Year ${y}`;
-  }, []);
-
-  // Form State
-  const [formValues, setFormValues] = useState({
-    semester: 'Semester 5',
-    year_of_study: 'Third Year',
-    admission_batch: '2024-2027',
-    curriculum_scheme: '2025 scheme',
-    subject_type: 'Core',
-    name: '',
-    code: '',
-    credits: 4
+  // Master Form State (Free-text batch, sem, scheme; Clean Subject rows without paper_type)
+  const [basketFormData, setBasketFormData] = useState({
+    admission_batch: '',
+    semester: '1',
+    curriculum_scheme: '2024 scheme',
+    items: [
+      { code: '', name: '', credits: 4 }
+    ]
   });
 
-  // 1. Initial Load: Academic Structure & Metadata
-  const loadSavedStructure = useCallback(async () => {
+  // Load Master Catalog
+  const loadMasterCatalog = async () => {
     try {
       setLoading(true);
-      const res = await hodService.getSavedStructure();
-      if (res && res.department) {
-        setDepartmentInfo(res.department);
-        setSavedStructure({
-          admission_batches: res.admission_batches || [],
-          years_of_study: res.years_of_study || [],
-          semesters: res.semesters || [],
-          curriculum_schemes: res.curriculum_schemes || []
-        });
-      }
+      const data = await hodService.getCollegeCatalogue();
+      const basketList = Array.isArray(data) ? data : [];
+      setBaskets(basketList);
 
-      // Fetch all saved baskets to populate the overview table
-      const basketsList = await hodService.getCourseBaskets();
-      setAllSavedBaskets(basketsList || []);
+      if (basketList.length > 0 && !activeBasketId) {
+        setActiveBasketId(basketList[0].id);
+      }
     } catch (err) {
-      console.warn('Notice loading structure:', err);
+      setFeedback({ 
+        type: 'error', 
+        text: err.response?.data?.detail || 'Failed to load college basket catalogue.' 
+      });
     } finally {
       setLoading(false);
     }
+  };
+
+  useEffect(() => {
+    loadMasterCatalog();
   }, []);
 
-  useEffect(() => {
-    loadSavedStructure();
-  }, [loadSavedStructure]);
-
-  // 2. Fetch Persisted Subjects for Active Context
-  const fetchSemesterSubjects = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await hodService.getBasketByContext({
-        semester: selectedSemester,
-        admission_batch: selectedBatch,
-        scheme: selectedScheme
-      });
-
-      if (res && res.id) {
-        setActiveBasketId(res.id);
-        if (res.year_of_study) {
-          setSelectedYearOfStudy(`Year ${res.year_of_study}`);
-        }
-        if (res.admission_batch) {
-          setSelectedBatch(res.admission_batch);
-        }
-        if (res.curriculum_scheme) {
-          setSelectedScheme(res.curriculum_scheme);
-        }
-
-        const mapped = (res.subjects || res.items || []).map(it => ({
-          id: it.id,
-          basket_item_id: it.basket_item_id || it.id,
-          code: it.code || it.subject_code,
-          name: it.name || it.subject_name,
-          subject_type: it.subject_type || it.paper_type || 'Core',
-          credits: it.credits || 4
-        }));
-        setBasketSubjects(mapped);
-      } else {
-        setActiveBasketId(null);
-        setBasketSubjects([]);
+  // Collect all unique batches from existing baskets for filter & quick datalist suggestions
+  const existingBatches = useMemo(() => {
+    const set = new Set();
+    baskets.forEach(b => {
+      if (b.academic_year && b.academic_year !== 'College Level') {
+        set.add(b.academic_year);
       }
-    } catch (err) {
-      setActiveBasketId(null);
-      setBasketSubjects([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedSemester, selectedBatch, selectedScheme]);
+    });
+    return Array.from(set).sort();
+  }, [baskets]);
 
-  useEffect(() => {
-    fetchSemesterSubjects();
-  }, [fetchSemesterSubjects]);
-
-  // Dynamic Metrics for Overview Table
-  const totalCredits = useMemo(() => {
-    return basketSubjects.reduce((acc, s) => acc + (parseInt(s.credits, 10) || 0), 0);
-  }, [basketSubjects]);
-
-  // Dynamic Metrics for Draft Queue
-  const draftTotalCredits = useMemo(() => {
-    return draftSubjects.reduce((acc, s) => acc + (parseInt(s.credits, 10) || 0), 0);
-  }, [draftSubjects]);
-
-  // Filtered Saved Baskets List for Overview Table
+  // Filtered Baskets by Top Filter Bar
   const filteredBaskets = useMemo(() => {
-    return allSavedBaskets.filter(b => {
-      const yearMatch = filterYear === 'ALL' || String(b.year_of_study) === String(filterYear);
-      const batchMatch = filterBatch === 'ALL' || b.admission_batch === filterBatch || b.academic_year_name === filterBatch;
-      const searchMatch = !catalogSearch.trim() || 
-        b.name?.toLowerCase().includes(catalogSearch.toLowerCase()) ||
-        String(b.semester_number).includes(catalogSearch) ||
-        b.curriculum_scheme?.toLowerCase().includes(catalogSearch.toLowerCase());
-      return yearMatch && batchMatch && searchMatch;
+    return baskets.filter(b => {
+      const matchBatch = selectedBatch === 'ALL' || b.academic_year === selectedBatch;
+      const matchSem = selectedSem === 'ALL' || String(b.semester_number) === String(selectedSem);
+      return matchBatch && matchSem;
     });
-  }, [allSavedBaskets, filterYear, filterBatch, catalogSearch]);
+  }, [baskets, selectedBatch, selectedSem]);
 
-  // Select a basket directly from the Saved Baskets table
-  const handleSelectBasketFromList = (basket) => {
-    setSelectedSemester(basket.semester_number);
-    setSelectedYearOfStudy(`Year ${basket.year_of_study}`);
-    setSelectedBatch(basket.admission_batch || basket.academic_year_name);
-    if (basket.curriculum_scheme) {
-      setSelectedScheme(basket.curriculum_scheme);
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  // Current Active Basket Object
+  const currentBasket = useMemo(() => {
+    return baskets.find(b => b.id === activeBasketId) || filteredBaskets[0] || null;
+  }, [baskets, activeBasketId, filteredBaskets]);
 
-  // Open Add Course Screen
-  const handleOpenAddCourse = () => {
-    setEditingDraftId(null);
-    const initialSem = `Semester ${selectedSemester}`;
-    const initialYear = getYearNameForSemester(selectedSemester);
-    const initialBatch = selectedBatch || '2024-2027';
-    const initialScheme = selectedScheme || '2025 scheme';
-
-    setFormValues({
-      semester: initialSem,
-      year_of_study: initialYear,
-      admission_batch: initialBatch,
-      curriculum_scheme: initialScheme,
-      subject_type: 'Core',
-      name: '',
-      code: '',
-      credits: 4
-    });
-
-    setDraftSubjects([]);
-    setViewMode('ADD_COURSE');
-  };
-
-  // Open Edit Screen preloaded with database-persisted items
-  const handleOpenEditCourse = (sub) => {
-    setEditingDraftId(null);
-    setFormValues({
-      semester: `Semester ${selectedSemester}`,
-      year_of_study: getYearNameForSemester(selectedSemester),
-      admission_batch: selectedBatch || '2024-2027',
-      curriculum_scheme: selectedScheme || '2025 scheme',
-      subject_type: 'Core',
-      name: '',
-      code: '',
-      credits: 4
-    });
-
-    setDraftSubjects(
-      basketSubjects.map((s, idx) => ({
-        draft_id: `persisted_${s.id || idx}`,
-        basket_item_id: s.basket_item_id || s.id,
-        code: s.code,
-        name: s.name,
-        subject_type: s.subject_type,
-        credits: s.credits
-      }))
+  // Filter subjects in active table view
+  const currentSubjects = useMemo(() => {
+    if (!currentBasket || !Array.isArray(currentBasket.subjects)) return [];
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return currentBasket.subjects;
+    return currentBasket.subjects.filter(s => 
+      s.code?.toLowerCase().includes(q) || 
+      s.name?.toLowerCase().includes(q)
     );
-    setViewMode('EDIT_COURSE');
+  }, [currentBasket, searchQuery]);
+
+  // Helper to determine Year of Study automatically from semester number
+  const resolveYearOfStudy = (sem) => {
+    const s = parseInt(sem, 10) || 1;
+    if (s <= 2) return 'First Year';
+    if (s <= 4) return 'Second Year';
+    if (s <= 6) return 'Third Year';
+    return 'Fourth Year';
   };
 
-  // Add subject to draft queue
-  const handleAddSubjectToDraft = (e) => {
-    e.preventDefault();
-    if (!formValues.name.trim() || !formValues.code.trim()) {
-      setFeedback({ type: 'error', text: 'Subject Name and Course Code are required.' });
-      return;
-    }
-
-    const cleanCode = formValues.code.trim().toUpperCase();
-
-    if (editingDraftId) {
-      setDraftSubjects(prev =>
-        prev.map(item =>
-          item.draft_id === editingDraftId
-            ? {
-                ...item,
-                code: cleanCode,
-                name: formValues.name.trim(),
-                subject_type: formValues.subject_type.trim() || 'Core',
-                credits: parseInt(formValues.credits, 10) || 4
-              }
-            : item
-        )
-      );
-      setEditingDraftId(null);
-      setFeedback({ type: 'success', text: `Updated draft subject ${cleanCode}.` });
-    } else {
-      if (draftSubjects.some(s => s.code === cleanCode)) {
-        setFeedback({ type: 'error', text: `Course code ${cleanCode} is already added in this draft.` });
-        return;
-      }
-
-      const newDraftItem = {
-        draft_id: `draft_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
-        code: cleanCode,
-        name: formValues.name.trim(),
-        subject_type: formValues.subject_type.trim() || 'Core',
-        credits: parseInt(formValues.credits, 10) || 4
-      };
-
-      setDraftSubjects(prev => [...prev, newDraftItem]);
-      setFeedback({ type: 'success', text: `Added ${cleanCode} to draft basket.` });
-    }
-
-    setFormValues(prev => ({
-      ...prev,
-      name: '',
-      code: '',
-      subject_type: 'Core',
-      credits: 4
-    }));
-    setTimeout(() => setFeedback(null), 2500);
+  // Open Modal to create a new semester basket (Prefills active batch if selected)
+  const openCreateModal = () => {
+    setEditingBasketId(null);
+    const defaultBatch = (selectedBatch !== 'ALL' ? selectedBatch : (existingBatches[0] || '2024-2027'));
+    setBasketFormData({
+      admission_batch: defaultBatch,
+      semester: '1',
+      curriculum_scheme: currentBasket?.curriculum_scheme || '2024 scheme',
+      items: [
+        { code: '', name: '', credits: 4 }
+      ]
+    });
+    setShowBasketModal(true);
   };
 
-  const handleEditDraftSubject = (item) => {
-    setEditingDraftId(item.draft_id);
-    setFormValues(prev => ({
-      ...prev,
-      name: item.name,
-      code: item.code,
-      subject_type: item.subject_type,
-      credits: item.credits
-    }));
-  };
-
-  const handleRemoveDraftSubject = (draftId) => {
-    setDraftSubjects(prev => prev.filter(s => s.draft_id !== draftId));
-    if (editingDraftId === draftId) {
-      setEditingDraftId(null);
-    }
-  };
-
-  // Persist draft basket atomically to PostgreSQL
-  const handleSaveCollegeBasket = async () => {
-    if (draftSubjects.length === 0) {
-      setFeedback({ type: 'error', text: 'Please add at least one subject to the basket before saving.' });
-      return;
-    }
-
-    try {
-      setSaving(true);
-      setFeedback(null);
-
-      const targetBatch = formValues.admission_batch.trim();
-      const semDigits = formValues.semester.match(/\d+/);
-      const targetSem = semDigits ? parseInt(semDigits[0], 10) : selectedSemester;
-      const targetScheme = formValues.curriculum_scheme.trim() || '2025 scheme';
-
-      const payload = {
-        semester: formValues.semester.trim(),
-        year_of_study: formValues.year_of_study.trim(),
-        admission_batch: targetBatch,
-        curriculum_scheme: targetScheme,
-        items: draftSubjects.map(s => ({
-          code: s.code,
-          name: s.name,
-          subject_type: s.subject_type,
-          credits: s.credits
+  // Open Modal to Edit existing semester basket
+  const openEditModal = (basket) => {
+    setEditingBasketId(basket.id);
+    const existingItems = Array.isArray(basket.subjects) && basket.subjects.length > 0
+      ? basket.subjects.map(s => ({
+          id: s.item_id,
+          code: s.code || '',
+          name: s.name || '',
+          credits: s.credits || 4
         }))
-      };
+      : [{ code: '', name: '', credits: 4 }];
 
-      if (typeof manualCreateSubject === 'function') {
+    setBasketFormData({
+      admission_batch: basket.academic_year || '',
+      semester: String(basket.semester_number || '1'),
+      curriculum_scheme: basket.curriculum_scheme || '2024 scheme',
+      items: existingItems
+    });
+    setShowBasketModal(true);
+  };
+
+  // Dynamic Subject Row Handlers
+  const handleItemChange = (index, field, value) => {
+    const updated = [...basketFormData.items];
+    updated[index][field] = value;
+    setBasketFormData({ ...basketFormData, items: updated });
+  };
+
+  const handleAddRow = () => {
+    setBasketFormData({
+      ...basketFormData,
+      items: [...basketFormData.items, { code: '', name: '', credits: 4 }]
+    });
+  };
+
+  const handleRemoveRow = (index) => {
+    if (basketFormData.items.length === 1) return;
+    const updated = basketFormData.items.filter((_, i) => i !== index);
+    setBasketFormData({ ...basketFormData, items: updated });
+  };
+
+  // Save Master Basket (Creates batch on the fly if new)
+  const handleSaveBasket = async (e) => {
+    e.preventDefault();
+
+    const cleanBatch = basketFormData.admission_batch.trim();
+    const cleanSem = basketFormData.semester.trim();
+    const cleanScheme = basketFormData.curriculum_scheme.trim();
+
+    if (!cleanBatch) {
+      setFeedback({ type: 'error', text: 'Admission Batch is required (e.g., 2024-2027 or 2027-2032).' });
+      return;
+    }
+
+    if (!cleanSem) {
+      setFeedback({ type: 'error', text: 'Semester number is required.' });
+      return;
+    }
+
+    const invalidRow = basketFormData.items.find(item => !item.code.trim() || !item.name.trim());
+    if (invalidRow) {
+      setFeedback({ type: 'error', text: 'Please fill in both Subject Code and Title for all added subjects.' });
+      return;
+    }
+
+    try {
+      setActionLoading(true);
+      const computedYearOfStudy = resolveYearOfStudy(cleanSem);
+
+      // Save all subjects into the college basket pool
+      for (const item of basketFormData.items) {
+        const payload = {
+          semester: cleanSem,
+          year_of_study: computedYearOfStudy,
+          admission_batch: cleanBatch,
+          curriculum_scheme: cleanScheme || '2024 scheme',
+          subject_type: 'CORE', // Default master placeholder; classification happens in Department Basket
+          name: item.name.trim(),
+          code: item.code.trim().toUpperCase(),
+          credits: parseInt(item.credits, 10) || 4
+        };
         await manualCreateSubject(payload);
-      } else if (hodService && typeof hodService.manualCreateSubject === 'function') {
-        await hodService.manualCreateSubject(payload);
-      } else {
-        await apiClient.post('/academics/course-baskets/manual-create-subject/', payload);
       }
 
-      setSelectedBatch(targetBatch);
-      setSelectedSemester(targetSem);
-      setSelectedScheme(targetScheme);
-
-      setFeedback({ type: 'success', text: `Semester ${targetSem} basket saved successfully.` });
-      await loadSavedStructure();
-      await fetchSemesterSubjects();
-      setViewMode('SAVED_OVERVIEW');
+      setFeedback({ 
+        type: 'success', 
+        text: `Batch ${cleanBatch} - Semester ${cleanSem} pool saved successfully!` 
+      });
+      setShowBasketModal(false);
+      await loadMasterCatalog();
     } catch (err) {
-      console.error('Failed to save manual basket:', err);
-      const data = err.response?.data;
-      let errorMsg = 'Failed to save basket.';
-      if (typeof data === 'string') {
-        errorMsg = data;
-      } else if (Array.isArray(data)) {
-        errorMsg = data.join(' | ');
-      } else if (data?.detail) {
-        errorMsg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
-      } else if (typeof data === 'object' && data !== null) {
-        errorMsg = Object.entries(data)
-          .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(' ') : v}`)
-          .join(' | ');
-      }
-      setFeedback({ type: 'error', text: errorMsg });
+      setFeedback({ 
+        type: 'error', 
+        text: err.response?.data?.detail || err.response?.data?.error || 'Failed to save basket configuration.' 
+      });
     } finally {
-      setSaving(false);
-      setTimeout(() => setFeedback(null), 6000);
+      setActionLoading(false);
+      setTimeout(() => setFeedback(null), 4000);
     }
   };
 
-  const handleDeleteCourse = async (basketItemId) => {
-    if (!window.confirm("Are you sure you want to remove this course from the college basket?")) {
-      return;
-    }
+  // Delete Individual Subject
+  const handleDeleteSubject = async (itemId, code) => {
+    if (!window.confirm(`Are you sure you want to remove ${code} from this semester pool?`)) return;
     try {
-      setSaving(true);
-      const res = await hodService.deleteCourseBasketItem(basketItemId);
-      const successMsg = res?.detail || 'Course removed from college basket.';
-      setFeedback({ type: 'success', text: successMsg });
-      await fetchSemesterSubjects();
-      await loadSavedStructure();
+      setActionLoading(true);
+      await hodService.removeSubjectFromBasket(itemId);
+      setFeedback({ type: 'success', text: `Subject ${code} removed.` });
+      await loadMasterCatalog();
     } catch (err) {
-      const data = err.response?.data;
-      let errorMsg = 'Cannot delete course: active dependencies exist.';
-      if (typeof data === 'string') {
-        errorMsg = data;
-      } else if (data?.detail) {
-        errorMsg = data.detail;
-      } else if (typeof data === 'object') {
-        errorMsg = Object.entries(data)
-          .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(' ') : v}`)
-          .join(' | ');
-      }
-      setFeedback({ type: 'error', text: errorMsg });
+      setFeedback({ 
+        type: 'error', 
+        text: err.response?.data?.detail || 'Failed to remove subject.' 
+      });
     } finally {
-      setSaving(false);
-      setTimeout(() => setFeedback(null), 6000);
+      setActionLoading(false);
+      setTimeout(() => setFeedback(null), 4000);
+    }
+  };
+
+  // Delete Entire Semester Basket
+  const handleDeleteBasket = async () => {
+    if (!deleteConfirmBasket) return;
+    try {
+      setActionLoading(true);
+      const res = await hodService.deleteSemesterBasket(deleteConfirmBasket.id);
+      setFeedback({ type: 'success', text: res?.detail || 'Semester basket deleted successfully.' });
+      setDeleteConfirmBasket(null);
+      await loadMasterCatalog();
+    } catch (err) {
+      setFeedback({ 
+        type: 'error', 
+        text: err.response?.data?.detail || 'Failed to delete semester basket.' 
+      });
+      setDeleteConfirmBasket(null);
+    } finally {
+      setActionLoading(false);
+      setTimeout(() => setFeedback(null), 5000);
     }
   };
 
   return (
-    <div className="w-full max-w-[1600px]  space-y-5 pb-16 animate-fadeIn font-sans ">
+    <div className="w-full max-w-[1600px] mx-auto space-y-6 pb-20 font-sans text-slate-800">
       
-      {/* Top Header & Academic Year Indicator */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div >
-          <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
-            Curriculum Planning
-          </p>
-          <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-            College Basket
-          </h2>
+      {/* 1. Header Bar with Direct "Add New Semester" Action */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-teal-50 text-teal-800 border border-teal-200">
+            <ShoppingBag className="w-6 h-6" />
+          </div>
+          <div>
+            <h1 className="text-xl font-black text-slate-900 tracking-tight">
+              College Course Basket (Master Pool)
+            </h1>
+            <p className="text-xs text-slate-500 font-medium">
+              Enter and manage university course syllabus pools for all admission batches and semesters.
+            </p>
+          </div>
         </div>
 
         <div className="flex items-center gap-2 self-start sm:self-auto">
-          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs">
-            <Calendar className="w-3.5 h-3.5 text-slate-400" />
-            <span>2026–27</span>
-          </div>
-          <button className="p-2 bg-white border border-slate-200 rounded-xl text-slate-400 hover:text-slate-600 shadow-2xs">
-            <Bell className="w-3.5 h-3.5" />
+          <button
+            onClick={loadMasterCatalog}
+            disabled={loading}
+            className="flex items-center gap-1.5 px-3 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 transition"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </button>
+
+          <button
+            onClick={openCreateModal}
+            className="flex items-center gap-1.5 px-4 py-2 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-bold shadow-xs transition"
+          >
+            <Plus className="w-4 h-4" /> Add New Semester
           </button>
         </div>
       </div>
 
+      {/* Global Feedback Banner */}
       {feedback && (
-        <div className={`p-3.5 rounded-2xl text-xs font-bold transition-all ${
+        <div className={`p-4 rounded-xl text-xs font-bold flex items-center gap-2 border animate-fadeIn ${
           feedback.type === 'success' 
-            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' 
-            : 'bg-rose-50 text-rose-800 border border-rose-200'
+            ? 'bg-emerald-50 text-emerald-800 border-emerald-200' 
+            : 'bg-rose-50 text-rose-800 border-rose-200'
         }`}>
-          {feedback.text}
+          {feedback.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+          <span>{feedback.text}</span>
         </div>
       )}
 
-      {/* Subheader Context Card (Matches Screenshots)[cite: 1, 2] */}
-      <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h1 className="text-sm font-bold text-slate-900">CREATE A SUBJECT BASKET</h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Choose an academic context
-            </p>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="text-[11px] text-slate-400 font-medium">
-              ● {activeBasketId ? 'Connected to PostgreSQL' : 'Draft in progress'}
-            </span>
-            <button
-              type="button"
-              onClick={handleOpenAddCourse}
-              className="flex items-center gap-2 px-4 py-2 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+      {/* 2. Top Filter Controls */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-4 shadow-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-slate-500">Admission Batch:</span>
+            <select
+              value={selectedBatch}
+              onChange={(e) => setSelectedBatch(e.target.value)}
+              className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-pointer"
             >
-              <ShoppingBag className="w-3.5 h-3.5" /> Save basket
-            </button>
+              <option value="ALL">All Batches</option>
+              {existingBatches.map(b => (
+                <option key={`batch-filter-${b}`} value={b}>{b}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-slate-500">Semester:</span>
+            <select
+              value={selectedSem}
+              onChange={(e) => setSelectedSem(e.target.value)}
+              className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-pointer"
+            >
+              <option value="ALL">All Semesters</option>
+              {[1, 2, 3, 4, 5, 6, 7, 8].map(s => (
+                <option key={`sem-filter-${s}`} value={s}>Semester {s}</option>
+              ))}
+            </select>
           </div>
         </div>
 
-        {/* Complete Academic Context Selectors: Department, Year of Study, Semester, Batch, Scheme */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-50 items-center">
-          {/* Read-Only Department */}
-          <div className="space-y-1">
-            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Department</label>
-            <div className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800">
-              <Building className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span className="truncate">{departmentInfo.name} ({departmentInfo.code})</span>
-            </div>
-          </div>
-
-          {/* Year of Study Display / Selector */}
-          <div className="space-y-1">
-            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Year of Study</label>
-            <div className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800">
-              <span className="w-2 h-2 rounded-full bg-teal-600"></span>
-              <span className="font-bold text-slate-900">{selectedYearOfStudy}</span>
-            </div>
-          </div>
-
-          {/* Semester Selector[cite: 1, 4] */}
-          <div className="space-y-1">
-            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Semester</label>
-            <div className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800">
-              <BookOpen className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <select
-                value={selectedSemester}
-                onChange={(e) => {
-                  const newSem = parseInt(e.target.value, 10);
-                  setSelectedSemester(newSem);
-                  setSelectedYearOfStudy(getYearNameForSemester(newSem));
-                }}
-                className="bg-transparent w-full outline-none cursor-pointer"
-              >
-                {[1, 2, 3, 4, 5, 6, 7, 8].map(s => (
-                  <option key={`sem-opt-${s}`} value={s}>Semester {s}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Curriculum Scheme Selector[cite: 1, 4] */}
-          <div className="space-y-1">
-            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Curriculum scheme</label>
-            <div className="flex items-center justify-between p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800">
-              <select
-                value={selectedScheme}
-                onChange={(e) => setSelectedScheme(e.target.value)}
-                className="bg-transparent w-full outline-none cursor-pointer"
-              >
-                {savedStructure.curriculum_schemes.length > 0 ? (
-                  savedStructure.curriculum_schemes.map(sch => (
-                    <option key={`scheme-opt-${sch}`} value={sch}>{sch}</option>
-                  ))
-                ) : (
-                  <>
-                    <option value="2025 scheme">2025 scheme</option>
-                    <option value="2024 scheme">2024 scheme</option>
-                    <option value="FYUGP 2026">FYUGP 2026 scheme</option>
-                  </>
-                )}
-              </select>
-            </div>
-          </div>
+        <div className="text-xs font-bold text-slate-500">
+          Showing <span className="text-teal-800">{filteredBaskets.length}</span> Configured Semesters
         </div>
       </div>
 
-      {/* ========================================================================= */}
-      {/* SCREEN A: COLLEGE BASKET OVERVIEW (Matches image_7eb2c5.png)[cite: 1]     */}
-      {/* ========================================================================= */}
-      {viewMode === 'OVERVIEW' && (
-        <div className="space-y-6">
-          <div className="flex flex-col lg:flex-row gap-5 items-start">
-            <div className="flex-1 w-full bg-white rounded-3xl p-6 sm:p-7 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-5">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
-                    <ShoppingBag className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h4 className="text-base font-black text-slate-900">
-                      Semester {selectedSemester} basket
-                    </h4>
-                    <p className="text-xs text-slate-400">
-                      {departmentInfo.code} · {selectedScheme} · <span className="font-bold text-slate-700">{selectedYearOfStudy}</span> · Batch: {selectedBatch}
-                    </p>
-                  </div>
-                </div>
-                <span className="px-3 py-1 bg-teal-50 text-teal-800 rounded-full text-xs font-bold border border-teal-200/60">
-                  ● {basketSubjects.length} subjects
-                </span>
-              </div>
-
-              {/* Metrics */}
-              <div className="grid grid-cols-3 gap-3">
-                <div className="bg-slate-50/70 rounded-2xl p-4 border border-slate-100">
-                  <span className="text-2xl sm:text-3xl font-black text-slate-900">{basketSubjects.length}</span>
-                  <p className="text-[11px] font-medium text-slate-400 mt-0.5">Subjects</p>
-                </div>
-                <div className="bg-teal-50/40 rounded-2xl p-4 border border-teal-100">
-                  <span className="text-2xl sm:text-3xl font-black text-teal-900">{totalCredits}</span>
-                  <p className="text-[11px] font-medium text-teal-700 mt-0.5">Credits</p>
-                </div>
-                <div className="bg-slate-50/70 rounded-2xl p-4 border border-slate-100">
-                  <span className="text-2xl sm:text-3xl font-black text-slate-900">{totalCredits}</span>
-                  <p className="text-[11px] font-medium text-slate-400 mt-0.5">Hours / wk</p>
-                </div>
-              </div>
-
-              {/* Subjects List */}
-              <div className="space-y-2.5">
-                {loading ? (
-                  <div className="py-12 text-center text-slate-400 flex flex-col items-center gap-2">
-                    <Loader2 className="w-5 h-5 animate-spin text-teal-700" />
-                    <span>Loading database records...</span>
-                  </div>
-                ) : basketSubjects.length === 0 ? (
-                  <div className="py-12 text-center text-slate-400 space-y-1">
-                    <Layers className="w-8 h-8 text-slate-300 mx-auto" />
-                    <p className="text-xs font-bold">No Courses in Basket</p>
-                    <p className="text-[10px]">Click "ADD COURSE" to add curriculum subjects.</p>
-                  </div>
-                ) : (
-                  basketSubjects.map((sub, idx) => (
-                    <div 
-                      key={sub.basket_item_id ? `basket-item-${sub.basket_item_id}` : `sub-${sub.code || idx}-${idx}`}
-                      className="flex items-center justify-between p-3.5 bg-slate-50/80 hover:bg-slate-100/70 border border-slate-100 rounded-2xl transition"
-                    >
-                      <div className="flex items-center gap-3 min-w-0 pr-2">
-                        <div className="w-6 h-6 rounded-full bg-teal-100 text-teal-800 flex items-center justify-center shrink-0">
-                          <Check className="w-3.5 h-3.5 stroke-[3]" />
-                        </div>
-                        <div className="min-w-0">
-                          <h5 className="text-xs font-bold text-slate-900 truncate">{sub.name}</h5>
-                          <p className="text-[10px] text-slate-400 font-medium">
-                            {sub.code} · {sub.credits} credits · <span className="text-teal-700 font-semibold">{sub.subject_type}</span>
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditCourse(sub)}
-                          className="p-1.5 text-slate-400 hover:text-teal-700 hover:bg-white rounded-lg transition cursor-pointer"
-                          title="Edit course"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteCourse(sub.basket_item_id || sub.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-white rounded-lg transition cursor-pointer"
-                          title="Remove course"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-
-            {/* Right Action Column[cite: 1] */}
-            <div className="w-full lg:w-56 space-y-3 shrink-0">
-              <button
-                type="button"
-                onClick={handleOpenAddCourse}
-                className="w-full py-4 bg-[#093c37] hover:bg-[#072c28] text-white rounded-2xl text-xs font-black uppercase tracking-wider transition shadow-sm text-center block cursor-pointer"
-              >
-                ADD COURSE
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleOpenEditCourse(basketSubjects[0])}
-                disabled={basketSubjects.length === 0}
-                className="w-full py-4 bg-[#093c37] hover:bg-[#072c28] text-white rounded-2xl text-xs font-black uppercase tracking-wider transition shadow-sm text-center block cursor-pointer disabled:opacity-40"
-              >
-                EDIT COURSE
-              </button>
-            </div>
-          </div>
-
-          {/* ========================================================================= */}
-          {/* ALL SAVED COLLEGE BASKETS CATALOGUE TABLE                                 */}
-          {/* ========================================================================= */}
-          <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+      {/* 3. Semester Cards Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+        {filteredBaskets.map((basket) => {
+          const isSelected = currentBasket?.id === basket.id;
+          return (
+            <div
+              key={`basket-card-${basket.id}`}
+              onClick={() => setActiveBasketId(basket.id)}
+              className={`p-4 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between ${
+                isSelected 
+                  ? 'bg-teal-900 text-white border-teal-900 shadow-md ring-2 ring-teal-500/30' 
+                  : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800 shadow-2xs'
+              }`}
+            >
               <div>
-                <h4 className="text-sm font-black text-slate-900">Saved College Baskets</h4>
-                <p className="text-xs text-slate-400">
-                  Overview of all configured baskets in {departmentInfo.name}.
+                <div className="flex items-center justify-between">
+                  <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md ${
+                    isSelected ? 'bg-teal-800 text-teal-100' : 'bg-teal-50 text-teal-800 border border-teal-200'
+                  }`}>
+                    Semester {basket.semester_number}
+                  </span>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openEditModal(basket);
+                      }}
+                      className={`p-1.5 rounded-lg transition ${
+                        isSelected ? 'text-teal-300 hover:text-white hover:bg-teal-800' : 'text-slate-400 hover:text-teal-700 hover:bg-slate-100'
+                      }`}
+                      title="Edit Basket & Subjects"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeleteConfirmBasket(basket);
+                      }}
+                      className={`p-1.5 rounded-lg transition ${
+                        isSelected ? 'text-teal-300 hover:text-white hover:bg-teal-800' : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50'
+                      }`}
+                      title="Delete Basket"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <h3 className="font-bold text-sm mt-3 truncate">
+                  {basket.name || `Semester ${basket.semester_number} Pool`}
+                </h3>
+                <p className={`text-[11px] font-medium mt-0.5 ${isSelected ? 'text-teal-200' : 'text-slate-400'}`}>
+                  Batch: {basket.academic_year || 'College Level'}
                 </p>
               </div>
 
-              {/* Filters */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700">
-                  <Search className="w-3.5 h-3.5 text-slate-400" />
-                  <input
-                    type="text"
-                    placeholder="Search baskets..."
-                    value={catalogSearch}
-                    onChange={(e) => setCatalogSearch(e.target.value)}
-                    className="bg-transparent outline-none w-28 sm:w-36 text-xs"
-                  />
-                </div>
-
-                <select
-                  value={filterYear}
-                  onChange={(e) => setFilterYear(e.target.value)}
-                  className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
-                >
-                  <option value="ALL">All Years</option>
-                  <option value="1">Year 1</option>
-                  <option value="2">Year 2</option>
-                  <option value="3">Year 3</option>
-                  <option value="4">Year 4</option>
-                </select>
-
-                <select
-                  value={filterBatch}
-                  onChange={(e) => setFilterBatch(e.target.value)}
-                  className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
-                >
-                  <option value="ALL">All Batches</option>
-                  {savedStructure.admission_batches.map(b => (
-                    <option key={`batch-filter-${b}`} value={b}>{b}</option>
-                  ))}
-                </select>
+              <div className="mt-4 pt-3 border-t border-slate-100/20 flex items-center justify-between text-xs font-bold">
+                <span>{basket.subjects_count || basket.subjects?.length || 0} Subjects</span>
+                <span className="flex items-center gap-1 text-[11px]">
+                  {isSelected ? 'Active Pool' : 'Select'} <ArrowRight className="w-3 h-3" />
+                </span>
               </div>
             </div>
+          );
+        })}
+      </div>
 
-            <div className="overflow-x-auto w-full">
-              <table className="w-full text-left text-xs min-w-[700px]">
-                <thead>
-                  <tr className="text-[10px] uppercase font-bold text-slate-400 border-b border-slate-100">
-                    <th className="py-2.5 px-3">YEAR OF STUDY</th>
-                    <th className="py-2.5 px-3">SEMESTER</th>
-                    <th className="py-2.5 px-3">ADMISSION BATCH</th>
-                    <th className="py-2.5 px-3">CURRICULUM SCHEME</th>
-                    <th className="py-2.5 px-3">SUBJECTS</th>
-                    <th className="py-2.5 px-3">CREDITS</th>
-                    <th className="py-2.5 px-3 text-right">ACTION</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
-                  {filteredBaskets.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-8 text-center text-slate-400">
-                        No saved baskets matching the selected criteria.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredBaskets.map((b) => {
-                      const isCurrentlyActive = b.id === activeBasketId;
-                      return (
-                        <tr 
-                          key={`basket-row-${b.id}`} 
-                          className={`hover:bg-slate-50/70 transition ${isCurrentlyActive ? 'bg-teal-50/40 font-semibold' : ''}`}
-                        >
-                          <td className="py-3 px-3">
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-800">
-                              Year {b.year_of_study || 1}
-                            </span>
-                          </td>
-                          <td className="py-3 px-3 font-bold text-slate-900">
-                            Semester {b.semester_number}
-                          </td>
-                          <td className="py-3 px-3 font-mono text-slate-700">
-                            {b.admission_batch || b.academic_year_name || '—'}
-                          </td>
-                          <td className="py-3 px-3 text-slate-600">
-                            {b.curriculum_scheme || '2025 scheme'}
-                          </td>
-                          <td className="py-3 px-3 font-bold text-slate-900">
-                            {b.items_count || 0} subjects
-                          </td>
-                          <td className="py-3 px-3 font-bold text-teal-800">
-                            {b.total_credits || 0}
-                          </td>
-                          <td className="py-3 px-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleSelectBasketFromList(b)}
-                              className="inline-flex items-center gap-1 px-3 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-xs font-bold transition shadow-2xs cursor-pointer"
-                            >
-                              <Eye className="w-3 h-3 text-teal-700" /> View / Edit
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+      {/* 4. Active Semester Table View (Code, Title, Credits) */}
+      {currentBasket ? (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/50">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-teal-50 text-teal-800 border border-teal-200">
+                  Semester {currentBasket.semester_number} Pool
+                </span>
+                <h2 className="text-base font-black text-slate-900">
+                  {currentBasket.name}
+                </h2>
+              </div>
+              <p className="text-xs text-slate-400 font-medium mt-0.5">
+                Scheme: <strong className="text-slate-700">{currentBasket.curriculum_scheme}</strong> · Batch: <strong className="text-slate-700">{currentBasket.academic_year}</strong>
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  placeholder="Search code or title..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs outline-none focus:border-teal-700 w-52 font-medium"
+                />
+              </div>
+
+              <button
+                onClick={() => openEditModal(currentBasket)}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-bold transition shadow-xs"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add / Edit Subjects
+              </button>
             </div>
           </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200/80 text-[11px] font-black uppercase tracking-wider text-slate-500">
+                  <th className="py-3 px-4">#</th>
+                  <th className="py-3 px-4">Subject Code</th>
+                  <th className="py-3 px-4">Subject Title</th>
+                  <th className="py-3 px-4">Credits</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-medium">
+                {currentSubjects.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-12 text-center text-slate-400">
+                      No subjects configured for Semester {currentBasket.semester_number}. Click "Add / Edit Subjects" to insert courses.
+                    </td>
+                  </tr>
+                ) : (
+                  currentSubjects.map((sub, idx) => (
+                    <tr key={`tbl-row-${sub.item_id || idx}`} className="hover:bg-slate-50/70 transition">
+                      <td className="py-3 px-4 text-slate-400 font-bold">{idx + 1}</td>
+                      <td className="py-3 px-4">
+                        <span className="font-mono font-bold text-teal-900 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
+                          {sub.code}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-bold text-slate-900 max-w-md truncate">
+                        {sub.name}
+                      </td>
+                      <td className="py-3 px-4 font-bold text-slate-700">
+                        {sub.credits} Credits
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          onClick={() => handleDeleteSubject(sub.item_id, sub.code)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                          title="Remove Subject"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <div className="bg-white p-12 text-center rounded-2xl border border-slate-200 text-slate-400 text-xs">
+          No semester pools found for the active filter. Click "Add New Semester" to create one.
         </div>
       )}
 
       {/* ========================================================================= */}
-      {/* SCREEN B: ADD COURSE FORM & MULTI-SUBJECT DRAFT LIST (image_7eb2e3.png)[cite: 3] */}
+      {/* 5. MASTER MODAL: TEXT INPUTS FOR BATCH, SEMESTER, SCHEME & DYNAMIC ROWS   */}
       {/* ========================================================================= */}
-      {(viewMode === 'ADD_COURSE' || viewMode === 'EDIT_COURSE') && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          
-          {/* Left Column: Form[cite: 3] */}
-          <div className="lg:col-span-7 bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+      {showBasketModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-slate-100 space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <h3 className="text-lg font-black text-slate-900">
-                  {viewMode === 'EDIT_COURSE' ? 'Edit Semester Subject Basket' : 'Add Semester Subject'}
+                <h3 className="text-base font-bold text-slate-900">
+                  {editingBasketId ? `Edit Semester ${basketFormData.semester} Pool` : 'Add New Semester Course Pool'}
                 </h3>
-                <p className="text-xs text-teal-700 font-semibold mt-0.5">
-                  Suggested form fields for the HOD dashboard
+                <p className="text-xs text-slate-400">
+                  Type the batch name and semester, then add all syllabus subjects.
                 </p>
               </div>
+              <button onClick={() => setShowBasketModal(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveBasket} className="space-y-4 text-xs">
+              {/* Batch, Semester, Scheme as editable text inputs with suggestions */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Admission Batch *</label>
+                  <input
+                    type="text"
+                    required
+                    list="batch-suggestions"
+                    placeholder="e.g. 2024-2027 or 2027-2032"
+                    value={basketFormData.admission_batch}
+                    onChange={(e) => setBasketFormData({ ...basketFormData, admission_batch: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg outline-none font-semibold focus:border-teal-700 text-xs"
+                  />
+                  <datalist id="batch-suggestions">
+                    {existingBatches.map(b => (
+                      <option key={`dl-${b}`} value={b} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Semester *</label>
+                  <input
+                    type="number"
+                    required
+                    min="1"
+                    max="10"
+                    placeholder="e.g. 1, 2, 3..."
+                    value={basketFormData.semester}
+                    onChange={(e) => setBasketFormData({ ...basketFormData, semester: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg outline-none font-semibold focus:border-teal-700 text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Curriculum Scheme *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. 2024 scheme"
+                    value={basketFormData.curriculum_scheme}
+                    onChange={(e) => setBasketFormData({ ...basketFormData, curriculum_scheme: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg outline-none font-semibold focus:border-teal-700 text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* Dynamic Subject Rows (Code, Title, Credits) */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-slate-800 text-xs">Semester Subjects:</h4>
+                  <button
+                    type="button"
+                    onClick={handleAddRow}
+                    className="flex items-center gap-1 text-[11px] font-bold text-teal-800 hover:text-teal-900 bg-teal-50 border border-teal-200 px-2.5 py-1 rounded-lg transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Another Subject
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {basketFormData.items.map((item, idx) => (
+                    <div key={`row-${idx}`} className="flex items-center gap-2 p-2 bg-slate-50/70 border border-slate-200 rounded-xl">
+                      <div className="w-36 shrink-0">
+                        <input
+                          type="text"
+                          required
+                          placeholder="Code (e.g. BCA101)"
+                          value={item.code}
+                          onChange={(e) => handleItemChange(idx, 'code', e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-mono font-bold uppercase outline-none focus:border-teal-700 text-xs"
+                        />
+                      </div>
+
+                      <div className="flex-1">
+                        <input
+                          type="text"
+                          required
+                          placeholder="Subject Title (e.g. Computer Fundamentals)"
+                          value={item.name}
+                          onChange={(e) => handleItemChange(idx, 'name', e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-semibold outline-none focus:border-teal-700 text-xs"
+                        />
+                      </div>
+
+                      <div className="w-20 shrink-0">
+                        <input
+                          type="number"
+                          min="1"
+                          max="8"
+                          placeholder="Credits"
+                          value={item.credits}
+                          onChange={(e) => handleItemChange(idx, 'credits', e.target.value)}
+                          className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg font-bold text-center outline-none focus:border-teal-700 text-xs"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveRow(idx)}
+                        disabled={basketFormData.items.length === 1}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30 rounded-lg transition"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Modal Actions */}
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBasketModal(false)}
+                  className="px-4 py-2 border border-slate-200 rounded-xl text-slate-600 font-semibold hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={actionLoading}
+                  className="px-5 py-2 bg-teal-800 hover:bg-teal-900 text-white font-bold rounded-xl flex items-center gap-1.5 transition disabled:opacity-50"
+                >
+                  {actionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                  Save Semester Pool
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 6. Modal: Delete Basket Confirmation */}
+      {deleteConfirmBasket && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 space-y-4">
+            <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center border border-rose-100">
+              <Trash2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                Delete Semester {deleteConfirmBasket.semester_number} Master Pool?
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Are you sure you want to delete this pool? Active student enrollments will prevent accidental data loss.
+              </p>
+            </div>
+            <div className="pt-3 flex items-center justify-end gap-2 text-xs">
               <button
                 type="button"
-                onClick={() => setViewMode('OVERVIEW')}
-                className="text-xs font-bold text-slate-400 hover:text-slate-600 cursor-pointer"
+                onClick={() => setDeleteConfirmBasket(null)}
+                className="px-4 py-2 border border-slate-200 rounded-xl text-slate-600 font-semibold hover:bg-slate-50"
               >
                 Cancel
               </button>
-            </div>
-
-            {/* Existing Basket Conflict Detection */}
-            {existingBasketNotice && viewMode === 'ADD_COURSE' && (
-              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center justify-between">
-                <span>A basket already exists for this context ({existingBasketNotice.count} subjects).</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraftSubjects(
-                      existingBasketNotice.items.map((s, idx) => ({
-                        draft_id: `persisted_${s.id || idx}`,
-                        code: s.code || s.subject_code,
-                        name: s.name || s.subject_name,
-                        subject_type: s.subject_type || s.paper_type || 'Core',
-                        credits: s.credits || 4
-                      }))
-                    );
-                    setExistingBasketNotice(null);
-                  }}
-                  className="font-bold underline text-teal-800 ml-2 cursor-pointer"
-                >
-                  Load existing subjects
-                </button>
-              </div>
-            )}
-
-            <form onSubmit={handleAddSubjectToDraft} className="space-y-4 text-xs">
-              {/* Context Fields */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-3 border-b border-slate-100">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Semester *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Semester 3"
-                    value={formValues.semester}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      const digits = val.match(/\d+/);
-                      const newYear = digits ? getYearNameForSemester(digits[0]) : formValues.year_of_study;
-                      setFormValues(prev => ({ ...prev, semester: val, year_of_study: newYear }));
-                    }}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none font-medium text-slate-800 focus:border-teal-700"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Year of Study *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Second Year"
-                    value={formValues.year_of_study}
-                    onChange={(e) => setFormValues(prev => ({ ...prev, year_of_study: e.target.value }))}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none font-medium text-slate-800 focus:border-teal-700"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Admission Batch *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. 2026-2027"
-                    value={formValues.admission_batch}
-                    onChange={(e) => setFormValues(prev => ({ ...prev, admission_batch: e.target.value }))}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none font-medium text-slate-800 focus:border-teal-700"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Curriculum Scheme *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. 2025 scheme"
-                    value={formValues.curriculum_scheme}
-                    onChange={(e) => setFormValues(prev => ({ ...prev, curriculum_scheme: e.target.value }))}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none font-medium text-slate-800 focus:border-teal-700"
-                  />
-                </div>
-              </div>
-
-              {/* Subject Fields */}
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">Subject type</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Core, Elective, Practical, etc."
-                  value={formValues.subject_type}
-                  onChange={(e) => setFormValues(prev => ({ ...prev, subject_type: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none font-medium text-slate-800 focus:border-teal-700"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 mb-1">Subject name *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Python Programming"
-                  value={formValues.name}
-                  onChange={(e) => setFormValues(prev => ({ ...prev, name: e.target.value }))}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none font-medium text-slate-800 focus:border-teal-700"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Subject / Course code *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. BCA201"
-                    value={formValues.code}
-                    onChange={(e) => setFormValues(prev => ({ ...prev, code: e.target.value.toUpperCase() }))}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none font-mono font-bold uppercase focus:border-teal-700"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">Credits *</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    required
-                    placeholder="4"
-                    value={formValues.credits}
-                    onChange={(e) => setFormValues(prev => ({ ...prev, credits: e.target.value }))}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none font-bold focus:border-teal-700"
-                  />
-                </div>
-              </div>
-
               <button
-                type="submit"
-                className="w-full py-3.5 bg-[#093c37] hover:bg-[#072c28] text-white rounded-xl text-xs font-black uppercase tracking-wider transition shadow-sm flex items-center justify-center gap-1.5 cursor-pointer mt-4"
+                type="button"
+                disabled={actionLoading}
+                onClick={handleDeleteBasket}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl flex items-center gap-1.5 transition disabled:opacity-50"
               >
-                <Plus className="w-4 h-4 stroke-[3]" />
-                {editingDraftId ? 'Update Subject in Draft' : '+ Add Subject to Draft Basket'}
+                {actionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                Confirm Delete
               </button>
-            </form>
-          </div>
-
-          {/* Right Column: Live Draft Preview Card[cite: 3] */}
-          <div className="lg:col-span-5 bg-white rounded-3xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center">
-                  <ShoppingBag className="w-4 h-4" />
-                </div>
-                <div>
-                  <h4 className="text-sm font-black text-slate-900">
-                    {formValues.semester || `Semester ${selectedSemester}`} basket
-                  </h4>
-                  <p className="text-[11px] text-slate-400">
-                    {departmentInfo.code} · {formValues.curriculum_scheme || selectedScheme}
-                  </p>
-                </div>
-              </div>
-              <span className="px-2.5 py-0.5 bg-teal-50 text-teal-800 rounded-full text-[10px] font-bold border border-teal-200/60">
-                ● {draftSubjects.length} in draft
-              </span>
-            </div>
-
-            {/* Dynamic Metrics */}
-            <div className="grid grid-cols-3 gap-2">
-              <div className="bg-slate-50 rounded-xl p-3 text-center">
-                <span className="text-xl font-black text-slate-900">{draftSubjects.length}</span>
-                <p className="text-[10px] text-slate-400">Subjects</p>
-              </div>
-              <div className="bg-teal-50/50 rounded-xl p-3 text-center">
-                <span className="text-xl font-black text-teal-900">{draftTotalCredits}</span>
-                <p className="text-[10px] text-teal-700">Credits</p>
-              </div>
-              <div className="bg-slate-50 rounded-xl p-3 text-center">
-                <span className="text-xl font-black text-slate-900">{draftTotalCredits}</span>
-                <p className="text-[10px] text-slate-400">Hours / wk</p>
-              </div>
-            </div>
-
-            {/* Live Draft Items */}
-            <div className="space-y-2 max-h-60 overflow-y-auto">
-              {draftSubjects.length === 0 ? (
-                <div className="py-8 text-center text-slate-400 space-y-1">
-                  <Layers className="w-6 h-6 text-slate-300 mx-auto" />
-                  <p className="text-xs font-semibold">No subjects added to draft yet</p>
-                  <p className="text-[10px]">Fill the form on the left and click "+ Add Subject to Draft Basket".</p>
-                </div>
-              ) : (
-                draftSubjects.map(sub => (
-                  <div key={sub.draft_id} className="flex items-center justify-between p-2.5 bg-slate-50 rounded-xl text-xs">
-                    <div className="flex items-center gap-2 min-w-0 pr-2">
-                      <Check className="w-3.5 h-3.5 text-teal-700 shrink-0 stroke-[3]" />
-                      <div className="min-w-0">
-                        <p className="font-bold text-slate-800 truncate">{sub.name}</p>
-                        <p className="text-[10px] text-slate-400">{sub.code} · {sub.credits} credits · {sub.subject_type}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleEditDraftSubject(sub)}
-                        className="p-1 text-slate-400 hover:text-teal-700 rounded-md transition cursor-pointer"
-                        title="Edit draft subject"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button 
-                        type="button"
-                        onClick={() => handleRemoveDraftSubject(sub.draft_id)}
-                        className="p-1 text-slate-400 hover:text-rose-600 rounded-md transition cursor-pointer"
-                        title="Remove from draft"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            {/* Preview Footer Actions[cite: 3] */}
-            <div className="pt-3 border-t border-slate-100 space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-slate-500 font-semibold">
-                <span>Selected subjects</span>
-                <span>{draftSubjects.length} subjects in basket</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraftSubjects([]);
-                    setEditingDraftId(null);
-                  }}
-                  disabled={draftSubjects.length === 0}
-                  className="flex-1 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/60 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> Clear
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveCollegeBasket}
-                  disabled={saving || draftSubjects.length === 0}
-                  className="flex-2 py-2 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
-                >
-                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShoppingBag className="w-3.5 h-3.5" />}
-                  Save college basket
-                </button>
-              </div>
-              <p className="text-[10px] text-slate-400 text-center leading-relaxed">
-                Saving makes this basket available for timetable and faculty allocation.
-              </p>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* SCREEN C: SUCCESSFUL SAVE & SAVED BASKET OVERVIEW (image_7eb2df.png) */}
-      {/* ========================================================================= */}
-      {viewMode === 'SAVED_OVERVIEW' && (
-        <div className="space-y-5 animate-fadeIn">
-          {/* Green Success Banner[cite: 2] */}
-          <div className="flex items-center justify-between p-4 bg-emerald-50/70 border border-emerald-200/80 rounded-2xl text-emerald-900">
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
-                <CheckCircle2 className="w-5 h-5 stroke-[2.2]" />
-              </div>
-              <div>
-                <h4 className="text-xs font-bold">Semester {selectedSemester} basket saved successfully</h4>
-                <p className="text-[11px] text-emerald-700">
-                  Your saved subjects are now available for faculty allocation and timetable planning.
-                </p>
-              </div>
-            </div>
-            <span className="text-[10px] text-emerald-600 font-medium shrink-0">Saved just now</span>
-          </div>
-
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-xl font-black text-slate-900">Semester {selectedSemester} basket overview</h3>
-              <p className="text-xs text-slate-400 mt-0.5">Review your saved basket, then continue with semester planning.</p>
-            </div>
-            <button
-              onClick={() => handleOpenEditCourse(null)}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer"
-            >
-              <Pencil className="w-3.5 h-3.5 text-slate-400" /> Edit basket
-            </button>
-          </div>
-
-          {/* Context Card[cite: 2] */}
-          <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
-                  <Building className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <h4 className="text-sm font-black text-slate-900 truncate">{departmentInfo.name}</h4>
-                  <p className="text-xs text-slate-400 truncate">
-                    Semester {selectedSemester} · {selectedScheme} · <span className="font-bold text-slate-700">{selectedYearOfStudy}</span> · Batch: {selectedBatch}
-                  </p>
-                </div>
-              </div>
-              <span className="px-3 py-1 bg-emerald-50 text-emerald-700 rounded-full text-xs font-bold border border-emerald-200/60 flex items-center gap-1 shrink-0">
-                <Check className="w-3.5 h-3.5 stroke-[3]" /> Saved
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="bg-slate-50/70 rounded-2xl p-4 border border-slate-100">
-                <span className="text-2xl sm:text-3xl font-black text-slate-900">{basketSubjects.length}</span> <span className="text-xs font-bold text-slate-400">Subjects</span>
-                <p className="text-[11px] text-slate-400 mt-0.5">{basketSubjects.length} configured subjects</p>
-              </div>
-              <div className="bg-teal-50/40 rounded-2xl p-4 border border-teal-100">
-                <span className="text-2xl sm:text-3xl font-black text-teal-900">{totalCredits}</span> <span className="text-xs font-bold text-teal-700">Total credits</span>
-                <p className="text-[11px] text-teal-600 mt-0.5">Total academic credits for this basket</p>
-              </div>
-              <div className="bg-slate-50/70 rounded-2xl p-4 border border-slate-100">
-                <span className="text-2xl sm:text-3xl font-black text-slate-900">{totalCredits}</span> <span className="text-xs font-bold text-slate-400">Hours / wk</span>
-                <p className="text-[11px] text-slate-400 mt-0.5">Weekly teaching load</p>
-              </div>
-            </div>
-          </div>
-
-          {/* Persisted Subjects Table[cite: 2] */}
-          <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-              <div>
-                <h4 className="text-sm font-bold text-slate-900">Subjects in your basket</h4>
-                <p className="text-xs text-slate-400 mt-0.5">All subjects are saved in PostgreSQL. Faculty allocation is the next step.</p>
-              </div>
-              <span className="text-xs font-bold text-slate-500">{basketSubjects.length} subjects</span>
-            </div>
-
-            <div className="overflow-x-auto w-full">
-              <table className="w-full text-left text-xs min-w-[600px]">
-                <thead>
-                  <tr className="text-[10px] uppercase font-bold text-slate-400 border-b border-slate-100">
-                    <th className="py-2.5 px-2">COURSE CODE</th>
-                    <th className="py-2.5 px-2">COURSE NAME</th>
-                    <th className="py-2.5 px-2">TYPE</th>
-                    <th className="py-2.5 px-2">CREDITS</th>
-                    <th className="py-2.5 px-2 text-right">BASKET STATUS</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
-                  {basketSubjects.map((sub, idx) => (
-                    <tr 
-                      key={sub.basket_item_id ? `table-item-${sub.basket_item_id}` : `tr-${sub.code || idx}-${idx}`} 
-                      className="hover:bg-slate-50/60 transition"
-                    >
-                      <td className="py-3 px-2 font-mono font-bold text-slate-800">{sub.code}</td>
-                      <td className="py-3 px-2 font-bold text-slate-900">{sub.name}</td>
-                      <td className="py-3 px-2">
-                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700">
-                          {sub.subject_type || 'Core'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-2 text-slate-600 font-bold">{sub.credits}</td>
-                      <td className="py-3 px-2 text-right">
-                        <span className="text-teal-700 font-bold">Saved</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs font-bold text-slate-600">
-              <span>Semester {selectedSemester} total · {basketSubjects.length} subjects</span>
-              <span>{totalCredits} credits · {totalCredits} hours / wk</span>
-            </div>
-          </div>
-
-          {/* Continue Planning Cards[cite: 2] */}
-          <div className="space-y-3">
-            <h4 className="text-sm font-black text-slate-900">Continue semester planning</h4>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4 flex flex-col justify-between">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div className="w-10 h-10 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center">
-                      <BookOpen className="w-5 h-5" />
-                    </div>
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200/60">
-                      NEXT STEP
-                    </span>
-                  </div>
-                  <h5 className="font-bold text-slate-900 text-sm">Faculty allocation</h5>
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    Assign faculty to the {basketSubjects.length} saved subjects and review their teaching workload.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigate('/hod/faculty/subject-allocation')}
-                  className="w-full py-2.5 px-4 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
-                >
-                  <ArrowRight className="w-3.5 h-3.5" /> Continue to faculty allocation
-                </button>
-              </div>
-
-              <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4 flex flex-col justify-between">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div className="w-10 h-10 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center">
-                      <Calendar className="w-5 h-5" />
-                    </div>
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600">
-                      PLAN AHEAD
-                    </span>
-                  </div>
-                  <h5 className="font-bold text-slate-900 text-sm">Timetable planning</h5>
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    Use this basket to plan weekly sessions. Allocate faculty first for a complete timetable.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigate('/hod/timetable')}
-                  className="w-full py-2.5 px-4 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
-                >
-                  <Calendar className="w-3.5 h-3.5" /> Plan timetable
-                </button>
-              </div>
-            </div>
-          </div>
-
         </div>
       )}
 

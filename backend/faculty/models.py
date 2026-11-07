@@ -10,7 +10,7 @@ class TeacherProfile(models.Model):
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
         related_name='teacher_profile',
-        limit_choices_to={'role': 'TEACHER'}
+        limit_choices_to=models.Q(role__in=['TEACHER', 'HOD'])
     )
     department = models.ForeignKey(
         Department,
@@ -53,6 +53,24 @@ class TeacherAssignment(models.Model):
         related_name='teacher_assignments'
     )
     assigned_date = models.DateField(default=timezone.now)
+    approval_status = models.CharField(
+        max_length=20,
+        choices=[
+            ('APPROVED', 'Approved'),
+            ('PENDING', 'Pending Approval'),
+            ('REJECTED', 'Rejected'),
+        ],
+        default='APPROVED',
+        help_text="Approval status for cross-department faculty allocation"
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='approved_teacher_assignments'
+    )
+    approval_date = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -130,7 +148,7 @@ class ClassTeacherAssignment(models.Model):
         settings.AUTH_USER_MODEL, 
         on_delete=models.CASCADE, 
         related_name='class_teacher_assignments',
-        limit_choices_to={'role': 'TEACHER'}
+        limit_choices_to=models.Q(role__in=['TEACHER', 'HOD'])
     )
     assigned_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

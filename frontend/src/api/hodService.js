@@ -1,4 +1,5 @@
 import apiClient from './client'; // Change to './apiClient' if your file is named apiClient.js
+export { apiClient };
 
 
 export const manualCreateSubject = async (payload) => {
@@ -68,6 +69,16 @@ export const hodService = {
   getFacultyProfiles: async (params = {}) => {
     const res = await apiClient.get('/faculty/teachers/', { params });
     return res.data?.results || res.data || [];
+  },
+
+  getCrossDepartmentFaculty: async (params = {}) => {
+    const res = await apiClient.get('/faculty/teachers/cross-department/', { params });
+    return res.data?.results || res.data || [];
+  },
+
+  getDepartmentsList: async () => {
+    const res = await apiClient.get('/faculty/teachers/departments-list/');
+    return res.data || [];
   },
 
   getFacultyDetail: async (id) => {
@@ -491,6 +502,33 @@ export const hodService = {
       academic_class_id: academicClassId,
       faculty_id: facultyId
     });
+  },
+
+  // College Basket Management APIs
+  getCollegeCatalogue: async () => {
+    const res = await apiClient.get('/academics/course-baskets/college-catalogue/');
+    return res.data || [];
+  },
+
+  deleteSemesterBasket: async (basketId) => {
+    const res = await apiClient.delete(`/academics/course-baskets/${basketId}/delete-semester-basket/`);
+    return res.data;
+  },
+
+  removeSubjectFromBasket: async (basketItemId) => {
+    const res = await apiClient.delete(`/academics/course-basket-items/${basketItemId}/`);
+    return res.data;
+  },
+  // Cross-Department Faculty Requests
+  getCrossDeptFacultyRequests: async () => {
+    const res = await apiClient.get('/faculty/approvals/cross-department/');
+    return res.data || [];
+  },
+
+  actionCrossDeptFacultyRequest: async (assignmentId, action) => {
+    // action: 'APPROVE' or 'REJECT'
+    const res = await apiClient.post(`/faculty/approvals/${assignmentId}/action-cross-department/`, { action });
+    return res.data;
   },
 };
 

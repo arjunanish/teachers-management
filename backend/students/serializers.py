@@ -1,6 +1,8 @@
 from rest_framework import serializers
 from django.utils import timezone
 from accounts.models import CustomUser
+from academics.validators import validate_minor_selection
+from django.core.exceptions import ValidationError as DjangoValidationError
 from academics.models import AcademicClass, CourseBasket, CourseBasketItem
 from .models import (
     StudentMaster,
@@ -9,6 +11,7 @@ from .models import (
     ParentProfile,
     ParentStudentLink,
 )
+
 
 class CourseBasketSerializer(serializers.ModelSerializer):
     class_name = serializers.CharField(source='academic_class.__str__', read_only=True)
@@ -139,7 +142,7 @@ class StudentSubjectEnrollmentSerializer(serializers.ModelSerializer):
     registration_open = serializers.SerializerMethodField()
     course_basket_item_id = serializers.PrimaryKeyRelatedField(
         source='course_basket_item',
-        queryset=CourseBasketItem.objects.select_related('course_basket__academic_class'),
+        queryset=CourseBasketItem.objects.select_related('course_basket__academic_class', 'subject__course'),
         write_only=True
     )
     basket_item_id = serializers.IntegerField(source='course_basket_item_id', read_only=True)
@@ -228,4 +231,22 @@ class StudentSubjectEnrollmentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 'course_basket_item_id': 'The course basket registration window is closed.'
             })
+
+        # --- FYUGP Allied / Self-Discipline Minor & MDC Exclusion Rule ---
+        student_course_code = getattr(student_class.course, 'code', None)
+        subject_course_code = getattr(item.subject.course, 'code', None)
+        paper_type = item.paper_type
+
+        try:
+            validate_minor_selection(
+                student_course_code=student_course_code,
+                minor_subject_course_code=subject_course_code,
+                paper_type=paper_type
+            )
+        except DjangoValidationError as exc:
+            msg = exc.messages[0] if hasattr(exc, 'messages') and exc.messages else str(exc)
+            raise serializers.ValidationError({
+                'course_basket_item_id': msg
+            })
+
         return attrs

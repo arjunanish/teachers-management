@@ -130,7 +130,7 @@ export default function HodStudents() {
       {/* Top Filter Bar */}
       <div className="bg-white rounded-2xl p-3 border border-slate-100 shadow-2xs shrink-0 flex flex-col sm:flex-row items-center justify-between gap-3">
         <div className="flex items-center gap-2 w-full sm:w-auto">
-          <label className="text-xs font-bold text-slate-600">Active Cohort:</label>
+          <label className="text-xs font-bold text-slate-600">Active class:</label>
           <select 
             value={selectedClassId} 
             onChange={(e) => setSelectedClassId(e.target.value)} 

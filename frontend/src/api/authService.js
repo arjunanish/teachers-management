@@ -24,7 +24,7 @@ export const authService = {
 
   // Auxiliary data for dropdowns during registration
   getDepartments: async () => {
-    const res = await apiClient.get('/academics/subjects/'); // fallback lookup if public depts isn't standalone
+    const res = await apiClient.get('/academics/departments/?is_active=true');
     return res.data.results || res.data || [];
   },
 

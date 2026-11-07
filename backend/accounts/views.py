@@ -82,7 +82,11 @@ def _execute_hod_assignment_atomic(department, candidate_user, actor_user):
             department.hod = candidate_user
             department.save(update_fields=['hod', 'updated_at'])
 
-        # 5. AuditLog
+        # 5. Ensure candidate HOD has an active TeacherProfile for this department
+        from common.utils import ensure_hod_teacher_profile
+        ensure_hod_teacher_profile(candidate_user, department)
+
+        # 6. AuditLog
         AuditLog.objects.create(
             user=actor_user,
             action="HOD_ASSIGNED_AND_APPROVED",
@@ -276,21 +280,23 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                     "department_id": d.id,
                     "department_name": d.name,
                     "department_code": d.code,
+                    "is_language_department": getattr(d, 'is_language_department', False),
                     "hod": hod_data,
                     "current_hod": hod_data,
                     "total_teachers": faculty_count,
                     "total_students": student_count,
                 })
 
-            # Safe lookup: only existing CustomUser model fields
+            # Pending HOD candidates with requested department metadata
             pending_hods = CustomUser.objects.filter(
                 role=CustomUser.Role.HOD,
                 account_status=CustomUser.AccountStatus.PENDING
-            ).values('id', 'username', 'email', 'first_name', 'last_name', 'created_at')
+            ).select_related('requested_department').order_by('-created_at')
+            pending_serializer = PendingHODApprovalSerializer(pending_hods, many=True)
 
             return Response({
                 "departments": data,
-                "pending_hod_applications": list(pending_hods)
+                "pending_hod_applications": pending_serializer.data
             }, status=status.HTTP_200_OK)
 
         except Exception as e:

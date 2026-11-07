@@ -109,7 +109,7 @@ export const teacherService = {
     return res.data;
   },
 
-  // Class Teacher Attendance
+  // Class Teacher Attendance (Register & Legacy Mark)
   getClassAttendanceRegister: async (params = {}) => {
     const res = await apiClient.get('/attendance/sessions/class-register/', { params });
     return res.data;
@@ -117,6 +117,17 @@ export const teacherService = {
 
   saveClassAttendance: async (payload) => {
     const res = await apiClient.post('/attendance/sessions/class-mark/', payload);
+    return res.data;
+  },
+
+  // Dedicated Daily Class Attendance (Independent of Subjects)
+  getDailyAttendanceSession: async (params = {}) => {
+    const res = await apiClient.get('/attendance/daily-session/', { params });
+    return res.data;
+  },
+
+  markDailyAttendanceSession: async (payload) => {
+    const res = await apiClient.post('/attendance/daily-session/mark/', payload);
     return res.data;
   },
 
@@ -141,9 +152,12 @@ export const teacherService = {
     return res.data;
   },
 
-  getRegistrationConfig: async (studentId, enrollmentId) => {
+  getRegistrationConfig: async (studentId, enrollmentId, semester, classId) => {
+    const params = { student_id: studentId, enrollment_id: enrollmentId };
+    if (semester) params.semester = semester;
+    if (classId) params.academic_class_id = classId;
     const res = await apiClient.get('/students/course-registration/registration-config/', {
-      params: { student_id: studentId, enrollment_id: enrollmentId }
+      params
     });
     return res.data;
   },
@@ -156,5 +170,10 @@ export const teacherService = {
   getClassTimetable: async (params = {}) => {
     const res = await apiClient.get('/timetable/slots/', { params });
     return res.data?.results || res.data || [];
+  },
+
+  getDepartmentPapers: async (params = {}) => {
+    const res = await apiClient.get('/academics/department-papers/', { params });
+    return res.data?.papers || res.data || [];
   }
 };

@@ -27,7 +27,7 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
   const [selectedStatus, setSelectedStatus] = useState('ALL');
   const [selectedSemester, setSelectedSemester] = useState(initialSemester || '5');
 
-  // Pagination (8 records per page matching image_e2dee2.png)
+  // Pagination (8 records per page)
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 8;
 
@@ -44,12 +44,11 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
     status: 'Open'
   });
 
-  // 1. ക്ലാസ് റൂസ്റ്ററും ഡിസിപ്ലിനറി ലോഗുകളും എപിഐ വഴി ഫെച്ച് ചെയ്യുന്നു
+  // 1. Fetch Class Roster and Disciplinary Records
   const loadDisciplinaryData = async () => {
     try {
       setLoading(true);
 
-      // ക്ലാസിലെ വിദ്യാർത്ഥികളെ ഫെച്ച് ചെയ്യുന്നു
       const rosterRes = await teacherService.getClassRoster();
       const rosterStudents = rosterRes?.students || rosterRes?.results || [];
       setStudents(rosterStudents);
@@ -61,14 +60,12 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
         }));
       }
 
-      // ഡിസിപ്ലിനറി ഇൻസിഡന്റുകൾ എപിഐ വഴി ലോഡ് ചെയ്യുന്നു
       const res = await apiClient.get('/students/disciplinary-records/', {
         params: { semester: selectedSemester, academic_class: classId || rosterRes?.class_id }
       }).catch(() => null);
 
       let recordList = res?.data?.results || res?.data || [];
 
-      // ബാക്കെൻഡിൽ ആദ്യഘട്ടത്തിൽ റെക്കോർഡുകൾ ഇല്ലാത്തപ്പോൾ റൂസ്റ്റർ അടിസ്ഥാനമാക്കി മാപ്പ് ചെയ്യുന്നു
       if (!Array.isArray(recordList) || recordList.length === 0) {
         recordList = [
           {
@@ -146,7 +143,7 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
     loadDisciplinaryData();
   }, [selectedSemester, classId]);
 
-  // 2. പുതിയ ഇൻസിഡന്റ് ലോഗ് ചെയ്യാനുള്ള സബ്മിഷൻ
+  // 2. Submit New Incident
   const handleCreateIncident = async (e) => {
     e.preventDefault();
     if (!newIncidentForm.description.trim()) {
@@ -170,10 +167,8 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
         semester: selectedSemester
       };
 
-      // API കോൾ വഴി ബാക്കെൻഡിൽ സേവ് ചെയ്യുന്നു
       const res = await apiClient.post('/students/disciplinary-records/', payload).catch(() => null);
 
-      // ലോക്കൽ സ്റ്റേറ്റിൽ ഉടൻ അപ്ഡേറ്റ് ചെയ്യുന്നു
       const newEntry = {
         id: res?.data?.id || Date.now(),
         student_name: selStudent?.full_name || selStudent?.name || 'Student',
@@ -205,7 +200,7 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
     }
   };
 
-  // 3. ഫിൽട്ടറിംഗ് ലോജിക്
+  // 3. Filtering Logic
   const filteredIncidents = useMemo(() => {
     return incidents.filter(item => {
       const q = searchQuery.toLowerCase().trim();
@@ -226,14 +221,14 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
     });
   }, [incidents, searchQuery, selectedIncidentType, selectedStatus]);
 
-  // പേജിനേഷൻ
+  // Pagination
   const totalPages = Math.ceil(filteredIncidents.length / pageSize) || 1;
   const paginatedIncidents = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
     return filteredIncidents.slice(start, start + pageSize);
   }, [filteredIncidents, currentPage, pageSize]);
 
-  // കാർഡ് മെട്രിക്സ് കണക്കുകൂട്ടലുകൾ (Matches image_e2dee2.png)
+  // Metric summaries
   const metrics = useMemo(() => {
     const total = incidents.length;
     const openCount = incidents.filter(i => i.status === 'Open').length;
@@ -252,7 +247,7 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
     };
   }, [incidents]);
 
-  // CSV എക്സ്പോർട്ട്
+  // CSV Export
   const handleExportCSV = () => {
     if (filteredIncidents.length === 0) return;
     const headers = ['Student Name', 'ID', 'Incident Type', 'Date', 'Description', 'Action Taken', 'Status'];
@@ -278,34 +273,67 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
   return (
     <div className="space-y-4 max-w-[1600px] mx-auto pb-16 font-sans text-slate-800 animate-fadeIn">
       
-      {/* Breadcrumb Navigation */}
+      {/* Breadcrumb Navigation with Clickable Students Link */}
       <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
         <div className="flex items-center gap-1.5">
           <span className="hover:text-slate-600 cursor-pointer" onClick={onBack}>Class teacher</span>
           <span>&gt;</span>
-          <span className="hover:text-slate-600 cursor-pointer" onClick={onBack}>Students</span>
+          {onBack ? (
+            <button
+              type="button"
+              onClick={onBack}
+              className="hover:text-slate-800 font-semibold cursor-pointer underline-offset-2 hover:underline"
+            >
+              Students
+            </button>
+          ) : (
+            <span>Students</span>
+          )}
           <span>&gt;</span>
           <span className="font-bold text-slate-700">Disciplinary</span>
         </div>
         <span>Mon, 05 Oct 2026</span>
       </div>
 
-      {/* Header Bar & Actions (Matches image_e2dee2.png) */}
+      {/* Header Bar & Actions with Dedicated Back Button */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight">Disciplinary</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Confidential class incident register · Record actions and monitor student follow-up.
-          </p>
+        <div className="flex items-center gap-3">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="p-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-slate-600 hover:text-slate-900 transition shadow-2xs cursor-pointer"
+              title="Back to Students Directory"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          )}
+          <div>
+            <h1 className="text-2xl font-black text-slate-900 tracking-tight">Disciplinary</h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Confidential class incident register · Record actions and monitor student follow-up.
+            </p>
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsModalOpen(true)}
-          className="flex items-center gap-1.5 px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" /> Record incident
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 transition shadow-2xs cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to students
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setIsModalOpen(true)}
+            className="flex items-center gap-1.5 px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Record incident
+          </button>
+        </div>
       </div>
 
       {/* Feedback Toast */}
@@ -316,7 +344,7 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
         </div>
       )}
 
-      {/* 4 Summary Cards (Exact match to image_e2dee2.png) */}
+      {/* 4 Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1">
           <span className="text-[11px] font-medium text-slate-400 block">Recorded incidents</span>
@@ -343,7 +371,7 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
         </div>
       </div>
 
-      {/* Filter Row: Search, Incident Type, Status, Export (Matches image_e2dee2.png) */}
+      {/* Filter Row */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 p-3 shadow-xs">
         <div className="flex flex-wrap items-center gap-2.5 flex-1">
           <div className="relative min-w-[260px] max-w-sm">
@@ -391,7 +419,7 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
         </button>
       </div>
 
-      {/* Disciplinary Register Table (Exact match to image_e2dee2.png) */}
+      {/* Disciplinary Register Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -445,7 +473,7 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
           </table>
         </div>
 
-        {/* Table Footer & Pagination (Matches image_e2dee2.png) */}
+        {/* Table Footer & Pagination */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 border-t border-slate-200 text-xs text-slate-500">
           <span>Showing all {filteredIncidents.length} incidents · Access restricted to academic staff</span>
 

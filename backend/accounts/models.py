@@ -64,6 +64,14 @@ class CustomUser(AbstractUser):
     phone_number = models.CharField(max_length=15, blank=True, null=True)
 
     # Multi-tier approval tracking
+    requested_department = models.ForeignKey(
+        'academics.Department',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='pending_users',
+        help_text="Target department chosen during registration pending approval"
+    )
     approved_by = models.ForeignKey(
         'self',
         on_delete=models.SET_NULL,

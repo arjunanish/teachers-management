@@ -1,486 +1,340 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { 
-  GraduationCap, 
-  User, 
-  BookOpen, 
-  ArrowLeft, 
-  ArrowRight, 
-  CheckCircle2, 
-  Loader2, 
-  AlertCircle,
-  Key
-} from 'lucide-react';
+import { useNavigate, Link } from 'react-router-dom';
+import { User, Mail, Phone, Lock, Eye, EyeOff, AlertCircle, CheckCircle2, Loader2, KeyRound } from 'lucide-react';
 import { authService } from '../api/authService';
 
 export default function Register() {
-  const [selectedRole, setSelectedRole] = useState(null); // 'HOD', 'TEACHER', 'STUDENT'
-  const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState(null);
-  const [successInfo, setSuccessInfo] = useState(null);
+  const navigate = useNavigate();
 
-  // Common Form Fields
   const [formData, setFormData] = useState({
     username: '',
     email: '',
     first_name: '',
     last_name: '',
     phone_number: '',
+    role: 'FACULTY',
+    department_code: '', // എച്ച്ഒഡി നൽകുന്ന കോഡ്
     password: '',
     confirm_password: '',
-    // Teacher Fields
-    department_code: '',
-    qualification: '',
-    specialization: '',
-    // Student Fields
-    academic_class_id: 1,
-    admission_number: '',
-    register_number: '',
-    roll_number: '',
-    date_of_birth: '',
-    emergency_contact: '',
   });
 
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
+
   const handleChange = (e) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
+    const { name, value } = e.target;
+    setFormData(prev => ({
+      ...prev,
+      [name]: value
+    }));
+    if (errorMessage) setErrorMessage('');
+  };
+
+  const handleRoleChange = (selectedRole) => {
+    setFormData(prev => ({
+      ...prev,
+      role: selectedRole,
+      department_code: selectedRole === 'HOD' ? '' : prev.department_code
+    }));
+    if (errorMessage) setErrorMessage('');
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setErrorMsg(null);
-
-    const enteredCode = formData.department_code.trim().toUpperCase();
+    setErrorMessage('');
+    setSuccessMessage('');
 
     if (formData.password !== formData.confirm_password) {
-      setErrorMsg('Passwords do not match.');
+      setErrorMessage('Passwords do not match.');
       return;
     }
 
+    if (formData.role === 'FACULTY' && !formData.department_code.trim()) {
+      setErrorMessage('Please enter the Department Verification Code provided by your HOD.');
+      return;
+    }
+
+    setLoading(true);
+
     try {
-      setLoading(true);
+      const payload = {
+        username: formData.username.trim(),
+        email: formData.email.trim(),
+        first_name: formData.first_name.trim(),
+        last_name: formData.last_name.trim(),
+        phone_number: formData.phone_number.trim(),
+        password: formData.password,
+        confirm_password: formData.confirm_password,
+      };
 
-      if (selectedRole === 'HOD') {
-        await authService.registerHOD({
-          username: formData.username.trim(),
-          email: formData.email.trim(),
-          first_name: formData.first_name.trim(),
-          last_name: formData.last_name.trim(),
-          phone_number: formData.phone_number.trim(),
-          password: formData.password,
-          confirm_password: formData.confirm_password,
-        });
-        setSuccessInfo({
-          title: 'HOD Registration Submitted',
-          message: 'Your registration is awaiting approval and department assignment from the College Principal.',
-        });
-      } else if (selectedRole === 'TEACHER') {
-        if (!enteredCode) {
-          setErrorMsg('Please enter the Department Verification Code provided by your HOD.');
-          setLoading(false);
-          return;
-        }
-
-        await authService.registerTeacher({
-          username: formData.username.trim(),
-          email: formData.email.trim(),
-          first_name: formData.first_name.trim(),
-          last_name: formData.last_name.trim(),
-          phone_number: formData.phone_number.trim(),
-          department_code: enteredCode, // Transmits the exact entered code (e.g. "BCA123")
-          qualification: formData.qualification.trim(),
-          specialization: formData.specialization.trim(),
-          password: formData.password,
-          confirm_password: formData.confirm_password,
-        });
-        setSuccessInfo({
-          title: 'Teacher Registration Submitted',
-          message: `Your registration with verification code "${enteredCode}" was submitted and is awaiting approval from your Head of Department (HOD).`,
-        });
-      } else if (selectedRole === 'STUDENT') {
-        if (!enteredCode) {
-          setErrorMsg('Please enter your department code.');
-          setLoading(false);
-          return;
-        }
-
-        await authService.registerStudent({
-          username: formData.username.trim(),
-          email: formData.email.trim(),
-          first_name: formData.first_name.trim(),
-          last_name: formData.last_name.trim(),
-          phone_number: formData.phone_number.trim(),
-          department_code: enteredCode, // Transmits the exact entered code
-          academic_class_id: parseInt(formData.academic_class_id, 10),
-          admission_number: formData.admission_number.trim().toUpperCase(),
-          register_number: formData.register_number.trim().toUpperCase(),
-          roll_number: formData.roll_number.trim().toUpperCase(),
-          date_of_birth: formData.date_of_birth || null,
-          emergency_contact: formData.emergency_contact.trim(),
-          password: formData.password,
-          confirm_password: formData.confirm_password,
-        });
-        setSuccessInfo({
-          title: 'Student Registration Submitted',
-          message: 'Your admission record is awaiting verification and approval from faculty advisors.',
-        });
-      }
-    } catch (err) {
-      console.error('Registration failed:', err);
-      const data = err.response?.data;
-      if (typeof data === 'object' && data !== null) {
-        const errorEntries = Object.entries(data).map(([field, msgs]) => {
-          const fieldName = field.replace(/_/g, ' ');
-          const message = Array.isArray(msgs) ? msgs.join(', ') : msgs;
-          return `${fieldName}: ${message}`;
-        });
-        setErrorMsg(errorEntries.join(' | '));
+      if (formData.role === 'HOD') {
+        await authService.registerHOD(payload);
       } else {
-        setErrorMsg(err.response?.data?.detail || err.message || 'Registration failed. Please check the entered information.');
+        // HOD നൽകിയ കോഡ് സഹിതം അയക്കുന്നു
+        payload.department_code = formData.department_code.trim();
+        await authService.registerTeacher(payload);
+      }
+
+      setSuccessMessage(
+        formData.role === 'HOD'
+          ? 'HOD registration submitted successfully. Awaiting Principal verification.'
+          : 'Registration submitted successfully! Your application has been routed to your Department HOD for approval.'
+      );
+
+      setTimeout(() => {
+        navigate('/login');
+      }, 3000);
+
+    } catch (err) {
+      const resData = err.response?.data;
+      if (resData) {
+        if (typeof resData === 'string') {
+          setErrorMessage(resData);
+        } else if (resData.detail) {
+          setErrorMessage(resData.detail);
+        } else {
+          const firstKey = Object.keys(resData)[0];
+          const val = resData[firstKey];
+          setErrorMessage(`${firstKey}: ${Array.isArray(val) ? val.join(' ') : val}`);
+        }
+      } else {
+        setErrorMessage('Network error during registration. Please check your connection.');
       }
     } finally {
       setLoading(false);
     }
   };
 
-  // Success Confirmation Screen
-  if (successInfo) {
-    return (
-      <div className="min-h-screen w-screen bg-[#f3f6f5] flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-white rounded-3xl p-8 border border-slate-100 shadow-[0_4px_24px_rgba(0,0,0,0.03)] text-center space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-teal-50 text-teal-700 flex items-center justify-center mx-auto">
-            <CheckCircle2 className="w-6 h-6 stroke-[2]" />
-          </div>
-          <h2 className="text-xl font-bold text-slate-900">{successInfo.title}</h2>
-          <p className="text-xs text-slate-500 leading-relaxed">{successInfo.message}</p>
-          <div className="pt-2">
-            <Link
-              to="/login"
-              className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-[#093c37] hover:bg-[#072c28] text-white rounded-xl text-xs font-bold transition shadow-sm"
-            >
-              Return to Login <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // 1. Role Selection Screen
-  if (!selectedRole) {
-    return (
-      <div className="min-h-screen w-screen bg-[#f3f6f5] flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-white rounded-3xl p-7 sm:p-9 border border-slate-100 shadow-[0_4px_24px_rgba(0,0,0,0.03)] space-y-6">
-          <div className="text-center space-y-1.5">
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Create Account</h1>
-            <p className="text-xs text-slate-400 font-medium">Select your portal membership role</p>
-          </div>
-
-          <div className="space-y-3">
-            <button
-              onClick={() => setSelectedRole('STUDENT')}
-              className="w-full p-4 rounded-2xl border border-slate-200 hover:border-teal-700 hover:bg-teal-50/30 flex items-center justify-between text-left transition group"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center group-hover:scale-105 transition">
-                  <GraduationCap className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-xs font-bold text-slate-900">Student Portal</h3>
-                  <p className="text-[10px] text-slate-400">Enrolled student registration</p>
-                </div>
-              </div>
-              <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-teal-700 transition" />
-            </button>
-
-            <button
-              onClick={() => setSelectedRole('TEACHER')}
-              className="w-full p-4 rounded-2xl border border-slate-200 hover:border-teal-700 hover:bg-teal-50/30 flex items-center justify-between text-left transition group"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center group-hover:scale-105 transition">
-                  <User className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-xs font-bold text-slate-900">Faculty / Teacher</h3>
-                  <p className="text-[10px] text-slate-400">Requires HOD Department Code</p>
-                </div>
-              </div>
-              <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-teal-700 transition" />
-            </button>
-
-            <button
-              onClick={() => setSelectedRole('HOD')}
-              className="w-full p-4 rounded-2xl border border-slate-200 hover:border-teal-700 hover:bg-teal-50/30 flex items-center justify-between text-left transition group"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center group-hover:scale-105 transition">
-                  <BookOpen className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-xs font-bold text-slate-900">Head of Department (HOD)</h3>
-                  <p className="text-[10px] text-slate-400">Principal assigns department upon approval</p>
-                </div>
-              </div>
-              <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-teal-700 transition" />
-            </button>
-          </div>
-
-          <div className="pt-2 border-t border-slate-100 text-center text-xs text-slate-500 font-medium">
-            Already registered?{' '}
-            <Link to="/login" className="text-teal-700 font-bold hover:underline">
-              Log in
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // 2. Role-Specific Registration Form
   return (
-    <div className="min-h-screen w-screen bg-[#f3f6f5] flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-[0_4px_24px_rgba(0,0,0,0.03)] space-y-5">
+    <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4 sm:p-6 lg:p-8 font-sans">
+      <div className="w-full max-w-lg bg-white rounded-3xl shadow-[0_10px_40px_rgba(0,0,0,0.04)] border border-slate-200/80 p-6 sm:p-8">
         
-        <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-          <button
-            onClick={() => setSelectedRole(null)}
-            className="flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:underline"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back
-          </button>
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-            {selectedRole} Registration
-          </span>
+        <div className="mb-6 text-center">
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Create Account</h1>
+          <p className="text-xs text-slate-500 font-medium mt-1">Institutional Portal Onboarding</p>
         </div>
 
-        {errorMsg && (
-          <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs font-medium flex items-center gap-2">
+        {errorMessage && (
+          <div className="mb-5 p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2.5">
             <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-            <span>{errorMsg}</span>
+            <span>{errorMessage}</span>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">First Name</label>
-              <input
-                type="text"
-                name="first_name"
-                required
-                value={formData.first_name}
-                onChange={handleChange}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">Last Name</label>
-              <input
-                type="text"
-                name="last_name"
-                value={formData.last_name}
-                onChange={handleChange}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
-              />
+        {successMessage && (
+          <div className="mb-5 p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+            <span>{successMessage}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          
+          <div>
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+              Select Role *
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { id: 'FACULTY', label: 'Faculty / Teacher' },
+                { id: 'HOD', label: 'Head of Department' },
+              ].map((r) => (
+                <button
+                  type="button"
+                  key={r.id}
+                  onClick={() => handleRoleChange(r.id)}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold transition border cursor-pointer ${
+                    formData.role === r.id
+                      ? 'bg-teal-700 text-white border-teal-700 shadow-sm'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">Username</label>
-              <input
-                type="text"
-                name="username"
-                required
-                value={formData.username}
-                onChange={handleChange}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
-              />
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">First Name *</label>
+              <div className="relative">
+                <input
+                  type="text"
+                  name="first_name"
+                  required
+                  value={formData.first_name}
+                  onChange={handleChange}
+                  placeholder="e.g. John"
+                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
+                />
+                <User className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+              </div>
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">Email</label>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Last Name *</label>
               <input
-                type="email"
-                name="email"
+                type="text"
+                name="last_name"
                 required
-                value={formData.email}
+                value={formData.last_name}
                 onChange={handleChange}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
+                placeholder="e.g. Doe"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-slate-700 mb-1">Phone Number</label>
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Username *</label>
             <input
               type="text"
-              name="phone_number"
-              value={formData.phone_number}
+              name="username"
+              required
+              value={formData.username}
               onChange={handleChange}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
+              placeholder="e.g. jdoe_staff"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
             />
           </div>
 
-          {/* Teacher Specific Fields */}
-          {selectedRole === 'TEACHER' && (
-            <div className="space-y-3 pt-1 border-t border-slate-100">
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider">
-                    Department Verification Code
-                  </label>
-                  <span className="text-[10px] font-semibold text-teal-700">Obtained from your HOD</span>
-                </div>
-                <div className="relative">
-                  <Key className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-                  <input
-                    type="text"
-                    name="department_code"
-                    required
-                    placeholder="e.g. BCA or BCA-2026"
-                    value={formData.department_code}
-                    onChange={(e) => setFormData({ ...formData, department_code: e.target.value.toUpperCase() })}
-                    className="w-full pl-8.5 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono font-bold uppercase tracking-wider text-teal-900"
-                  />
-                </div>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Enter the exact verification code issued by your Head of Department to route your registration to their approval center.
-                </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Email *</label>
+              <div className="relative">
+                <input
+                  type="email"
+                  name="email"
+                  required
+                  value={formData.email}
+                  onChange={handleChange}
+                  placeholder="name@college.edu"
+                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
+                />
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
               </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Phone Number *</label>
+              <div className="relative">
+                <input
+                  type="tel"
+                  name="phone_number"
+                  required
+                  value={formData.phone_number}
+                  onChange={handleChange}
+                  placeholder="10-digit number"
+                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
+                />
+                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+              </div>
+            </div>
+          </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Qualification</label>
-                  <input
-                    type="text"
-                    name="qualification"
-                    placeholder="e.g. MCA, M.Tech"
-                    value={formData.qualification}
-                    onChange={handleChange}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Specialization</label>
-                  <input
-                    type="text"
-                    name="specialization"
-                    placeholder="e.g. AI, Cloud, Networks"
-                    value={formData.specialization}
-                    onChange={handleChange}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
-                  />
-                </div>
+          {/* FACULTY DEPARTMENT VERIFICATION CODE FIELD (NO DROPDOWN) */}
+          {formData.role === 'FACULTY' && (
+            <div className="p-3.5 bg-teal-50/60 border border-teal-200/80 rounded-2xl space-y-1.5">
+              <label className="block text-[11px] font-black uppercase tracking-wider text-teal-900">
+                Department Verification Code *
+              </label>
+              <div className="relative">
+                <input
+                  type="text"
+                  name="department_code"
+                  required
+                  value={formData.department_code}
+                  onChange={handleChange}
+                  placeholder="Enter code given by your HOD (e.g. BCA112)"
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-teal-300 rounded-xl text-xs font-mono font-bold text-teal-950 uppercase outline-none focus:border-teal-700 transition"
+                />
+                <KeyRound className="w-4 h-4 text-teal-700 absolute left-3 top-2.5 pointer-events-none" />
               </div>
+              <p className="text-[10.5px] text-teal-800 font-medium">
+                Enter the exact department code provided by your HOD. Your registration will automatically be routed to their approval queue.
+              </p>
             </div>
           )}
 
-          {/* Student Specific Fields */}
-          {selectedRole === 'STUDENT' && (
-            <div className="space-y-3 pt-1 border-t border-slate-100">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Dept Code</label>
-                  <input
-                    type="text"
-                    name="department_code"
-                    required
-                    placeholder="department_code"
-                    value={formData.department_code}
-                    onChange={(e) => setFormData({ ...formData, department_code: e.target.value.toUpperCase() })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none uppercase font-bold text-teal-800"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Class ID</label>
-                  <input
-                    type="number"
-                    name="academic_class_id"
-                    required
-                    value={formData.academic_class_id}
-                    onChange={handleChange}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Admission No</label>
-                  <input
-                    type="text"
-                    name="admission_number"
-                    required
-                    placeholder="ADM-101"
-                    value={formData.admission_number}
-                    onChange={handleChange}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none uppercase font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Register No</label>
-                  <input
-                    type="text"
-                    name="register_number"
-                    required
-                    placeholder="REG-2026"
-                    value={formData.register_number}
-                    onChange={handleChange}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none uppercase font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">Roll No</label>
-                  <input
-                    type="text"
-                    name="roll_number"
-                    required
-                    placeholder="12"
-                    value={formData.roll_number}
-                    onChange={handleChange}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none font-semibold"
-                  />
-                </div>
-              </div>
+          {formData.role === 'HOD' && (
+            <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-xl text-amber-900 text-[11px] leading-relaxed">
+              <strong>Notice:</strong> As an HOD applicant, your institutional department assignment will be configured directly by the Principal upon account review.
             </div>
           )}
 
-          {/* Password Credentials */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-slate-100">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">Password</label>
-              <input
-                type="password"
-                name="password"
-                required
-                minLength={8}
-                value={formData.password}
-                onChange={handleChange}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
-              />
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Password *</label>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  name="password"
+                  required
+                  minLength={8}
+                  value={formData.password}
+                  onChange={handleChange}
+                  placeholder="Min. 8 characters"
+                  className="w-full pl-9 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
+                />
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(p => !p)}
+                  className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">Confirm Password</label>
-              <input
-                type="password"
-                name="confirm_password"
-                required
-                minLength={8}
-                value={formData.confirm_password}
-                onChange={handleChange}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700"
-              />
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Confirm Password *</label>
+              <div className="relative">
+                <input
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  name="confirm_password"
+                  required
+                  minLength={8}
+                  value={formData.confirm_password}
+                  onChange={handleChange}
+                  placeholder="Re-enter password"
+                  className="w-full pl-9 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
+                />
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword(p => !p)}
+                  className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  {showConfirmPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+              </div>
             </div>
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 px-4 bg-[#093c37] hover:bg-[#072c28] text-white rounded-xl text-xs font-bold transition shadow-sm disabled:opacity-50 flex items-center justify-center gap-2 mt-4"
+            className="w-full py-2.5 mt-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-md hover:shadow-lg transition cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
           >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Submit Registration'}
+            {loading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Registering Account...</span>
+              </>
+            ) : (
+              <span>Submit Registration</span>
+            )}
           </button>
         </form>
+
+        <div className="mt-6 text-center text-xs text-slate-500 font-medium">
+          Already registered?{' '}
+          <Link to="/login" className="text-teal-700 hover:text-teal-800 font-bold hover:underline">
+            Log In
+          </Link>
+        </div>
 
       </div>
     </div>

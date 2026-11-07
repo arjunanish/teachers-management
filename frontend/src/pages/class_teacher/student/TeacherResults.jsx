@@ -25,7 +25,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
   const [searchQuery, setSearchQuery] = useState('');
   const [outcomeFilter, setOutcomeFilter] = useState('ALL');
 
-  // Selected Student for Bottom Card (image_e3cee9.png)
+  // Selected Student for Bottom Card
   const [selectedRowStudentId, setSelectedRowStudentId] = useState(null);
 
   // Pagination (8 records per page)
@@ -177,7 +177,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
   };
 
   // ==============================================================
-  // VIEW 2: കുട്ടിയുടെ എല്ലാ സെമസ്റ്ററുകളിലെയും ഗ്രേഡ് പ്രോഗ്രഷൻ
+  // VIEW 2: DRILLDOWN
   // ==============================================================
   if (viewMode === 'drilldown' && selectedStudent) {
     const studentName = drillDossier?.full_name || selectedStudent.name;
@@ -267,39 +267,74 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
   }
 
   // ==============================================================
-  // VIEW 1: RESULTS REGISTER (Matches image_e3cee9.png)
+  // VIEW 1: RESULTS REGISTER
   // ==============================================================
   return (
     <div className="space-y-4 max-w-[1600px] mx-auto pb-16 font-sans text-slate-800 animate-fadeIn">
-      {/* Breadcrumb Navigation */}
+      {/* Breadcrumb Navigation with Clickable Students Link */}
       <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
         <div className="flex items-center gap-1.5">
           <span className="hover:text-slate-600 cursor-pointer" onClick={onBack}>Class teacher</span>
           <span>&gt;</span>
-          <span className="hover:text-slate-600 cursor-pointer" onClick={onBack}>Students</span>
+          {onBack ? (
+            <button
+              type="button"
+              onClick={onBack}
+              className="hover:text-slate-800 font-semibold cursor-pointer underline-offset-2 hover:underline"
+            >
+              Students
+            </button>
+          ) : (
+            <span>Students</span>
+          )}
           <span>&gt;</span>
           <span className="font-bold text-slate-700">Results</span>
         </div>
         <span>Mon, 05 Oct 2026</span>
       </div>
 
-      {/* Header Bar & Actions */}
+      {/* Header Bar & Actions with Dedicated Back Button */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight">Results</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Published semester results for the assigned Semester {selectedSemester} batch · Current cohort: {students.length} students
-          </p>
+        <div className="flex items-center gap-3">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="p-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-slate-600 hover:text-slate-900 transition shadow-2xs cursor-pointer"
+              title="Back to Students Directory"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          )}
+          <div>
+            <h1 className="text-2xl font-black text-slate-900 tracking-tight">Results</h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Published semester results for the assigned Semester {selectedSemester} batch · Current cohort: {students.length} students
+            </p>
+          </div>
         </div>
-        <button
-          onClick={handleExportCSV}
-          className="flex items-center gap-1.5 px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5" /> Export results
-        </button>
+
+        <div className="flex items-center gap-2">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 transition shadow-2xs cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to students
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleExportCSV}
+            className="flex items-center gap-1.5 px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" /> Export results
+          </button>
+        </div>
       </div>
 
-      {/* 3 Metric Cards (Matches image_e3cee9.png) */}
+      {/* 3 Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1">
           <span className="text-[11px] font-medium text-slate-400 block">Semester {selectedSemester} results</span>
@@ -364,7 +399,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
         <span className="text-xs text-slate-400 font-bold px-2">{filteredStudents.length} students</span>
       </div>
 
-      {/* Results Table (Matches image_e3cee9.png) */}
+      {/* Results Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -389,7 +424,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
                   </td>
                 </tr>
               ) : (
-                paginatedStudents.map((s, idx) => {
+                paginatedStudents.map((s) => {
                   const isSelected = String(s.enrollment_id || s.id) === String(selectedRowStudentId);
                   const isPass = s.outcome === 'Pass';
 
@@ -404,7 +439,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
                         <div className="text-[10px] font-mono text-slate-400">{s.admission_number}</div>
                       </td>
                       <td className="py-3 px-4 text-center font-mono font-bold text-slate-700">{s.roll_number}</td>
-                      <td className="py-3 px-4 text-slate-600 font-bold">S{selectedSemester} - A</td>
+                      <td className="py-3 px-4 text-slate-600 font-bold">S{selectedSemester}A</td>
                       <td className="py-3 px-4 text-center font-mono font-bold text-slate-800">{s.total_marks} / 500</td>
                       <td className="py-3 px-4 text-center font-mono font-bold text-[#085447]">{s.sgpa}</td>
                       <td className="py-3 px-4 text-center font-mono font-bold text-slate-700">{s.cgpa}</td>
@@ -420,6 +455,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
                           type="button"
                           onClick={(e) => { e.stopPropagation(); handleSelectStudent(s); }}
                           className="p-1 text-slate-400 hover:text-[#085447] cursor-pointer"
+                          title="View grade card"
                         >
                           <ChevronRight className="w-4 h-4" />
                         </button>
@@ -439,7 +475,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
             <button
               onClick={() => setCurrentPage(p => Math.max(p - 1, 1))}
               disabled={currentPage === 1}
-              className="px-3 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40"
+              className="px-3 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
             >
               Previous
             </button>
@@ -448,7 +484,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
                 <button
                   key={p}
                   onClick={() => setCurrentPage(p)}
-                  className={`w-7 h-7 rounded-lg font-bold ${currentPage === p ? 'bg-[#085447] text-white' : 'hover:bg-slate-100'}`}
+                  className={`w-7 h-7 rounded-lg font-bold cursor-pointer ${currentPage === p ? 'bg-[#085447] text-white' : 'hover:bg-slate-100'}`}
                 >
                   {p}
                 </button>
@@ -457,7 +493,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
             <button
               onClick={() => setCurrentPage(p => Math.min(p + 1, totalPages))}
               disabled={currentPage === totalPages}
-              className="px-3 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40"
+              className="px-3 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
             >
               Next
             </button>
@@ -465,7 +501,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
         </div>
       </div>
 
-      {/* Bottom Subject Results Breakdown (Matches image_e3cee9.png) */}
+      {/* Bottom Subject Results Breakdown */}
       {selectedRowStudent && (
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4 animate-fadeIn">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-2">

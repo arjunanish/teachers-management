@@ -10,6 +10,7 @@ from .views import (
     AcademicClassViewSet,
     CourseBasketViewSet,
     CourseBasketItemViewSet,
+    DepartmentPapersView,
 )
 
 router = NoSuffixRouter()
@@ -24,5 +25,6 @@ router.register(r'course-basket-items', CourseBasketItemViewSet, basename='cours
 router.register(r'subject-allocations', SubjectAllocationViewSet, basename='subject-allocation')
 
 urlpatterns = [
+    path('department-papers/', DepartmentPapersView.as_view(), name='department-papers'),
     path('', include(router.urls)),
 ]

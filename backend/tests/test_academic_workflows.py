@@ -194,3 +194,110 @@ class UniversitySystemCoreAPITests(APITestCase):
         self.assertEqual(grade_res.data['overall_percentage'], 70.0)
         self.assertEqual(len(grade_res.data['assessments']), 1)
         self.assertTrue(grade_res.data['assessments'][0]['has_passed'])
+
+    # -------------------------------------------------------------
+    # 4. Security & Scoping Remediations (BOLA, Dual Attendance, Fines)
+    # -------------------------------------------------------------
+    def test_class_roster_bola_idor_protection(self):
+        """Ensure an unassigned teacher cannot access another class roster via ?class_id=X (BOLA/IDOR)."""
+        unauthorized_teacher = CustomUser.objects.create_user(
+            username='unauth_teacher',
+            email='unauth@uni.edu',
+            password='Password@123',
+            role=CustomUser.Role.TEACHER
+        )
+        TeacherProfile.objects.create(
+            user=unauthorized_teacher,
+            department=self.department,
+            employee_id='FAC202699'
+        )
+
+        # Unauthorized teacher requests this class roster -> 403 Forbidden
+        self.client.force_authenticate(user=unauthorized_teacher)
+        res = self.client.get(f'/api/v1/students/class-roster/?class_id={self.academic_class.id}')
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Assigned subject teacher requests this class roster -> 200 OK
+        self.client.force_authenticate(user=self.teacher_user)
+        res_auth = self.client.get(f'/api/v1/students/class-roster/?class_id={self.academic_class.id}')
+        self.assertEqual(res_auth.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_auth.data['total_students'], 1)
+
+    def test_dual_attendance_session_type_and_class_mark_permission(self):
+        """Ensure only assigned class teacher can mark CLASS_DAILY, and session_type is correctly recorded."""
+        unassigned_teacher = CustomUser.objects.create_user(
+            username='teacher2',
+            email='teacher2@uni.edu',
+            password='Password@123',
+            role=CustomUser.Role.TEACHER
+        )
+        TeacherProfile.objects.create(
+            user=unassigned_teacher,
+            department=self.department,
+            employee_id='FAC202602'
+        )
+
+        mark_payload = {
+            'class_id': self.academic_class.id,
+            'session_date': date(2026, 10, 5).isoformat(),
+            'period_number': 1,
+            'records': [{'enrollment': self.enrollment.id, 'status': 'PRESENT'}]
+        }
+
+        # Non-class teacher cannot mark class daily attendance -> 403 Forbidden
+        self.client.force_authenticate(user=unassigned_teacher)
+        res_forbidden = self.client.post('/api/v1/attendance/sessions/class-mark/', mark_payload, format='json')
+        self.assertEqual(res_forbidden.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Make self.teacher_profile the designated class teacher
+        self.academic_class.class_teacher = self.teacher_profile
+        self.academic_class.save(update_fields=['class_teacher'])
+
+        self.client.force_authenticate(user=self.teacher_user)
+        res_ok = self.client.post('/api/v1/attendance/sessions/class-mark/', mark_payload, format='json')
+        self.assertEqual(res_ok.status_code, status.HTTP_200_OK)
+
+        # Verify session_type is CLASS_DAILY
+        session = AttendanceSession.objects.get(id=res_ok.data['session_id'])
+        self.assertEqual(session.session_type, AttendanceSession.SessionType.CLASS_DAILY)
+
+    def test_fine_scoping_and_protection(self):
+        """Verify fine viewing and creation is scoped and unassigned teachers cannot issue fines."""
+        unassigned_teacher = CustomUser.objects.create_user(
+            username='teacher3',
+            email='teacher3@uni.edu',
+            password='Password@123',
+            role=CustomUser.Role.TEACHER
+        )
+        TeacherProfile.objects.create(
+            user=unassigned_teacher,
+            department=self.department,
+            employee_id='FAC202603'
+        )
+
+        fine_payload = {
+            'enrollment_id': self.enrollment.id,
+            'fine_type': 'Disciplinary',
+            'reason': 'Late submission',
+            'amount': 150
+        }
+
+        # Non-class teacher cannot issue fine for this student -> 403 Forbidden
+        self.client.force_authenticate(user=unassigned_teacher)
+        res_fine_fail = self.client.post('/api/v1/faculty/fines/', fine_payload, format='json')
+        self.assertEqual(res_fine_fail.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Class teacher can issue fine
+        self.academic_class.class_teacher = self.teacher_profile
+        self.academic_class.save(update_fields=['class_teacher'])
+
+        self.client.force_authenticate(user=self.teacher_user)
+        res_fine_ok = self.client.post('/api/v1/faculty/fines/', fine_payload, format='json')
+        self.assertEqual(res_fine_ok.status_code, status.HTTP_201_CREATED)
+
+        # Student views own fines -> should see exactly their fine
+        self.client.force_authenticate(user=self.student_user)
+        res_student = self.client.get('/api/v1/faculty/fines/')
+        self.assertEqual(res_student.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(res_student.data['fines']), 1)
+        self.assertEqual(res_student.data['fines'][0]['amount'], 150)

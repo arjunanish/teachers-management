@@ -1,8 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import ProtectedRoute from './components/ProtectedRoute';
-
 
 // Auth Pages
 import Login from './pages/Login';
@@ -18,9 +17,14 @@ import StudentDashboard from './pages/StudentDashboard';
 import HodLayout from './layouts/HodLayout';
 import HodDashboard from './pages/hod/HodDashboard';
 import HodCollegeBasket from './pages/hod/HodCollegeBasket';
+import HodCourseBasket from './pages/hod/curriculum/HodCourseBasket';
 import HodPendingApprovals from './pages/hod/HodPendingApprovals';
 import HodAnnouncements from './pages/hod/HodAnnouncements';
 import HodTimetable from './pages/hod/HodTimetable';
+
+// Language HOD Module Pages (src/pages/hod/lang_of_hod/)
+import LanguageHodTimetable from './pages/hod/lang_of_hod/LanguageHodTimetable';
+import LanguageCrossAllocation from './pages/hod/lang_of_hod/LanguageCrossAllocation';
 
 // Modular HOD Students Pages
 import HodStudents from './pages/hod/students/HodStudents';
@@ -66,6 +70,28 @@ import PrincipalLayout from './layouts/PrincipalLayout';
 import PrincipalDashboard from './pages/principal/PrincipalDashboard';
 import PrincipalHODs from './pages/principal/PrincipalHODs';
 
+function useIsLanguageHod() {
+  const { user } = useAuth();
+  return Boolean(
+    user?.department?.is_language_department ||
+    user?.is_language_department ||
+    user?.department?.code?.toUpperCase() === 'LANG' ||
+    user?.department_code?.toUpperCase() === 'LANG' ||
+    (user?.department?.name && user.department.name.toLowerCase().includes('language'))
+  );
+}
+
+function HodTimetableRouter() {
+  const isLanguageDepartment = useIsLanguageHod();
+  return isLanguageDepartment ? <LanguageHodTimetable /> : <HodTimetable />;
+}
+
+// Automatically routes Language HOD to Cross Allocation, normal HOD to standard subject allocation
+function HodSubjectAllocationRouter() {
+  const isLanguageDepartment = useIsLanguageHod();
+  return isLanguageDepartment ? <LanguageCrossAllocation /> : <HodSubjectAllocation />;
+}
+
 export default function App() {
   return (
     <AuthProvider>
@@ -88,7 +114,16 @@ export default function App() {
               <Route index element={<Navigate to="/hod/dashboard" replace />} />
               <Route path="dashboard" element={<HodDashboard />} />
               <Route path="college-basket" element={<HodCollegeBasket />} />
+              
+              {/* Course Basket (Tier 2 Selection Route) */}
+              <Route path="course-basket" element={<HodCourseBasket />} />
+              <Route path="curriculum/course-basket" element={<Navigate to="/hod/course-basket" replace />} />
+              
               <Route path="faculty/class-teacher" element={<ClassTeacherAssignment />} />
+
+              {/* Dedicated Language HOD Cross-Allocation Routes */}
+              <Route path="language/cross-allocation" element={<LanguageCrossAllocation />} />
+              <Route path="lang/cross-allocation" element={<Navigate to="/hod/language/cross-allocation" replace />} />
 
               {/* Modular HOD Students Section */}
               <Route path="students" element={<HodStudents />} />
@@ -105,14 +140,14 @@ export default function App() {
                 <Route index element={<FacultyManagementHub />} />
                 <Route path="profiles" element={<TeachersProfiles />} />
                 <Route path="workload" element={<WorkloadManagement />} />
-                <Route path="subject-allocation" element={<HodSubjectAllocation />} />
+                <Route path="subject-allocation" element={<HodSubjectAllocationRouter />} />
                 <Route path="class-teacher" element={<ClassTeacherAssignment />} />
                 <Route path="leave" element={<LeaveManagement />} />
               </Route>
 
               <Route path="pending-approvals" element={<HodPendingApprovals />} />
               <Route path="announcements" element={<HodAnnouncements />} />
-              <Route path="timetable" element={<HodTimetable />} />
+              <Route path="timetable" element={<HodTimetableRouter />} />
             </Route>
           </Route>
 

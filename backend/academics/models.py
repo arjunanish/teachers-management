@@ -1,7 +1,9 @@
 from django.db import models
 from django.conf import settings
-from django.core.validators import MinValueValidator
+from django.core.validators import MinValueValidator, MaxValueValidator
 from django.core.exceptions import ValidationError
+
+
 class Department(models.Model):
     name = models.CharField(max_length=150, unique=True)
     code = models.CharField(max_length=20, unique=True)
@@ -12,6 +14,10 @@ class Department(models.Model):
         blank=True,
         related_name='headed_departments',
         limit_choices_to={'role': 'HOD'}
+    )
+    is_language_department = models.BooleanField(
+        default=False,
+        help_text="Designates whether this is an institution-wide Language department"
     )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -98,6 +104,7 @@ class Course(models.Model):
     def __str__(self):
         return f"{self.code} - {self.name}"
 
+
 class AcademicYear(models.Model):
     name = models.CharField(max_length=20, unique=True, help_text="e.g., 2026-2027")
     start_date = models.DateField()
@@ -174,8 +181,7 @@ class Semester(models.Model):
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return f"{self.course.code} - Semester {self.semester_number}"    
-
+        return f"{self.course.code} Semester {self.semester_number}"
 
 
 class Subject(models.Model):
@@ -281,8 +287,23 @@ class AcademicClass(models.Model):
             )
         ]
 
+    @property
+    def current_semester(self):
+        latest_basket = self.course_baskets.filter(is_active=True).order_by('-semester_number').first()
+        if latest_basket:
+            return latest_basket.semester_number
+
+        from datetime import datetime
+        current_month = datetime.now().month
+        is_odd_sem = 6 <= current_month <= 11
+
+        if is_odd_sem:
+            return (self.year_number * 2) - 1
+        return self.year_number * 2
+
     def __str__(self):
-        return f"{self.course.code} {self.get_year_number_display()} ({self.academic_year.name})"
+        return f"{self.course.code} S{self.current_semester} {self.get_year_number_display()} ({self.academic_year.name})"
+
 
 class CourseBasket(models.Model):
     name = models.CharField(
@@ -300,6 +321,11 @@ class CourseBasket(models.Model):
     )
     registration_start = models.DateTimeField()
     registration_end = models.DateTimeField()
+    required_courses_count = models.PositiveSmallIntegerField(
+        default=6,
+        validators=[MinValueValidator(1), MaxValueValidator(15)],
+        help_text="Configurable required courses count per semester cohort basket"
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -349,18 +375,25 @@ class CourseBasket(models.Model):
 
     def __str__(self):
         return f"{self.name} - {self.academic_class} (Sem {self.semester_number})"
-    
+
+
 class CourseBasketItem(models.Model):
     class PaperType(models.TextChoices):
         CORE = 'CORE', 'Core'
         ELECTIVE = 'ELECTIVE', 'Elective'
         MINOR = 'MINOR', 'Minor'
+        MINOR_1 = 'MINOR 1', 'Minor 1'
+        MINOR_2 = 'MINOR 2', 'Minor 2'
         MDC = 'MDC', 'Multidisciplinary Course'
         SEC = 'SEC', 'Skill Enhancement Course'
+        DES = 'DES', 'Discipline Elective Subject'
         AEC = 'AEC', 'Ability Enhancement Course'
         VAC = 'VAC', 'Value Added Course'
         PRACTICAL = 'PRACTICAL', 'Practical / Lab'
         FOUNDATION = 'FOUNDATION', 'Foundation'
+
+    # Legacy compatibility alias
+    PAPER_TYPE_CHOICES = PaperType.choices
 
     course_basket = models.ForeignKey(
         CourseBasket,
@@ -376,7 +409,7 @@ class CourseBasketItem(models.Model):
         max_length=30,
         choices=PaperType.choices,
         default=PaperType.CORE,
-        help_text="Course type in basket (Core, Elective, Minor, MDC, SEC, AEC,VAC, etc.)"
+        help_text="Course type in basket (Core, Elective, Minor, MDC, SEC, AEC, VAC, etc.)"
     )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
