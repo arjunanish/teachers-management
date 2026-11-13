@@ -92,7 +92,8 @@ export default function TeacherAttendance() {
         const initialMap = {};
         (dailyRes.records || []).forEach(r => {
           initialMap[r.enrollment_id] = {
-            status: r.status || 'PRESENT',
+            status: r.status !== undefined ? r.status : null,
+            late_time: r.late_time || '',
             remarks: r.remarks || ''
           };
         });
@@ -153,7 +154,8 @@ export default function TeacherAttendance() {
       const initLectureMap = {};
       students.forEach(st => {
         initLectureMap[st.enrollment_id || st.id] = {
-          status: 'PRESENT',
+          status: null,
+          late_time: '',
           remarks: ''
         };
       });
@@ -209,10 +211,15 @@ export default function TeacherAttendance() {
   // DAILY ATTENDANCE ACTIONS
   // -------------------------------------------------------------
   const handleDailyMarkAll = (status) => {
+    const nowStr = new Date().toTimeString().slice(0, 5);
     setDailyRecords(prev => {
       const updated = { ...prev };
       Object.keys(updated).forEach(id => {
-        updated[id] = { ...updated[id], status };
+        updated[id] = {
+          ...updated[id],
+          status,
+          late_time: status === 'LATE' ? (updated[id]?.late_time || nowStr) : (status ? '' : updated[id]?.late_time)
+        };
       });
       return updated;
     });
@@ -222,18 +229,30 @@ export default function TeacherAttendance() {
     setDailyRecords(prev => {
       const updated = { ...prev };
       Object.keys(updated).forEach(id => {
-        updated[id] = { ...updated[id], status: 'PRESENT', remarks: '' };
+        updated[id] = { ...updated[id], status: null, late_time: '', remarks: '' };
       });
       return updated;
     });
   };
 
   const handleDailyStatus = (enrollmentId, status) => {
+    const nowStr = new Date().toTimeString().slice(0, 5);
     setDailyRecords(prev => ({
       ...prev,
       [enrollmentId]: {
         ...prev[enrollmentId],
-        status
+        status,
+        late_time: status === 'LATE' ? (prev[enrollmentId]?.late_time || nowStr) : (prev[enrollmentId]?.late_time || '')
+      }
+    }));
+  };
+
+  const handleDailyLateTime = (enrollmentId, late_time) => {
+    setDailyRecords(prev => ({
+      ...prev,
+      [enrollmentId]: {
+        ...prev[enrollmentId],
+        late_time
       }
     }));
   };
@@ -258,9 +277,22 @@ export default function TeacherAttendance() {
         throw new Error('Target academic class not identified.');
       }
 
+      // 1. Strict Validation: Ensure every student has an explicit marked status
+      const unmarkedStudents = Object.entries(dailyRecords).filter(([_, rec]) => !rec.status);
+      if (unmarkedStudents.length > 0) {
+        throw new Error(`Please complete marking for all students before saving. ${unmarkedStudents.length} student(s) remain unmarked.`);
+      }
+
+      // 2. Strict Validation: Ensure every late student has arrival time
+      const missingLate = Object.entries(dailyRecords).filter(([_, rec]) => rec.status === 'LATE' && !rec.late_time);
+      if (missingLate.length > 0) {
+        throw new Error(`Please enter the arrival time for all students marked Late.`);
+      }
+
       const recordsPayload = Object.entries(dailyRecords).map(([enrId, rec]) => ({
         enrollment_id: parseInt(enrId, 10),
         status: rec.status,
+        late_time: rec.status === 'LATE' ? (rec.late_time || null) : null,
         remarks: rec.remarks || ''
       }));
 
@@ -284,21 +316,38 @@ export default function TeacherAttendance() {
   // SUBJECT LECTURE ATTENDANCE ACTIONS
   // -------------------------------------------------------------
   const handleLectureMarkAll = (status) => {
+    const nowStr = new Date().toTimeString().slice(0, 5);
     setLectureRecords(prev => {
       const updated = { ...prev };
       Object.keys(updated).forEach(id => {
-        updated[id] = { ...updated[id], status };
+        updated[id] = {
+          ...updated[id],
+          status,
+          late_time: status === 'LATE' ? (updated[id]?.late_time || nowStr) : (status ? '' : updated[id]?.late_time)
+        };
       });
       return updated;
     });
   };
 
   const handleLectureSingleStatus = (enrollmentId, status) => {
+    const nowStr = new Date().toTimeString().slice(0, 5);
     setLectureRecords(prev => ({
       ...prev,
       [enrollmentId]: {
         ...prev[enrollmentId],
-        status
+        status,
+        late_time: status === 'LATE' ? (prev[enrollmentId]?.late_time || nowStr) : (prev[enrollmentId]?.late_time || '')
+      }
+    }));
+  };
+
+  const handleLectureLateTime = (enrollmentId, late_time) => {
+    setLectureRecords(prev => ({
+      ...prev,
+      [enrollmentId]: {
+        ...prev[enrollmentId],
+        late_time
       }
     }));
   };
@@ -322,9 +371,22 @@ export default function TeacherAttendance() {
         throw new Error('Please select a subject assignment.');
       }
 
+      // 1. Strict Validation: Ensure all students marked
+      const unmarkedStudents = Object.entries(lectureRecords).filter(([_, rec]) => !rec.status);
+      if (unmarkedStudents.length > 0) {
+        throw new Error(`Please complete marking for all students before submitting. ${unmarkedStudents.length} student(s) remain unmarked.`);
+      }
+
+      // 2. Strict Validation: Ensure every late student has arrival time
+      const missingLate = Object.entries(lectureRecords).filter(([_, rec]) => rec.status === 'LATE' && !rec.late_time);
+      if (missingLate.length > 0) {
+        throw new Error(`Please enter the arrival time for all students marked Late.`);
+      }
+
       const recordsPayload = Object.entries(lectureRecords).map(([enrId, rec]) => ({
         enrollment: parseInt(enrId, 10),
         status: rec.status,
+        late_time: rec.status === 'LATE' ? (rec.late_time || null) : null,
         remarks: rec.remarks || ''
       }));
 
@@ -371,25 +433,33 @@ export default function TeacherAttendance() {
   // Daily Marking Live Summary
   const dailyMarkingSummary = useMemo(() => {
     const values = Object.values(dailyRecords);
-    const present = values.filter(v => v.status === 'PRESENT').length;
+    const rawPresent = values.filter(v => v.status === 'PRESENT').length;
     const absent = values.filter(v => v.status === 'ABSENT').length;
     const late = values.filter(v => v.status === 'LATE').length;
     const excused = values.filter(v => v.status === 'EXCUSED').length;
+    const unmarked = values.filter(v => !v.status).length;
     const total = values.length;
-    const rate = total > 0 ? (((present + late) / total) * 100).toFixed(1) : '0.0';
-    return { present, absent, late, excused, total, rate };
+    // Business rule: latecomers are present! present count MUST equal PRESENT + LATE
+    const present = rawPresent + late;
+    const markedTotal = rawPresent + absent + late + excused;
+    const rate = total > 0 && markedTotal > 0 ? ((present / total) * 100).toFixed(1) : '0.0';
+    return { present, rawPresent, absent, late, excused, unmarked, total, rate };
   }, [dailyRecords]);
 
   // Lecture Marking Live Summary
   const lectureMarkingSummary = useMemo(() => {
     const values = Object.values(lectureRecords);
-    const present = values.filter(v => v.status === 'PRESENT').length;
+    const rawPresent = values.filter(v => v.status === 'PRESENT').length;
     const absent = values.filter(v => v.status === 'ABSENT').length;
     const late = values.filter(v => v.status === 'LATE').length;
     const excused = values.filter(v => v.status === 'EXCUSED').length;
+    const unmarked = values.filter(v => !v.status).length;
     const total = values.length;
-    const rate = total > 0 ? (((present + late) / total) * 100).toFixed(1) : '0.0';
-    return { present, absent, late, excused, total, rate };
+    // Business rule: latecomers are present! present count MUST equal PRESENT + LATE
+    const present = rawPresent + late;
+    const markedTotal = rawPresent + absent + late + excused;
+    const rate = total > 0 && markedTotal > 0 ? ((present / total) * 100).toFixed(1) : '0.0';
+    return { present, rawPresent, absent, late, excused, unmarked, total, rate };
   }, [lectureRecords]);
 
   const filteredLectureStudents = useMemo(() => {
@@ -702,8 +772,12 @@ export default function TeacherAttendance() {
                                         </span>
                                       )}
                                       {stStatus === 'LATE' && (
-                                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                                          Late
+                                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs whitespace-nowrap">
+                                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                                          <span>Present</span>
+                                          <span className="text-amber-700 font-semibold">
+                                            (Late · {student.today_late_time || (dailyRecords[student.enrollment_id]?.late_time ? dailyRecords[student.enrollment_id].late_time : 'Late')})
+                                          </span>
                                         </span>
                                       )}
                                       {stStatus === 'EXCUSED' && (
@@ -711,7 +785,7 @@ export default function TeacherAttendance() {
                                           Excused
                                         </span>
                                       )}
-                                      {stStatus === 'NOT_RECORDED' && (
+                                      {(stStatus === 'NOT_RECORDED' || !stStatus || stStatus === 'UNMARKED') && (
                                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-500">
                                           Not marked
                                         </span>
@@ -963,6 +1037,23 @@ export default function TeacherAttendance() {
                 </div>
               )}
 
+              {canEditDaily && (!isDailyRecorded || dailyMarkingSummary.unmarked > 0) && (
+                <div className="p-4 bg-teal-50 border border-teal-300 text-teal-950 rounded-2xl flex items-center justify-between text-xs shadow-xs">
+                  <div className="flex items-center gap-3">
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
+                    <div>
+                      <span className="font-bold text-teal-950 text-sm block">Take Attendance — Session Unmarked</span>
+                      <span className="text-teal-700">Attendance has not been submitted for this session. Mark each student&apos;s status below.</span>
+                    </div>
+                  </div>
+                  {dailyMarkingSummary.unmarked > 0 && (
+                    <span className="px-3 py-1 bg-amber-100 text-amber-900 border border-amber-300 rounded-xl font-bold font-mono">
+                      {dailyMarkingSummary.unmarked} Unmarked
+                    </span>
+                  )}
+                </div>
+              )}
+
               {/* 4 Summary Stat Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-4">
@@ -1082,7 +1173,7 @@ export default function TeacherAttendance() {
                         </tr>
                       ) : (
                         dailyStudentsList.map((student, idx) => {
-                          const currentRec = dailyRecords[student.enrollment_id] || { status: 'PRESENT', remarks: '' };
+                          const currentRec = dailyRecords[student.enrollment_id] || { status: null, late_time: '', remarks: '' };
 
                           return (
                             <tr key={student.enrollment_id} className="hover:bg-slate-50 transition">
@@ -1161,6 +1252,21 @@ export default function TeacherAttendance() {
                                     Excused
                                   </button>
                                 </div>
+
+                                {currentRec.status === 'LATE' && (
+                                  <div className="flex items-center gap-1.5 mt-2 bg-amber-50/80 px-2 py-1 rounded-lg border border-amber-200">
+                                    <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                    <span className="text-[10px] font-bold text-amber-800 shrink-0">Arrival Time:</span>
+                                    <input
+                                      type="time"
+                                      disabled={!canEditDaily}
+                                      value={currentRec.late_time || ''}
+                                      onChange={(e) => handleDailyLateTime(student.enrollment_id, e.target.value)}
+                                      className="px-2 py-0.5 text-xs font-semibold bg-white border border-amber-300 rounded text-amber-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                      required
+                                    />
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3 px-4">
                                 <input
@@ -1173,6 +1279,11 @@ export default function TeacherAttendance() {
                                 />
                               </td>
                               <td className="py-3 px-4 text-center">
+                                {!currentRec.status && (
+                                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 border border-slate-200">
+                                    Unmarked
+                                  </span>
+                                )}
                                 {currentRec.status === 'PRESENT' && (
                                   <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                     P
@@ -1184,8 +1295,12 @@ export default function TeacherAttendance() {
                                   </span>
                                 )}
                                 {currentRec.status === 'LATE' && (
-                                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                                    L
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs whitespace-nowrap" title={currentRec.late_time ? `Present - Arrived late at ${currentRec.late_time}` : 'Present (Late)'}>
+                                    <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                                    <span>P</span>
+                                    <span className="text-amber-700 font-semibold">
+                                      (Late{currentRec.late_time ? ` · ${currentRec.late_time}` : ''})
+                                    </span>
                                   </span>
                                 )}
                                 {currentRec.status === 'EXCUSED' && (
@@ -1209,6 +1324,9 @@ export default function TeacherAttendance() {
                     <span className="text-rose-600">{dailyMarkingSummary.absent} Absent</span> &bull;{' '}
                     <span className="text-amber-600">{dailyMarkingSummary.late} Late</span> &bull;{' '}
                     <span className="text-sky-600">{dailyMarkingSummary.excused} Excused</span>
+                    {dailyMarkingSummary.unmarked > 0 && (
+                      <span> &bull; <span className="text-amber-700 font-bold">{dailyMarkingSummary.unmarked} Unmarked</span></span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-3">
@@ -1377,7 +1495,7 @@ export default function TeacherAttendance() {
                   ) : (
                     filteredLectureStudents.map((st, idx) => {
                       const enrId = st.enrollment_id || st.id;
-                      const currentRec = lectureRecords[enrId] || { status: 'PRESENT', remarks: '' };
+                      const currentRec = lectureRecords[enrId] || { status: null, late_time: '', remarks: '' };
 
                       return (
                         <tr key={enrId} className="hover:bg-slate-50 transition">
@@ -1452,6 +1570,20 @@ export default function TeacherAttendance() {
                                 Excused
                               </button>
                             </div>
+
+                            {currentRec.status === 'LATE' && (
+                              <div className="flex items-center gap-1.5 mt-2 bg-amber-50/80 px-2 py-1 rounded-lg border border-amber-200">
+                                <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                <span className="text-[10px] font-bold text-amber-800 shrink-0">Arrival Time:</span>
+                                <input
+                                  type="time"
+                                  value={currentRec.late_time || ''}
+                                  onChange={(e) => handleLectureLateTime(enrId, e.target.value)}
+                                  className="px-2 py-0.5 text-xs font-semibold bg-white border border-amber-300 rounded text-amber-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                  required
+                                />
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-4">
                             <input
@@ -1463,6 +1595,11 @@ export default function TeacherAttendance() {
                             />
                           </td>
                           <td className="py-3 px-4 text-center">
+                            {!currentRec.status && (
+                              <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 border border-slate-200">
+                                Unmarked
+                              </span>
+                            )}
                             {currentRec.status === 'PRESENT' && (
                               <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                 Present
@@ -1474,8 +1611,12 @@ export default function TeacherAttendance() {
                               </span>
                             )}
                             {currentRec.status === 'LATE' && (
-                              <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                                Late
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs whitespace-nowrap" title={currentRec.late_time ? `Present - Arrived late at ${currentRec.late_time}` : 'Present (Late)'}>
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                                <span>P</span>
+                                <span className="text-amber-700 font-semibold">
+                                  (Late{currentRec.late_time ? ` · ${currentRec.late_time}` : ''})
+                                </span>
                               </span>
                             )}
                             {currentRec.status === 'EXCUSED' && (
@@ -1497,7 +1638,11 @@ export default function TeacherAttendance() {
               <div className="text-xs font-bold text-slate-700">
                 Period {lecturePeriod} Roster: <span className="text-emerald-700">{lectureMarkingSummary.present} Present</span> &bull;{' '}
                 <span className="text-rose-600">{lectureMarkingSummary.absent} Absent</span> &bull;{' '}
+                <span className="text-amber-600">{lectureMarkingSummary.late} Late</span> &bull;{' '}
                 <span className="text-slate-500">{lectureMarkingSummary.total} Total</span>
+                {lectureMarkingSummary.unmarked > 0 && (
+                  <span> &bull; <span className="text-amber-700 font-bold">{lectureMarkingSummary.unmarked} Unmarked</span></span>
+                )}
               </div>
 
               <button

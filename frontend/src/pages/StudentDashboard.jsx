@@ -171,6 +171,9 @@ export default function StudentDashboard() {
             </div>
             <p className="text-xs text-slate-500 mt-1">
               Missed {attendance?.absent_sessions || 0} recorded sessions
+              {attendance?.late_sessions > 0 && (
+                <span className="text-amber-700 font-semibold"> &bull; {attendance.late_sessions} late</span>
+              )}
             </p>
           </div>
 

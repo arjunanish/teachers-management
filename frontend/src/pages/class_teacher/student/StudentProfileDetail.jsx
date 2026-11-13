@@ -440,6 +440,11 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                     <span className="text-xs text-slate-500 font-medium">
                       Total Sessions: <strong className="text-slate-800">{prog.total_sessions}</strong>
                     </span>
+                    {prog.late_sessions > 0 && (
+                      <span className="text-xs text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 font-medium">
+                        Late: <strong className="font-bold">{prog.late_sessions}</strong>
+                      </span>
+                    )}
                     <span className={`px-2.5 py-1 rounded-md text-xs font-bold border ${
                       prog.attendance_percentage >= 75
                         ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
@@ -506,6 +511,49 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                     </tbody>
                   </table>
                 </div>
+
+                {prog.recent_logs && prog.recent_logs.length > 0 && (
+                  <div className="pt-3 border-t border-slate-100">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-bold text-slate-800 uppercase tracking-wide">Recent Attendance Logs</span>
+                      <span className="text-[10px] text-slate-400">Chronological history with arrival timestamps</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                      {prog.recent_logs.slice(0, 9).map((log, lIdx) => (
+                        <div key={lIdx} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 text-xs flex items-center justify-between">
+                          <div className="truncate pr-2">
+                            <div className="font-bold text-slate-800 text-[11px] truncate max-w-[130px]">{log.subject}</div>
+                            <div className="text-[10px] text-slate-400 font-mono">{log.date}</div>
+                          </div>
+                          <div className="shrink-0">
+                            {log.status === 'PRESENT' && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                Present
+                              </span>
+                            )}
+                            {log.status === 'LATE' && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs whitespace-nowrap" title={log.late_time ? `Present - Arrived late at ${log.late_time}` : 'Present (Late)'}>
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                                <span>Present</span>
+                                <span className="text-amber-700 font-semibold">(Late · {log.late_time || 'Late'})</span>
+                              </span>
+                            )}
+                            {log.status === 'ABSENT' && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                                Absent
+                              </span>
+                            )}
+                            {log.status === 'EXCUSED' && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
+                                Excused
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>

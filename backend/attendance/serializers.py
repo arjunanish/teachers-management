@@ -14,6 +14,7 @@ class AttendanceRecordItemSerializer(serializers.Serializer):
         queryset=StudentAcademicEnrollment.objects.all()
     )
     status = serializers.ChoiceField(choices=AttendanceRecord.Status.choices)
+    late_time = serializers.TimeField(required=False, allow_null=True)
     remarks = serializers.CharField(max_length=150, required=False, allow_blank=True)
 
 
@@ -23,7 +24,7 @@ class AttendanceRecordSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = AttendanceRecord
-        fields = ['id', 'enrollment', 'roll_number', 'student_name', 'status', 'remarks']
+        fields = ['id', 'enrollment', 'roll_number', 'student_name', 'status', 'late_time', 'remarks']
         read_only_fields = ['id']
 
 
@@ -149,6 +150,7 @@ class BulkAttendanceCreateSerializer(serializers.ModelSerializer):
                     session=session,
                     enrollment=item['enrollment'],
                     status=item['status'],
+                    late_time=item.get('late_time') if item['status'] == AttendanceRecord.Status.LATE else None,
                     remarks=item.get('remarks', '')
                 )
                 for item in records_data

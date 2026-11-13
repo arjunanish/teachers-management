@@ -301,6 +301,70 @@ class AcademicClass(models.Model):
             return (self.year_number * 2) - 1
         return self.year_number * 2
 
+    def save(self, *args, **kwargs):
+        # 1. Auto-inherit Class Teacher from existing sibling in same batch if unassigned
+        if not self.class_teacher_id and self.course_id and self.academic_year_id:
+            sibling = AcademicClass.objects.filter(
+                course_id=self.course_id,
+                academic_year_id=self.academic_year_id,
+                class_teacher__isnull=False
+            ).exclude(pk=self.pk).select_related('class_teacher').first()
+            if sibling and sibling.class_teacher:
+                self.class_teacher = sibling.class_teacher
+
+        super().save(*args, **kwargs)
+
+        # 2. Batch-wide Class Teacher propagation
+        if self.class_teacher_id and self.class_teacher and self.course_id and self.academic_year_id:
+            # Sync ClassTeacherAssignment for self
+            try:
+                from faculty.models import ClassTeacherAssignment
+                if getattr(self.class_teacher, 'user', None):
+                    ClassTeacherAssignment.objects.update_or_create(
+                        academic_class=self,
+                        defaults={'faculty': self.class_teacher.user}
+                    )
+            except Exception:
+                pass
+
+            # Sync class_teacher and ClassTeacherAssignment to all sibling classes in this batch
+            siblings = AcademicClass.objects.filter(
+                course_id=self.course_id,
+                academic_year_id=self.academic_year_id
+            ).exclude(pk=self.pk)
+
+            for sib in siblings:
+                if sib.class_teacher_id != self.class_teacher_id:
+                    AcademicClass.objects.filter(pk=sib.pk).update(class_teacher=self.class_teacher)
+                try:
+                    from faculty.models import ClassTeacherAssignment
+                    if getattr(self.class_teacher, 'user', None):
+                        ClassTeacherAssignment.objects.update_or_create(
+                            academic_class=sib,
+                            defaults={'faculty': self.class_teacher.user}
+                        )
+                except Exception:
+                    pass
+        elif not self.class_teacher_id and self.course_id and self.academic_year_id:
+            # If still unassigned, check if any sibling has a ClassTeacherAssignment
+            try:
+                from faculty.models import ClassTeacherAssignment
+                sibling_cta = ClassTeacherAssignment.objects.filter(
+                    academic_class__course_id=self.course_id,
+                    academic_class__academic_year_id=self.academic_year_id
+                ).exclude(academic_class=self).select_related('faculty__teacher_profile').first()
+                if sibling_cta and sibling_cta.faculty:
+                    ClassTeacherAssignment.objects.update_or_create(
+                        academic_class=self,
+                        defaults={'faculty': sibling_cta.faculty}
+                    )
+                    tp = getattr(sibling_cta.faculty, 'teacher_profile', None)
+                    if tp:
+                        AcademicClass.objects.filter(pk=self.pk).update(class_teacher=tp)
+                        self.class_teacher = tp
+            except Exception:
+                pass
+
     def __str__(self):
         return f"{self.course.code} S{self.current_semester} {self.get_year_number_display()} ({self.academic_year.name})"
 

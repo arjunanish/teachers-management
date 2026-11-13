@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 from django.apps import apps
 from django.db import transaction
-from django.db.models import Q, Count, Avg, F
+from django.db.models import Q, Count, Avg, F, Max
 from django.utils import timezone
 from django.shortcuts import render, get_object_or_404
 
@@ -32,6 +32,7 @@ from academics.models import (
     AcademicClass,
     Department,
     DepartmentHODAssignment,
+    CourseBasket,
     CourseBasketItem,
 )
 from students.models import (
@@ -102,19 +103,86 @@ class FacultyProfileListView(generics.ListAPIView):
         return qs
 
 
+def sync_batch_class_teachers(dept=None):
+    """
+    Ensures that within each (course, academic_year) cohort batch, all AcademicClass records
+    share the active ClassTeacherAssignment and class_teacher.
+    """
+    from academics.models import AcademicClass
+    from faculty.models import ClassTeacherAssignment
+
+    base_qs = AcademicClass.objects.all()
+    if dept:
+        base_qs = base_qs.filter(course__department=dept)
+
+    # Use order_by() before distinct() to prevent Meta.ordering from breaking distinct on specific fields
+    batches = base_qs.order_by().values('course_id', 'academic_year_id').distinct()
+
+    for b in batches:
+        course_id, ay_id = b['course_id'], b['academic_year_id']
+        classes = list(AcademicClass.objects.filter(
+            course_id=course_id,
+            academic_year_id=ay_id
+        ).select_related('class_teacher__user'))
+
+        if len(classes) <= 1:
+            for c in classes:
+                if c.class_teacher and getattr(c.class_teacher, 'user', None):
+                    ClassTeacherAssignment.objects.get_or_create(
+                        academic_class=c,
+                        defaults={'faculty': c.class_teacher.user}
+                    )
+            continue
+
+        active_teacher_profile = None
+        active_faculty_user = None
+
+        # Check AcademicClass.class_teacher
+        for c in classes:
+            if c.class_teacher and getattr(c.class_teacher, 'user', None):
+                active_teacher_profile = c.class_teacher
+                active_faculty_user = c.class_teacher.user
+                break
+
+        # Check ClassTeacherAssignment if not found
+        if not active_faculty_user:
+            cta = ClassTeacherAssignment.objects.filter(
+                academic_class__in=classes
+            ).select_related('faculty__teacher_profile').first()
+            if cta and cta.faculty:
+                active_faculty_user = cta.faculty
+                active_teacher_profile = getattr(cta.faculty, 'teacher_profile', None)
+
+        if active_faculty_user:
+            for c in classes:
+                ClassTeacherAssignment.objects.update_or_create(
+                    academic_class=c,
+                    defaults={'faculty': active_faculty_user}
+                )
+                if active_teacher_profile and c.class_teacher != active_teacher_profile:
+                    AcademicClass.objects.filter(pk=c.pk).update(class_teacher=active_teacher_profile)
+                    c.class_teacher = active_teacher_profile
+
+
 class ClassTeacherAssignmentView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         user = request.user
         try:
+            dept = None
+            if user.role == CustomUser.Role.HOD:
+                dept = resolve_safe_hod_department(user)
+                if not dept:
+                    return Response([], status=status.HTTP_200_OK)
+
+            # Auto-inherit & sync class teachers batch-wide across all configured semesters
+            sync_batch_class_teachers(dept=dept)
+
             qs = ClassTeacherAssignment.objects.select_related('academic_class__course__department', 'faculty')
             if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
                 assignments = qs.all()
             elif user.role == CustomUser.Role.HOD:
-                dept = resolve_safe_hod_department(user)
-                if not dept:
-                    return Response([], status=status.HTTP_200_OK)
                 assignments = qs.filter(academic_class__course__department=dept)
             elif user.role == CustomUser.Role.TEACHER:
                 assignments = qs.filter(faculty=user)
@@ -181,6 +249,7 @@ class ClassTeacherAssignmentView(APIView):
                 )
 
             with transaction.atomic():
+                # 1. Update/create for target class
                 assignment, created = ClassTeacherAssignment.objects.update_or_create(
                     academic_class=academic_class,
                     defaults={'faculty': faculty_user}
@@ -188,7 +257,22 @@ class ClassTeacherAssignmentView(APIView):
 
                 if teacher_profile and hasattr(academic_class, 'class_teacher'):
                     academic_class.class_teacher = teacher_profile
-                    academic_class.save()
+                    academic_class.save(update_fields=['class_teacher'])
+
+                # 2. Sync Class Teacher batch-wide across ALL semesters of this (course, academic_year)
+                sibling_classes = AcademicClass.objects.filter(
+                    course_id=academic_class.course_id,
+                    academic_year_id=academic_class.academic_year_id
+                ).exclude(pk=academic_class.pk)
+
+                for sib in sibling_classes:
+                    ClassTeacherAssignment.objects.update_or_create(
+                        academic_class=sib,
+                        defaults={'faculty': faculty_user}
+                    )
+                    if teacher_profile and hasattr(sib, 'class_teacher'):
+                        sib.class_teacher = teacher_profile
+                        sib.save(update_fields=['class_teacher'])
 
             faculty_name = faculty_user.get_full_name() or faculty_user.username
             desig = getattr(teacher_profile, 'designation', 'Assistant Professor') if teacher_profile else 'Assistant Professor'
@@ -201,7 +285,7 @@ class ClassTeacherAssignmentView(APIView):
                 "faculty_name": faculty_name,
                 "designation": desig,
                 "status": "Assigned",
-                "message": f"Successfully assigned {faculty_name} as Class Teacher."
+                "message": f"Successfully assigned {faculty_name} as Class Teacher across this batch."
             }, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
         except Exception as err:
@@ -325,8 +409,7 @@ class HODDashboardSummaryView(APIView):
 
         cross_dept_pending_count = TeacherAssignment.objects.filter(
             teacher__department=dept,
-            approval_status='PENDING',
-            is_active=True
+            approval_status='PENDING'
         ).count()
 
         pending_count = pending_teachers_qs.count() + cross_dept_pending_count
@@ -341,12 +424,44 @@ class HODDashboardSummaryView(APIView):
                 "status": "New"
             })
 
+        for ta in TeacherAssignment.objects.filter(
+            teacher__department=dept,
+            approval_status='PENDING'
+        ).select_related(
+            'teacher__user',
+            'academic_class__course__department',
+            'subject',
+            'course_basket_item'
+        )[:5]:
+            req_dept = (
+                ta.academic_class.course.department.name
+                if (ta.academic_class and ta.academic_class.course and ta.academic_class.course.department)
+                else "External Department"
+            )
+            sub_code = ta.subject.code if ta.subject else (ta.course_basket_item.code if ta.course_basket_item else "Paper")
+            t_name = ta.teacher.user.get_full_name() or ta.teacher.user.username
+            pending_items.append({
+                "id": str(ta.id),
+                "request_type": f"Cross-Dept Teaching ({sub_code})",
+                "submitted_by": f"{t_name} (Requested by {req_dept})",
+                "meta": f"Teaching Request · {ta.created_at.strftime('%b %d') if hasattr(ta, 'created_at') and ta.created_at else 'Recent'}",
+                "status": "Pending",
+                "is_cross_dept": True
+            })
+
         late_comers = []
         try:
             if getattr(dept, 'is_language_department', False):
-                late_filter = Q(session__assignment__teacher__department=dept) | Q(session__assignment__subject__course__department=dept)
+                late_filter = (
+                    Q(session__assignment__teacher__department=dept) |
+                    Q(session__assignment__subject__course__department=dept)
+                )
             else:
-                late_filter = Q(session__assignment__academic_class__course__department=dept)
+                late_filter = (
+                    Q(session__assignment__academic_class__course__department=dept) |
+                    Q(session__academic_class__course__department=dept) |
+                    Q(enrollment__student__department=dept)
+                )
 
             late_records = AttendanceRecord.objects.filter(
                 late_filter,
@@ -354,19 +469,48 @@ class HODDashboardSummaryView(APIView):
                 status='LATE'
             ).select_related(
                 'enrollment__student__user',
-                'session__assignment__academic_class'
+                'enrollment__academic_class__course',
+                'enrollment__academic_class__academic_year',
+                'session__assignment__academic_class__course',
+                'session__assignment__academic_class__academic_year',
+                'session__academic_class__course',
+                'session__academic_class__academic_year'
             ).order_by('-id')[:5]
 
             for r in late_records:
-                cls_obj = r.session.assignment.academic_class if r.session and r.session.assignment else None
-                sem_str = f"S{cls_obj.year_number * 2 - 1}" if (cls_obj and hasattr(cls_obj, 'year_number')) else getattr(cls_obj, 'name', 'Class')
-                arr_time = r.session.start_time.strftime("%I:%M %p") if getattr(r.session, 'start_time', None) else "09:45 AM"
+                cls_obj = r.session.academic_class or (r.session.assignment.academic_class if r.session and r.session.assignment else None) or (r.enrollment.academic_class if r.enrollment else None)
+                course_code = cls_obj.course.code if cls_obj and cls_obj.course else "BCA"
+                course_name = cls_obj.course.name if cls_obj and cls_obj.course else ""
+                year_num = cls_obj.year_number if cls_obj and hasattr(cls_obj, 'year_number') else 1
+                year_of_study = f"Year {year_num}"
+                admission_batch = cls_obj.academic_year.name if cls_obj and cls_obj.academic_year else ""
+                sem_num = getattr(cls_obj, 'current_semester', None) or (year_num * 2 - 1)
+                semester = f"Sem {sem_num}"
+                academic_class_id = cls_obj.id if cls_obj else None
+                class_name = f"{course_code} {semester}" if course_code else str(cls_obj)
+                cohort_display = f"{course_code} · {year_of_study} · {semester}"
+
+                arr_time = r.late_time.strftime("%I:%M %p").lstrip('0') if r.late_time else (r.created_at.strftime("%I:%M %p").lstrip('0') if hasattr(r, 'created_at') and r.created_at else "Late")
                 student_user = r.enrollment.student.user if hasattr(r, 'enrollment') and r.enrollment else None
+                student_name = (student_user.get_full_name() or student_user.username) if student_user else "Student"
+                display = f"{student_name} — {cohort_display} · Late at {arr_time}"
+
                 late_comers.append({
                     "id": str(r.enrollment.student.id) if r.enrollment else str(r.id),
-                    "name": (student_user.get_full_name() or student_user.username) if student_user else "Student",
-                    "class_name": sem_str,
-                    "arrival_time": arr_time
+                    "name": student_name,
+                    "course_code": course_code,
+                    "course_name": course_name,
+                    "class_name": class_name,
+                    "year_of_study": year_of_study,
+                    "admission_batch": admission_batch,
+                    "semester_number": sem_num,
+                    "semester": semester,
+                    "cohort_display": cohort_display,
+                    "academic_class_id": academic_class_id,
+                    "time": arr_time,
+                    "arrival_time": arr_time,
+                    "late_time": r.late_time.strftime("%H:%M") if r.late_time else None,
+                    "display": display
                 })
         except Exception:
             pass
@@ -374,6 +518,7 @@ class HODDashboardSummaryView(APIView):
         semester_attendance = []
         total_records_all = 0
         present_records_all = 0
+        batch_cohorts = []
         try:
             if getattr(dept, 'is_language_department', False):
                 for sem_num in [1, 2, 3, 4, 5, 6]:
@@ -392,21 +537,88 @@ class HODDashboardSummaryView(APIView):
                         total_records_all += tot
                         present_records_all += pres
             else:
-                active_classes = AcademicClass.objects.filter(
-                    course__department=dept,
-                    is_active=True
-                ).order_by('year_number')
+                # Group active cohorts by (course, admission_batch) and select ONLY the latest active semester per batch
+                batches = (
+                    AcademicClass.objects.filter(course__department=dept, is_active=True)
+                    .order_by()
+                    .values('course_id', 'academic_year_id')
+                    .distinct()
+                )
 
-                for ac in active_classes:
-                    sem_label = f"Semester {ac.year_number * 2 - 1}" if hasattr(ac, 'year_number') else str(ac)
+                for b in batches:
+                    c_id, ay_id = b['course_id'], b['academic_year_id']
+                    b_classes = AcademicClass.objects.filter(
+                        course_id=c_id,
+                        academic_year_id=ay_id,
+                        is_active=True
+                    ).select_related('course', 'academic_year')
+
+                    max_b_sem = (
+                        CourseBasket.objects.filter(
+                            academic_class__in=b_classes,
+                            is_active=True
+                        ).aggregate(max_sem=Max('semester_number'))['max_sem']
+                    )
+
+                    latest_cls = None
+                    if max_b_sem:
+                        latest_basket = CourseBasket.objects.filter(
+                            academic_class__in=b_classes,
+                            semester_number=max_b_sem,
+                            is_active=True
+                        ).select_related('academic_class').first()
+                        if latest_basket:
+                            latest_cls = latest_basket.academic_class
+
+                    if not latest_cls:
+                        latest_cls = b_classes.order_by('-year_number').first()
+
+                    if not latest_cls:
+                        continue
+
+                    latest_sem = (
+                        max_b_sem or
+                        getattr(latest_cls, 'current_semester', None) or
+                        (latest_cls.year_number * 2 - 1 if hasattr(latest_cls, 'year_number') else 1)
+                    )
+
+                    batch_cohorts.append({
+                        'class': latest_cls,
+                        'batch_classes': b_classes,
+                        'course': latest_cls.course,
+                        'academic_year': latest_cls.academic_year,
+                        'semester_number': latest_sem,
+                        'year_number': latest_cls.year_number,
+                    })
+
+                # Sort cohorts by semester number ascending (e.g. S1, S3, S5)
+                batch_cohorts.sort(key=lambda x: x['semester_number'])
+
+                seen_labels = set()
+                multiple_courses = len({c['course'].id for c in batch_cohorts}) > 1
+
+                for cohort in batch_cohorts:
+                    ac = cohort['class']
+                    sem_num = cohort['semester_number']
+                    sem_label = f"Semester {sem_num}"
+                    if multiple_courses or sem_label in seen_labels:
+                        sem_label = f"Semester {sem_num} ({ac.course.code})"
+                    seen_labels.add(sem_label)
+
                     records = AttendanceRecord.objects.filter(
-                        session__assignment__academic_class=ac
+                        Q(session__assignment__academic_class=ac) |
+                        Q(session__academic_class=ac)
                     )
                     tot = records.count()
                     pres = records.filter(status__in=['PRESENT', 'LATE']).count()
                     rate = round((pres / tot * 100), 1) if tot > 0 else 0.0
+
                     semester_attendance.append({
+                        "id": ac.id,
                         "label": sem_label,
+                        "semester_number": sem_num,
+                        "batch": ac.academic_year.name if ac.academic_year else "",
+                        "course_code": ac.course.code if ac.course else "",
                         "percentage": rate
                     })
                     total_records_all += tot
@@ -483,10 +695,13 @@ class HODDashboardSummaryView(APIView):
             "classes": []
         }
         try:
-            dept_active_classes = AcademicClass.objects.filter(
-                course__department=dept,
-                is_active=True
-            ).order_by('year_number')
+            if getattr(dept, 'is_language_department', False) or not batch_cohorts:
+                dept_active_classes = AcademicClass.objects.filter(
+                    course__department=dept,
+                    is_active=True
+                ).order_by('year_number')
+            else:
+                dept_active_classes = [c['class'] for c in batch_cohorts]
 
             total_dept_students = 0
             total_dept_present = 0
@@ -652,8 +867,7 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
 
         pending_assignments = TeacherAssignment.objects.filter(
             teacher__department=dept,
-            approval_status='PENDING',
-            is_active=True
+            approval_status='PENDING'
         ).select_related(
             'teacher__user',
             'teacher__department',
@@ -730,9 +944,10 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
 
         if action_choice == 'APPROVE':
             assignment.approval_status = 'APPROVED'
+            assignment.is_active = True
             assignment.approved_by = request.user
             assignment.approval_date = timezone.now()
-            assignment.save(update_fields=['approval_status', 'approved_by', 'approval_date', 'updated_at'])
+            assignment.save(update_fields=['approval_status', 'is_active', 'approved_by', 'approval_date', 'updated_at'])
 
             # Send Notification to Requesting Department HODs
             if requesting_dept:
@@ -1219,6 +1434,7 @@ class HODFacultyManagementViewSet(viewsets.ViewSet):
         assigned_status = 'PENDING' if is_cross_dept else 'APPROVED'
         approved_by_user = None if is_cross_dept else request.user
         approval_date_val = None if is_cross_dept else timezone.now()
+        is_active_val = not is_cross_dept
 
         with transaction.atomic():
             assignment = TeacherAssignment.objects.select_for_update().filter(
@@ -1233,7 +1449,7 @@ class HODFacultyManagementViewSet(viewsets.ViewSet):
                     academic_class=academic_class,
                     subject=subject,
                     course_basket_item=basket_item,
-                    is_active=True,
+                    is_active=is_active_val,
                     approval_status=assigned_status,
                     approved_by=approved_by_user,
                     approval_date=approval_date_val
@@ -1245,7 +1461,7 @@ class HODFacultyManagementViewSet(viewsets.ViewSet):
                 )
             else:
                 assignment.course_basket_item = basket_item
-                assignment.is_active = True
+                assignment.is_active = is_active_val
                 assignment.approval_status = assigned_status
                 assignment.approved_by = approved_by_user
                 assignment.approval_date = approval_date_val
@@ -1690,7 +1906,22 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 })
             serializer.instance = assignment
 
-        serializer.save()
+        teacher = serializer.validated_data.get('teacher')
+        acad_class = serializer.validated_data.get('academic_class')
+        teacher_dept_id = getattr(teacher, 'department_id', None)
+        class_dept_id = getattr(acad_class.course, 'department_id', None) if (acad_class and hasattr(acad_class, 'course')) else None
+        is_cross_dept = bool(teacher_dept_id and class_dept_id and teacher_dept_id != class_dept_id)
+        assigned_status = 'PENDING' if is_cross_dept else 'APPROVED'
+        approved_by_user = None if is_cross_dept else user
+        approval_date_val = None if is_cross_dept else timezone.now()
+        is_active_val = not is_cross_dept
+
+        serializer.save(
+            approval_status=assigned_status,
+            approved_by=approved_by_user,
+            approval_date=approval_date_val,
+            is_active=is_active_val
+        )
 
     def perform_update(self, serializer):
         user = self.request.user
@@ -1773,7 +2004,8 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
 
         existing_qs = TeacherAssignment.objects.filter(
             academic_class=academic_class,
-            is_active=True
+        ).filter(
+            Q(is_active=True) | Q(approval_status='PENDING')
         )
         if semester_number:
             existing_qs = existing_qs.filter(subject__semester_number=semester_number)
@@ -1822,15 +2054,42 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 basket_item = CourseBasketItem.objects.filter(id=item_id).first() if item_id else None
 
                 is_cross_dept = (teacher.department_id != dept.id)
-                assigned_status = 'PENDING' if is_cross_dept else 'APPROVED'
-                approved_by_user = None if is_cross_dept else user
-                approval_date_val = None if is_cross_dept else timezone.now()
 
                 assignment = TeacherAssignment.objects.filter(
                     academic_class=academic_class,
                     subject=subject,
-                    is_active=True
                 ).first()
+
+                existing_tuple = None
+                if not assignment:
+                    existing_tuple = TeacherAssignment.objects.filter(
+                        teacher=teacher,
+                        academic_class=academic_class,
+                        subject=subject
+                    ).first()
+
+                prior_assign = assignment or existing_tuple
+                is_same_approved_teacher = bool(
+                    prior_assign and
+                    prior_assign.teacher_id == teacher.id and
+                    prior_assign.approval_status == 'APPROVED'
+                )
+
+                if is_same_approved_teacher:
+                    assigned_status = 'APPROVED'
+                    approved_by_user = prior_assign.approved_by or user
+                    approval_date_val = prior_assign.approval_date or timezone.now()
+                    is_active_val = True
+                elif is_cross_dept:
+                    assigned_status = 'PENDING'
+                    approved_by_user = None
+                    approval_date_val = None
+                    is_active_val = False
+                else:
+                    assigned_status = 'APPROVED'
+                    approved_by_user = user
+                    approval_date_val = timezone.now()
+                    is_active_val = True
 
                 if assignment:
                     assignment.teacher = teacher
@@ -1839,34 +2098,29 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                     assignment.approval_status = assigned_status
                     assignment.approved_by = approved_by_user
                     assignment.approval_date = approval_date_val
+                    assignment.is_active = is_active_val
                     assignment.save()
+                elif existing_tuple:
+                    existing_tuple.course_basket_item = basket_item
+                    existing_tuple.assigned_date = today
+                    existing_tuple.is_active = is_active_val
+                    existing_tuple.approval_status = assigned_status
+                    existing_tuple.approved_by = approved_by_user
+                    existing_tuple.approval_date = approval_date_val
+                    existing_tuple.save()
+                    assignment = existing_tuple
                 else:
-                    existing_tuple = TeacherAssignment.objects.filter(
+                    assignment = TeacherAssignment.objects.create(
                         teacher=teacher,
                         academic_class=academic_class,
-                        subject=subject
-                    ).first()
-                    if existing_tuple:
-                        existing_tuple.course_basket_item = basket_item
-                        existing_tuple.assigned_date = today
-                        existing_tuple.is_active = True
-                        existing_tuple.approval_status = assigned_status
-                        existing_tuple.approved_by = approved_by_user
-                        existing_tuple.approval_date = approval_date_val
-                        existing_tuple.save()
-                        assignment = existing_tuple
-                    else:
-                        assignment = TeacherAssignment.objects.create(
-                            teacher=teacher,
-                            academic_class=academic_class,
-                            subject=subject,
-                            course_basket_item=basket_item,
-                            assigned_date=today,
-                            approval_status=assigned_status,
-                            approved_by=approved_by_user,
-                            approval_date=approval_date_val,
-                            is_active=True
-                        )
+                        subject=subject,
+                        course_basket_item=basket_item,
+                        assigned_date=today,
+                        approval_status=assigned_status,
+                        approved_by=approved_by_user,
+                        approval_date=approval_date_val,
+                        is_active=is_active_val
+                    )
 
                 saved_records.append({
                     "assignment_id": assignment.id,
@@ -1915,11 +2169,20 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
         if action_val not in ['APPROVE', 'REJECT']:
             return Response({"detail": "action must be APPROVE or REJECT."}, status=status.HTTP_400_BAD_REQUEST)
 
-        assignment.approval_status = 'APPROVED' if action_val == 'APPROVE' else 'REJECTED'
-        assignment.approved_by = request.user
-        assignment.approval_date = timezone.now()
-        if action_val == 'REJECT':
+        if request.user.role == CustomUser.Role.HOD:
+            dept = resolve_safe_hod_department(request.user)
+            if dept and assignment.teacher.department_id != dept.id:
+                raise PermissionDenied("You can only action requests involving faculty from your own department.")
+
+        if action_val == 'APPROVE':
+            assignment.approval_status = 'APPROVED'
+            assignment.is_active = True
+            assignment.approved_by = request.user
+            assignment.approval_date = timezone.now()
+        else:
+            assignment.approval_status = 'REJECTED'
             assignment.is_active = False
+
         assignment.save()
         return Response({
             "message": f"Assignment {assignment.approval_status.lower()}.",
@@ -2163,6 +2426,38 @@ class TeacherDashboardSummaryView(APIView):
                 today_marked = present_today + absent_today
                 today_attendance_pct = round((present_today / today_marked * 100), 1) if today_marked > 0 else 0.0
 
+            late_today = today_records.filter(status='LATE').values('enrollment_id').distinct().count()
+            late_comers_today = []
+            for lr in today_records.filter(status='LATE').select_related(
+                'enrollment__student__user',
+                'enrollment__academic_class__course',
+                'enrollment__academic_class__academic_year',
+                'session__academic_class__course',
+                'session__academic_class__academic_year'
+            )[:10]:
+                u = lr.enrollment.student.user
+                arr_t = lr.late_time.strftime("%I:%M %p").lstrip('0') if lr.late_time else (lr.created_at.strftime("%I:%M %p").lstrip('0') if lr.created_at else "Late")
+                cls_obj = primary_class or (lr.session.academic_class if lr.session else None) or (lr.enrollment.academic_class if lr.enrollment else None)
+                course_code = cls_obj.course.code if cls_obj and cls_obj.course else "BCA"
+                year_num = cls_obj.year_number if cls_obj and hasattr(cls_obj, 'year_number') else 1
+                year_of_study = f"Year {year_num}"
+                admission_batch = cls_obj.academic_year.name if cls_obj and cls_obj.academic_year else ""
+                sem_num = getattr(cls_obj, 'current_semester', None) or (year_num * 2 - 1)
+                semester = f"Sem {sem_num}"
+                cohort_display = f"{course_code} · {year_of_study} · {semester}"
+                late_comers_today.append({
+                    "id": str(lr.id),
+                    "student_name": u.get_full_name() or u.username,
+                    "roll_number": lr.enrollment.roll_number,
+                    "arrival_time": arr_t,
+                    "course_code": course_code,
+                    "year_of_study": year_of_study,
+                    "admission_batch": admission_batch,
+                    "semester_number": sem_num,
+                    "semester": semester,
+                    "cohort_display": cohort_display
+                })
+
             class_record_filter = (
                 Q(session__academic_class=primary_class) |
                 Q(session__assignment__academic_class=primary_class) |
@@ -2263,6 +2558,8 @@ class TeacherDashboardSummaryView(APIView):
                 "total_students": total_students,
                 "present_today": present_today,
                 "absent_today": absent_today,
+                "late_today": late_today,
+                "late_comers_today": late_comers_today,
                 "today_attendance_percentage": today_attendance_pct,
                 "monthly_attendance_percentage": monthly_pct,
                 "attendance_percentage": overall_pct,

@@ -6,19 +6,14 @@ import {
   BookOpen, 
   Calendar, 
   Building, 
-  Check, 
   ArrowLeft, 
-  CheckCircle2, 
   Loader2, 
   Search, 
   Layers, 
   ChevronDown, 
   Eye, 
-  FileCheck2, 
   Save,
   Info,
-  Clock,
-  AlertTriangle,
   Lock
 } from 'lucide-react';
 import { hodService } from '../../api/hodService';
@@ -30,8 +25,9 @@ export default function HodSubjectAllocation() {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
 
-  // Department and Structure Context
+  // Department, Structure & College Baskets Context
   const [departmentInfo, setDepartmentInfo] = useState({ name: 'Department of BCA', code: 'BCA' });
+  const [allCollegeBaskets, setAllCollegeBaskets] = useState([]);
   const [savedStructure, setSavedStructure] = useState({
     admission_batches: [],
     years_of_study: [],
@@ -39,10 +35,10 @@ export default function HodSubjectAllocation() {
     curriculum_schemes: []
   });
 
-  // Cohort Selectors
-  const [selectedBatch, setSelectedBatch] = useState('2024-2027');
-  const [selectedSemester, setSelectedSemester] = useState(1);
-  const [selectedScheme, setSelectedScheme] = useState('2024 scheme');
+  // Cohort Selectors (Dynamically synced with configured baskets)
+  const [selectedBatch, setSelectedBatch] = useState('');
+  const [selectedSemester, setSelectedSemester] = useState('');
+  const [selectedScheme, setSelectedScheme] = useState('');
 
   // Loaded Active Cohort Basket Items
   const [activeBasket, setActiveBasket] = useState(null);
@@ -115,31 +111,37 @@ export default function HodSubjectAllocation() {
     );
   }, []);
 
-  // 1. Load Academic Structure & Department Faculty List
+  // 1. Load Academic Structure, Configured Baskets & Department Faculty List
   const loadInitialData = useCallback(async () => {
     try {
       setLoading(true);
-      const [structureRes, teachersRes, crossTeachersRes, deptsRes] = await Promise.all([
+      const [structureRes, basketsList, teachersRes, crossTeachersRes, deptsRes] = await Promise.all([
         hodService.getSavedStructure(),
+        hodService.getCourseBaskets().catch(() => []),
         hodService.getFacultyProfiles(),
         hodService.getCrossDepartmentFaculty().catch(() => []),
         hodService.getDepartmentsList().catch(() => [])
       ]);
 
+      setAllCollegeBaskets(Array.isArray(basketsList) ? basketsList : []);
+
       if (structureRes?.department) {
         setDepartmentInfo(structureRes.department);
+        const batches = structureRes.admission_batches || [];
+        const schemes = structureRes.curriculum_schemes || [];
+
         setSavedStructure({
-          admission_batches: structureRes.admission_batches || [],
+          admission_batches: batches,
           years_of_study: structureRes.years_of_study || [],
           semesters: structureRes.semesters || [],
-          curriculum_schemes: structureRes.curriculum_schemes || []
+          curriculum_schemes: schemes
         });
 
-        if (structureRes.admission_batches?.length) {
-          setSelectedBatch(prev => structureRes.admission_batches.includes(prev) ? prev : structureRes.admission_batches[0]);
+        if (batches.length > 0) {
+          setSelectedBatch(prev => (prev && batches.includes(prev) ? prev : batches[0]));
         }
-        if (structureRes.curriculum_schemes?.length) {
-          setSelectedScheme(prev => structureRes.curriculum_schemes.includes(prev) ? prev : structureRes.curriculum_schemes[0]);
+        if (schemes.length > 0) {
+          setSelectedScheme(prev => (prev && schemes.includes(prev) ? prev : schemes[0]));
         }
       }
 
@@ -213,6 +215,32 @@ export default function HodSubjectAllocation() {
     loadInitialData();
   }, [loadInitialData]);
 
+  // Dynamically derive ONLY the semesters configured in College Basket for the selected batch
+  const availableSemestersForBatch = useMemo(() => {
+    if (!selectedBatch || allCollegeBaskets.length === 0) return [];
+
+    const semSet = new Set();
+    allCollegeBaskets.forEach(b => {
+      const bBatch = b.admission_batch || b.academic_year_name;
+      if (bBatch === selectedBatch && b.semester_number) {
+        semSet.add(Number(b.semester_number));
+      }
+    });
+
+    return Array.from(semSet).sort((a, b) => a - b);
+  }, [selectedBatch, allCollegeBaskets]);
+
+  // Auto-select the first valid semester whenever the batch or available semesters change
+  useEffect(() => {
+    if (availableSemestersForBatch.length > 0) {
+      if (!selectedSemester || !availableSemestersForBatch.includes(Number(selectedSemester))) {
+        setSelectedSemester(availableSemestersForBatch[0]);
+      }
+    } else {
+      setSelectedSemester('');
+    }
+  }, [availableSemestersForBatch, selectedSemester]);
+
   // Combined pool of all reachable faculty
   const combinedFacultyPool = useMemo(() => {
     return [...facultyList, ...crossFacultyList];
@@ -220,6 +248,13 @@ export default function HodSubjectAllocation() {
 
   // 2. Fetch Active Cohort Basket Courses
   const fetchActiveCohortCourses = useCallback(async () => {
+    if (!selectedBatch || !selectedSemester) {
+      setActiveBasket(null);
+      setActiveCourses([]);
+      setFacultyAssignments({});
+      return;
+    }
+
     try {
       setLoading(true);
       setActiveCourses([]);
@@ -249,7 +284,8 @@ export default function HodSubjectAllocation() {
             assigned_teacher_id: it.assigned_teacher_id || null,
             assigned_teacher_name: it.assigned_teacher_name || null,
             approval_status: it.approval_status || (it.assigned_teacher_id ? 'APPROVED' : null),
-            is_cross_department: Boolean(it.is_cross_department)
+            is_cross_department: Boolean(it.is_cross_department),
+            teacher_department: it.teacher_department || null
           }));
 
         setActiveCourses(activeItems);
@@ -328,12 +364,19 @@ export default function HodSubjectAllocation() {
       setSaving(true);
       setFeedback(null);
 
-      await hodService.saveBulkAllocations(payload);
+      const saveRes = await hodService.saveBulkAllocations(payload);
+
+      const hasPendingCrossDept = saveRes?.saved_pairs?.some(p => p.is_cross_department && p.approval_status === 'PENDING');
 
       setFeedback({
         type: 'success',
-        text: `Faculty allocations successfully saved for Semester ${selectedSemester} (${selectedBatch}).`
+        text: hasPendingCrossDept
+          ? `Faculty allocations saved. Cross-department requests have been marked as PENDING and routed to external department HODs for approval.`
+          : `Faculty allocations successfully saved for Semester ${selectedSemester} (${selectedBatch}).`
       });
+
+      // Dispatch event to update layout pending approval counter
+      window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
 
       await fetchActiveCohortCourses();
     } catch (err) {
@@ -362,16 +405,21 @@ export default function HodSubjectAllocation() {
   const uniqueBatches = useMemo(() => {
     const list = savedStructure.admission_batches?.length > 0 
       ? savedStructure.admission_batches 
-      : ['2024-2027'];
+      : [];
     return Array.from(new Set(list));
   }, [savedStructure.admission_batches]);
 
   const uniqueSchemes = useMemo(() => {
     const list = savedStructure.curriculum_schemes?.length > 0 
       ? savedStructure.curriculum_schemes 
-      : ['2024 scheme'];
+      : [];
     return Array.from(new Set(list));
   }, [savedStructure.curriculum_schemes]);
+
+  const availableAllocationSemesters = useMemo(() => {
+    const sems = new Set(allAllocationsList.map(a => Number(a.semester_number)).filter(Boolean));
+    return Array.from(sems).sort((a, b) => a - b);
+  }, [allAllocationsList]);
 
   return (
     <div className="w-full max-w-[1450px] mx-auto space-y-6 pb-20 animate-fadeIn font-sans text-slate-800">
@@ -475,25 +523,33 @@ export default function HodSubjectAllocation() {
                 onChange={(e) => setSelectedBatch(e.target.value)}
                 className="bg-transparent w-full outline-none cursor-pointer font-bold"
               >
-                {uniqueBatches.map(b => (
-                  <option key={`batch-opt-${b}`} value={b}>{b}</option>
-                ))}
+                {uniqueBatches.length > 0 ? (
+                  uniqueBatches.map(b => (
+                    <option key={`batch-opt-${b}`} value={b}>{b}</option>
+                  ))
+                ) : (
+                  <option value="">No Batches Configured</option>
+                )}
               </select>
             </div>
           </div>
 
           <div className="space-y-1">
-            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Semester</label>
+            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Configured Semester</label>
             <div className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800">
               <BookOpen className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <select
                 value={selectedSemester}
-                onChange={(e) => setSelectedSemester(parseInt(e.target.value, 10))}
+                onChange={(e) => setSelectedSemester(e.target.value ? parseInt(e.target.value, 10) : '')}
                 className="bg-transparent w-full outline-none cursor-pointer font-bold"
               >
-                {[1, 2, 3, 4, 5, 6, 7, 8].map(s => (
-                  <option key={`sem-opt-${s}`} value={s}>Semester {s}</option>
-                ))}
+                {availableSemestersForBatch.length > 0 ? (
+                  availableSemestersForBatch.map(s => (
+                    <option key={`sem-opt-${s}`} value={s}>Semester {s}</option>
+                  ))
+                ) : (
+                  <option value="">No Baskets in this Batch</option>
+                )}
               </select>
             </div>
           </div>
@@ -515,7 +571,7 @@ export default function HodSubjectAllocation() {
         </div>
 
         {/* Informative Guidance Banner for Language Allocation */}
-        {!isLanguageHod && selectedSemester <= 3 && (
+        {!isLanguageHod && selectedSemester && Number(selectedSemester) <= 3 && (
           <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-2xl flex items-start gap-2.5 text-xs text-amber-900">
             <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
             <div>
@@ -532,7 +588,7 @@ export default function HodSubjectAllocation() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
             <div>
               <h3 className="text-lg font-black text-slate-900">
-                Active Course Package (Semester {selectedSemester})
+                Active Course Package {selectedSemester ? `(Semester ${selectedSemester})` : ''}
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 Designate teacher assignments for department courses.
@@ -566,12 +622,27 @@ export default function HodSubjectAllocation() {
               <Loader2 className="w-6 h-6 animate-spin text-teal-700" />
               <span className="text-xs font-semibold">Loading active course package...</span>
             </div>
+          ) : !selectedSemester ? (
+            <div className="py-16 text-center text-slate-400 space-y-3 border border-dashed border-slate-200 rounded-3xl">
+              <Layers className="w-10 h-10 text-slate-300 mx-auto" />
+              <p className="text-sm font-bold text-slate-700">No Configured Semesters in {selectedBatch}</p>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                No semester baskets have been created for batch {selectedBatch} yet. Configure subjects in College Basket first.
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('/hod/college-basket')}
+                className="px-5 py-2.5 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-2"
+              >
+                Go to College Basket &rarr;
+              </button>
+            </div>
           ) : activeCourses.length === 0 ? (
             <div className="py-16 text-center text-slate-400 space-y-3 border border-dashed border-slate-200 rounded-3xl">
               <Layers className="w-10 h-10 text-slate-300 mx-auto" />
               <p className="text-sm font-bold text-slate-700">No Active Course Package Found</p>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                No active course package has been configured and saved for Semester {selectedSemester} ({selectedBatch}) yet.
+                No active course package has been locked and saved for Semester {selectedSemester} ({selectedBatch}) yet.
               </p>
               <button
                 type="button"
@@ -608,6 +679,7 @@ export default function HodSubjectAllocation() {
                       assignedTeacher?.is_cross_department || 
                       (assignedTeacher?.department && assignedTeacher.department !== departmentInfo?.name)
                     );
+                    const isTeacherChanged = String(assignedTeacherId || '') !== String(sub.assigned_teacher_id || '');
 
                     return (
                       <tr key={`alloc-row-${sub.basket_item_id}`} className={`hover:bg-slate-50/60 transition ${isLocked ? 'bg-slate-50/40' : ''}`}>
@@ -677,6 +749,16 @@ export default function HodSubjectAllocation() {
                                       {isCrossDept && (
                                         <span className="shrink-0 px-1.5 py-0.5 rounded text-[8.5px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
                                           External ({assignedTeacher.department_code || assignedTeacher.department?.replace(/^Department of\s+/i, '')})
+                                        </span>
+                                      )}
+                                      {isCrossDept && isTeacherChanged && (
+                                        <span className="shrink-0 px-1.5 py-0.5 rounded text-[8.5px] font-bold bg-amber-50 text-amber-800 border border-amber-200 animate-pulse">
+                                          Approval Required
+                                        </span>
+                                      )}
+                                      {!isTeacherChanged && sub.is_allocated && (sub.approval_status === 'PENDING' || (isCrossDept && sub.approval_status !== 'APPROVED')) && (
+                                        <span className="shrink-0 px-1.5 py-0.5 rounded text-[8.5px] font-bold bg-amber-50 text-amber-800 border border-amber-200 animate-pulse">
+                                          Pending Approval
                                         </span>
                                       )}
                                     </>
@@ -814,7 +896,12 @@ export default function HodSubjectAllocation() {
                             )
                           ) : assignedTeacher ? (
                             isCrossDept ? (
-                              sub.approval_status === 'APPROVED' ? (
+                              isTeacherChanged ? (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-50 text-amber-900 rounded-full text-[10px] font-bold border border-amber-300 shadow-2xs">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+                                  Approval Required (Save to Request)
+                                </span>
+                              ) : sub.approval_status === 'APPROVED' ? (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 text-emerald-800 rounded-full text-[10px] font-bold border border-emerald-200">
                                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                                   Approved ({assignedTeacher.department_code || assignedTeacher.department?.replace(/^Department of\s+/i, '')})
@@ -830,12 +917,21 @@ export default function HodSubjectAllocation() {
                                   Pending Approval ({assignedTeacher.department_code || assignedTeacher.department?.replace(/^Department of\s+/i, '')})
                                 </span>
                               )
+                            ) : isTeacherChanged ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 text-blue-700 rounded-full text-[10px] font-bold border border-blue-200">
+                                <span className="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
+                                Assigned (Unsaved)
+                              </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 px-3 py-1 bg-emerald-50 text-emerald-800 rounded-full text-[11px] font-bold border border-emerald-200">
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
                                 Assigned
                               </span>
                             )
+                          ) : isTeacherChanged ? (
+                            <span className="inline-block px-3 py-1 bg-amber-50 text-amber-700 rounded-full text-[11px] font-medium border border-amber-200">
+                              Unassigned (Unsaved)
+                            </span>
                           ) : (
                             <span className="inline-block px-3 py-1 bg-amber-50 text-amber-700 rounded-full text-[11px] font-medium border border-amber-200">
                               Unassigned
@@ -852,7 +948,9 @@ export default function HodSubjectAllocation() {
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-100">
             <span className="text-xs text-slate-500 font-medium">
-              {assignedCount} of {assignableCourses.length} department faculty assigned for Semester {selectedSemester}
+              {selectedSemester
+                ? `${assignedCount} of ${assignableCourses.length} department faculty assigned for Semester ${selectedSemester}`
+                : 'Select a configured semester to assign faculty'}
             </span>
             <button
               type="button"
@@ -885,7 +983,7 @@ export default function HodSubjectAllocation() {
                 className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
               >
                 <option value="ALL">All Semesters</option>
-                {[1, 2, 3, 4, 5, 6, 7, 8].map(s => (
+                {availableAllocationSemesters.map(s => (
                   <option key={`filter-sem-${s}`} value={s}>Semester {s}</option>
                 ))}
               </select>

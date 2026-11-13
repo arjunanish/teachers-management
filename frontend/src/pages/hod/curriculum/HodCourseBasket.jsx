@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Layers,
   Loader2,
@@ -14,14 +14,19 @@ import {
   Search,
   RefreshCw,
   Sliders,
-  CheckCircle2,
-  Info
+  Info,
+  Check
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import apiClient from '../../../api/client';
 
 export default function HodCourseBasket() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+
+  const initialBatchParam = searchParams.get('batch') || '';
+  const initialSemParam = searchParams.get('semester') ? Number(searchParams.get('semester')) : '';
+  const initialSchemeParam = searchParams.get('scheme') || '';
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -36,9 +41,9 @@ export default function HodCourseBasket() {
     curriculum_schemes: []
   });
 
-  const [selectedBatch, setSelectedBatch] = useState('');
-  const [selectedSemester, setSelectedSemester] = useState('');
-  const [selectedScheme, setSelectedScheme] = useState('');
+  const [selectedBatch, setSelectedBatch] = useState(initialBatchParam);
+  const [selectedSemester, setSelectedSemester] = useState(initialSemParam);
+  const [selectedScheme, setSelectedScheme] = useState(initialSchemeParam);
   const [currentBasketId, setCurrentBasketId] = useState(null);
 
   // Dynamic Subject Limit (Defaulting to 4 for Sem 1-3, 6 for Sem 4+)
@@ -81,12 +86,6 @@ export default function HodCourseBasket() {
     return 'CORE';
   };
 
-  const isLanguageDepartment = useMemo(() => {
-    const code = (departmentInfo.code || '').toUpperCase();
-    const name = (departmentInfo.name || '').toUpperCase();
-    return code === 'LANG' || name.includes('LANGUAGE') || name.includes('ENGLISH');
-  }, [departmentInfo]);
-
   // Adjust default target count dynamically when semester changes
   useEffect(() => {
     const semNum = Number(selectedSemester);
@@ -107,33 +106,45 @@ export default function HodCourseBasket() {
         hodService.getCourseBaskets().catch(() => [])
       ]);
 
-      setAllCollegeBaskets(basketsList || []);
+      const normalizedBaskets = Array.isArray(basketsList) ? basketsList : [];
+      setAllCollegeBaskets(normalizedBaskets);
 
       if (structRes && structRes.department) {
         setDepartmentInfo(structRes.department);
-        const batches = structRes.admission_batches || [];
+
+        // Merge batches from structure and configured baskets so newly added batches always appear
+        const basketBatches = normalizedBaskets
+          .map(b => b.admission_batch || b.academic_year_name)
+          .filter(b => b && b !== 'College Level');
+        const mergedBatches = Array.from(
+          new Set([...(structRes.admission_batches || []), ...basketBatches])
+        );
+
         const schemes = structRes.curriculum_schemes || [];
 
         setSavedStructure({
-          admission_batches: batches,
+          admission_batches: mergedBatches,
           years_of_study: structRes.years_of_study || [],
           semesters: structRes.semesters || [],
           curriculum_schemes: schemes
         });
 
-        if (batches.length > 0 && !selectedBatch) {
-          setSelectedBatch(batches[0]);
-        }
-        if (schemes.length > 0 && !selectedScheme) {
-          setSelectedScheme(schemes[0]);
-        }
+        setSelectedBatch(prev => {
+          if (prev && mergedBatches.includes(prev)) return prev;
+          return mergedBatches[0] || '';
+        });
+
+        setSelectedScheme(prev => {
+          if (prev) return prev;
+          return schemes[0] || '';
+        });
       }
     } catch (err) {
       console.error('Failed to load academic structure:', err);
     } finally {
       setLoading(false);
     }
-  }, [selectedBatch, selectedScheme]);
+  }, []);
 
   useEffect(() => {
     loadStructure();
@@ -158,10 +169,10 @@ export default function HodCourseBasket() {
       if (!selectedSemester || !availableSemestersForBatch.includes(Number(selectedSemester))) {
         setSelectedSemester(availableSemestersForBatch[0]);
       }
-    } else {
+    } else if (allCollegeBaskets.length > 0) {
       setSelectedSemester('');
     }
-  }, [availableSemestersForBatch, selectedSemester]);
+  }, [availableSemestersForBatch, selectedSemester, allCollegeBaskets.length]);
 
   const fetchPoolSubjects = useCallback(async () => {
     if (!selectedBatch || !selectedSemester) {
@@ -187,7 +198,6 @@ export default function HodCourseBasket() {
         
         const semNum = Number(selectedSemester);
         if (semNum <= 3) {
-          // Junior semesters: Default to 4 unless explicitly configured
           const req = Number(res.required_courses_count);
           setTargetOfferCount(req > 0 && req <= 5 ? req : 4);
         } else if (res.required_courses_count && Number(res.required_courses_count) > 0) {
@@ -418,27 +428,36 @@ export default function HodCourseBasket() {
     }
   };
 
+  const handleProceedToFacultyAllocation = () => {
+    const params = new URLSearchParams();
+    if (selectedBatch) params.set('batch', selectedBatch);
+    if (selectedSemester) params.set('semester', String(selectedSemester));
+    if (selectedScheme) params.set('scheme', selectedScheme);
+    const qs = params.toString();
+    navigate(qs ? `/hod/faculty/subject-allocation?${qs}` : '/hod/faculty/subject-allocation');
+  };
+
   const getBadgeStyle = (type) => {
     const t = (type || '').toUpperCase();
-    if (t === 'DSE') return 'bg-cyan-100 text-cyan-800 border-cyan-200';
-    if (t === 'SEC') return 'bg-purple-100 text-purple-800 border-purple-200';
-    if (t === 'VAC') return 'bg-pink-100 text-pink-800 border-pink-200';
-    if (t === 'ELECTIVE') return 'bg-amber-100 text-amber-800 border-amber-200';
-    if (t === 'MDC') return 'bg-orange-100 text-orange-800 border-orange-200';
-    if (t.includes('MINOR')) return 'bg-blue-100 text-blue-800 border-blue-200';
-    return 'bg-emerald-100 text-emerald-800 border-emerald-200';
+    if (t === 'DSE') return 'bg-cyan-50 text-cyan-700 border-cyan-200';
+    if (t === 'SEC') return 'bg-purple-50 text-purple-700 border-purple-200';
+    if (t === 'VAC') return 'bg-pink-50 text-pink-700 border-pink-200';
+    if (t === 'ELECTIVE') return 'bg-amber-50 text-amber-700 border-amber-200';
+    if (t === 'MDC') return 'bg-orange-50 text-orange-700 border-orange-200';
+    if (t.includes('MINOR')) return 'bg-blue-50 text-blue-700 border-blue-200';
+    return 'bg-emerald-50 text-emerald-700 border-emerald-200';
   };
 
   return (
-    <div className="w-full max-w-[1600px] space-y-5 pb-16 animate-fadeIn font-sans">
+    <div className="w-full max-w-[1600px] mx-auto space-y-6 pb-16 animate-fadeIn font-sans">
       
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
+          <p className="text-[11px] font-bold text-teal-700 uppercase tracking-widest mb-0.5">
             Curriculum Planning · Tier 2
           </p>
-          <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+          <h2 className="text-2xl font-black text-slate-900 tracking-tight">
             Department Basket
           </h2>
         </div>
@@ -447,7 +466,7 @@ export default function HodCourseBasket() {
           <button
             type="button"
             onClick={() => navigate('/hod/college-basket')}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200/80 hover:bg-slate-50 hover:border-slate-300 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
           >
             <span>&larr; Back to College Basket</span>
           </button>
@@ -455,7 +474,7 @@ export default function HodCourseBasket() {
       </div>
 
       {feedback && (
-        <div className={`p-3.5 rounded-2xl text-xs font-bold transition-all ${
+        <div className={`p-3.5 rounded-2xl text-xs font-bold transition-all shadow-2xs ${
           feedback.type === 'success'
             ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
             : 'bg-rose-50 text-rose-800 border border-rose-200'
@@ -465,17 +484,21 @@ export default function HodCourseBasket() {
       )}
 
       {/* Cohort & Context Header */}
-      <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4">
+      <div className="bg-white rounded-3xl p-6 border border-slate-200/70 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.03)] space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h1 className="text-sm font-bold text-slate-900 uppercase">Department Basket Configuration</h1>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <h1 className="text-sm font-extrabold text-slate-900 uppercase tracking-wide">
+              Department Basket Configuration
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5">
               Select Batch &amp; Semester, define your target course count, and tag paper types.
             </p>
           </div>
           <div className="flex items-center gap-3">
-            <span className={`text-xs font-bold px-3 py-1.5 rounded-xl border ${
-              isFull ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'
+            <span className={`text-xs font-bold px-3.5 py-1.5 rounded-xl border transition-colors ${
+              isFull
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-amber-50 text-amber-800 border-amber-200'
             }`}>
               Selected: {selectedCount} / {targetOfferCount} {isFull ? '✓ Ready' : ''}
             </span>
@@ -483,10 +506,10 @@ export default function HodCourseBasket() {
               type="button"
               onClick={handleSaveCourseBasket}
               disabled={saving || !isFull}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer ${
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition shadow-xs ${
                 isFull
-                  ? 'bg-[#107b70] hover:bg-[#0d685f] text-white'
-                  : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  ? 'bg-[#085447] hover:bg-[#064237] text-white cursor-pointer'
+                  : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
               }`}
             >
               {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
@@ -495,21 +518,21 @@ export default function HodCourseBasket() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-50 items-center">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5 pt-3 border-t border-slate-100 items-center">
           
           {/* Department Display */}
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Department</label>
-            <div className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800">
+            <div className="flex items-center gap-2 p-2.5 bg-slate-50/80 border border-slate-200/80 rounded-xl text-xs font-semibold text-slate-800">
               <Building className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <span className="truncate">{departmentInfo.name || 'Department'} ({departmentInfo.code || 'BCA'})</span>
             </div>
           </div>
 
           {/* Admission Batch */}
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Admission Batch</label>
-            <div className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800">
+            <div className="flex items-center gap-2 p-2.5 bg-slate-50/80 border border-slate-200/80 hover:border-slate-300 rounded-xl text-xs font-semibold text-slate-800 transition">
               <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <select
                 value={selectedBatch}
@@ -524,13 +547,13 @@ export default function HodCourseBasket() {
           </div>
 
           {/* Semester Selector */}
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Configured Semester</label>
-            <div className="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800">
+            <div className="flex items-center gap-2 p-2.5 bg-slate-50/80 border border-slate-200/80 hover:border-slate-300 rounded-xl text-xs font-semibold text-slate-800 transition">
               <BookOpen className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <select
                 value={selectedSemester}
-                onChange={(e) => setSelectedSemester(e.target.value)}
+                onChange={(e) => setSelectedSemester(e.target.value ? Number(e.target.value) : '')}
                 className="bg-transparent w-full outline-none cursor-pointer font-bold"
               >
                 {availableSemestersForBatch.length > 0 ? (
@@ -545,11 +568,11 @@ export default function HodCourseBasket() {
           </div>
 
           {/* Target Subject Offer (Dynamic 1-10 Limit) */}
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <label className="text-[10px] font-bold text-teal-800 uppercase tracking-wider flex items-center gap-1">
               <Sliders className="w-3 h-3" /> Target Subject Offer
             </label>
-            <div className="flex items-center gap-2 p-2.5 bg-teal-50/60 border border-teal-200 rounded-xl text-xs font-bold text-teal-900">
+            <div className="flex items-center gap-2 p-2.5 bg-teal-50/50 border border-teal-200/90 hover:border-teal-300 rounded-xl text-xs font-bold text-teal-900 transition">
               <select
                 value={targetOfferCount}
                 onChange={(e) => setTargetOfferCount(Number(e.target.value))}
@@ -565,9 +588,9 @@ export default function HodCourseBasket() {
           </div>
 
           {/* Scheme */}
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Curriculum Scheme</label>
-            <div className="flex items-center justify-between p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800">
+            <div className="flex items-center justify-between p-2.5 bg-slate-50/80 border border-slate-200/80 hover:border-slate-300 rounded-xl text-xs font-semibold text-slate-800 transition">
               <select
                 value={selectedScheme}
                 onChange={(e) => setSelectedScheme(e.target.value)}
@@ -583,9 +606,9 @@ export default function HodCourseBasket() {
         </div>
 
         {/* Dynamic Curriculum Structure Advisory Banner */}
-        <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex items-start gap-2.5 text-xs text-slate-600">
+        <div className="p-3.5 bg-slate-50/90 border border-slate-200/80 rounded-2xl flex items-start gap-2.5 text-xs text-slate-600">
           <Info className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
-          <div className="space-y-0.5">
+          <div className="space-y-0.5 leading-relaxed">
             <span className="font-bold text-slate-900">FYUGP Curriculum Rule: </span>
             {Number(selectedSemester) <= 3 ? (
               <span>
@@ -603,11 +626,11 @@ export default function HodCourseBasket() {
 
       {/* Swap Mode Indicator */}
       {swapTargetId && (
-        <div className="p-4 bg-indigo-50 border border-indigo-200 rounded-2xl flex items-center justify-between animate-fadeIn">
+        <div className="p-4 bg-indigo-50 border border-indigo-200 rounded-2xl flex items-center justify-between animate-fadeIn shadow-2xs">
           <div className="flex items-center gap-2.5">
             <ArrowLeftRight className="w-4 h-4 text-indigo-700 animate-pulse" />
             <p className="text-xs font-bold text-indigo-900">
-              Swap Mode Active: Click any course from the Syllabus Pool on the right to substitute for this selection.
+              Swap Mode Active: Click any course from the Master Syllabus Pool on the left to substitute for this selection.
             </p>
           </div>
           <button
@@ -620,112 +643,248 @@ export default function HodCourseBasket() {
         </div>
       )}
 
-      {/* Main Two-Column Workflow */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* Main Two-Column Balanced 50/50 Workflow: Left = Master Syllabus Pool, Right = Active Offer Package */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
         
-        {/* Left Column: Active Department Offer Package */}
-        <div className="lg:col-span-7 bg-white rounded-3xl p-6 sm:p-7 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-5">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <div>
-              <h3 className="text-base font-black text-slate-900">
-                1. Active Offer Package ({selectedCount} of {targetOfferCount} Subjects)
-              </h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Tag each course category (Core, Minor 1, Minor 2, MDC) for this semester.
-              </p>
+        {/* Left Column (50%): Master Syllabus Pool */}
+        <div className="bg-white rounded-3xl p-6 border border-slate-200/70 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.03)] flex flex-col justify-between space-y-4">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <span className="w-6 h-6 rounded-lg bg-slate-900 text-white text-xs font-black flex items-center justify-center">
+                  1
+                </span>
+                <div>
+                  <h3 className="text-base font-black text-slate-900">
+                    Master Syllabus Pool
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Tick courses from College Basket ({poolSubjects.length} available)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={fetchPoolSubjects}
+                className="p-2 text-slate-400 hover:text-teal-700 rounded-xl hover:bg-slate-50 border border-transparent hover:border-slate-200 transition cursor-pointer"
+                title="Refresh pool"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-teal-800 bg-teal-50 px-2.5 py-1 rounded-full border border-teal-200">
-                {selectedTotalCredits} Total Credits
-              </span>
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search course code or title..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-10 pr-4 py-2.5 bg-slate-50/80 border border-slate-200/80 rounded-xl text-xs outline-none focus:bg-white focus:border-[#085447] focus:ring-2 focus:ring-teal-500/10 font-medium transition"
+              />
+            </div>
+
+            <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+              {loading ? (
+                <div className="py-16 text-center text-slate-400 flex flex-col items-center gap-2.5">
+                  <Loader2 className="w-6 h-6 animate-spin text-teal-700" />
+                  <span className="text-xs font-medium">Loading syllabus pool...</span>
+                </div>
+              ) : filteredPool.length === 0 ? (
+                <div className="py-16 text-center text-slate-400 space-y-2.5 border border-dashed border-slate-200 rounded-2xl bg-slate-50/40">
+                  <AlertCircle className="w-7 h-7 text-slate-300 mx-auto" />
+                  <p className="text-xs font-bold text-slate-700">No subjects found in this batch</p>
+                  <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
+                    Configure syllabus courses for this batch first in College Basket.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/hod/college-basket')}
+                    className="text-xs font-bold text-teal-800 hover:text-teal-950 underline cursor-pointer pt-1"
+                  >
+                    Go to College Basket &rarr;
+                  </button>
+                </div>
+              ) : (
+                filteredPool.map(course => {
+                  const isSelected = Boolean(selectedCourseMap[course.basket_item_id]);
+                  const activePaperType = selectedCourseMap[course.basket_item_id]?.paper_type || course.paper_type || 'CORE';
+                  const canSelect = isSelected || Boolean(swapTargetId) || !isFull;
+
+                  return (
+                    <div
+                      key={course.basket_item_id}
+                      onClick={() => {
+                        if (canSelect) {
+                          handleToggleSelectCourse(course);
+                        }
+                      }}
+                      className={`p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
+                        isSelected
+                          ? 'bg-teal-50/70 border-[#085447]/60 shadow-2xs cursor-pointer'
+                          : swapTargetId
+                            ? 'bg-white border-indigo-200 hover:border-indigo-400 hover:bg-indigo-50/30 cursor-pointer'
+                            : isFull
+                              ? 'bg-slate-50/60 border-slate-200/70 opacity-50 cursor-not-allowed'
+                              : 'bg-white border-slate-200/80 hover:border-slate-300 hover:shadow-2xs cursor-pointer'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className={`w-5 h-5 rounded-md flex items-center justify-center transition-colors shrink-0 ${
+                          isSelected
+                            ? 'bg-[#085447] text-white shadow-2xs'
+                            : 'bg-white border border-slate-300 text-transparent'
+                        }`}>
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        </div>
+                        <div className="min-w-0">
+                          <h5 className="text-xs font-bold text-slate-900 truncate">{course.name}</h5>
+                          <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+                            {course.code} · {course.credits} Credits
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 flex items-center gap-1.5">
+                        {isSelected ? (
+                          <span className={`text-[10px] font-bold px-2.5 py-1 rounded-lg border ${getBadgeStyle(activePaperType)}`}>
+                            {activePaperType}
+                          </span>
+                        ) : swapTargetId ? (
+                          <span className="text-[10px] font-bold text-indigo-700 bg-indigo-100 px-2.5 py-1 rounded-lg">
+                            Click to Swap
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-semibold text-slate-500 bg-slate-100/80 px-2.5 py-1 rounded-lg">
+                            Available
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
 
-          {selectedCount === 0 ? (
-            <div className="py-16 text-center text-slate-400 space-y-2 border border-dashed border-slate-200 rounded-2xl">
-              <Layers className="w-8 h-8 text-slate-300 mx-auto" />
-              <p className="text-xs font-bold text-slate-700">No courses selected</p>
-              <p className="text-[11px] text-slate-400">
-                Select {targetOfferCount} subjects from the Syllabus Pool on the right to construct this semester&apos;s department package.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {Object.entries(selectedCourseMap).map(([basketItemId, meta], idx) => {
-                const isSwapTarget = swapTargetId === basketItemId;
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+            <span>Showing {filteredPool.length} of {poolSubjects.length} subjects</span>
+            <span className="font-semibold text-slate-700">
+              {isFull ? 'Target limit reached' : `${targetOfferCount - selectedCount} slot(s) open`}
+            </span>
+          </div>
+        </div>
 
-                return (
-                  <div
-                    key={basketItemId}
-                    className={`p-3.5 rounded-2xl border transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                      isSwapTarget
-                        ? 'bg-indigo-50 border-indigo-400 shadow-sm'
-                        : 'bg-slate-50/70 border-slate-200 hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div className="w-6 h-6 rounded-md bg-[#085447] text-white flex items-center justify-center text-xs font-black shrink-0">
-                        {idx + 1}
+        {/* Right Column (50%): Active Department Offer Package */}
+        <div className="bg-white rounded-3xl p-6 border border-slate-200/70 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.03)] flex flex-col justify-between space-y-5">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <span className="w-6 h-6 rounded-lg bg-[#085447] text-white text-xs font-black flex items-center justify-center">
+                  2
+                </span>
+                <div>
+                  <h3 className="text-base font-black text-slate-900">
+                    Active Offer Package ({selectedCount} / {targetOfferCount})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Assign paper categories &amp; save for Semester {selectedSemester || '-'}
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-bold text-teal-800 bg-teal-50 px-3 py-1 rounded-full border border-teal-200/80">
+                {selectedTotalCredits} Credits
+              </span>
+            </div>
+
+            {selectedCount === 0 ? (
+              <div className="py-20 text-center text-slate-400 space-y-2.5 border border-dashed border-slate-200 rounded-2xl bg-slate-50/40">
+                <Layers className="w-9 h-9 text-slate-300 mx-auto" />
+                <p className="text-xs font-bold text-slate-700">No courses selected yet</p>
+                <p className="text-[11px] text-slate-400 max-w-xs mx-auto leading-relaxed">
+                  Tick {targetOfferCount} subjects from the Master Syllabus Pool on the left to build this semester&apos;s package.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
+                {Object.entries(selectedCourseMap).map(([basketItemId, meta], idx) => {
+                  const isSwapTarget = swapTargetId === basketItemId;
+
+                  return (
+                    <div
+                      key={basketItemId}
+                      className={`p-3.5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        isSwapTarget
+                          ? 'bg-indigo-50/80 border-indigo-400 shadow-xs'
+                          : 'bg-slate-50/70 border-slate-200/80 hover:border-slate-300 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div className="w-6 h-6 rounded-lg bg-[#085447] text-white flex items-center justify-center text-xs font-black shrink-0">
+                          {idx + 1}
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="text-xs font-bold text-slate-900 truncate">{meta.name}</h4>
+                          <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+                            {meta.code} · {meta.credits} Credits
+                          </p>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <h4 className="text-xs font-bold text-slate-900 truncate">{meta.name}</h4>
-                        <p className="text-[10px] text-slate-400 font-mono">
-                          {meta.code} · {meta.credits} Credits
-                        </p>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select
+                          value={meta.paper_type || 'CORE'}
+                          onChange={(e) => handlePaperTypeChange(basketItemId, e.target.value)}
+                          className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-[#085447] outline-none focus:border-[#085447] cursor-pointer shadow-2xs"
+                        >
+                          {PAPER_TYPES.map(t => (
+                            <option key={t.value} value={t.value}>{t.label}</option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => handleInitiateSwap(basketItemId)}
+                          className={`p-1.5 rounded-xl border text-xs font-bold transition flex items-center gap-1 cursor-pointer ${
+                            isSwapTarget
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                          }`}
+                          title="Swap with another course"
+                        >
+                          <ArrowLeftRight className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSelectCourse({ basket_item_id: basketItemId })}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition cursor-pointer"
+                          title="Remove course from active package"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <select
-                        value={meta.paper_type || 'CORE'}
-                        onChange={(e) => handlePaperTypeChange(basketItemId, e.target.value)}
-                        className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-[#085447] outline-none focus:border-[#085447] cursor-pointer shadow-2xs"
-                      >
-                        {PAPER_TYPES.map(t => (
-                          <option key={t.value} value={t.value}>{t.label}</option>
-                        ))}
-                      </select>
-
-                      <button
-                        type="button"
-                        onClick={() => handleInitiateSwap(basketItemId)}
-                        className={`p-1.5 rounded-lg border text-xs font-bold transition flex items-center gap-1 cursor-pointer ${
-                          isSwapTarget
-                            ? 'bg-indigo-600 text-white border-indigo-600'
-                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
-                        }`}
-                        title="Swap with another course"
-                      >
-                        <ArrowLeftRight className="w-3.5 h-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleToggleSelectCourse({ basket_item_id: basketItemId })}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-white rounded-lg transition cursor-pointer"
-                        title="Remove course from active package"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
+          <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-3">
             <span className={`text-xs font-bold ${isFull ? 'text-emerald-700' : 'text-amber-700'}`}>
-              {isFull ? `Package Complete (${targetOfferCount} of ${targetOfferCount})` : `Select ${targetOfferCount - selectedCount} more subjects`}
+              {isFull
+                ? `Package Complete (${targetOfferCount} of ${targetOfferCount})`
+                : `Select ${targetOfferCount - selectedCount} more subject(s)`}
             </span>
             <button
               type="button"
               onClick={handleSaveCourseBasket}
               disabled={saving || !isFull}
-              className={`px-5 py-2.5 rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 cursor-pointer ${
+              className={`px-5 py-2.5 rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 ${
                 isFull
-                  ? 'bg-[#107b70] hover:bg-[#0d685f] text-white'
-                  : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                  ? 'bg-[#085447] hover:bg-[#064237] text-white cursor-pointer'
+                  : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
               }`}
             >
               {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
@@ -734,134 +893,19 @@ export default function HodCourseBasket() {
           </div>
         </div>
 
-        {/* Right Column: Master Syllabus Pool */}
-        <div className="lg:col-span-5 bg-white rounded-3xl p-6 sm:p-7 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <div>
-              <h3 className="text-sm font-black text-slate-900">
-                2. Master Syllabus Pool ({poolSubjects.length} Courses)
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                All syllabus subjects configured in College Basket
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={fetchPoolSubjects}
-              className="p-1.5 text-slate-400 hover:text-teal-700 rounded-lg hover:bg-slate-50 transition cursor-pointer"
-              title="Refresh pool"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Search course code or title..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:border-[#085447] font-medium"
-            />
-          </div>
-
-          <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
-            {loading ? (
-              <div className="py-12 text-center text-slate-400 flex flex-col items-center gap-2">
-                <Loader2 className="w-5 h-5 animate-spin text-teal-700" />
-                <span className="text-xs">Loading syllabus pool...</span>
-              </div>
-            ) : filteredPool.length === 0 ? (
-              <div className="py-12 text-center text-slate-400 space-y-2 border border-dashed border-slate-200 rounded-2xl">
-                <AlertCircle className="w-6 h-6 text-slate-300 mx-auto" />
-                <p className="text-xs font-bold">No subjects found in this batch</p>
-                <p className="text-[10px] text-slate-400">
-                  Configure syllabus courses for this batch first in College Basket.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => navigate('/hod/college-basket')}
-                  className="text-xs font-bold text-teal-800 underline cursor-pointer"
-                >
-                  Go to College Basket &rarr;
-                </button>
-              </div>
-            ) : (
-              filteredPool.map(course => {
-                const isSelected = Boolean(selectedCourseMap[course.basket_item_id]);
-                const activePaperType = selectedCourseMap[course.basket_item_id]?.paper_type || course.paper_type || 'CORE';
-                const canSelect = isSelected || Boolean(swapTargetId) || !isFull;
-
-                return (
-                  <div
-                    key={course.basket_item_id}
-                    onClick={() => {
-                      if (canSelect) {
-                        handleToggleSelectCourse(course);
-                      }
-                    }}
-                    className={`p-3 rounded-2xl border transition flex items-center justify-between gap-3 ${
-                      isSelected
-                        ? 'bg-teal-50/60 border-[#085447] cursor-pointer'
-                        : swapTargetId
-                          ? 'bg-white border-indigo-200 hover:border-indigo-400 hover:bg-indigo-50/30 cursor-pointer'
-                          : isFull
-                            ? 'bg-slate-50/50 border-slate-200 opacity-50 cursor-not-allowed'
-                            : 'bg-white border-slate-200 hover:border-slate-300 cursor-pointer'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className={`w-5 h-5 rounded-md flex items-center justify-center text-xs font-bold shrink-0 ${
-                        isSelected
-                          ? 'bg-[#085447] text-white'
-                          : 'bg-white border border-slate-300 text-transparent'
-                      }`}>
-                        ✓
-                      </div>
-                      <div className="min-w-0">
-                        <h5 className="text-xs font-bold text-slate-900 truncate">{course.name}</h5>
-                        <p className="text-[10px] text-slate-400 font-mono">
-                          {course.code} · {course.credits} Credits
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="shrink-0 flex items-center gap-1.5">
-                      {isSelected ? (
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${getBadgeStyle(activePaperType)}`}>
-                          {activePaperType}
-                        </span>
-                      ) : swapTargetId ? (
-                        <span className="text-[10px] font-bold text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-md">
-                          Click to Swap
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
-                          Available
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-
       </div>
 
       {/* Footer Navigation */}
-      <div className="p-6 bg-white rounded-3xl border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="p-6 bg-white rounded-3xl border border-slate-200/70 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.03)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h4 className="text-sm font-black text-slate-900">Next Step: Faculty Subject Allocation</h4>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-500 mt-0.5">
             Proceed to assign faculty members to each of the {selectedCount} active courses in this package.
           </p>
         </div>
         <button
           type="button"
-          onClick={() => navigate('/hod/faculty/subject-allocation')}
+          onClick={handleProceedToFacultyAllocation}
           className="px-5 py-2.5 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shrink-0 cursor-pointer shadow-xs"
         >
           <span>Continue to Faculty Allocation</span>

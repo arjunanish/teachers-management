@@ -390,6 +390,11 @@ export default function TeacherDashboard() {
                 <div className="text-[11px] text-emerald-700 font-medium">
                   {class_summary?.present_today ?? 0} present
                 </div>
+                {class_summary?.late_today > 0 && (
+                  <div className="text-[11px] text-amber-600 font-medium">
+                    {class_summary.late_today} late arrival{class_summary.late_today > 1 ? 's' : ''}
+                  </div>
+                )}
                 <div className="text-[11px] text-rose-600 font-medium">
                   {class_summary?.absent_today ?? 0} absent
                 </div>
@@ -398,6 +403,32 @@ export default function TeacherDashboard() {
                 </div>
               </div>
             </div>
+
+            {class_summary?.late_comers_today && class_summary.late_comers_today.length > 0 && (
+              <div className="mt-3 pt-3 border-t border-slate-100 space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-bold text-amber-800 uppercase tracking-wider">
+                  <span>Today&apos;s Late Arrivals</span>
+                  <span className="font-mono text-amber-700">{class_summary.late_comers_today.length}</span>
+                </div>
+                <div className="space-y-1 max-h-24 overflow-y-auto">
+                  {class_summary.late_comers_today.map(lc => (
+                    <div key={lc.id} className="flex items-center justify-between text-[11px] text-slate-700 bg-emerald-50/50 border border-emerald-200/80 px-2.5 py-1.5 rounded-lg">
+                      <div className="flex flex-col truncate pr-2 min-w-0">
+                        <span className="font-semibold truncate text-slate-800">{lc.student_name}</span>
+                        {lc.cohort_display && (
+                          <span className="text-[9px] text-slate-400 truncate">{lc.cohort_display}</span>
+                        )}
+                      </div>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-white text-emerald-800 border border-emerald-300 shadow-2xs shrink-0 whitespace-nowrap">
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                        <span>Present</span>
+                        <span className="text-amber-700 font-semibold">(Late · {lc.arrival_time})</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="pt-4 border-t border-slate-100 mt-4 text-[11px] text-slate-500 font-medium">

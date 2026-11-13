@@ -112,21 +112,32 @@ export default function HodStudentAttendance() {
       const res = await hodService.getStudentsByClass(selectedClassId);
       const list = Array.isArray(res) ? res : res?.results || res?.students || [];
 
-      // Map to ensure reliable presentation
+      // Map to ensure reliable presentation with real DB status and arrival times
       const mapped = list.map((s, index) => {
-        const roll = s.studentId || s.admission_number || s.roll_number || `BCA26${String(index + 1).padStart(3, '0')}`;
-        const name = s.name || (s.first_name ? `${s.first_name} ${s.last_name || ''}`.trim() : `Student ${index + 1}`);
-        const status = s.status || (index % 12 === 0 ? 'Absent' : index % 7 === 0 ? 'Late' : 'Present');
-        const checkInTime = status === 'Absent' ? '—' : (status === 'Late' ? '09:15 AM' : `08:${String(45 + (index % 15)).padStart(2, '0')} AM`);
+        const roll = s.studentId || s.admission_number || s.roll_number || `Student ${index + 1}`;
+        const name = s.name || s.full_name || (s.first_name ? `${s.first_name} ${s.last_name || ''}`.trim() : `Student ${index + 1}`);
+        const rawStatus = (s.today_status || s.status || 'NOT_MARKED').toUpperCase();
+        let displayStatus = 'Not marked';
+        if (rawStatus === 'PRESENT') displayStatus = 'Present';
+        else if (rawStatus === 'ABSENT') displayStatus = 'Absent';
+        else if (rawStatus === 'LATE') displayStatus = 'Late';
+        else if (rawStatus === 'EXCUSED') displayStatus = 'Excused';
+
+        let checkInTime = '—';
+        if (displayStatus === 'Late') {
+          checkInTime = s.time && s.time !== '—' && s.time !== 'Late' ? s.time : (s.late_time || 'Late');
+        } else if (displayStatus === 'Present') {
+          checkInTime = s.time && s.time !== '—' ? s.time : 'Present';
+        }
         
         return {
           ...s,
           studentId: roll,
           name: name,
-          className: activeClassObj?.course?.code ? `${activeClassObj.course.code} S${activeClassObj.sem_number}` : 'BCA 5A',
-          status: status,
+          className: activeClassObj?.course?.code ? `${activeClassObj.course.code} S${activeClassObj.sem_number}` : (s.className || 'Class'),
+          status: displayStatus,
           time: checkInTime,
-          overall_percentage: s.attendance_percentage || (status === 'Absent' ? 82.5 : 94.2)
+          overall_percentage: s.attendance_percentage ?? 100.0
         };
       });
 
@@ -153,12 +164,13 @@ export default function HodStudentAttendance() {
   // 3. Attendance Summary Metrics
   const metrics = useMemo(() => {
     const total = students.length;
-    const present = students.filter(s => s.status === 'Present').length;
+    const rawPresent = students.filter(s => s.status === 'Present').length;
     const absent = students.filter(s => s.status === 'Absent').length;
     const late = students.filter(s => s.status === 'Late').length;
-    const attended = present + late;
-    const rate = total > 0 ? ((attended / total) * 100).toFixed(2) : '0.00';
-    return { total, present, absent, late, rate };
+    // Business rule: latecomers are present! present count MUST equal PRESENT + LATE
+    const present = rawPresent + late;
+    const rate = total > 0 ? ((present / total) * 100).toFixed(2) : '0.00';
+    return { total, present, rawPresent, absent, late, rate };
   }, [students]);
 
   // 4. Filtering & Pagination
@@ -664,16 +676,45 @@ export default function HodStudentAttendance() {
                           {s.name}
                         </td>
                         <td className="py-3 px-3 text-slate-600 font-medium">
-                          {s.className}
+                          <div className="flex flex-col">
+                            <span className="text-xs font-semibold text-slate-800">
+                              {s.className}
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-normal">
+                              {s.admission_batch || activeClassObj?.batch_name || ''}
+                            </span>
+                          </div>
                         </td>
                         <td className="py-3 px-3">
-                          <span className={`font-semibold ${
-                            s.status === 'Present' ? 'text-emerald-600' :
-                            s.status === 'Late' ? 'text-amber-600' :
-                            'text-rose-600'
-                          }`}>
-                            {s.status}
-                          </span>
+                          {s.status === 'Present' && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              Present
+                            </span>
+                          )}
+                          {s.status === 'Late' && (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs whitespace-nowrap">
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                              <span>Present</span>
+                              <span className="text-amber-700 font-semibold">
+                                (Late · {s.time && s.time !== '—' && s.time !== 'Late' ? s.time : (s.late_time || 'Late')})
+                              </span>
+                            </span>
+                          )}
+                          {s.status === 'Absent' && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                              Absent
+                            </span>
+                          )}
+                          {s.status === 'Excused' && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
+                              Excused
+                            </span>
+                          )}
+                          {(s.status === 'Not marked' || !s.status) && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-500 border border-slate-200">
+                              Not marked
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-3 font-mono text-slate-600 text-[11px]">
                           {s.time}

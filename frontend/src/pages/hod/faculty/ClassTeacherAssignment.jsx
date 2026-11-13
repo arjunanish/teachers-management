@@ -236,7 +236,7 @@ export default function ClassTeacherAssignment() {
       const chosenTeacher = facultyList.find(f => String(f.id || f.user_id) === String(selectedFacultyId));
       const teacherName = chosenTeacher?.full_name || chosenTeacher?.name || 'Teacher';
 
-      setToastMsg(`Successfully assigned ${teacherName} as Class Teacher for ${selectedClass.name}.`);
+      setToastMsg(`Successfully assigned ${teacherName} as Class Teacher for ${selectedClass.name} across this batch.`);
       setTimeout(() => setToastMsg(''), 4500);
       
       setModalOpen(false);
@@ -528,8 +528,8 @@ export default function ClassTeacherAssignment() {
               </div>
 
               <div className="p-3 bg-teal-50 border border-teal-100 rounded-xl text-[11px] text-teal-800 leading-relaxed">
-                <span className="font-bold block mb-0.5">Data Preservation Note:</span>
-                Changing the class teacher preserves all student records, attendance, and internal marks linked to this batch.
+                <span className="font-bold block mb-0.5">Batch-Wide Sync & Data Preservation:</span>
+                Assigning this class teacher automatically synchronizes across all configured semesters of this admission batch ({selectedClass.academic_year_name || 'cohort'}), while preserving all student records, attendance, and internal marks.
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">

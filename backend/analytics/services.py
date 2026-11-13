@@ -21,6 +21,7 @@ def calculate_batch_student_attendance(enrollment_ids):
         AttendanceRecord.Status.LATE
     ])
     absent_filter = Q(status=AttendanceRecord.Status.ABSENT)
+    late_filter = Q(status=AttendanceRecord.Status.LATE)
 
     # 1. Daily attendance grouped by enrollment_id
     daily_aggs = records_qs.filter(
@@ -28,7 +29,8 @@ def calculate_batch_student_attendance(enrollment_ids):
     ).values('enrollment_id').annotate(
         total=Count('id'),
         attended=Count('id', filter=attended_filter),
-        absent=Count('id', filter=absent_filter)
+        absent=Count('id', filter=absent_filter),
+        late=Count('id', filter=late_filter)
     )
     daily_map = {row['enrollment_id']: row for row in daily_aggs}
 
@@ -37,7 +39,8 @@ def calculate_batch_student_attendance(enrollment_ids):
         session__session_type=AttendanceSession.SessionType.SUBJECT_LECTURE
     ).values('enrollment_id').annotate(
         total=Count('id'),
-        attended=Count('id', filter=attended_filter)
+        attended=Count('id', filter=attended_filter),
+        late=Count('id', filter=late_filter)
     )
     lecture_map = {row['enrollment_id']: row for row in lecture_aggs}
 
@@ -45,7 +48,8 @@ def calculate_batch_student_attendance(enrollment_ids):
     overall_aggs = records_qs.values('enrollment_id').annotate(
         total=Count('id'),
         attended=Count('id', filter=attended_filter),
-        absent=Count('id', filter=absent_filter)
+        absent=Count('id', filter=absent_filter),
+        late=Count('id', filter=late_filter)
     )
     overall_map = {row['enrollment_id']: row for row in overall_aggs}
 
@@ -61,7 +65,8 @@ def calculate_batch_student_attendance(enrollment_ids):
     ).annotate(
         total_lectures=Count('id'),
         attended_lectures=Count('id', filter=attended_filter),
-        absent_lectures=Count('id', filter=absent_filter)
+        absent_lectures=Count('id', filter=absent_filter),
+        late_lectures=Count('id', filter=late_filter)
     )
     subject_map = {}
     for s in subject_aggs:
@@ -78,28 +83,32 @@ def calculate_batch_student_attendance(enrollment_ids):
             "total_lectures": tot,
             "attended_lectures": att,
             "absent_lectures": s['absent_lectures'],
+            "late_lectures": s['late_lectures'],
             "percentage": pct,
             "is_shortage": pct < 75.0
         })
 
     results = {}
     for eid in enrollment_ids:
-        d_row = daily_map.get(eid, {'total': 0, 'attended': 0, 'absent': 0})
-        l_row = lecture_map.get(eid, {'total': 0, 'attended': 0})
-        o_row = overall_map.get(eid, {'total': 0, 'attended': 0, 'absent': 0})
+        d_row = daily_map.get(eid, {'total': 0, 'attended': 0, 'absent': 0, 'late': 0})
+        l_row = lecture_map.get(eid, {'total': 0, 'attended': 0, 'late': 0})
+        o_row = overall_map.get(eid, {'total': 0, 'attended': 0, 'absent': 0, 'late': 0})
 
         d_total = d_row['total']
         d_attended = d_row['attended']
         d_absent = d_row['absent']
+        d_late = d_row['late']
         d_pct = round((d_attended / d_total * 100), 2) if d_total > 0 else 100.0
 
         l_total = l_row['total']
         l_attended = l_row['attended']
+        l_late = l_row['late']
         l_pct = round((l_attended / l_total * 100), 2) if l_total > 0 else 100.0
 
         tot_sess = o_row['total']
         att_sess = o_row['attended']
         abs_sess = o_row['absent']
+        late_sess = o_row['late']
         ov_pct = d_pct if d_total > 0 else (round((att_sess / tot_sess * 100), 2) if tot_sess > 0 else 100.0)
 
         results[eid] = {
@@ -107,18 +116,21 @@ def calculate_batch_student_attendance(enrollment_ids):
                 "total_days": d_total,
                 "attended_days": d_attended,
                 "absent_days": d_absent,
+                "late_days": d_late,
                 "percentage": d_pct,
                 "is_shortage": d_pct < 75.0
             },
             "lecture_attendance": {
                 "total_lectures": l_total,
                 "attended_lectures": l_attended,
+                "late_lectures": l_late,
                 "percentage": l_pct
             },
             "subject_breakdown": subject_map.get(eid, []),
             "total_sessions": d_total if d_total > 0 else tot_sess,
             "attended_sessions": d_attended if d_total > 0 else att_sess,
             "absent_sessions": d_absent if d_total > 0 else abs_sess,
+            "late_sessions": d_late if d_total > 0 else late_sess,
             "percentage": ov_pct,
             "is_shortage": ov_pct < 75.0
         }

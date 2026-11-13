@@ -35,20 +35,54 @@ class TodayLateComersView(APIView):
 
         records = AttendanceRecord.objects.filter(
             status='LATE',
-            session__session_date=today,
-            enrollment__student__department=dept
-        ).select_related('enrollment__student__user', 'session__assignment__academic_class')
+            session__session_date=today
+        ).filter(
+            Q(enrollment__student__department=dept) |
+            Q(session__academic_class__course__department=dept) |
+            Q(session__assignment__academic_class__course__department=dept)
+        ).select_related(
+            'enrollment__student__user',
+            'enrollment__academic_class__course',
+            'enrollment__academic_class__academic_year',
+            'session__assignment__academic_class__course',
+            'session__assignment__academic_class__academic_year',
+            'session__academic_class__course',
+            'session__academic_class__academic_year'
+        ).distinct()
 
         data = []
         for r in records:
-            cls_name = str(r.session.assignment.academic_class) if r.session and r.session.assignment else "Class"
+            cls_obj = r.session.academic_class or (r.session.assignment.academic_class if r.session and r.session.assignment else None) or (r.enrollment.academic_class if r.enrollment else None)
+            course_code = cls_obj.course.code if cls_obj and cls_obj.course else "BCA"
+            course_name = cls_obj.course.name if cls_obj and cls_obj.course else ""
+            year_num = cls_obj.year_number if cls_obj and hasattr(cls_obj, 'year_number') else 1
+            year_of_study = f"Year {year_num}"
+            admission_batch = cls_obj.academic_year.name if cls_obj and cls_obj.academic_year else ""
+            sem_num = getattr(cls_obj, 'current_semester', None) or (year_num * 2 - 1)
+            semester = f"Sem {sem_num}"
+            academic_class_id = cls_obj.id if cls_obj else None
+            class_name = f"{course_code} {semester}" if course_code else str(cls_obj)
+            cohort_display = f"{course_code} · {year_of_study} · {semester}"
             full_name = r.enrollment.student.user.get_full_name() or r.enrollment.student.user.username
+            arrival_time = r.late_time.strftime("%I:%M %p").lstrip('0') if r.late_time else (r.created_at.strftime("%I:%M %p").lstrip('0') if hasattr(r, 'created_at') and r.created_at else "Late")
+            display = f"{full_name} — {cohort_display} · Late at {arrival_time}"
             data.append({
                 "id": str(r.id),
+                "student_id": str(r.enrollment.student.id) if r.enrollment else str(r.id),
                 "name": full_name,
-                "semester": f"Sem {getattr(r.session.assignment.academic_class, 'semester', 1)}",
-                "time": r.created_at.strftime("%I:%M %p") if hasattr(r, 'created_at') and r.created_at else "Late",
-                "display": f"{full_name}\n{cls_name}"
+                "course_code": course_code,
+                "course_name": course_name,
+                "class_name": class_name,
+                "year_of_study": year_of_study,
+                "admission_batch": admission_batch,
+                "semester_number": sem_num,
+                "semester": semester,
+                "cohort_display": cohort_display,
+                "academic_class_id": academic_class_id,
+                "time": arrival_time,
+                "arrival_time": arrival_time,
+                "late_time": r.late_time.strftime("%H:%M") if r.late_time else None,
+                "display": display
             })
 
         return Response(data, status=status.HTTP_200_OK)
@@ -294,31 +328,58 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             status__iexact='LATE'
         ).select_related(
             'enrollment__student__user',
-            'enrollment__academic_class',
-            'session'
+            'enrollment__academic_class__course',
+            'enrollment__academic_class__academic_year',
+            'session__academic_class__course',
+            'session__academic_class__academic_year',
+            'session__assignment__academic_class__course',
+            'session__assignment__academic_class__academic_year'
         ).order_by('id')
 
         results = []
         for rec in records:
             student_user = rec.enrollment.student.user
             name = student_user.get_full_name() or student_user.username
-            aclass = rec.enrollment.academic_class
-            sem = f"S{aclass.year_number * 2 - 1}" if (aclass and hasattr(aclass, 'year_number')) else "S1"
+            cls_obj = rec.session.academic_class or (rec.session.assignment.academic_class if rec.session and rec.session.assignment else None) or (rec.enrollment.academic_class if rec.enrollment else None)
+            course_code = cls_obj.course.code if cls_obj and cls_obj.course else "BCA"
+            course_name = cls_obj.course.name if cls_obj and cls_obj.course else ""
+            year_num = cls_obj.year_number if cls_obj and hasattr(cls_obj, 'year_number') else 1
+            year_of_study = f"Year {year_num}"
+            admission_batch = cls_obj.academic_year.name if cls_obj and cls_obj.academic_year else ""
+            sem_num = getattr(cls_obj, 'current_semester', None) or (year_num * 2 - 1)
+            semester = f"Sem {sem_num}"
+            academic_class_id = cls_obj.id if cls_obj else None
+            class_name = f"{course_code} {semester}" if course_code else str(cls_obj)
+            cohort_display = f"{course_code} · {year_of_study} · {semester}"
 
             time_str = "Late"
-            if hasattr(rec, 'check_in_time') and rec.check_in_time:
-                time_str = rec.check_in_time.strftime("%I:%M %p").lower()
+            if rec.late_time:
+                time_str = rec.late_time.strftime("%I:%M %p").lstrip('0')
+            elif hasattr(rec, 'check_in_time') and rec.check_in_time:
+                time_str = rec.check_in_time.strftime("%I:%M %p").lstrip('0')
             elif hasattr(rec, 'created_at') and rec.created_at:
-                time_str = rec.created_at.strftime("%I:%M %p").lower()
+                time_str = rec.created_at.strftime("%I:%M %p").lstrip('0')
+
+            display = f"{name} — {cohort_display} · Late at {time_str}"
 
             results.append({
                 "id": rec.id,
                 "student_id": rec.enrollment.student.id,
                 "name": name,
-                "semester": sem,
+                "course_code": course_code,
+                "course_name": course_name,
+                "class_name": class_name,
+                "year_of_study": year_of_study,
+                "admission_batch": admission_batch,
+                "semester_number": sem_num,
+                "semester": semester,
+                "cohort_display": cohort_display,
+                "academic_class_id": academic_class_id,
                 "time": time_str,
+                "arrival_time": time_str,
+                "late_time": rec.late_time.strftime("%H:%M") if rec.late_time else None,
                 "roll_number": rec.enrollment.roll_number,
-                "display": f"{name}\n{sem}\n{time_str}"
+                "display": display
             })
 
         return Response(results, status=status.HTTP_200_OK)
@@ -441,6 +502,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         total_students = enrollments.count()
 
         class_sessions = AttendanceSession.objects.filter(
+            Q(academic_class=target_class) |
             Q(timetable_slot__academic_class=target_class) |
             Q(assignment__academic_class=target_class)
         ).distinct()
@@ -452,16 +514,17 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         today_records = today_session.records.all() if today_session else AttendanceRecord.objects.none()
         today_record_map = {r.enrollment_id: r for r in today_records}
 
-        present_today = today_records.filter(status='PRESENT').count()
+        present_today = today_records.filter(status__in=['PRESENT', 'LATE']).count()
+        late_today = today_records.filter(status='LATE').count()
         absent_today = today_records.filter(status='ABSENT').count()
-        marked_today = present_today + absent_today
+        marked_today = today_records.count()
         today_pct = round((present_today / marked_today * 100), 1) if marked_today > 0 else 0.0
 
         first_of_month = target_date.replace(day=1)
         month_sessions = class_sessions.filter(session_date__gte=first_of_month, session_date__lte=target_date)
         month_records = AttendanceRecord.objects.filter(session__in=month_sessions)
         total_month_recs = month_records.count()
-        present_month_recs = month_records.filter(status='PRESENT').count()
+        present_month_recs = month_records.filter(status__in=['PRESENT', 'LATE']).count()
         monthly_pct = round((present_month_recs / total_month_recs * 100), 1) if total_month_recs > 0 else 0.0
 
         past_sessions = class_sessions.filter(session_date__lte=target_date)
@@ -481,12 +544,15 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
             today_rec = today_record_map.get(enr.id)
             today_status = today_rec.status if today_rec else 'NOT_MARKED'
+            today_late_time = today_rec.late_time.strftime("%I:%M %p").lstrip('0') if (today_rec and today_rec.late_time) else None
             today_remarks = today_rec.remarks if today_rec else ''
 
             enr_records = AttendanceRecord.objects.filter(enrollment=enr, session__in=past_sessions)
             enr_total = enr_records.count()
-            enr_present = enr_records.filter(status='PRESENT').count()
-            enr_pct = round((enr_present / enr_total * 100), 1) if enr_total > 0 else (100.0 if today_status == 'PRESENT' else 0.0)
+            enr_present = enr_records.filter(status__in=['PRESENT', 'LATE']).count()
+            enr_late = enr_records.filter(status='LATE').count()
+            enr_absent = enr_records.filter(status='ABSENT').count()
+            enr_pct = round((enr_present / enr_total * 100), 1) if enr_total > 0 else (100.0 if today_status in ['PRESENT', 'LATE'] else 0.0)
 
             is_shortage = enr_pct < 75.0
 
@@ -496,9 +562,12 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 'student_id': adm_no,
                 'name': user_obj.get_full_name() or user_obj.username,
                 'today_status': today_status,
+                'today_late_time': today_late_time,
                 'remarks': today_remarks,
                 'attendance_percentage': enr_pct,
                 'present_count': enr_present,
+                'late_count': enr_late,
+                'absent_count': enr_absent,
                 'total_conducted': enr_total,
                 'is_shortage': is_shortage
             }
@@ -511,13 +580,16 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         for d in distinct_dates:
             day_recs = AttendanceRecord.objects.filter(session__session_date=d, session__in=month_sessions)
             d_tot = day_recs.count()
-            d_pres = day_recs.filter(status='PRESENT').count()
+            d_pres = day_recs.filter(status__in=['PRESENT', 'LATE']).count()
+            d_late = day_recs.filter(status='LATE').count()
+            d_abs = day_recs.filter(status='ABSENT').count()
             d_pct = round((d_pres / d_tot * 100), 1) if d_tot > 0 else 0.0
             daily_chart.append({
                 'date': d.isoformat(),
                 'day_label': d.strftime('%d %b'),
                 'present': d_pres,
-                'absent': d_tot - d_pres,
+                'late': d_late,
+                'absent': d_abs,
                 'percentage': d_pct
             })
 
@@ -525,7 +597,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         for s in class_sessions.order_by('-session_date', '-period_number')[:20]:
             s_recs = s.records.all()
             s_tot = s_recs.count()
-            s_pres = s_recs.filter(status='PRESENT').count()
+            s_pres = s_recs.filter(status__in=['PRESENT', 'LATE']).count()
+            s_late = s_recs.filter(status='LATE').count()
             s_abs = s_recs.filter(status='ABSENT').count()
             s_can_edit = (not s.is_locked) and (now <= s.created_at + timedelta(hours=24))
             date_wise_history.append({
@@ -534,6 +607,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 'period': s.period_number,
                 'subject': s.assignment.subject.name if s.assignment and s.assignment.subject else 'Class Attendance',
                 'present': s_pres,
+                'late': s_late,
                 'absent': s_abs,
                 'percentage': round((s_pres / s_tot * 100), 1) if s_tot > 0 else 0.0,
                 'can_edit': s_can_edit,
@@ -553,6 +627,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             'kpi': {
                 'present_today': present_today,
                 'absent_today': absent_today,
+                'late_today': late_today,
                 'total_students': total_students,
                 'today_percentage': today_pct,
                 'monthly_percentage': monthly_pct,
@@ -705,8 +780,9 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
             existing_records = {r.enrollment_id: r for r in session_obj.records.all()}
             for rec in records_data:
-                enrollment_id = rec.get('enrollment')
+                enrollment_id = rec.get('enrollment') or rec.get('enrollment_id')
                 status_val = rec.get('status', 'PRESENT')
+                late_time_val = rec.get('late_time') if status_val == 'LATE' else None
                 remarks_val = rec.get('remarks', '')
 
                 if not enrollment_id:
@@ -716,14 +792,16 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                     if enrollment_id in existing_records:
                         rec_item = existing_records[enrollment_id]
                         rec_item.status = status_val
+                        rec_item.late_time = late_time_val
                         rec_item.remarks = remarks_val
-                        rec_item.save(update_fields=['status', 'remarks', 'updated_at'])
+                        rec_item.save(update_fields=['status', 'late_time', 'remarks', 'updated_at'])
                         saved_count += 1
                     else:
                         AttendanceRecord.objects.create(
                             session=session_obj,
                             enrollment_id=enrollment_id,
                             status=status_val,
+                            late_time=late_time_val,
                             remarks=remarks_val
                         )
                         saved_count += 1
@@ -846,9 +924,12 @@ class DailyAttendanceSessionView(APIView):
         late_count = 0
         excused_count = 0
 
+        is_recorded = bool(session and session.records.exists())
+
         for enr in enrollments:
             rec = existing_records.get(enr.id)
-            current_status = rec.status if rec else 'PRESENT'
+            current_status = rec.status if rec else None
+            late_time_str = rec.late_time.strftime("%H:%M") if (rec and rec.late_time) else None
             remarks = rec.remarks if rec else ''
 
             if current_status == 'PRESENT':
@@ -871,12 +952,12 @@ class DailyAttendanceSessionView(APIView):
                 "name": full_name,
                 "avatar": avatar_url,
                 "status": current_status,
+                "late_time": late_time_str,
                 "remarks": remarks
             })
 
         total_students = enrollments.count()
-        is_recorded = bool(session and session.records.exists())
-        attendance_rate = round(((present_count + late_count) / total_students * 100), 1) if total_students > 0 else 0.0
+        attendance_rate = round(((present_count + late_count) / total_students * 100), 1) if (is_recorded and total_students > 0) else 0.0
 
         now = timezone.now()
         can_edit = True
@@ -900,10 +981,12 @@ class DailyAttendanceSessionView(APIView):
             "marked_by": session.marked_by.get_full_name() if (session and session.marked_by) else None,
             "statistics": {
                 "total_students": total_students,
-                "present": present_count,
-                "absent": absent_count,
-                "late": late_count,
-                "excused": excused_count,
+                "present": (present_count + late_count) if is_recorded else 0,
+                "raw_present": present_count if is_recorded else 0,
+                "absent": absent_count if is_recorded else 0,
+                "late": late_count if is_recorded else 0,
+                "excused": excused_count if is_recorded else 0,
+                "unmarked": (total_students - (present_count + absent_count + late_count + excused_count)) if is_recorded else total_students,
                 "attendance_rate": attendance_rate if is_recorded else 0.0
             },
             "records": records_data
@@ -987,6 +1070,7 @@ class DailyAttendanceMarkView(APIView):
             for rec in records_data:
                 enr_id = rec.get('enrollment_id') or rec.get('enrollment')
                 status_val = rec.get('status', 'PRESENT')
+                late_time_val = rec.get('late_time') if status_val == 'LATE' else None
                 remarks_val = rec.get('remarks', '')
 
                 if not enr_id or int(enr_id) not in valid_enrollment_ids:
@@ -996,14 +1080,16 @@ class DailyAttendanceMarkView(APIView):
                 if enr_id in existing_records_map:
                     rec_item = existing_records_map[enr_id]
                     rec_item.status = status_val
+                    rec_item.late_time = late_time_val
                     rec_item.remarks = remarks_val
-                    rec_item.save(update_fields=['status', 'remarks', 'updated_at'])
+                    rec_item.save(update_fields=['status', 'late_time', 'remarks', 'updated_at'])
                     saved_count += 1
                 else:
                     AttendanceRecord.objects.create(
                         session=session_obj,
                         enrollment_id=enr_id,
                         status=status_val,
+                        late_time=late_time_val,
                         remarks=remarks_val
                     )
                     saved_count += 1

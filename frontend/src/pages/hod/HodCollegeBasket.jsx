@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { 
   ShoppingBag, 
   Plus, 
@@ -10,12 +11,13 @@ import {
   Search, 
   RefreshCw,
   X,
-  BookOpen,
   ArrowRight
 } from 'lucide-react';
 import { hodService, manualCreateSubject } from '../../api/hodService';
 
 export default function HodCollegeBasket() {
+  const navigate = useNavigate();
+
   const [baskets, setBaskets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
@@ -33,8 +35,9 @@ export default function HodCollegeBasket() {
   const [showBasketModal, setShowBasketModal] = useState(false);
   const [editingBasketId, setEditingBasketId] = useState(null);
   const [deleteConfirmBasket, setDeleteConfirmBasket] = useState(null);
+  const [isAddingCustomBatch, setIsAddingCustomBatch] = useState(false);
 
-  // Master Form State (Free-text batch, sem, scheme; Clean Subject rows without paper_type)
+  // Master Form State
   const [basketFormData, setBasketFormData] = useState({
     admission_batch: '',
     semester: '1',
@@ -69,7 +72,7 @@ export default function HodCollegeBasket() {
     loadMasterCatalog();
   }, []);
 
-  // Collect all unique batches from existing baskets for filter & quick datalist suggestions
+  // Collect all unique batches from existing baskets
   const existingBatches = useMemo(() => {
     const set = new Set();
     baskets.forEach(b => {
@@ -79,6 +82,17 @@ export default function HodCollegeBasket() {
     });
     return Array.from(set).sort();
   }, [baskets]);
+
+  // Compute the next logical semester number for a given batch
+  const getNextSemesterForBatch = (batchName) => {
+    if (!batchName) return '1';
+    const matchingSems = baskets
+      .filter(b => b.academic_year === batchName && b.semester_number)
+      .map(b => Number(b.semester_number));
+    if (matchingSems.length === 0) return '1';
+    const maxSem = Math.max(...matchingSems);
+    return String(Math.min(maxSem + 1, 10));
+  };
 
   // Filtered Baskets by Top Filter Bar
   const filteredBaskets = useMemo(() => {
@@ -114,13 +128,22 @@ export default function HodCollegeBasket() {
     return 'Fourth Year';
   };
 
-  // Open Modal to create a new semester basket (Prefills active batch if selected)
+  // Open Modal to create a new semester basket (Dropdown of existing batches + auto-next semester)
   const openCreateModal = () => {
     setEditingBasketId(null);
-    const defaultBatch = (selectedBatch !== 'ALL' ? selectedBatch : (existingBatches[0] || '2024-2027'));
+    const defaultBatch = (
+      selectedBatch !== 'ALL'
+        ? selectedBatch
+        : (currentBasket?.academic_year && currentBasket.academic_year !== 'College Level'
+            ? currentBasket.academic_year
+            : (existingBatches[0] || ''))
+    );
+    const hasExisting = existingBatches.length > 0;
+    setIsAddingCustomBatch(!hasExisting);
+
     setBasketFormData({
       admission_batch: defaultBatch,
-      semester: '1',
+      semester: getNextSemesterForBatch(defaultBatch),
       curriculum_scheme: currentBasket?.curriculum_scheme || '2024 scheme',
       items: [
         { code: '', name: '', credits: 4 }
@@ -129,9 +152,29 @@ export default function HodCollegeBasket() {
     setShowBasketModal(true);
   };
 
+  // Handle batch selection change inside Add New Semester modal
+  const handleModalBatchSelect = (val) => {
+    if (val === '__NEW_BATCH__') {
+      setIsAddingCustomBatch(true);
+      setBasketFormData(prev => ({
+        ...prev,
+        admission_batch: '',
+        semester: '1'
+      }));
+    } else {
+      setIsAddingCustomBatch(false);
+      setBasketFormData(prev => ({
+        ...prev,
+        admission_batch: val,
+        semester: getNextSemesterForBatch(val)
+      }));
+    }
+  };
+
   // Open Modal to Edit existing semester basket
   const openEditModal = (basket) => {
     setEditingBasketId(basket.id);
+    setIsAddingCustomBatch(false);
     const existingItems = Array.isArray(basket.subjects) && basket.subjects.length > 0
       ? basket.subjects.map(s => ({
           id: s.item_id,
@@ -170,7 +213,7 @@ export default function HodCollegeBasket() {
     setBasketFormData({ ...basketFormData, items: updated });
   };
 
-  // Save Master Basket (Creates batch on the fly if new)
+  // Save Master Basket
   const handleSaveBasket = async (e) => {
     e.preventDefault();
 
@@ -198,14 +241,13 @@ export default function HodCollegeBasket() {
       setActionLoading(true);
       const computedYearOfStudy = resolveYearOfStudy(cleanSem);
 
-      // Save all subjects into the college basket pool
       for (const item of basketFormData.items) {
         const payload = {
           semester: cleanSem,
           year_of_study: computedYearOfStudy,
           admission_batch: cleanBatch,
           curriculum_scheme: cleanScheme || '2024 scheme',
-          subject_type: 'CORE', // Default master placeholder; classification happens in Department Basket
+          subject_type: 'CORE',
           name: item.name.trim(),
           code: item.code.trim().toUpperCase(),
           credits: parseInt(item.credits, 10) || 4
@@ -215,7 +257,7 @@ export default function HodCollegeBasket() {
 
       setFeedback({ 
         type: 'success', 
-        text: `Batch ${cleanBatch} - Semester ${cleanSem} pool saved successfully!` 
+        text: `Batch ${cleanBatch} Semester ${cleanSem} pool saved successfully!` 
       });
       setShowBasketModal(false);
       await loadMasterCatalog();
@@ -270,6 +312,26 @@ export default function HodCollegeBasket() {
     }
   };
 
+  // Direct navigation to Department Basket passing active Batch, Semester & Scheme
+  const handleProceedToDepartmentBasket = () => {
+    if (!currentBasket) {
+      navigate('/hod/course-basket');
+      return;
+    }
+    const params = new URLSearchParams();
+    if (currentBasket.academic_year && currentBasket.academic_year !== 'College Level') {
+      params.set('batch', currentBasket.academic_year);
+    }
+    if (currentBasket.semester_number) {
+      params.set('semester', String(currentBasket.semester_number));
+    }
+    if (currentBasket.curriculum_scheme) {
+      params.set('scheme', currentBasket.curriculum_scheme);
+    }
+    const qs = params.toString();
+    navigate(qs ? `/hod/course-basket?${qs}` : '/hod/course-basket');
+  };
+
   return (
     <div className="w-full max-w-[1600px] mx-auto space-y-6 pb-20 font-sans text-slate-800">
       
@@ -293,14 +355,14 @@ export default function HodCollegeBasket() {
           <button
             onClick={loadMasterCatalog}
             disabled={loading}
-            className="flex items-center gap-1.5 px-3 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 transition"
+            className="flex items-center gap-1.5 px-3 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 transition cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
           </button>
 
           <button
             onClick={openCreateModal}
-            className="flex items-center gap-1.5 px-4 py-2 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-bold shadow-xs transition"
+            className="flex items-center gap-1.5 px-4 py-2 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
           >
             <Plus className="w-4 h-4" /> Add New Semester
           </button>
@@ -384,7 +446,7 @@ export default function HodCollegeBasket() {
                         e.stopPropagation();
                         openEditModal(basket);
                       }}
-                      className={`p-1.5 rounded-lg transition ${
+                      className={`p-1.5 rounded-lg transition cursor-pointer ${
                         isSelected ? 'text-teal-300 hover:text-white hover:bg-teal-800' : 'text-slate-400 hover:text-teal-700 hover:bg-slate-100'
                       }`}
                       title="Edit Basket & Subjects"
@@ -396,7 +458,7 @@ export default function HodCollegeBasket() {
                         e.stopPropagation();
                         setDeleteConfirmBasket(basket);
                       }}
-                      className={`p-1.5 rounded-lg transition ${
+                      className={`p-1.5 rounded-lg transition cursor-pointer ${
                         isSelected ? 'text-teal-300 hover:text-white hover:bg-teal-800' : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50'
                       }`}
                       title="Delete Basket"
@@ -457,7 +519,7 @@ export default function HodCollegeBasket() {
 
               <button
                 onClick={() => openEditModal(currentBasket)}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-bold transition shadow-xs"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> Add / Edit Subjects
               </button>
@@ -500,7 +562,7 @@ export default function HodCollegeBasket() {
                       <td className="py-3 px-4 text-right">
                         <button
                           onClick={() => handleDeleteSubject(sub.item_id, sub.code)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
                           title="Remove Subject"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -512,6 +574,26 @@ export default function HodCollegeBasket() {
               </tbody>
             </table>
           </div>
+
+          {/* Direct Action Footer: Carry current Batch & Semester directly to Department Basket */}
+          <div className="p-4 sm:p-5 bg-slate-50/80 border-t border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h4 className="text-xs font-black text-slate-900">
+                Next Step: Department Basket Configuration
+              </h4>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Open <strong>{currentBasket.academic_year} · Semester {currentBasket.semester_number}</strong> directly in Department Basket to pick and classify your offered subjects.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleProceedToDepartmentBasket}
+              className="px-5 py-2.5 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shrink-0 cursor-pointer shadow-xs"
+            >
+              <span>Continue to Department Basket</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       ) : (
         <div className="bg-white p-12 text-center rounded-2xl border border-slate-200 text-slate-400 text-xs">
@@ -520,7 +602,7 @@ export default function HodCollegeBasket() {
       )}
 
       {/* ========================================================================= */}
-      {/* 5. MASTER MODAL: TEXT INPUTS FOR BATCH, SEMESTER, SCHEME & DYNAMIC ROWS   */}
+      {/* 5. MASTER MODAL: DROPDOWN FOR EXISTING BATCHES + AUTO NEXT SEMESTER       */}
       {/* ========================================================================= */}
       {showBasketModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -531,33 +613,51 @@ export default function HodCollegeBasket() {
                   {editingBasketId ? `Edit Semester ${basketFormData.semester} Pool` : 'Add New Semester Course Pool'}
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Type the batch name and semester, then add all syllabus subjects.
+                  Select an existing admission batch (or add a new one) and enter its syllabus subjects.
                 </p>
               </div>
-              <button onClick={() => setShowBasketModal(false)} className="text-slate-400 hover:text-slate-600">
+              <button onClick={() => setShowBasketModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleSaveBasket} className="space-y-4 text-xs">
-              {/* Batch, Semester, Scheme as editable text inputs with suggestions */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">Admission Batch *</label>
-                  <input
-                    type="text"
-                    required
-                    list="batch-suggestions"
-                    placeholder="e.g. 2024-2027 or 2027-2032"
-                    value={basketFormData.admission_batch}
-                    onChange={(e) => setBasketFormData({ ...basketFormData, admission_batch: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg outline-none font-semibold focus:border-teal-700 text-xs"
-                  />
-                  <datalist id="batch-suggestions">
-                    {existingBatches.map(b => (
-                      <option key={`dl-${b}`} value={b} />
-                    ))}
-                  </datalist>
+                  {!editingBasketId && existingBatches.length > 0 && !isAddingCustomBatch ? (
+                    <select
+                      value={basketFormData.admission_batch}
+                      onChange={(e) => handleModalBatchSelect(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg outline-none font-bold focus:border-teal-700 text-xs cursor-pointer"
+                    >
+                      {existingBatches.map(b => (
+                        <option key={`modal-batch-${b}`} value={b}>{b}</option>
+                      ))}
+                      <option value="__NEW_BATCH__">+ Add New Batch...</option>
+                    </select>
+                  ) : (
+                    <div className="space-y-1">
+                      <input
+                        type="text"
+                        required
+                        disabled={Boolean(editingBasketId)}
+                        placeholder="e.g. 2027-2030"
+                        value={basketFormData.admission_batch}
+                        onChange={(e) => setBasketFormData({ ...basketFormData, admission_batch: e.target.value })}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg outline-none font-semibold focus:border-teal-700 text-xs disabled:bg-slate-100"
+                      />
+                      {!editingBasketId && existingBatches.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleModalBatchSelect(existingBatches[0])}
+                          className="text-[10px] font-bold text-teal-700 hover:underline cursor-pointer"
+                        >
+                          &larr; Choose from existing batches
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -570,7 +670,7 @@ export default function HodCollegeBasket() {
                     placeholder="e.g. 1, 2, 3..."
                     value={basketFormData.semester}
                     onChange={(e) => setBasketFormData({ ...basketFormData, semester: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg outline-none font-semibold focus:border-teal-700 text-xs"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg outline-none font-bold focus:border-teal-700 text-xs"
                   />
                 </div>
 
@@ -594,7 +694,7 @@ export default function HodCollegeBasket() {
                   <button
                     type="button"
                     onClick={handleAddRow}
-                    className="flex items-center gap-1 text-[11px] font-bold text-teal-800 hover:text-teal-900 bg-teal-50 border border-teal-200 px-2.5 py-1 rounded-lg transition"
+                    className="flex items-center gap-1 text-[11px] font-bold text-teal-800 hover:text-teal-900 bg-teal-50 border border-teal-200 px-2.5 py-1 rounded-lg transition cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" /> Add Another Subject
                   </button>
@@ -641,7 +741,7 @@ export default function HodCollegeBasket() {
                         type="button"
                         onClick={() => handleRemoveRow(idx)}
                         disabled={basketFormData.items.length === 1}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30 rounded-lg transition"
+                        className="p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30 rounded-lg transition cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -655,14 +755,14 @@ export default function HodCollegeBasket() {
                 <button
                   type="button"
                   onClick={() => setShowBasketModal(false)}
-                  className="px-4 py-2 border border-slate-200 rounded-xl text-slate-600 font-semibold hover:bg-slate-50"
+                  className="px-4 py-2 border border-slate-200 rounded-xl text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={actionLoading}
-                  className="px-5 py-2 bg-teal-800 hover:bg-teal-900 text-white font-bold rounded-xl flex items-center gap-1.5 transition disabled:opacity-50"
+                  className="px-5 py-2 bg-teal-800 hover:bg-teal-900 text-white font-bold rounded-xl flex items-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
                 >
                   {actionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
                   Save Semester Pool
@@ -692,7 +792,7 @@ export default function HodCollegeBasket() {
               <button
                 type="button"
                 onClick={() => setDeleteConfirmBasket(null)}
-                className="px-4 py-2 border border-slate-200 rounded-xl text-slate-600 font-semibold hover:bg-slate-50"
+                className="px-4 py-2 border border-slate-200 rounded-xl text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -700,7 +800,7 @@ export default function HodCollegeBasket() {
                 type="button"
                 disabled={actionLoading}
                 onClick={handleDeleteBasket}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl flex items-center gap-1.5 transition disabled:opacity-50"
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl flex items-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
               >
                 {actionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
                 Confirm Delete

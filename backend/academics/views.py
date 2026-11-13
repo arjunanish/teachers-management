@@ -23,11 +23,13 @@ from django_filters.rest_framework import DjangoFilterBackend
 
 from accounts.models import CustomUser
 from faculty.models import TeacherAssignment, TeacherProfile
+from notifications.models import Notification
 from common.utils import get_active_hod_department
 from common.permissions import IsAdminOrReadOnly
 
 from .models import (
     Department,
+    DepartmentHODAssignment,
     Course,
     AcademicYear,
     Semester,
@@ -867,8 +869,9 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             existing_ta = TeacherAssignment.objects.filter(
                 academic_class_id=basket.academic_class_id,
                 course_basket_item__course_basket=basket,
-                is_active=True
-            ).select_related('teacher')
+            ).filter(
+                Q(is_active=True) | Q(approval_status='PENDING')
+            ).select_related('teacher__department', 'academic_class__course__department')
             for ea in existing_ta:
                 assignment_map[ea.course_basket_item_id] = ea
 
@@ -880,6 +883,12 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         unallocated_items = []
         for it in items_qs:
             assigned = assignment_map.get(it.id)
+            is_cross = bool(
+                assigned and assigned.teacher and getattr(assigned.teacher, 'department_id', None) and
+                basket.academic_class and hasattr(basket.academic_class, 'course') and
+                getattr(basket.academic_class.course, 'department_id', None) and
+                assigned.teacher.department_id != basket.academic_class.course.department_id
+            )
             item_data = {
                 "id": it.id,
                 "basket_item_id": it.id,
@@ -898,6 +907,13 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 "assignment_id": assigned.id if assigned else None,
                 "assigned_teacher_id": assigned.teacher_id if assigned else None,
                 "assigned_teacher_name": get_teacher_display_name(assigned.teacher) if assigned else None,
+                "approval_status": getattr(assigned, 'approval_status', 'APPROVED') if assigned else None,
+                "is_cross_department": is_cross,
+                "teacher_department": (
+                    assigned.teacher.department.name
+                    if (assigned and assigned.teacher and assigned.teacher.department)
+                    else None
+                ),
             }
             all_items.append(item_data)
             if it.is_active:
@@ -1339,12 +1355,15 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
         TeacherAssignment = self._get_teacher_assignment_model()
         if not TeacherAssignment:
             return Response([], status=status.HTTP_200_OK)
-        qs = TeacherAssignment.objects.filter(is_active=True).select_related(
+        qs = TeacherAssignment.objects.filter(
+            Q(is_active=True) | Q(approval_status='PENDING')
+        ).select_related(
             'academic_class__course__department',
             'academic_class__academic_year',
             'course_basket_item__subject',
             'course_basket_item__course_basket',
-            'teacher__user'
+            'teacher__user',
+            'teacher__department'
         ).order_by(
             '-academic_class__academic_year__name',
             'academic_class__year_number',
@@ -1402,8 +1421,9 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
         if not TeacherAssignment:
             return Response({"has_existing": False, "existing_assignments": []}, status=status.HTTP_200_OK)
         qs = TeacherAssignment.objects.filter(
-            academic_class_id=academic_class_id,
-            is_active=True
+            academic_class_id=academic_class_id
+        ).filter(
+            Q(is_active=True) | Q(approval_status='PENDING')
         ).select_related('course_basket_item__subject', 'teacher')
         if basket_id:
             qs = qs.filter(course_basket_item__course_basket_id=basket_id)
@@ -1458,7 +1478,8 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
         cohort_assignments = TeacherAssignment.objects.filter(
             academic_class=academic_class,
             course_basket_item__course_basket_id__in=basket_ids,
-            is_active=True
+        ).filter(
+            Q(is_active=True) | Q(approval_status='PENDING')
         ).select_related('course_basket_item__subject', 'teacher')
 
         if cohort_assignments.exists() and not overwrite:
@@ -1506,53 +1527,111 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                 teacher_dept_id = teacher_profile.department_id if teacher_profile else None
 
                 is_cross_dept = bool(teacher_dept_id and class_dept_id and teacher_dept_id != class_dept_id)
-                assigned_status = 'PENDING' if is_cross_dept else 'APPROVED'
-                approved_by_user = None if is_cross_dept else request.user
-                approval_date_val = None if is_cross_dept else timezone.now()
 
                 existing_item_assignment = TeacherAssignment.objects.filter(
                     academic_class=academic_class,
                     course_basket_item=basket_item
                 ).first()
 
-                if existing_item_assignment:
-                    existing_item_assignment.subject = basket_item.subject
-                    existing_item_assignment.teacher_id = item['teacher_id']
-                    existing_item_assignment.is_active = True
-                    existing_item_assignment.approval_status = assigned_status
-                    existing_item_assignment.approved_by = approved_by_user
-                    existing_item_assignment.approval_date = approval_date_val
-                    existing_item_assignment.save()
-                    assignment = existing_item_assignment
-                else:
+                existing_tuple = None
+                if not existing_item_assignment:
                     existing_tuple = TeacherAssignment.objects.filter(
                         teacher_id=item['teacher_id'],
                         academic_class=academic_class,
                         subject=basket_item.subject
                     ).first()
 
-                    if existing_tuple:
-                        existing_tuple.course_basket_item = basket_item
-                        existing_tuple.is_active = True
-                        existing_tuple.approval_status = assigned_status
-                        existing_tuple.approved_by = approved_by_user
-                        existing_tuple.approval_date = approval_date_val
-                        existing_tuple.save()
-                        assignment = existing_tuple
-                    else:
-                        assignment = TeacherAssignment.objects.create(
-                            academic_class=academic_class,
-                            course_basket_item=basket_item,
-                            subject=basket_item.subject,
-                            teacher_id=item['teacher_id'],
-                            is_active=True,
-                            approval_status=assigned_status,
-                            approved_by=approved_by_user,
-                            approval_date=approval_date_val
-                        )
+                prior_assign = existing_item_assignment or existing_tuple
+                is_same_approved_teacher = bool(
+                    prior_assign and
+                    prior_assign.teacher_id == item['teacher_id'] and
+                    prior_assign.approval_status == 'APPROVED'
+                )
+
+                if is_same_approved_teacher:
+                    assigned_status = 'APPROVED'
+                    approved_by_user = prior_assign.approved_by or request.user
+                    approval_date_val = prior_assign.approval_date or timezone.now()
+                    is_active_val = True
+                elif is_cross_dept:
+                    assigned_status = 'PENDING'
+                    approved_by_user = None
+                    approval_date_val = None
+                    is_active_val = False
+                else:
+                    assigned_status = 'APPROVED'
+                    approved_by_user = request.user
+                    approval_date_val = timezone.now()
+                    is_active_val = True
+
+                if existing_item_assignment:
+                    existing_item_assignment.subject = basket_item.subject
+                    existing_item_assignment.teacher_id = item['teacher_id']
+                    existing_item_assignment.is_active = is_active_val
+                    existing_item_assignment.approval_status = assigned_status
+                    existing_item_assignment.approved_by = approved_by_user
+                    existing_item_assignment.approval_date = approval_date_val
+                    existing_item_assignment.save()
+                    assignment = existing_item_assignment
+                elif existing_tuple:
+                    existing_tuple.course_basket_item = basket_item
+                    existing_tuple.is_active = is_active_val
+                    existing_tuple.approval_status = assigned_status
+                    existing_tuple.approved_by = approved_by_user
+                    existing_tuple.approval_date = approval_date_val
+                    existing_tuple.save()
+                    assignment = existing_tuple
+                else:
+                    assignment = TeacherAssignment.objects.create(
+                        academic_class=academic_class,
+                        course_basket_item=basket_item,
+                        subject=basket_item.subject,
+                        teacher_id=item['teacher_id'],
+                        is_active=is_active_val,
+                        approval_status=assigned_status,
+                        approved_by=approved_by_user,
+                        approval_date=approval_date_val
+                    )
 
                 sub_name = basket_item.subject.name if (basket_item and basket_item.subject) else getattr(basket_item, 'name', '')
                 sub_code = basket_item.subject.code if (basket_item and basket_item.subject) else getattr(basket_item, 'code', '')
+
+                if is_cross_dept and assigned_status == 'PENDING':
+                    try:
+                        target_dept = teacher_profile.department if teacher_profile else None
+                        if target_dept:
+                            target_hod_ids = list(DepartmentHODAssignment.objects.filter(
+                                department=target_dept, is_active=True
+                            ).values_list('hod_id', flat=True))
+                            if not target_hod_ids and target_dept.hod_id:
+                                target_hod_ids = [target_dept.hod_id]
+
+                            teacher_name_str = get_teacher_display_name(assignment.teacher)
+                            dept_code_str = target_dept.code or target_dept.name
+
+                            for hid in target_hod_ids:
+                                recent_notif = Notification.objects.filter(
+                                    recipient_id=hid,
+                                    notification_type=Notification.NotificationType.SYSTEM,
+                                    is_read=False,
+                                    title="Cross-Department Faculty Teaching Request",
+                                    message__icontains=str(sub_code)
+                                ).first()
+                                if not recent_notif:
+                                    Notification.objects.create(
+                                        recipient_id=hid,
+                                        sender=request.user,
+                                        title="Cross-Department Faculty Teaching Request",
+                                        message=(
+                                            f"A cross-department teaching request has been submitted for faculty member "
+                                            f"{teacher_name_str} ({dept_code_str}) for course {sub_name} ({sub_code}) in {academic_class}."
+                                        ),
+                                        notification_type=Notification.NotificationType.SYSTEM,
+                                        status='PUBLISHED'
+                                    )
+                    except Exception as notif_err:
+                        logger.warning(f"Could not create cross-department notification for target HOD: {notif_err}")
+
                 saved_pairs.append({
                     "course_basket_item_id": basket_item.id,
                     "subject_name": sub_name,
@@ -1560,7 +1639,8 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                     "teacher_id": item['teacher_id'],
                     "teacher_name": get_teacher_display_name(assignment.teacher),
                     "is_cross_department": is_cross_dept,
-                    "approval_status": assigned_status
+                    "approval_status": assigned_status,
+                    "is_active": is_active_val
                 })
 
         return Response({
@@ -1592,8 +1672,9 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
         if not TeacherAssignment:
             return Response({"detail": "TeacherAssignment model not found."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         qs = TeacherAssignment.objects.filter(
-            academic_class_id=academic_class_id,
-            is_active=True
+            academic_class_id=academic_class_id
+        ).filter(
+            Q(is_active=True) | Q(approval_status='PENDING')
         )
         if semester_number:
             qs = qs.filter(course_basket_item__course_basket__semester_number=semester_number)

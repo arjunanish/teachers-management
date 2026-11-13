@@ -47,7 +47,13 @@ export default function HodLayout() {
           hodService.getDashboardSummary().catch(() => null)
         ]);
 
-        if (Array.isArray(teachers)) setPendingCount(teachers.length);
+        if (summary?.counts?.pending_approvals !== undefined) {
+          setPendingCount(summary.counts.pending_approvals);
+        } else {
+          const crossReqs = await hodService.getCrossDeptFacultyRequests().catch(() => []);
+          const total = (Array.isArray(teachers) ? teachers.length : 0) + (Array.isArray(crossReqs) ? crossReqs.length : 0);
+          setPendingCount(total);
+        }
 
         if (Array.isArray(years)) {
           setAcademicYears(years);
@@ -67,7 +73,16 @@ export default function HodLayout() {
     };
 
     loadLayoutData();
-  }, [user]);
+
+    const handleApprovalsChanged = () => {
+      loadLayoutData();
+    };
+
+    window.addEventListener('pending-approvals-changed', handleApprovalsChanged);
+    return () => {
+      window.removeEventListener('pending-approvals-changed', handleApprovalsChanged);
+    };
+  }, [user, location.pathname]);
 
   // Keep faculty submenu open whenever browsing any faculty sub-route
   useEffect(() => {
@@ -93,7 +108,7 @@ export default function HodLayout() {
       icon: Users,
       subItems: [
         { name: 'Faculty Directory', path: '/hod/faculty' },
-        { name: 'Subject Allocation', path: '/hod/faculty/subject-allocation' }
+        { name: 'Faculty Mapping', path: '/hod/faculty/subject-allocation' }
       ]
     },
     { name: 'Timetable', path: '/hod/timetable', icon: Calendar },
@@ -252,7 +267,7 @@ export default function HodLayout() {
                     <span className="truncate">{item.name}</span>
                   </div>
                   {item.badge !== null && item.badge !== undefined && (
-                    <span className="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-[#f59e0b] text-slate-900 shadow-sm shrink-0">
+                    <span className="bg-rose-600 text-white text-[10px] font-black rounded-full px-1.5 py-0.5 min-w-[18px] text-center shadow-sm shrink-0">
                       {item.badge}
                     </span>
                   )}
@@ -340,12 +355,17 @@ export default function HodLayout() {
             </div>
 
             <button
-              onClick={() => navigate('/hod/announcements')}
-              className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 transition relative shrink-0"
-              aria-label="Notifications"
+              onClick={() => navigate('/hod/pending-approvals')}
+              className="p-1.5 text-slate-600 hover:text-slate-900 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 transition relative shrink-0"
+              aria-label="Pending Approvals"
+              title={pendingCount > 0 ? `${pendingCount} pending approvals` : 'Pending Approvals'}
             >
-              <Bell className="w-3.5 h-3.5" />
-              <span className="w-1.5 h-1.5 rounded-full bg-rose-500 absolute top-1 right-1"></span>
+              <Bell className="w-4 h-4" />
+              {pendingCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 bg-rose-600 text-white text-[10px] font-black rounded-full px-1.5 py-0.5 min-w-[18px] text-center shadow-sm">
+                  {pendingCount}
+                </span>
+              )}
             </button>
           </div>
         </header>

@@ -179,8 +179,10 @@ class ClassTeacherRosterView(APIView):
         # 3. Attendance Aggregation
         attendance_stats = (
             AttendanceRecord.objects.filter(
-                enrollment_id__in=enrollment_ids,
-                session__assignment__academic_class=active_class
+                enrollment_id__in=enrollment_ids
+            ).filter(
+                Q(session__academic_class=active_class) |
+                Q(session__assignment__academic_class=active_class)
             )
             .values('enrollment_id')
             .annotate(
@@ -189,6 +191,19 @@ class ClassTeacherRosterView(APIView):
             )
         )
         stats_map = {item['enrollment_id']: item for item in attendance_stats}
+
+        # 3b. Today's attendance records for live status & arrival time
+        today = timezone.localdate()
+        today_records = {
+            r.enrollment_id: r
+            for r in AttendanceRecord.objects.filter(
+                enrollment_id__in=enrollment_ids,
+                session__session_date=today
+            ).filter(
+                Q(session__academic_class=active_class) |
+                Q(session__assignment__academic_class=active_class)
+            ).select_related('session')
+        }
 
         # 4. Course Basket Registrations
         basket = CourseBasket.objects.filter(academic_class=active_class, is_active=True).first()
@@ -216,15 +231,30 @@ class ClassTeacherRosterView(APIView):
             
             admission_num = getattr(student, 'admission_number', '') or getattr(e, 'roll_number', '') or f"BCA{e.id}"
             roll_num = getattr(e, 'roll_number', '') or admission_num
-            phone_num = getattr(student, 'phone_number', '') or getattr(student_user, 'phone_number', '') or '+91 98765 43210'
+            phone_num = getattr(student, 'phone_number', '') or getattr(student_user, 'phone_number', '') or ''
 
             att = stats_map.get(e.id, {'total': 0, 'attended': 0})
             total_sessions = att['total']
             attended_sessions = att['attended']
-            att_percentage = round((attended_sessions / total_sessions * 100), 1) if total_sessions > 0 else 92.5
+            att_percentage = round((attended_sessions / total_sessions * 100), 1) if total_sessions > 0 else 100.0
 
             paper_count = reg_map.get(e.id, 0)
             is_registered = paper_count > 0
+
+            rec = today_records.get(e.id)
+            today_status = rec.status if rec else "NOT_MARKED"
+            time_str = "—"
+            if rec:
+                if rec.late_time:
+                    time_str = rec.late_time.strftime("%I:%M %p").lstrip('0')
+                elif rec.created_at:
+                    time_str = rec.created_at.strftime("%I:%M %p").lstrip('0')
+                elif rec.status == 'LATE':
+                    time_str = "Late"
+                elif rec.status == 'PRESENT':
+                    time_str = "Present"
+                elif rec.status == 'ABSENT':
+                    time_str = "—"
 
             roster.append({
                 "enrollment_id": e.id,
@@ -238,7 +268,18 @@ class ClassTeacherRosterView(APIView):
                 "email": student_user.email if student_user else '',
                 "phone": phone_num,
                 "className": str(active_class),
-                "status": "Present",
+                "course_code": active_class.course.code if active_class and active_class.course else "BCA",
+                "course_name": active_class.course.name if active_class and active_class.course else "",
+                "year_of_study": f"Year {active_class.year_number}" if active_class and hasattr(active_class, 'year_number') else "Year 1",
+                "admission_batch": active_class.academic_year.name if active_class and active_class.academic_year else "",
+                "semester_number": getattr(active_class, 'current_semester', None) or (active_class.year_number * 2 - 1 if hasattr(active_class, 'year_number') else 1),
+                "semester": f"Sem {getattr(active_class, 'current_semester', None) or (active_class.year_number * 2 - 1 if hasattr(active_class, 'year_number') else 1)}",
+                "cohort_display": f"{active_class.course.code if active_class and active_class.course else 'BCA'} · Year {active_class.year_number if hasattr(active_class, 'year_number') else 1} · Sem {getattr(active_class, 'current_semester', None) or (active_class.year_number * 2 - 1 if hasattr(active_class, 'year_number') else 1)}",
+                "academic_class_id": active_class.id if active_class else None,
+                "status": today_status,
+                "today_status": today_status,
+                "time": time_str,
+                "late_time": rec.late_time.strftime("%H:%M") if (rec and rec.late_time) else None,
 
                 "total_sessions": total_sessions,
                 "attended_sessions": attended_sessions,
@@ -407,10 +448,12 @@ class StudentHistoricalDossierView(APIView):
                 subj_name = sess.assignment.subject.name if sess and sess.assignment and sess.assignment.subject else 'General'
                 subj_code = getattr(sess.assignment.subject, 'code', '') if sess and sess.assignment and sess.assignment.subject else ''
                 if subj_name not in subject_attendance_map:
-                    subject_attendance_map[subj_name] = {'subject': subj_name, 'code': subj_code, 'total': 0, 'attended': 0}
+                    subject_attendance_map[subj_name] = {'subject': subj_name, 'code': subj_code, 'total': 0, 'attended': 0, 'late': 0}
                 subject_attendance_map[subj_name]['total'] += 1
                 if rec.status in ['PRESENT', 'LATE']:
                     subject_attendance_map[subj_name]['attended'] += 1
+                if rec.status == 'LATE':
+                    subject_attendance_map[subj_name]['late'] += 1
 
             subject_attendance_list = []
             for s_name, sdata in subject_attendance_map.items():
@@ -420,8 +463,22 @@ class StudentHistoricalDossierView(APIView):
                     "code": sdata['code'],
                     "total_sessions": sdata['total'],
                     "attended_sessions": sdata['attended'],
+                    "late_sessions": sdata['late'],
                     "percentage": pct,
                     "shortage": pct < 75.0
+                })
+
+            sem_late_count = sem_records.filter(status='LATE').count()
+            recent_logs = []
+            for r in sem_records.select_related('session', 'session__assignment__subject').order_by('-session__session_date')[:20]:
+                sub_label = r.session.assignment.subject.name if r.session and r.session.assignment and r.session.assignment.subject else ('Daily Roll-call' if r.session.session_type == 'CLASS_DAILY' else 'General')
+                arrival_str = r.late_time.strftime("%I:%M %p").lstrip('0') if r.late_time else (r.created_at.strftime("%I:%M %p").lstrip('0') if hasattr(r, 'created_at') and r.created_at else None)
+                recent_logs.append({
+                    "date": r.session.session_date.isoformat(),
+                    "subject": sub_label,
+                    "status": r.status,
+                    "late_time": arrival_str if r.status == 'LATE' else None,
+                    "display_status": f"Present (Late at {arrival_str})" if (r.status == 'LATE' and arrival_str) else (r.get_status_display() if hasattr(r, 'get_status_display') else r.status)
                 })
 
             year_val = str(getattr(cls.academic_year, 'name', cls.academic_year))
@@ -434,9 +491,11 @@ class StudentHistoricalDossierView(APIView):
                 "status": enr.status,
                 "total_sessions": tot_sessions,
                 "attendance_percentage": sem_att_pct,
+                "late_sessions": sem_late_count,
                 "marks": marks_data,
                 "courses": courses_data,
-                "subject_attendance": subject_attendance_list
+                "subject_attendance": subject_attendance_list,
+                "recent_logs": recent_logs
             })
 
         guardian_link = ParentStudentLink.objects.filter(

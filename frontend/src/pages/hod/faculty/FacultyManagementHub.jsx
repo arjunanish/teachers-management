@@ -141,9 +141,9 @@ export default function FacultyManagementHub() {
                 {classes.length} Classes
               </span>
             </div>
-            <h3 className="text-sm font-bold text-slate-900 mb-1.5">Subject Allocation</h3>
+            <h3 className="text-sm font-bold text-slate-900 mb-1.5">Faculty Mapping</h3>
             <p className="text-[11.5px] leading-relaxed text-slate-500">
-              Launch the 3-step Subject Allocation Wizard to map semester basket subjects to instructors.
+              Launch the 3-step Faculty Mapping Wizard to map semester basket subjects to instructors.
             </p>
           </div>
           <button

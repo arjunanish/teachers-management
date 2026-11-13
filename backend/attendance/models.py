@@ -114,6 +114,11 @@ class AttendanceRecord(models.Model):
         choices=Status.choices,
         default=Status.PRESENT
     )
+    late_time = models.TimeField(
+        null=True,
+        blank=True,
+        help_text="Time of arrival if student arrived late"
+    )
     remarks = models.CharField(max_length=150, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

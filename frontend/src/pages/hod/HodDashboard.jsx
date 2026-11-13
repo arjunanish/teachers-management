@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { 
   Users, 
@@ -83,10 +83,14 @@ export default function HodDashboard() {
     fetchDashboard();
   }, []);
 
-  const handleApproveTeacher = async (id) => {
+  const handleApproveTeacher = async (id, isCrossDept = false) => {
     try {
       setActionLoading(id);
-      await hodService.approveTeacher(id);
+      if (isCrossDept) {
+        await hodService.actionCrossDeptFacultyRequest(id, 'APPROVE');
+      } else {
+        await hodService.approveTeacher(id);
+      }
       await fetchDashboard();
     } catch (err) {
       console.error('Approval failed:', err);
@@ -287,22 +291,39 @@ export default function HodDashboard() {
                 No students marked late today.
               </div>
             ) : (
-              lateComers.slice(0, 5).map((student, idx) => (
-                <div 
-                  key={`late-${student.id || student.student_id || idx}`}
-                  className="py-1.5 px-2.5 rounded-xl bg-slate-50/70 border border-slate-100/80 flex items-center justify-between font-medium text-slate-700"
-                >
-                  <div className="flex items-center gap-2 truncate pr-2">
-                    <span className="font-bold text-slate-400 text-[10px]">{idx + 1}.</span>
-                    <span className="text-[11px] font-semibold text-slate-800 truncate">
-                      {student.name}{student.class_name ? ` - ${student.class_name}` : ''}
+              lateComers.slice(0, 5).map((student, idx) => {
+                const cohortStr = student.cohort_display || [
+                  student.course_code || 'BCA',
+                  student.year_of_study || 'Year 1',
+                  student.semester || 'Sem 1',
+                ].filter(Boolean).join(' · ');
+                const batchStr = student.admission_batch ? ` (${student.admission_batch})` : '';
+                const timeStr = student.arrival_time || student.time || 'Late';
+
+                return (
+                  <div 
+                    key={`late-${student.id || student.student_id || idx}`}
+                    className="py-2 px-2.5 rounded-xl bg-slate-50/70 border border-slate-100/80 flex items-center justify-between gap-2.5 font-medium text-slate-700"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 pr-1">
+                      <span className="font-bold text-slate-400 text-[10px] shrink-0">{idx + 1}.</span>
+                      <div className="flex flex-col min-w-0">
+                        <span className="text-[11px] font-bold text-slate-800 truncate">
+                          {student.name}
+                        </span>
+                        <span className="text-[10px] text-slate-500 font-medium truncate">
+                          {cohortStr}{batchStr}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white text-emerald-800 border border-emerald-300 shadow-2xs shrink-0 whitespace-nowrap">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
+                      <span>Present</span>
+                      <span className="text-amber-700 font-semibold">(Late · {timeStr})</span>
                     </span>
                   </div>
-                  <span className="text-[10px] text-amber-700 font-mono font-bold shrink-0">
-                    {student.arrival_time || student.time || '—'}
-                  </span>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -331,9 +352,14 @@ export default function HodDashboard() {
               <div className="flex-1 space-y-2 text-[10px] font-semibold text-slate-600">
                 {semesterAttendance.map((sem, idx) => (
                   <div key={`sem-att-${sem.id || sem.label || 'sem'}-${idx}`}>
-                    <div className="flex justify-between mb-0.5">
-                      <span>{sem.label}</span>
-                      <span>{sem.percentage}%</span>
+                    <div className="flex justify-between items-center mb-0.5">
+                      <div className="flex items-center gap-1.5 truncate pr-1">
+                        <span>{sem.label}</span>
+                        {sem.batch && (
+                          <span className="text-[9px] text-slate-400 font-normal">({sem.batch})</span>
+                        )}
+                      </div>
+                      <span className="font-bold text-slate-800 shrink-0">{sem.percentage}%</span>
                     </div>
                     <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                       <div 
@@ -432,14 +458,14 @@ export default function HodDashboard() {
                       </td>
                       <td className="py-2.5 text-right space-x-1">
                         <Link 
-                          to="/hod/faculty"
+                          to="/hod/pending-approvals"
                           className="px-2 py-1 bg-white border border-slate-200 text-slate-700 rounded-lg text-[10px] font-semibold hover:bg-slate-50 inline-block"
                         >
                           Review
                         </Link>
                         <button 
                           disabled={actionLoading === item.id}
-                          onClick={() => handleApproveTeacher(item.id)}
+                          onClick={() => handleApproveTeacher(item.id, Boolean(item.is_cross_dept))}
                           className="px-2.5 py-1 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-lg text-[10px] font-bold shadow-2xs transition disabled:opacity-50 cursor-pointer"
                         >
                           {actionLoading === item.id ? 'Approving...' : 'Approve'}
