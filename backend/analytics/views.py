@@ -10,7 +10,7 @@ from common.utils import get_active_hod_department
 from accounts.models import CustomUser
 from academics.models import AcademicClass
 from students.models import StudentAcademicEnrollment, StudentMaster
-from .services import calculate_student_attendance, generate_student_grade_card
+from .services import calculate_student_attendance, calculate_batch_student_attendance, generate_student_grade_card
 
 
 def _can_view_enrollment(user, enrollment):
@@ -110,14 +110,17 @@ class ClassAttendanceSummaryView(APIView):
         elif request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
             raise PermissionDenied("You are not authorized to view class attendance.")
 
-        enrollments = StudentAcademicEnrollment.objects.filter(
+        enrollments = list(StudentAcademicEnrollment.objects.filter(
             academic_class_id=class_id,
             status='ENROLLED'
-        ).select_related('student__user').order_by('roll_number')
+        ).select_related('student__user').order_by('roll_number'))
+
+        enrollment_ids = [e.id for e in enrollments]
+        batch_stats = calculate_batch_student_attendance(enrollment_ids)
 
         roster_analytics = []
         for e in enrollments:
-            stats = calculate_student_attendance(e.id)
+            stats = batch_stats.get(e.id, calculate_student_attendance(e.id))
             stats["enrollment_id"] = e.id
             stats["roll_number"] = e.roll_number
             stats["student_name"] = e.student.user.get_full_name()

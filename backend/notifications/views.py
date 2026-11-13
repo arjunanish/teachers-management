@@ -2,9 +2,11 @@ from rest_framework import viewsets, status, exceptions
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import PermissionDenied
 from django.db.models import Q
 from django.contrib.auth import get_user_model
 
+from accounts.models import CustomUser
 from .models import Notification
 from .serializers import NotificationSerializer
 from students.models import StudentAcademicEnrollment
@@ -78,11 +80,18 @@ class NotificationViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='create-notice')
     def create_notice(self, request):
         u = request.user
+        if getattr(u, 'role', '') == CustomUser.Role.STUDENT:
+            raise PermissionDenied("Students are not permitted to publish notices.")
+
+        target_audience = request.data.get('target_audience', 'ENTIRE_CLASS')
+        if target_audience in ['COLLEGE_ALL', 'PRINCIPAL', 'HOD_ONLY', 'DEPT_FACULTY']:
+            if getattr(u, 'role', '') not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
+                raise PermissionDenied(f"You do not have permission to broadcast notices to {target_audience}.")
+
         title = request.data.get('title', '').strip()
         message = request.data.get('message', '').strip()
         status_val = request.data.get('status', 'PUBLISHED')
         is_pinned = bool(request.data.get('is_pinned', False))
-        target_audience = request.data.get('target_audience', 'ENTIRE_CLASS')
         target_summary = request.data.get('target_summary', '')
         scheduled_at = request.data.get('scheduled_at', None)
         selected_student_ids = request.data.get('selected_student_ids', [])

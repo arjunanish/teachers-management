@@ -195,22 +195,22 @@ class AssessmentViewSet(viewsets.ModelViewSet):
         user = request.user
 
         # Permission check: Assigned teacher, class teacher, HOD, or Admin
-
-        if user.role == CustomUser.Role.TEACHER:
-
-            is_assigned = (assessment.assignment.teacher.user == user)
-
-            is_class_teacher = (
-
+        if user.role == CustomUser.Role.STUDENT:
+            raise PermissionDenied("Students are not permitted to view cohort marksheets.")
+        elif user.role == CustomUser.Role.TEACHER:
+            is_assigned = bool(assessment.assignment.teacher and assessment.assignment.teacher.user == user)
+            is_class_teacher = bool(
                 assessment.assignment.academic_class.class_teacher and
-
                 assessment.assignment.academic_class.class_teacher.user == user
-
             )
-
             if not is_assigned and not is_class_teacher:
-
                 raise PermissionDenied("You are not authorized to view this marksheet.")
+        elif user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            if assessment.assignment.academic_class.course.department_id != dept.id:
+                raise PermissionDenied("Assessment does not belong to your department.")
+        elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Unauthorized to view this marksheet.")
 
         # Determine eligible roster based on FYUGP Basket vs Core Class
 
@@ -310,11 +310,18 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
         """
 
+        user = request.user
+        if user.role == CustomUser.Role.STUDENT:
+            raise PermissionDenied("Students are not permitted to submit assessment marks.")
+
         assessment = self.get_object()
+
+        if user.role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN]:
+            raise PermissionDenied("Only assigned teachers, HODs, or Administrators can submit marks.")
 
         locked_status = getattr(Assessment.Status, 'LOCKED', 'LOCKED')
 
-        if assessment.status == locked_status and request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD]:
+        if assessment.status == locked_status and user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD]:
 
             return Response(
 
@@ -324,7 +331,7 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
             )
 
-        if request.user.role == CustomUser.Role.TEACHER and assessment.assignment.teacher.user != request.user:
+        if user.role == CustomUser.Role.TEACHER and assessment.assignment.teacher.user != user:
 
             return Response(
 
@@ -333,6 +340,11 @@ class AssessmentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN
 
             )
+
+        if user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            if assessment.assignment.academic_class.course.department_id != dept.id:
+                raise PermissionDenied("Cannot submit marks for a class outside your department.")
 
         serializer = BulkMarksSubmissionSerializer(
 
@@ -355,34 +367,30 @@ class AssessmentViewSet(viewsets.ModelViewSet):
         )
 
     @action(detail=True, methods=['post'], url_path='submit-for-approval', permission_classes=[IsAuthenticated])
-
     def submit_for_approval(self, request, pk=None):
-
         """
-
         POST /api/v1/grading/assessments/<id>/submit-for-approval/
-
         Subject teacher submits marks to HOD for formal approval.
-
         """
+        user = request.user
+        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
+            raise PermissionDenied("You are not authorized to submit marks for approval.")
 
         assessment = self.get_object()
 
-        if request.user.role == CustomUser.Role.TEACHER and assessment.assignment.teacher.user != request.user:
-
-            return Response({"error": "Only the assigned subject teacher can submit marks for approval."}, status=status.HTTP_403_FORBIDDEN)
+        if user.role == CustomUser.Role.TEACHER:
+            if assessment.assignment.teacher.user != user:
+                raise PermissionDenied("Only the assigned subject teacher can submit marks for approval.")
+        elif user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            if assessment.assignment.academic_class.course.department_id != dept.id:
+                raise PermissionDenied("You cannot submit marks outside your department.")
 
         submitted_status = getattr(Assessment.Status, 'SUBMITTED', 'SUBMITTED')
 
         with transaction.atomic():
-
             assessment.status = submitted_status
-
             assessment.save(update_fields=['status'])
-
-            # Update marks to submitted
-
-            # status tracked on Assessment model
 
         return Response({"message": "Assessment marks submitted to HOD for review.", "status": assessment.status}, status=status.HTTP_200_OK)
 
@@ -483,18 +491,41 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return StudentMark.objects.none()
 
-        return StudentMark.objects.select_related(
-
+        qs = StudentMark.objects.select_related(
             'assessment__assignment__subject',
-
             'assessment__assignment__teacher__user',
-
             'enrollment__student__user',
-
             'enrollment__academic_class'
+        )
 
-        ).all()
+        if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            return qs
+
+        if user.role == CustomUser.Role.STUDENT:
+            return qs.filter(enrollment__student__user=user)
+
+        if user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=False)
+            if not dept:
+                return StudentMark.objects.none()
+            return qs.filter(assessment__assignment__academic_class__course__department=dept)
+
+        if user.role == CustomUser.Role.TEACHER:
+            from faculty.models import ClassTeacherAssignment
+            ct_class_ids = list(ClassTeacherAssignment.objects.filter(faculty=user).values_list('academic_class_id', flat=True))
+            if hasattr(user, 'teacher_profile') and user.teacher_profile:
+                ct_class_ids += list(AcademicClass.objects.filter(class_teacher=user.teacher_profile).values_list('id', flat=True))
+
+            return qs.filter(
+                Q(assessment__assignment__teacher__user=user) |
+                Q(enrollment__academic_class_id__in=ct_class_ids)
+            ).distinct()
+
+        return StudentMark.objects.none()
 
     @action(detail=False, methods=['get'], url_path='class-performance')
     def class_performance(self, request):
@@ -503,6 +534,8 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
         Supports ?class_id=X or ?academic_class_id=X with BOLA/IDOR protection.
         """
         user = request.user
+        if user.role == CustomUser.Role.STUDENT:
+            raise PermissionDenied("Students are not permitted to view class performance rosters.")
         class_id = request.query_params.get('class_id') or request.query_params.get('academic_class_id')
         from faculty.models import ClassTeacherAssignment, TeacherAssignment
 
@@ -542,10 +575,6 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
                     ta = TeacherAssignment.objects.filter(teacher__user=user, is_active=True, academic_class__is_active=True).first()
                     if ta:
                         target_class = ta.academic_class
-        elif user.role == CustomUser.Role.STUDENT:
-            enr = StudentAcademicEnrollment.objects.filter(student__user=user, status='ENROLLED').first()
-            if enr:
-                target_class = enr.academic_class
 
         if not target_class:
             return Response({"class_id": None, "class_name": "", "students": []}, status=status.HTTP_200_OK)

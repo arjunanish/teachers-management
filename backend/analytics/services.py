@@ -4,86 +4,154 @@ from attendance.models import AttendanceRecord, AttendanceSession
 from grading.models import Assessment, StudentMark
 from students.models import StudentAcademicEnrollment
 
+def calculate_batch_student_attendance(enrollment_ids):
+    """
+    Computes attendance metrics for a batch of student enrollment IDs using batched
+    Django ORM annotate and Count aggregations, eliminating N+1 queries.
+    Returns a dict mapping enrollment_id -> attendance metrics dict.
+    """
+    if not enrollment_ids:
+        return {}
+
+    records_qs = AttendanceRecord.objects.filter(enrollment_id__in=enrollment_ids)
+
+    attended_filter = Q(status__in=[
+        AttendanceRecord.Status.PRESENT,
+        AttendanceRecord.Status.EXCUSED,
+        AttendanceRecord.Status.LATE
+    ])
+    absent_filter = Q(status=AttendanceRecord.Status.ABSENT)
+
+    # 1. Daily attendance grouped by enrollment_id
+    daily_aggs = records_qs.filter(
+        session__session_type=AttendanceSession.SessionType.CLASS_DAILY
+    ).values('enrollment_id').annotate(
+        total=Count('id'),
+        attended=Count('id', filter=attended_filter),
+        absent=Count('id', filter=absent_filter)
+    )
+    daily_map = {row['enrollment_id']: row for row in daily_aggs}
+
+    # 2. Lecture attendance grouped by enrollment_id
+    lecture_aggs = records_qs.filter(
+        session__session_type=AttendanceSession.SessionType.SUBJECT_LECTURE
+    ).values('enrollment_id').annotate(
+        total=Count('id'),
+        attended=Count('id', filter=attended_filter)
+    )
+    lecture_map = {row['enrollment_id']: row for row in lecture_aggs}
+
+    # 3. Overall attendance across all sessions grouped by enrollment_id
+    overall_aggs = records_qs.values('enrollment_id').annotate(
+        total=Count('id'),
+        attended=Count('id', filter=attended_filter),
+        absent=Count('id', filter=absent_filter)
+    )
+    overall_map = {row['enrollment_id']: row for row in overall_aggs}
+
+    # 4. Subject breakdown grouped by enrollment_id and subject
+    subject_aggs = records_qs.filter(
+        session__session_type=AttendanceSession.SessionType.SUBJECT_LECTURE,
+        session__assignment__subject__isnull=False
+    ).values(
+        'enrollment_id',
+        'session__assignment__subject__id',
+        'session__assignment__subject__code',
+        'session__assignment__subject__name'
+    ).annotate(
+        total_lectures=Count('id'),
+        attended_lectures=Count('id', filter=attended_filter),
+        absent_lectures=Count('id', filter=absent_filter)
+    )
+    subject_map = {}
+    for s in subject_aggs:
+        enr_id = s['enrollment_id']
+        if enr_id not in subject_map:
+            subject_map[enr_id] = []
+        tot = s['total_lectures']
+        att = s['attended_lectures']
+        pct = round((att / tot * 100), 1) if tot > 0 else 100.0
+        subject_map[enr_id].append({
+            "subject_id": s['session__assignment__subject__id'],
+            "subject_code": s['session__assignment__subject__code'],
+            "subject_name": s['session__assignment__subject__name'],
+            "total_lectures": tot,
+            "attended_lectures": att,
+            "absent_lectures": s['absent_lectures'],
+            "percentage": pct,
+            "is_shortage": pct < 75.0
+        })
+
+    results = {}
+    for eid in enrollment_ids:
+        d_row = daily_map.get(eid, {'total': 0, 'attended': 0, 'absent': 0})
+        l_row = lecture_map.get(eid, {'total': 0, 'attended': 0})
+        o_row = overall_map.get(eid, {'total': 0, 'attended': 0, 'absent': 0})
+
+        d_total = d_row['total']
+        d_attended = d_row['attended']
+        d_absent = d_row['absent']
+        d_pct = round((d_attended / d_total * 100), 2) if d_total > 0 else 100.0
+
+        l_total = l_row['total']
+        l_attended = l_row['attended']
+        l_pct = round((l_attended / l_total * 100), 2) if l_total > 0 else 100.0
+
+        tot_sess = o_row['total']
+        att_sess = o_row['attended']
+        abs_sess = o_row['absent']
+        ov_pct = d_pct if d_total > 0 else (round((att_sess / tot_sess * 100), 2) if tot_sess > 0 else 100.0)
+
+        results[eid] = {
+            "daily_attendance": {
+                "total_days": d_total,
+                "attended_days": d_attended,
+                "absent_days": d_absent,
+                "percentage": d_pct,
+                "is_shortage": d_pct < 75.0
+            },
+            "lecture_attendance": {
+                "total_lectures": l_total,
+                "attended_lectures": l_attended,
+                "percentage": l_pct
+            },
+            "subject_breakdown": subject_map.get(eid, []),
+            "total_sessions": d_total if d_total > 0 else tot_sess,
+            "attended_sessions": d_attended if d_total > 0 else att_sess,
+            "absent_sessions": d_absent if d_total > 0 else abs_sess,
+            "percentage": ov_pct,
+            "is_shortage": ov_pct < 75.0
+        }
+
+    return results
+
+
 def calculate_student_attendance(enrollment_id):
     """
     Computes attendance metrics for a specific student enrollment:
     Overall Daily Attendance (from CLASS_DAILY) and Subject-wise lecture breakdown (from SUBJECT_LECTURE).
     """
-    all_records = list(AttendanceRecord.objects.filter(enrollment_id=enrollment_id).select_related(
-        'session__assignment__subject', 'session'
-    ))
-
-    # 1. CLASS_DAILY Attendance Metrics
-    daily_records = [r for r in all_records if r.session.session_type == AttendanceSession.SessionType.CLASS_DAILY]
-    daily_total = len(daily_records)
-    daily_attended = len([r for r in daily_records if r.status in [AttendanceRecord.Status.PRESENT, AttendanceRecord.Status.EXCUSED, AttendanceRecord.Status.LATE]])
-    daily_absent = len([r for r in daily_records if r.status == AttendanceRecord.Status.ABSENT])
-    daily_percentage = round((daily_attended / daily_total * 100), 2) if daily_total > 0 else 100.0
-
-    # 2. SUBJECT_LECTURE Attendance Metrics
-    lecture_records = [r for r in all_records if r.session.session_type == AttendanceSession.SessionType.SUBJECT_LECTURE]
-    lecture_total = len(lecture_records)
-    lecture_attended = len([r for r in lecture_records if r.status in [AttendanceRecord.Status.PRESENT, AttendanceRecord.Status.EXCUSED, AttendanceRecord.Status.LATE]])
-    lecture_percentage = round((lecture_attended / lecture_total * 100), 2) if lecture_total > 0 else 100.0
-
-    # Subject-wise Breakdown
-    subject_map = {}
-    for r in lecture_records:
-        sub = r.session.assignment.subject if r.session.assignment else None
-        if not sub:
-            continue
-        sub_id = str(sub.id)
-        if sub_id not in subject_map:
-            subject_map[sub_id] = {
-                "subject_id": sub.id,
-                "subject_code": sub.code,
-                "subject_name": sub.name,
-                "total_lectures": 0,
-                "attended_lectures": 0,
-                "absent_lectures": 0,
-            }
-        subject_map[sub_id]["total_lectures"] += 1
-        if r.status in [AttendanceRecord.Status.PRESENT, AttendanceRecord.Status.EXCUSED, AttendanceRecord.Status.LATE]:
-            subject_map[sub_id]["attended_lectures"] += 1
-        elif r.status == AttendanceRecord.Status.ABSENT:
-            subject_map[sub_id]["absent_lectures"] += 1
-
-    subject_breakdown = []
-    for item in subject_map.values():
-        tot = item["total_lectures"]
-        att = item["attended_lectures"]
-        pct = round((att / tot * 100), 1) if tot > 0 else 100.0
-        item["percentage"] = pct
-        item["is_shortage"] = pct < 75.0
-        subject_breakdown.append(item)
-
-    # Effective overall attendance: prefer daily if recorded, else total across all sessions
-    total_sessions = len(all_records)
-    attended_sessions = len([r for r in all_records if r.status in [AttendanceRecord.Status.PRESENT, AttendanceRecord.Status.EXCUSED, AttendanceRecord.Status.LATE]])
-    absent_sessions = len([r for r in all_records if r.status == AttendanceRecord.Status.ABSENT])
-    overall_percentage = daily_percentage if daily_total > 0 else (round((attended_sessions / total_sessions * 100), 2) if total_sessions > 0 else 100.0)
-
-    return {
+    res = calculate_batch_student_attendance([enrollment_id])
+    return res.get(enrollment_id, {
         "daily_attendance": {
-            "total_days": daily_total,
-            "attended_days": daily_attended,
-            "absent_days": daily_absent,
-            "percentage": daily_percentage,
-            "is_shortage": daily_percentage < 75.0
+            "total_days": 0,
+            "attended_days": 0,
+            "absent_days": 0,
+            "percentage": 100.0,
+            "is_shortage": False
         },
         "lecture_attendance": {
-            "total_lectures": lecture_total,
-            "attended_lectures": lecture_attended,
-            "percentage": lecture_percentage
+            "total_lectures": 0,
+            "attended_lectures": 0,
+            "percentage": 100.0
         },
-        "subject_breakdown": subject_breakdown,
-        # Standard root fields for backwards compatibility
-        "total_sessions": daily_total if daily_total > 0 else total_sessions,
-        "attended_sessions": daily_attended if daily_total > 0 else attended_sessions,
-        "absent_sessions": daily_absent if daily_total > 0 else absent_sessions,
-        "percentage": overall_percentage,
-        "is_shortage": overall_percentage < 75.0
-    }
+        "subject_breakdown": [],
+        "total_sessions": 0,
+        "attended_sessions": 0,
+        "absent_sessions": 0,
+        "percentage": 100.0,
+        "is_shortage": False
+    })
 
 
 def generate_student_grade_card(enrollment_id):

@@ -1,5 +1,8 @@
+import logging
 import re
 from datetime import timedelta
+
+logger = logging.getLogger(__name__)
 from django.utils import timezone
 from django.db.models import Count, Q
 from django.db.models.deletion import ProtectedError
@@ -446,7 +449,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         if self.action in [
             'create', 'update', 'partial_update', 'destroy',
             'delete_semester_basket', 'manual_create_subject',
-            'save_cohort_package', 'add_mdc_language_subject'
+            'save_cohort_package', 'add_mdc_language_subject',
+            'reset_allocation', 'remove_assignment'
         ]:
             return [IsAuthenticated(), IsHODOrAdminUser()]
         return [IsAuthenticated()]
@@ -653,8 +657,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
         except Exception as e:
-            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-
+            logger.error("Failed to delete course basket: %s", e, exc_info=True)
+            return Response({"detail": "Failed to delete course basket due to an internal error."}, status=status.HTTP_400_BAD_REQUEST)
     @action(detail=False, methods=['get'], url_path='college-catalogue')
     def college_catalogue(self, request):
         try:
@@ -723,7 +727,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
             return Response(data, status=status.HTTP_200_OK)
         except Exception as e:
-            return Response({"detail": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            logger.error("Failed to load college catalogue: %s", e, exc_info=True)
+            return Response({"detail": "Failed to load college catalogue due to an internal error."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     @action(detail=True, methods=['post'], url_path='save-cohort-package')
     def save_cohort_package(self, request, pk=None):
         basket = self.get_object()
@@ -927,8 +932,23 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='reset-allocation')
     def reset_allocation(self, request):
+        user = request.user
         academic_class_id = request.data.get('academic_class_id')
         semester_number = request.data.get('semester_number')
+        if not academic_class_id:
+            return Response({"detail": "academic_class_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        academic_class = AcademicClass.objects.filter(id=academic_class_id).select_related('course__department').first()
+        if not academic_class:
+            return Response({"detail": "Academic class not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            if academic_class.course.department_id != dept.id:
+                raise PermissionDenied("You cannot reset faculty allocations for a class outside your department.")
+        elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Unauthorized to reset allocations.")
+
         TeacherAssignment = self._get_teacher_assignment_model()
         if not TeacherAssignment:
             return Response({"detail": "TeacherAssignment model not found."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -947,12 +967,13 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='remove-assignment')
     def remove_assignment(self, request):
+        user = request.user
         assignment_id = request.data.get('assignment_id')
         basket_item_id = request.data.get('course_basket_item_id')
         TeacherAssignment = self._get_teacher_assignment_model()
         if not TeacherAssignment:
             return Response({"detail": "TeacherAssignment model not found."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        qs = TeacherAssignment.objects.filter(is_active=True)
+        qs = TeacherAssignment.objects.filter(is_active=True).select_related('academic_class__course__department')
         if assignment_id:
             qs = qs.filter(id=assignment_id)
         elif basket_item_id:
@@ -961,6 +982,17 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             return Response({"detail": "assignment_id or course_basket_item_id is required."}, status=status.HTTP_400_BAD_REQUEST)
         assignment = qs.first()
         if assignment:
+            if user.role == CustomUser.Role.HOD:
+                dept = get_active_hod_department(user, raise_exception=True)
+                if (
+                    assignment.academic_class and
+                    assignment.academic_class.course and
+                    assignment.academic_class.course.department_id != dept.id
+                ):
+                    raise PermissionDenied("You cannot remove faculty allocations for a class outside your department.")
+            elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+                raise PermissionDenied("Unauthorized to remove allocations.")
+
             assignment.is_active = False
             assignment.save(update_fields=['is_active'])
             return Response({"detail": "Assignment successfully removed."}, status=status.HTTP_200_OK)
@@ -1075,8 +1107,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             error_dict = e.message_dict if hasattr(e, 'message_dict') else {"detail": e.messages}
             return Response(error_dict, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
-            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-
+            logger.error("Failed to save course basket items: %s", e, exc_info=True)
+            return Response({"detail": "Failed to save course basket items due to an internal error."}, status=status.HTTP_400_BAD_REQUEST)
 class CourseBasketItemViewSet(viewsets.ModelViewSet):
     serializer_class = CourseBasketItemSerializer
     permission_classes = [IsAuthenticated, IsHODOrAdminUser]
@@ -1539,8 +1571,23 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=['post'], url_path='reset-allocation')
     def reset_allocation(self, request):
+        user = request.user
         academic_class_id = request.data.get('academic_class_id')
         semester_number = request.data.get('semester_number')
+        if not academic_class_id:
+            return Response({"detail": "academic_class_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        academic_class = AcademicClass.objects.filter(id=academic_class_id).select_related('course__department').first()
+        if not academic_class:
+            return Response({"detail": "Academic class not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            if academic_class.course.department_id != dept.id:
+                raise PermissionDenied("You cannot reset faculty allocations for a class outside your department.")
+        elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Unauthorized to reset allocations.")
+
         TeacherAssignment = self._get_teacher_assignment_model()
         if not TeacherAssignment:
             return Response({"detail": "TeacherAssignment model not found."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

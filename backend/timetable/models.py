@@ -124,6 +124,18 @@ class TimetableSlot(models.Model):
     class Meta:
         db_table = 'timetable_slot'
         ordering = ['period', 'academic_class']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['period', 'academic_class'],
+                condition=models.Q(is_active=True),
+                name='unique_active_class_period_slot'
+            ),
+            models.UniqueConstraint(
+                fields=['period', 'classroom'],
+                condition=models.Q(is_active=True, classroom__isnull=False),
+                name='unique_active_classroom_period_slot'
+            ),
+        ]
 
     def clean(self):
         if self.slot_type == self.SlotType.BASKET_ELECTIVE and not self.course_basket_item:

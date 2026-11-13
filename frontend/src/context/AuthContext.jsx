@@ -34,7 +34,15 @@ export const AuthProvider = ({ children }) => {
     return userData;
   };
 
-  const logout = () => {
+  const logout = async () => {
+    const refreshToken = sessionStorage.getItem('refresh_token');
+    if (refreshToken) {
+      try {
+        await apiClient.post('/auth/logout/', { refresh: refreshToken });
+      } catch (err) {
+        console.error('Logout failed on server:', err);
+      }
+    }
     sessionStorage.removeItem('access_token');
     sessionStorage.removeItem('refresh_token');
     sessionStorage.removeItem('user');

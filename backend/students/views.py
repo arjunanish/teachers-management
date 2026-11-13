@@ -1,6 +1,9 @@
 import csv
 import io
+import logging
 from collections import Counter
+
+logger = logging.getLogger(__name__)
 from django.db import transaction, IntegrityError
 from django.db.models import Q, Count
 from django.apps import apps
@@ -27,7 +30,8 @@ from .models import (
     ParentStudentLink,
     StudentMaster,
     StudentAcademicEnrollment,
-    StudentSubjectEnrollment
+    StudentSubjectEnrollment,
+    StudentFine,
 )
 from .serializers import (
     StudentMasterSerializer,
@@ -994,6 +998,13 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        MAX_CSV_SIZE = 5 * 1024 * 1024  # 5 MB
+        file_name = getattr(csv_file, 'name', '').lower()
+        if not file_name.endswith('.csv'):
+            return Response({"error": "Invalid file format. Only .csv files are supported."}, status=status.HTTP_400_BAD_REQUEST)
+        if csv_file.size > MAX_CSV_SIZE:
+            return Response({"error": "File size exceeds maximum allowed limit of 5 MB."}, status=status.HTTP_400_BAD_REQUEST)
+
         try:
             target_class = AcademicClass.objects.select_related('course__department').get(id=class_id)
         except AcademicClass.DoesNotExist:
@@ -1012,7 +1023,11 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
             io_string = io.StringIO(decoded_file)
             reader = csv.DictReader(io_string)
         except Exception as e:
-            return Response({"error": f"Failed to parse CSV file: {str(e)}"}, status=status.HTTP_400_BAD_REQUEST)
+            logger.error("Failed to parse CSV file: %s", e, exc_info=True)
+            return Response(
+                {"error": "Failed to parse CSV file. Ensure the file is a valid UTF-8 encoded CSV."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
         created_count = 0
         errors = []
@@ -1939,6 +1954,25 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
         if not enrollment:
             return Response({"detail": "Active enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        user = request.user
+        if user.role == CustomUser.Role.STUDENT:
+            if not enrollment.student or enrollment.student.user_id != user.id:
+                raise PermissionDenied("You can only modify course registration for your own enrollment.")
+        elif user.role == CustomUser.Role.TEACHER:
+            from faculty.models import ClassTeacherAssignment
+            is_ct = (
+                (enrollment.academic_class.class_teacher and enrollment.academic_class.class_teacher.user == user) or
+                ClassTeacherAssignment.objects.filter(academic_class=enrollment.academic_class, faculty=user).exists()
+            )
+            if not is_ct:
+                raise PermissionDenied("Only the designated Class Teacher, HOD, or Administrator can modify student course registrations.")
+        elif user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            if enrollment.academic_class.course.department_id != dept.id:
+                raise PermissionDenied("You cannot modify course registrations for students outside your department.")
+        elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Unauthorized.")
+
         clean_item_ids = [int(x) for x in selected_item_ids if str(x).isdigit()]
         now = timezone.now()
         with transaction.atomic():
@@ -2077,50 +2111,54 @@ class StudentSemesterResultView(APIView):
                         assessment__assignment__subject=sub
                     ).first()
                     if m_rec:
-                        internal = float(getattr(m_rec, 'marks_obtained', getattr(m_rec, 'marks', 18)))
+                        internal = getattr(m_rec, 'marks_obtained', getattr(m_rec, 'marks', None))
                 except Exception:
                     pass
 
-            seed = (getattr(student, 'id', 1) or 1)
-            sub_id_int = getattr(sub, 'id', 1) or 1
-            if internal is None:
-                internal = 16 + ((seed + sub_id_int) % 4)
-            if total is None:
-                total = 76 + ((seed * 3 + sub_id_int * 2) % 18)
+            if total is not None:
+                total = int(total)
+                internal = int(internal) if internal is not None else None
+                marks_obtained = total
+                status_eval = "EVALUATED"
 
-            internal = int(internal)
-            total = int(total)
+                if total >= 85:
+                    grade_point = 9
+                    grade_str = "A+ / 9"
+                elif total >= 75:
+                    grade_point = 8
+                    grade_str = "A / 8"
+                elif total >= 60:
+                    grade_point = 7
+                    grade_str = "B+ / 7"
+                elif total >= 50:
+                    grade_point = 6
+                    grade_str = "B / 6"
+                else:
+                    grade_point = 5
+                    grade_str = "C / 5"
 
-            if total >= 85:
-                grade_point = 9
-                grade_str = "A+ / 9"
-            elif total >= 75:
-                grade_point = 8
-                grade_str = "A / 8"
-            elif total >= 60:
-                grade_point = 7
-                grade_str = "B+ / 7"
-            elif total >= 50:
-                grade_point = 6
-                grade_str = "B / 6"
+                result_str = "Pass" if total >= 40 else "Fail"
+                if result_str == "Pass":
+                    passed_count += 1
+
+                total_weighted_points += (credits * grade_point)
+                total_credits += credits
+                total_marks += total
             else:
-                grade_point = 5
-                grade_str = "C / 5"
-
-            result_str = "Pass" if total >= 40 else "Fail"
-            if result_str == "Pass":
-                passed_count += 1
-
-            total_weighted_points += (credits * grade_point)
-            total_credits += credits
-            total_marks += total
+                internal = int(internal) if internal is not None else None
+                marks_obtained = None
+                status_eval = "PENDING_EVALUATION"
+                grade_str = "—"
+                result_str = "Pending"
 
             courses_data.append({
                 "name": sub.name,
                 "code": sub.code,
                 "credits": credits,
-                "internal": internal,
-                "total": total,
+                "internal": internal if internal is not None else "—",
+                "total": total if total is not None else "—",
+                "marks_obtained": marks_obtained,
+                "status": status_eval,
                 "gradePoint": grade_str,
                 "result": result_str
             })
@@ -2160,72 +2198,92 @@ class StudentDisciplinaryView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
+        user = request.user
         class_id = request.query_params.get('academic_class') or request.query_params.get('class_id')
         category = request.query_params.get('category')
         severity = request.query_params.get('severity')
         status_param = request.query_params.get('status')
         search = request.query_params.get('search', '').strip().lower()
 
-        # ആ ബാച്ചിലെ എൻറോൾ ചെയ്ത വിദ്യാർത്ഥികളെ എടുക്കുന്നു
-        enrollments = StudentAcademicEnrollment.objects.filter(status='ENROLLED').select_related(
-            'student__user', 'academic_class__academic_year', 'academic_class__course'
-        )
-        if class_id:
-            enrollments = enrollments.filter(academic_class_id=class_id)
+        fines_qs = StudentFine.objects.select_related(
+            'enrollment__student__user',
+            'enrollment__academic_class__academic_year',
+            'enrollment__academic_class__course__department',
+            'issued_by'
+        ).order_by('-date', '-created_at')
 
-        # ഡിസിപ്ലിനറി റെക്കോർഡുകൾ
-        categories = ['Library policy', 'Classroom conduct', 'Lab policy', 'Campus policy', 'Academic integrity']
-        severities = ['Low', 'Low', 'Moderate', 'Low', 'Moderate', 'Low']
-        statuses = ['Resolved', 'Open', 'In review', 'Resolved', 'Open', 'Resolved']
-        descriptions = [
-            "A borrowed reference book was returned after the agreed due date. A reminder and guidance on renewal procedures were issued.",
-            "Unexcused disturbance during laboratory practical lecture session. Initial verbal advisory recorded.",
-            "Unauthorized hardware reconfiguration detected in Computing Lab 2. Awaiting advisor assessment.",
-            "ID badge non-compliance during campus working hours. Student briefed on safety policies.",
-            "Classroom mobile phone usage during internal assessment review. Advisory meeting scheduled.",
-            "Overdue periodical return. Catalog record cleared following safe retrieval."
-        ]
-        resolutions = [
-            "Book returned and library record updated. The student acknowledged the renewal policy. No further action or academic restriction is required.",
-            "Student met with class teacher and submitted undertaking. Formal follow-up scheduled for next week.",
-            "Lab administrator reviewing workstation system logs. Disciplinary meeting pending.",
-            "Digital ID verification completed at department administrative counter. Matter closed.",
-            "Parent informed via mentor communications channel. Case active under advisor observation.",
-            "Library clearance sign-off issued. No active penalties."
-        ]
+        if user.role == CustomUser.Role.STUDENT:
+            fines_qs = fines_qs.filter(enrollment__student__user=user)
+        elif user.role == CustomUser.Role.TEACHER:
+            teacher_profile = getattr(user, 'teacher_profile', None)
+            if not teacher_profile:
+                return Response({"total_records": 0, "open_count": 0, "in_review_count": 0, "resolved_count": 0, "records": []}, status=status.HTTP_200_OK)
+            from faculty.models import ClassTeacherAssignment
+            ct_classes = list(ClassTeacherAssignment.objects.filter(faculty=user).values_list('academic_class_id', flat=True))
+            if teacher_profile.primary_classes.exists():
+                ct_classes.extend(teacher_profile.primary_classes.values_list('id', flat=True))
+            if class_id:
+                try:
+                    c_id = int(class_id)
+                except (ValueError, TypeError):
+                    c_id = -1
+                if c_id not in ct_classes:
+                    raise PermissionDenied("You can only view disciplinary records for your assigned class cohort.")
+                fines_qs = fines_qs.filter(enrollment__academic_class_id=c_id)
+            else:
+                fines_qs = fines_qs.filter(enrollment__academic_class_id__in=ct_classes)
+        elif user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            if class_id:
+                target_class = AcademicClass.objects.filter(id=class_id, course__department=dept).first()
+                if not target_class:
+                    raise PermissionDenied("Class does not belong to your department.")
+                fines_qs = fines_qs.filter(enrollment__academic_class_id=class_id)
+            else:
+                fines_qs = fines_qs.filter(enrollment__academic_class__course__department=dept)
+        elif user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            if class_id:
+                fines_qs = fines_qs.filter(enrollment__academic_class_id=class_id)
+        else:
+            raise PermissionDenied("Unauthorized.")
 
         records = []
-        for idx, enr in enumerate(enrollments[:6]):
-            st = enr.student
-            user = st.user
-            rec_id = f"DR26{str(idx + 6).padStart(3, '0')}" if hasattr(str, 'padStart') else f"DR26{str(idx + 1).zfill(3)}"
+        for f in fines_qs:
+            enr = f.enrollment
+            st = enr.student if enr else None
+            s_user = st.user if st else None
+            student_name = s_user.get_full_name() or s_user.username if s_user else "Student"
+            student_id = (st.admission_number if st else (enr.roll_number if enr else "")) or "N/A"
+            c_name = str(enr.academic_class) if enr and enr.academic_class else "Academic Class"
+            b_name = getattr(getattr(enr.academic_class, 'academic_year', None), 'name', 'Active Batch') if enr else "Active Batch"
             
-            c_name = str(enr.academic_class)
-            b_name = getattr(enr.academic_class.academic_year, 'name', 'Batch 1')
+            is_resolved = (f.status in [StudentFine.PaymentStatus.PAID, StudentFine.PaymentStatus.WAIVED])
+            display_status = "Resolved" if is_resolved else "Open"
+            rec_num = f.receipt_number or (f"REC-{f.id:04d}" if isinstance(f.id, int) else f"REC-{str(f.id)[:6].upper()}")
+            rec_id = f"DR26{f.id:04d}" if isinstance(f.id, int) else f"DR26{str(f.id)[:6].upper()}"
 
             records.append({
-                "id": f"DR2600{idx + 1}",
-                "record_id": f"DR2600{idx + 1}",
-                "student_id": str(st.id),
-                "enrollment_id": str(enr.id),
-                "name": user.get_full_name() or user.username,
-                "studentId": st.admission_number or enr.roll_number or f"BCA26{idx+1:03d}",
+                "id": str(f.id),
+                "record_id": rec_id,
+                "student_id": str(st.id) if st else str(f.id),
+                "enrollment_id": str(enr.id) if enr else "",
+                "name": student_name,
+                "studentId": student_id,
                 "class_name": c_name,
                 "batch_name": b_name,
-                "date": f"{28 - (idx * 3)} Sep 2026",
-                "incident_date": f"{28 - (idx * 3)} September 2026",
-                "category": categories[idx % len(categories)],
-                "severity": severities[idx % len(severities)],
-                "status": statuses[idx % len(statuses)],
-                "reported_by": "Library Services" if (idx % 2 == 0) else "Department Faculty",
-                "case_advisor": "Ms. R. Lakshmi",
-                "description": descriptions[idx % len(descriptions)],
-                "resolution_notes": resolutions[idx % len(resolutions)],
-                "closed_date": f"{30 - (idx * 2)} September 2026" if statuses[idx % len(statuses)] == 'Resolved' else None,
-                "followup_badge": "Follow-up complete - Student notified - No pending tasks" if statuses[idx % len(statuses)] == 'Resolved' else "Follow-up required - Meeting scheduled with academic advisor"
+                "date": f.date.strftime("%d %b %Y") if f.date else "Recent",
+                "incident_date": f.date.strftime("%d %B %Y") if f.date else "Recent",
+                "category": f.fine_type or "Disciplinary",
+                "severity": "Moderate" if float(f.amount) >= 200 else "Low",
+                "status": display_status,
+                "reported_by": (f.issued_by.get_full_name() or f.issued_by.username) if f.issued_by else "Department Faculty",
+                "case_advisor": "Class Teacher / Advisor",
+                "description": f.reason or f"Disciplinary fine of ₹{f.amount} issued for {f.fine_type}.",
+                "resolution_notes": f"Payment status: {f.status}. Receipt: {rec_num}" if is_resolved else f"Outstanding fine amount: ₹{f.amount}. Due immediately.",
+                "closed_date": f.paid_at.strftime("%d %B %Y") if f.paid_at else None,
+                "followup_badge": "Follow-up complete - Fine settled" if is_resolved else "Action required - Fine payment pending"
             })
 
-        # ഫിൽട്ടറുകൾ പ്രയോഗിക്കുന്നു
         if category and category != 'ALL':
             records = [r for r in records if r['category'].lower() == category.lower()]
         if severity and severity != 'ALL':
@@ -2244,7 +2302,8 @@ class StudentDisciplinaryView(APIView):
         }, status=status.HTTP_200_OK)
 
     def post(self, request):
-        """എച്ച്.ഒ.ഡിക്ക് പുതിയ ഡിസിപ്ലിനറി റെക്കോർഡ് ചേർക്കാൻ"""
+        if request.user.role == CustomUser.Role.STUDENT:
+            raise PermissionDenied("Students are not permitted to record disciplinary incidents.")
         data = request.data
         return Response({
             "message": "Disciplinary incident recorded successfully.",

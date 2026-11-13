@@ -1,8 +1,11 @@
+import os
+import logging
 from django.db import models, transaction
 from django.utils import timezone
 from rest_framework import generics, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework_simplejwt.views import TokenObtainPairView
 
@@ -30,6 +33,8 @@ from .serializers import (
     PendingStudentApprovalSerializer,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class CustomTokenObtainPairView(TokenObtainPairView):
     """
@@ -37,6 +42,29 @@ class CustomTokenObtainPairView(TokenObtainPairView):
     Enforces account_status == 'ACTIVE'.
     """
     serializer_class = CustomTokenObtainPairSerializer
+    throttle_scope = 'login'
+
+
+class LogoutView(generics.GenericAPIView):
+    """
+    POST /api/v1/auth/logout/
+    Blacklists the submitted refresh token so it can no longer be used.
+    """
+    permission_classes = [AllowAny]
+    throttle_scope = 'login'
+
+    def post(self, request):
+        refresh_token = request.data.get('refresh') or request.data.get('refresh_token')
+        if not refresh_token:
+            return Response({"detail": "Refresh token is required."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            from rest_framework_simplejwt.tokens import RefreshToken
+            token = RefreshToken(refresh_token)
+            token.blacklist()
+            return Response({"message": "Successfully logged out."}, status=status.HTTP_200_OK)
+        except Exception as e:
+            logger.info(f"Logout token notice: {e}")
+            return Response({"message": "Token was already invalid or expired."}, status=status.HTTP_200_OK)
 
 
 def _execute_hod_assignment_atomic(department, candidate_user, actor_user):
@@ -187,8 +215,9 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             }, status=status.HTTP_200_OK)
 
         except Exception as e:
+            logger.error(f"Principal dashboard aggregation error: {e}", exc_info=True)
             return Response(
-                {"detail": f"Dashboard aggregation error: {str(e)}"},
+                {"detail": "Unable to aggregate dashboard metrics."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
     @action(detail=False, methods=['post'], url_path='departments/add')
@@ -300,10 +329,9 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             }, status=status.HTTP_200_OK)
 
         except Exception as e:
-            import traceback
-            traceback.print_exc()
+            logger.error(f"Failed to list HODs: {e}", exc_info=True)
             return Response(
-                {"detail": f"Failed to list HODs: {str(e)}"},
+                {"detail": "Unable to retrieve department HOD listings."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
@@ -448,11 +476,23 @@ class PrincipalRegistrationView(generics.CreateAPIView):
     """
     POST /api/v1/auth/register/principal/
     Registers candidate Principal with account_status='PENDING'.
+    Requires an invitation secret from PRINCIPAL_REGISTRATION_SECRET env var.
     """
     serializer_class = PrincipalRegistrationSerializer
     permission_classes = [AllowAny]
+    throttle_scope = 'registration'
 
     def perform_create(self, serializer):
+        required_secret = os.getenv('PRINCIPAL_REGISTRATION_SECRET', '').strip()
+        if required_secret:
+            secret = (
+                self.request.data.get('invite_code') or
+                self.request.data.get('secret_code') or
+                self.request.data.get('registration_secret')
+            )
+            if not secret or secret.strip() != required_secret:
+                raise PermissionDenied("A valid Principal registration secret code is required.")
+
         user = serializer.save()
         admin_users = CustomUser.objects.filter(
             role=CustomUser.Role.ADMIN,
@@ -520,6 +560,7 @@ class HODRegistrationView(generics.CreateAPIView):
     """
     serializer_class = HODRegistrationSerializer
     permission_classes = [AllowAny]
+    throttle_scope = 'registration'
 
     def perform_create(self, serializer):
         user = serializer.save()
@@ -543,6 +584,7 @@ class TeacherRegistrationView(generics.CreateAPIView):
     """
     serializer_class = TeacherRegistrationSerializer
     permission_classes = [AllowAny]
+    throttle_scope = 'registration'
 
     def perform_create(self, serializer):
         user = serializer.save()
@@ -753,6 +795,7 @@ class StudentRegistrationView(generics.CreateAPIView):
     """
     serializer_class = StudentRegistrationSerializer
     permission_classes = [AllowAny]
+    throttle_scope = 'registration'
 
     def perform_create(self, serializer):
         user = serializer.save()
@@ -856,6 +899,7 @@ from rest_framework.permissions import IsAuthenticated
 
 class ChangePasswordView(APIView):
     permission_classes = [IsAuthenticated]
+    throttle_scope = 'login'
 
     def post(self, request):
         user = request.user
@@ -863,8 +907,14 @@ class ChangePasswordView(APIView):
         new_pwd = request.data.get("new_password", "")
         if not user.check_password(old_pwd):
             return Response({"error": "Current password is incorrect."}, status=status.HTTP_400_BAD_REQUEST)
-        if len(new_pwd) < 6:
-            return Response({"error": "New password must be at least 6 characters long."}, status=status.HTTP_400_BAD_REQUEST)
+        
+        from django.contrib.auth.password_validation import validate_password
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            validate_password(new_pwd, user=user)
+        except DjangoValidationError as e:
+            return Response({"error": e.messages}, status=status.HTTP_400_BAD_REQUEST)
+
         user.set_password(new_pwd)
         user.save()
         return Response({"message": "Password updated successfully."}, status=status.HTTP_200_OK)

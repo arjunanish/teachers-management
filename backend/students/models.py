@@ -238,8 +238,8 @@ class StudentLeaveRequest(models.Model):
         related_name='leave_requests'
     )
     leave_type = models.CharField(max_length=50, default='Medical Leave')
-    start_date = models.DateField(auto_now_add=True)
-    end_date = models.DateField(auto_now_add=True)
+    start_date = models.DateField(default=timezone.now)
+    end_date = models.DateField(default=timezone.now)
     reason = models.TextField(default='Viral fever and doctor advised rest.')
     status = models.CharField(max_length=20, choices=LeaveStatus.choices, default=LeaveStatus.PENDING, db_index=True)
     reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True)

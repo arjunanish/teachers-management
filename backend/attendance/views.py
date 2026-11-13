@@ -172,7 +172,28 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['patch'], permission_classes=[IsAuthenticated])
     def lock(self, request, pk=None):
+        user = request.user
+        if user.role == CustomUser.Role.STUDENT:
+            raise PermissionDenied("Students are not permitted to lock attendance sessions.")
+
         session = self.get_object()
+        if user.role == CustomUser.Role.TEACHER:
+            is_assigned = bool(session.assignment and session.assignment.teacher and session.assignment.teacher.user == user)
+            is_ct = bool(
+                (session.academic_class and session.academic_class.class_teacher and session.academic_class.class_teacher.user == user) or
+                (session.assignment and session.assignment.academic_class and session.assignment.academic_class.class_teacher and session.assignment.academic_class.class_teacher.user == user)
+            )
+            is_marker = bool(session.marked_by == user)
+            if not (is_assigned or is_ct or is_marker):
+                raise PermissionDenied("You are not authorized to lock this attendance session.")
+        elif user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            target_class = session.academic_class or (session.assignment.academic_class if session.assignment else None)
+            if target_class and target_class.course.department_id != dept.id:
+                raise PermissionDenied("This session does not belong to your department.")
+        elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Unauthorized.")
+
         session.is_locked = True
         session.save(update_fields=['is_locked'])
         return Response({"status": "Session successfully locked."})
@@ -377,15 +398,38 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         class_id = request.query_params.get('class_id')
         target_class = None
         if class_id:
-            target_class = AcademicClass.objects.filter(id=class_id).first()
+            target_class = AcademicClass.objects.filter(id=class_id).select_related('course__department').first()
+            if not target_class:
+                return Response({'detail': 'Academic class not found.'}, status=status.HTTP_404_NOT_FOUND)
+            if user.role == CustomUser.Role.STUDENT:
+                raise PermissionDenied("Students are not authorized to view the class register.")
+            elif user.role == CustomUser.Role.TEACHER:
+                from faculty.models import ClassTeacherAssignment
+                is_ct = (
+                    (target_class.class_teacher and target_class.class_teacher.user == user) or
+                    ClassTeacherAssignment.objects.filter(academic_class=target_class, faculty=user).exists()
+                )
+                if not is_ct:
+                    raise PermissionDenied("You are not the designated Class Teacher for this class.")
+            elif user.role == CustomUser.Role.HOD:
+                dept = get_active_hod_department(user, raise_exception=True)
+                if target_class.course.department_id != dept.id:
+                    raise PermissionDenied("Class does not belong to your department.")
+            elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+                raise PermissionDenied("Unauthorized to view class register.")
         elif user.role == CustomUser.Role.TEACHER:
             target_class = AcademicClass.objects.filter(class_teacher__user=user).first()
             if not target_class:
                 ta = TeacherAssignment.objects.filter(teacher__user=user, is_active=True).first()
                 if ta:
                     target_class = ta.academic_class
-        elif user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        elif user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            target_class = AcademicClass.objects.filter(course__department=dept, is_active=True).first()
+        elif user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
             target_class = AcademicClass.objects.first()
+        else:
+            raise PermissionDenied("Unauthorized to view class register.")
 
         if not target_class:
             return Response({'detail': 'No class assigned to current user.'}, status=status.HTTP_404_NOT_FOUND)
@@ -536,6 +580,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         24-hour edit restriction enforcement, and HOD audit logging.
         """
         user = request.user
+        if user.role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Only authorized faculty and administrators can mark class attendance.")
         data = request.data
         session_date_str = data.get('session_date')
         if not session_date_str:
@@ -874,6 +920,8 @@ class DailyAttendanceMarkView(APIView):
 
     def post(self, request):
         user = request.user
+        if user.role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Only authorized faculty and administrators can mark class attendance.")
         data = request.data
         class_id = data.get('academic_class_id') or data.get('class_id')
         date_str = data.get('date') or data.get('session_date')

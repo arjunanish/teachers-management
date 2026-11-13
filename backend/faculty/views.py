@@ -1,8 +1,11 @@
+import logging
 from decimal import Decimal
 import secrets
 import string
 import uuid
 from datetime import timedelta
+
+logger = logging.getLogger(__name__)
 
 from django.apps import apps
 from django.db import transaction
@@ -103,14 +106,33 @@ class ClassTeacherAssignmentView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        user = request.user
         try:
-            assignments = ClassTeacherAssignment.objects.select_related('academic_class', 'faculty').all()
+            qs = ClassTeacherAssignment.objects.select_related('academic_class__course__department', 'faculty')
+            if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+                assignments = qs.all()
+            elif user.role == CustomUser.Role.HOD:
+                dept = resolve_safe_hod_department(user)
+                if not dept:
+                    return Response([], status=status.HTTP_200_OK)
+                assignments = qs.filter(academic_class__course__department=dept)
+            elif user.role == CustomUser.Role.TEACHER:
+                assignments = qs.filter(faculty=user)
+            else:
+                raise PermissionDenied("You are not authorized to view class teacher assignments.")
+
             serializer = ClassTeacherAssignmentSerializer(assignments, many=True)
             return Response(serializer.data, status=status.HTTP_200_OK)
+        except PermissionDenied:
+            raise
         except Exception:
             return Response([], status=status.HTTP_200_OK)
 
     def post(self, request):
+        user = request.user
+        if user.role not in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]:
+            raise PermissionDenied("Only HODs and Institutional Admins can assign class teachers.")
+
         academic_class_id = request.data.get('academic_class_id')
         faculty_id = str(request.data.get('faculty_id', '')).strip()
 
@@ -123,14 +145,17 @@ class ClassTeacherAssignmentView(APIView):
         try:
             academic_class = None
             if str(academic_class_id).isdigit():
-                academic_class = AcademicClass.objects.filter(id=int(academic_class_id)).first()
+                academic_class = AcademicClass.objects.filter(id=int(academic_class_id)).select_related('course__department').first()
             if not academic_class:
-                academic_class = AcademicClass.objects.filter(id=academic_class_id).first()
-            if not academic_class:
-                academic_class = AcademicClass.objects.first()
+                academic_class = AcademicClass.objects.filter(id=academic_class_id).select_related('course__department').first()
 
             if not academic_class:
                 return Response({"detail": "Academic Class not found."}, status=status.HTTP_404_NOT_FOUND)
+
+            if user.role == CustomUser.Role.HOD:
+                dept = resolve_safe_hod_department(user)
+                if not dept or academic_class.course.department_id != dept.id:
+                    raise PermissionDenied("You cannot assign class teachers for cohorts outside your department.")
 
             faculty_user = None
             teacher_profile = None
@@ -180,10 +205,9 @@ class ClassTeacherAssignmentView(APIView):
             }, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
         except Exception as err:
-            import traceback
-            traceback.print_exc()
+            logger.error("Class teacher assignment database error: %s", err, exc_info=True)
             return Response(
-                {"detail": f"Database assignment error: {str(err)}"},
+                {"detail": "A database error occurred while processing the assignment."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
@@ -952,16 +976,37 @@ class TeacherPendingApprovalsView(APIView):
         }, status=status.HTTP_200_OK)
 
     def post(self, request, pk=None):
+        user = request.user
+        if getattr(user, 'role', '') == CustomUser.Role.STUDENT:
+            raise PermissionDenied("Students are not permitted to approve or reject requests.")
+
         action = request.data.get('action', 'APPROVE').upper()
         category = request.data.get('category', 'LEAVE').upper()
         remarks = request.data.get('remarks', '').strip()
-        user = request.user
 
         is_approve = (action == 'APPROVE')
 
+        def is_authorized_for_class(academic_class):
+            if not academic_class:
+                return False
+            if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+                return True
+            if user.role == CustomUser.Role.HOD:
+                dept = resolve_safe_hod_department(user)
+                return bool(dept and getattr(getattr(academic_class, 'course', None), 'department_id', None) == dept.id)
+            if user.role == CustomUser.Role.TEACHER:
+                is_ct = (
+                    (academic_class.class_teacher and academic_class.class_teacher.user == user) or
+                    ClassTeacherAssignment.objects.filter(academic_class=academic_class, faculty=user).exists()
+                )
+                return is_ct
+            return False
+
         if category == 'LEAVE' or StudentLeaveRequest.objects.filter(id=pk).exists():
-            lr = StudentLeaveRequest.objects.filter(id=pk).first()
+            lr = StudentLeaveRequest.objects.filter(id=pk).select_related('enrollment__academic_class__course').first()
             if lr:
+                if not is_authorized_for_class(lr.enrollment.academic_class):
+                    raise PermissionDenied("You are not authorized to approve leave requests for this cohort.")
                 lr.status = 'APPROVED' if is_approve else 'REJECTED'
                 lr.reviewed_by = user
                 lr.reviewed_at = timezone.now()
@@ -985,8 +1030,10 @@ class TeacherPendingApprovalsView(APIView):
                 }, status=status.HTTP_200_OK)
 
         elif category == 'STUDENT' or StudentAcademicEnrollment.objects.filter(id=pk).exists():
-            enroll = StudentAcademicEnrollment.objects.filter(id=pk).first()
+            enroll = StudentAcademicEnrollment.objects.filter(id=pk).select_related('academic_class__course').first()
             if enroll:
+                if not is_authorized_for_class(enroll.academic_class):
+                    raise PermissionDenied("You are not authorized to approve student registrations for this cohort.")
                 enroll.status = 'ENROLLED' if is_approve else 'REJECTED'
                 enroll.save(update_fields=['status'])
 
@@ -1007,8 +1054,10 @@ class TeacherPendingApprovalsView(APIView):
                 }, status=status.HTTP_200_OK)
 
         elif category == 'APPROVAL' or StudentSubjectEnrollment.objects.filter(id=pk).exists():
-            se = StudentSubjectEnrollment.objects.filter(id=pk).first()
+            se = StudentSubjectEnrollment.objects.filter(id=pk).select_related('student_academic_enrollment__academic_class__course').first()
             if se:
+                if not is_authorized_for_class(se.student_academic_enrollment.academic_class):
+                    raise PermissionDenied("You are not authorized to approve course enrollments for this cohort.")
                 se.status = 'REGISTERED' if is_approve else 'DROPPED'
                 se.save(update_fields=['status'])
 
@@ -2583,9 +2632,22 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
         return Response({"status": "success", "id": str(fine.id)}, status=status.HTTP_201_CREATED)
 
     def partial_update(self, request, pk=None, *args, **kwargs):
-        fine = StudentFine.objects.filter(id=pk).first()
+        user = request.user
+        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
+            raise PermissionDenied("You are not authorized to update fine records.")
+
+        fine = StudentFine.objects.filter(id=pk).select_related('enrollment__academic_class__course').first()
         if not fine:
             return Response({"detail": "Fine not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if user.role == CustomUser.Role.TEACHER:
+            ct_class = self.get_teacher_class(user)
+            if not ct_class or fine.enrollment.academic_class_id != ct_class.id:
+                raise PermissionDenied("You can only manage fines for students in your assigned class cohort.")
+        elif user.role == CustomUser.Role.HOD:
+            dept = resolve_safe_hod_department(user)
+            if not dept or fine.enrollment.academic_class.course.department_id != dept.id:
+                raise PermissionDenied("You can only manage fines for students in your department.")
 
         fine_type = request.data.get('fine_type')
         reason = request.data.get('reason')
@@ -2620,18 +2682,44 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
         }, status=status.HTTP_200_OK)
 
     def destroy(self, request, pk=None, *args, **kwargs):
-        fine = StudentFine.objects.filter(id=pk).first()
+        user = request.user
+        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
+            raise PermissionDenied("You are not authorized to delete fines.")
+
+        fine = StudentFine.objects.filter(id=pk).select_related('enrollment__academic_class__course').first()
         if not fine:
             return Response({"detail": "Fine not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if user.role == CustomUser.Role.TEACHER:
+            ct_class = self.get_teacher_class(user)
+            if not ct_class or fine.enrollment.academic_class_id != ct_class.id:
+                raise PermissionDenied("You can only manage fines for students in your assigned class cohort.")
+        elif user.role == CustomUser.Role.HOD:
+            dept = resolve_safe_hod_department(user)
+            if not dept or fine.enrollment.academic_class.course.department_id != dept.id:
+                raise PermissionDenied("You can only manage fines for students in your department.")
 
         fine.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=['post'], url_path='mark-paid')
     def mark_paid(self, request, pk=None):
-        fine = StudentFine.objects.filter(id=pk).first()
+        user = request.user
+        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
+            raise PermissionDenied("You are not authorized to mark fines as paid.")
+
+        fine = StudentFine.objects.filter(id=pk).select_related('enrollment__academic_class__course').first()
         if not fine:
             return Response({"detail": "Fine not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if user.role == CustomUser.Role.TEACHER:
+            ct_class = self.get_teacher_class(user)
+            if not ct_class or fine.enrollment.academic_class_id != ct_class.id:
+                raise PermissionDenied("You can only manage fines for students in your assigned class cohort.")
+        elif user.role == CustomUser.Role.HOD:
+            dept = resolve_safe_hod_department(user)
+            if not dept or fine.enrollment.academic_class.course.department_id != dept.id:
+                raise PermissionDenied("You can only manage fines for students in your department.")
 
         fine.status = StudentFine.PaymentStatus.PAID
         fine.paid_at = timezone.now()
@@ -2676,6 +2764,18 @@ class TeacherNotesViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     queryset = SubjectNote.objects.all()
+
+    ALLOWED_NOTE_EXTENSIONS = {'.pdf', '.doc', '.docx', '.ppt', '.pptx', '.txt', '.zip', '.png', '.jpg', '.jpeg'}
+    MAX_NOTE_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+
+    def validate_uploaded_note_file(self, file_obj):
+        import os
+        ext = os.path.splitext(file_obj.name)[1].lower()
+        if ext not in self.ALLOWED_NOTE_EXTENSIONS:
+            return f"Unsupported file extension '{ext}'. Allowed extensions are: {', '.join(sorted(self.ALLOWED_NOTE_EXTENSIONS))}."
+        if file_obj.size > self.MAX_NOTE_FILE_SIZE:
+            return f"File size ({round(file_obj.size / (1024 * 1024), 2)} MB) exceeds the maximum allowed limit of 10 MB."
+        return None
 
     def get_teacher_class(self, user):
         ct_assign = ClassTeacherAssignment.objects.filter(faculty=user).first()
@@ -2787,6 +2887,11 @@ class TeacherNotesViewSet(viewsets.ModelViewSet):
         if not subject_id or not title:
             return Response({"detail": "Subject and Title are required."}, status=status.HTTP_400_BAD_REQUEST)
 
+        if file_obj:
+            val_err = self.validate_uploaded_note_file(file_obj)
+            if val_err:
+                return Response({"detail": val_err}, status=status.HTTP_400_BAD_REQUEST)
+
         subject = Subject.objects.filter(id=subject_id).first()
         if not subject:
             return Response({"detail": "Subject not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -2804,10 +2909,29 @@ class TeacherNotesViewSet(viewsets.ModelViewSet):
 
         return Response({"status": "success", "id": str(note.id)}, status=status.HTTP_201_CREATED)
 
+    def _check_note_permission(self, user, note):
+        if not user or not user.is_authenticated:
+            raise PermissionDenied("Authentication required.")
+        if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            return True
+        if note.uploaded_by == user:
+            return True
+        if user.role == CustomUser.Role.HOD:
+            dept = resolve_safe_hod_department(user)
+            note_dept = (
+                getattr(getattr(note.academic_class, 'course', None), 'department', None) or
+                getattr(getattr(note.subject, 'course', None), 'department', None)
+            )
+            if dept and note_dept and note_dept.id == dept.id:
+                return True
+        raise PermissionDenied("You can only modify or delete notes that you uploaded or belong to your department.")
+
     def partial_update(self, request, pk=None, *args, **kwargs):
-        note = SubjectNote.objects.filter(id=pk).first()
+        note = SubjectNote.objects.filter(id=pk).select_related('academic_class__course__department', 'subject__course__department', 'uploaded_by').first()
         if not note:
             return Response({"detail": "Note not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        self._check_note_permission(request.user, note)
 
         title = request.data.get('title')
         module = request.data.get('module')
@@ -2821,15 +2945,21 @@ class TeacherNotesViewSet(viewsets.ModelViewSet):
         if description is not None:
             note.description = description.strip()
         if file_obj:
+            val_err = self.validate_uploaded_note_file(file_obj)
+            if val_err:
+                return Response({"detail": val_err}, status=status.HTTP_400_BAD_REQUEST)
             note.file = file_obj
 
         note.save()
         return Response({"status": "success", "message": "Note updated."}, status=status.HTTP_200_OK)
 
     def destroy(self, request, pk=None, *args, **kwargs):
-        note = SubjectNote.objects.filter(id=pk).first()
+        note = SubjectNote.objects.filter(id=pk).select_related('academic_class__course__department', 'subject__course__department', 'uploaded_by').first()
         if not note:
             return Response({"detail": "Note not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        self._check_note_permission(request.user, note)
+
         note.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 

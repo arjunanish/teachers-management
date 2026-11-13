@@ -16,21 +16,20 @@ load_dotenv(BASE_DIR / '.env')
 # CORE SECURITY SETTINGS
 # ==============================================================================
 
+# SECURITY WARNING: don't run with debug turned on in production!
+DEBUG = os.getenv('DEBUG', 'False').strip().lower() in ('true', '1', 'yes')
+
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.getenv('SECRET_KEY')
 if not SECRET_KEY:
-    # ലോക്കൽ ഡെവലപ്‌മെന്റിൽ ക്രാഷ് ആവാതിരിക്കാനും പ്രൊഡക്ഷനിൽ കർശനമാക്കാനുമുള്ള സുരക്ഷ
-    if os.getenv('DEBUG', 'True').strip().lower() in ('true', '1', 'yes'):
+    if DEBUG:
         SECRET_KEY = 'django-insecure-local-dev-secret-key-change-in-production'
     else:
         raise ValueError("CRITICAL SECURITY RISK: SECRET_KEY environment variable is not set in .env")
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.getenv('DEBUG', 'True').strip().lower() in ('true', '1', 'yes')
-
 ALLOWED_HOSTS = [
     host.strip() 
-    for host in os.getenv('ALLOWED_HOSTS', '127.0.0.1,localhost,.onrender.com').split(',') 
+    for host in os.getenv('ALLOWED_HOSTS', '127.0.0.1,localhost').split(',') 
     if host.strip()
 ]
 
@@ -126,6 +125,17 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
     ),
+    'DEFAULT_THROTTLE_CLASSES': (
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+        'rest_framework.throttling.ScopedRateThrottle',
+    ),
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '200/day',
+        'user': '2000/day',
+        'login': '5/minute',
+        'registration': '10/minute',
+    },
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 25,
 }
@@ -216,21 +226,23 @@ MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
 # ==============================================================================
-# PRODUCTION SECURITY HEADERS (DEBUG=False ആകുമ്പോൾ മാത്രം ഓൺ ആകും)
+# SECURITY TRANSPORT & COOKIE HEADERS
 # ==============================================================================
 
-if not DEBUG:
-    SECURE_SSL_REDIRECT = True
+# Default to secure in production (when not DEBUG), while allowing explicit override via env vars
+SECURE_SSL_REDIRECT = os.getenv('SECURE_SSL_REDIRECT', str(not DEBUG)).strip().lower() in ('true', '1', 'yes')
+if SECURE_SSL_REDIRECT:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
-    
-    SESSION_COOKIE_SECURE = True
-    CSRF_COOKIE_SECURE = True
-    
-    SECURE_BROWSER_XSS_FILTER = True
-    SECURE_CONTENT_TYPE_NOSNIFF = True
-    X_FRAME_OPTIONS = 'DENY'
-    
-    # HTTP Strict Transport Security (HSTS)
-    SECURE_HSTS_SECONDS = 31536000  # 1 year
+
+SESSION_COOKIE_SECURE = os.getenv('SESSION_COOKIE_SECURE', str(not DEBUG)).strip().lower() in ('true', '1', 'yes')
+CSRF_COOKIE_SECURE = os.getenv('CSRF_COOKIE_SECURE', str(not DEBUG)).strip().lower() in ('true', '1', 'yes')
+
+SECURE_BROWSER_XSS_FILTER = True
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = 'DENY'
+
+# HTTP Strict Transport Security (HSTS)
+if SECURE_SSL_REDIRECT:
+    SECURE_HSTS_SECONDS = int(os.getenv('SECURE_HSTS_SECONDS', 31536000))  # 1 year
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     SECURE_HSTS_PRELOAD = True
