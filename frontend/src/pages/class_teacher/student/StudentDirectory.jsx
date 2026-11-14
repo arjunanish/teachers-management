@@ -1,15 +1,19 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Search,
   ChevronRight,
   Download,
   ArrowLeft,
-  Phone,
-  Mail,
   RefreshCw,
-  AlertTriangle
+  AlertTriangle,
+  UserPlus,
+  Save,
+  X,
+  Loader2,
+  CheckCircle2
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
+import StudentProfileDetail from './StudentProfileDetail';
 
 export default function StudentDirectory({
   data: initialData,
@@ -27,37 +31,126 @@ export default function StudentDirectory({
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 8;
 
+  // Direct navigation to full StudentProfileDetail page
   const [selectedStudentId, setSelectedStudentId] = useState(null);
 
-  
+  // Add Student Modal State
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formErrors, setFormErrors] = useState({});
+  const [feedbackMsg, setFeedbackMsg] = useState(null);
+  const [addFormData, setAddFormData] = useState({
+    full_name: '',
+    admission_number: '',
+    roll_number: '',
+    apaar_id: '',
+    date_of_birth: '',
+    gender: 'Male',
+    email: '',
+    phone: '',
+    emergency_contact: '',
+    guardian_name: '',
+    guardian_relationship: 'Father',
+    guardian_phone: '',
+    guardian_email: ''
+  });
+
+  // Computed Age from DOB
+  const computedAge = useMemo(() => {
+    if (!addFormData.date_of_birth) return null;
+    const birth = new Date(addFormData.date_of_birth);
+    if (isNaN(birth.getTime())) return null;
+    const today = new Date();
+    let age = today.getFullYear() - birth.getFullYear();
+    const m = today.getMonth() - birth.getMonth();
+    if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) {
+      age--;
+    }
+    return age >= 0 ? age : null;
+  }, [addFormData.date_of_birth]);
+
+  const fetchRoster = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      const res = await teacherService.getClassRoster();
+      setData(res);
+    } catch (err) {
+      console.error('Failed to load roster in StudentDirectory:', err);
+      setError(err?.response?.data?.detail || 'Failed to load student directory.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (initialData?.students) {
       setData(initialData);
-      if (initialData.students.length > 0 && !selectedStudentId) {
-        setSelectedStudentId(initialData.students[0].student_id);
-      }
       return;
     }
-
-    const fetchRoster = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const res = await teacherService.getClassRoster();
-        setData(res);
-        if (res?.students?.length > 0 && !selectedStudentId) {
-          setSelectedStudentId(res.students[0].student_id);
-        }
-      } catch (err) {
-        console.error('Failed to load roster in StudentDirectory:', err);
-        setError(err?.response?.data?.detail || 'Failed to load student directory.');
-      } finally {
-        setLoading(false);
-      }
-    };
-
     fetchRoster();
-  }, [initialData]);
+  }, [initialData, fetchRoster]);
+
+  const handleAddStudentSubmit = async (e) => {
+    e.preventDefault();
+    setFormErrors({});
+    setIsSubmitting(true);
+    try {
+      const res = await teacherService.addStudent({
+        full_name: addFormData.full_name.trim(),
+        admission_number: addFormData.admission_number.trim(),
+        roll_number: addFormData.roll_number.trim(),
+        apaar_id: addFormData.apaar_id.trim() || null,
+        date_of_birth: addFormData.date_of_birth || null,
+        gender: addFormData.gender,
+        email: addFormData.email.trim(),
+        phone: addFormData.phone.trim(),
+        emergency_contact: addFormData.emergency_contact.trim(),
+        guardian_name: addFormData.guardian_name.trim(),
+        guardian_relationship: addFormData.guardian_relationship,
+        guardian_phone: addFormData.guardian_phone.trim(),
+        guardian_email: addFormData.guardian_email.trim()
+      });
+
+      setIsAddModalOpen(false);
+      setAddFormData({
+        full_name: '',
+        admission_number: '',
+        roll_number: '',
+        apaar_id: '',
+        date_of_birth: '',
+        gender: 'Male',
+        email: '',
+        phone: '',
+        emergency_contact: '',
+        guardian_name: '',
+        guardian_relationship: 'Father',
+        guardian_phone: '',
+        guardian_email: ''
+      });
+
+      setFeedbackMsg({
+        type: 'success',
+        message: res.detail || `Student ${res.student?.full_name || ''} registered successfully and enrolled into class!`
+      });
+      setTimeout(() => setFeedbackMsg(null), 6000);
+
+      // Refresh directory
+      await fetchRoster();
+    } catch (err) {
+      console.error('Error adding student:', err);
+      if (err.response?.data?.errors) {
+        setFormErrors(err.response.data.errors);
+      } else {
+        setFeedbackMsg({
+          type: 'error',
+          message: err.response?.data?.detail || 'Failed to register student. Please check input values.'
+        });
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   // Filtered students
   const filteredStudents = useMemo(() => {
@@ -91,16 +184,6 @@ export default function StudentDirectory({
     const start = (currentPage - 1) * pageSize;
     return filteredStudents.slice(start, start + pageSize);
   }, [filteredStudents, currentPage, pageSize]);
-
-  // Active selected student for bottom preview card
-  const activeStudent = useMemo(() => {
-    if (!data?.students || data.students.length === 0) return null;
-    return (
-      data.students.find((s) => s.student_id === selectedStudentId) ||
-      paginatedStudents[0] ||
-      data.students[0]
-    );
-  }, [data, selectedStudentId, paginatedStudents]);
 
   // Metrics
   const metrics = useMemo(() => {
@@ -142,15 +225,28 @@ export default function StudentDirectory({
     document.body.removeChild(link);
   };
 
-  const handleStudentClick = (studentId) => {
+  // Open StudentProfileDetail directly on student click
+  const handleOpenStudentDetail = (studentId) => {
+    if (onOpenProfile) {
+      onOpenProfile(studentId);
+      return;
+    }
+    if (onSelectStudent) {
+      onSelectStudent(studentId);
+      return;
+    }
     setSelectedStudentId(studentId);
-    if (onSelectStudent) onSelectStudent(studentId);
   };
 
-  const handleProfileClick = (studentId) => {
-    if (onOpenProfile) onOpenProfile(studentId);
-    else if (onSelectStudent) onSelectStudent(studentId);
-  };
+  // Render full StudentProfileDetail when a student is selected locally
+  if (selectedStudentId) {
+    return (
+      <StudentProfileDetail
+        studentId={selectedStudentId}
+        onBack={() => setSelectedStudentId(null)}
+      />
+    );
+  }
 
   if (loading) {
     return (
@@ -193,23 +289,49 @@ export default function StudentDirectory({
               Students
             </button>
             <span>&gt;</span>
-            <span className="text-slate-700 font-semibold">Student Profile</span>
+            <span className="text-slate-700 font-semibold">Student Directory</span>
           </div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-1">Student Profile</h1>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-1">Student Directory</h1>
           <p className="text-xs text-slate-500 font-medium mt-0.5">
-            Student directory and personal, contact and academic details - Assigned class only
+            Click any student to open their full 360° profile, attendance, and marks · Assigned class only
           </p>
         </div>
 
-        <button
-          onClick={handleExportCSV}
-          className="flex items-center gap-1.5 px-4 py-2 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-semibold shadow-sm transition self-start sm:self-auto cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5" /> Export directory
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            onClick={() => {
+              setFormErrors({});
+              setIsAddModalOpen(true);
+            }}
+            className="flex items-center gap-1.5 px-4 py-2 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-semibold shadow-sm transition cursor-pointer"
+          >
+            <UserPlus className="w-3.5 h-3.5" /> Add Student
+          </button>
+          <button
+            onClick={handleExportCSV}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold shadow-2xs transition cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-slate-500" /> Export directory
+          </button>
+        </div>
       </div>
 
-      {/* 3 Metric Cards (Image 2) */}
+      {/* Action / Success Banner */}
+      {feedbackMsg && (
+        <div className={`p-4 rounded-2xl flex items-center justify-between text-xs font-semibold transition ${
+          feedbackMsg.type === 'success' ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-rose-50 text-rose-800 border border-rose-200'
+        }`}>
+          <div className="flex items-center gap-2">
+            {feedbackMsg.type === 'success' ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> : <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />}
+            <span>{feedbackMsg.message}</span>
+          </div>
+          <button onClick={() => setFeedbackMsg(null)} className="p-1 hover:bg-black/5 rounded-lg cursor-pointer">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* 3 Metric Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] flex items-center justify-between">
           <div>
@@ -274,7 +396,7 @@ export default function StudentDirectory({
         <span className="text-xs font-semibold text-slate-500">{totalStudents} students</span>
       </div>
 
-      {/* Directory Table (Image 2) */}
+      {/* Directory Table */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -287,7 +409,7 @@ export default function StudentDirectory({
                 <th className="py-3.5 px-3">Attendance</th>
                 <th className="py-3.5 px-3">CGPA / 10</th>
                 <th className="py-3.5 px-3">Academic status</th>
-                <th className="py-3.5 px-4 text-right"></th>
+                <th className="py-3.5 px-4 text-right">Details</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs font-medium text-slate-700">
@@ -298,57 +420,59 @@ export default function StudentDirectory({
                   </td>
                 </tr>
               ) : (
-                paginatedStudents.map((st) => {
-                  const isSelected = activeStudent?.student_id === st.student_id;
-                  return (
-                    <tr
-                      key={st.student_id}
-                      onClick={() => handleProfileClick(st.student_id)}
-                      className={`hover:bg-teal-50/40 cursor-pointer transition ${
-                        isSelected ? 'bg-teal-50/60 font-semibold' : ''
-                      }`}
-                    >
-                      <td className="py-3.5 px-4">
-                        <span className="text-teal-800 font-bold block">{st.full_name}</span>
-                        <span className="text-[11px] text-slate-400">{st.admission_number}</span>
-                      </td>
-                      <td className="py-3.5 px-3 text-slate-600">{st.roll_number}</td>
-                      <td className="py-3.5 px-3 text-slate-600">
-                        S{data.year_number ? data.year_number * 2 - 1 : 5}A
-                      </td>
-                      <td className="py-3.5 px-3 text-slate-600">{st.phone || 'N/A'}</td>
-                      <td className="py-3.5 px-3 font-semibold text-slate-800">
-                        {st.attendance_percentage}%
-                      </td>
-                      <td className="py-3.5 px-3 text-slate-600">
-                        {st.attendance_percentage >= 75 ? '8.50' : '6.00'}
-                      </td>
-                      <td className="py-3.5 px-3">
-                        {st.has_shortage ? (
-                          <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                            At risk
-                          </span>
-                        ) : (
-                          <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            Good standing
+                paginatedStudents.map((st) => (
+                  <tr
+                    key={st.student_id}
+                    onClick={() => handleOpenStudentDetail(st.student_id)}
+                    className="hover:bg-teal-50/40 cursor-pointer transition"
+                  >
+                    <td className="py-3.5 px-4">
+                      <span className="text-teal-800 font-bold block">{st.full_name}</span>
+                      <div className="flex items-center gap-1.5 mt-0.5">
+                        <span className="text-[11px] text-slate-400 font-mono">{st.admission_number}</span>
+                        {st.apaar_id && (
+                          <span className="text-[10px] bg-teal-50 text-teal-800 border border-teal-200/60 px-1.5 py-0.2 rounded font-mono font-medium" title="APAAR / ABC ID">
+                            {st.apaar_id}
                           </span>
                         )}
-                      </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleProfileClick(st.student_id);
-                          }}
-                          className="p-1 hover:bg-slate-200 rounded-lg text-slate-400 hover:text-teal-800 transition cursor-pointer"
-                          title="Inspect Full 360° Profile"
-                        >
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-3 text-slate-700 font-mono font-semibold">{st.roll_number}</td>
+                    <td className="py-3.5 px-3 text-slate-600">
+                      {st.semester || (st.semester_number ? `Sem ${st.semester_number}` : (data.class_name || '—'))}
+                    </td>
+                    <td className="py-3.5 px-3 text-slate-600">{st.phone || '—'}</td>
+                    <td className="py-3.5 px-3 font-semibold text-slate-800">
+                      {st.attendance_percentage}%
+                    </td>
+                    <td className="py-3.5 px-3 font-semibold text-slate-700">
+                      {st.cgpa != null ? Number(st.cgpa).toFixed(2) : '—'}
+                    </td>
+                    <td className="py-3.5 px-3">
+                      {st.has_shortage ? (
+                        <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                          At risk
+                        </span>
+                      ) : (
+                        <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          Good standing
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4 text-right">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenStudentDetail(st.student_id);
+                        }}
+                        className="p-1 hover:bg-slate-200 rounded-lg text-slate-400 hover:text-teal-800 transition cursor-pointer"
+                        title="Open Full Student Profile"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
@@ -392,71 +516,295 @@ export default function StudentDirectory({
         </div>
       </div>
 
-      {/* Selected Student Summary Card (Bottom card in Image 2) */}
-      {activeStudent && (
-        <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-[0_2px_12px_rgba(0,0,0,0.03)] space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-            <h3 className="text-sm font-bold text-slate-900">
-              Selected student · <span className="text-teal-800">{activeStudent.full_name}</span>
-            </h3>
-            <span className="text-[11px] text-slate-400 font-medium">
-              Verified profile · Live Database Record
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-6 text-xs">
-            {/* Col 1: Bio */}
-            <div className="flex items-start gap-3">
-              <div className="w-12 h-12 rounded-full bg-teal-100 border border-teal-200 flex items-center justify-center font-bold text-teal-800 text-sm shrink-0">
-                {activeStudent.full_name.charAt(0)}
-              </div>
-              <div className="space-y-1">
-                <p className="font-bold text-slate-900 text-sm">{activeStudent.admission_number}</p>
-                <p className="text-slate-500">Roll {activeStudent.roll_number} · Semester {data.year_number ? data.year_number * 2 - 1 : 5}</p>
-                <p className="text-slate-400 text-[11px]">Enrolled Status: Active</p>
-              </div>
-            </div>
-
-            {/* Col 2: Contact Details */}
-            <div className="space-y-1">
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Contact Details</p>
-              <p className="font-semibold text-slate-700 flex items-center gap-1.5 mt-1">
-                <Phone className="w-3 h-3 text-slate-400" /> {activeStudent.phone || 'No phone recorded'}
-              </p>
-              <p className="text-slate-500 flex items-center gap-1.5">
-                <Mail className="w-3 h-3 text-slate-400" /> {activeStudent.email}
-              </p>
-            </div>
-
-            {/* Col 3: Academic Details */}
-            <div className="space-y-1">
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Academic Details</p>
-              <p className="font-semibold text-slate-800 mt-1">{data.course_name}</p>
-              <p className="text-slate-500">
-                Attendance: <span className="font-bold text-slate-800">{activeStudent.attendance_percentage}%</span> ({activeStudent.attended_sessions}/{activeStudent.total_sessions} sessions)
-              </p>
-              <p className="text-slate-400 text-[11px]">{data.class_name}</p>
-            </div>
-
-            {/* Col 4: Progress & Action */}
-            <div className="flex flex-col justify-between">
+      {/* ============================================================== */}
+      {/* MODAL: REGISTER / ADD STUDENT                                   */}
+      {/* ============================================================== */}
+      {isAddModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-2xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden animate-scaleUp">
+            <div className="p-5 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
               <div>
-                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Overall Progress</p>
-                <p className="text-xl font-black text-slate-900 mt-1">
-                  {activeStudent.attendance_percentage}%
-                </p>
-                <p className="text-slate-400 text-[11px]">
-                  {activeStudent.has_shortage ? 'Shortage alert flagged' : 'Attendance requirement satisfied'}
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <UserPlus className="w-5 h-5 text-teal-800" />
+                  Add New Student to Class
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Enrolls student directly into <strong className="text-slate-700">{data?.class_name || 'your class'}</strong> and auto-registers active subjects
                 </p>
               </div>
-
               <button
-                onClick={() => handleProfileClick(activeStudent.student_id)}
-                className="mt-3 w-fit px-3 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-lg text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                onClick={() => setIsAddModalOpen(false)}
+                className="p-1.5 hover:bg-slate-200 rounded-full text-slate-400 hover:text-slate-700 transition cursor-pointer"
               >
-                View 360° Profile <ChevronRight className="w-3 h-3" />
+                <X className="w-5 h-5" />
               </button>
             </div>
+
+            <form onSubmit={handleAddStudentSubmit} className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+              {formErrors?.non_field_errors && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                  {formErrors.non_field_errors.join(' ')}
+                </div>
+              )}
+
+              {/* Section 1: Academic & Exam Identity */}
+              <div>
+                <div className="flex items-center gap-2 mb-2 pb-1 border-b border-slate-100">
+                  <span className="w-2 h-2 rounded-full bg-teal-800"></span>
+                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                    Academic & Exam Identity
+                  </h4>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">
+                      Full Name <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Aditi Sharma"
+                      value={addFormData.full_name}
+                      onChange={(e) => setAddFormData({ ...addFormData, full_name: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                    {formErrors?.full_name && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.full_name.join(' ')}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">
+                      Admission Number <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. ADM2026BCA045"
+                      value={addFormData.admission_number}
+                      onChange={(e) => setAddFormData({ ...addFormData, admission_number: e.target.value.toUpperCase() })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono text-slate-900"
+                    />
+                    {formErrors?.admission_number && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.admission_number.join(' ')}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">
+                      Roll Number <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. BCA-26-045"
+                      value={addFormData.roll_number}
+                      onChange={(e) => setAddFormData({ ...addFormData, roll_number: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono text-slate-900"
+                    />
+                    {formErrors?.roll_number && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.roll_number.join(' ')}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-700 font-semibold">
+                        APAAR / ABC ID
+                      </label>
+                      <span className="text-[10px] text-teal-800 font-bold bg-teal-50 px-1.5 py-0.5 rounded">
+                        12 Digits
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      maxLength={20}
+                      placeholder="e.g. 123456789012"
+                      value={addFormData.apaar_id}
+                      onChange={(e) => setAddFormData({ ...addFormData, apaar_id: e.target.value.replace(/\s+/g, '') })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono text-slate-900 font-medium"
+                    />
+                    <p className="text-[10px] text-slate-400 mt-0.5">
+                      Automated Permanent Academic Account Registry for university exam & ABC credits
+                    </p>
+                    {formErrors?.apaar_id && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.apaar_id.join(' ')}</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 2: Personal & Contact Details */}
+              <div className="pt-2 border-t border-slate-100">
+                <div className="flex items-center gap-2 mb-2 pb-1 border-b border-slate-100">
+                  <span className="w-2 h-2 rounded-full bg-teal-800"></span>
+                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                    Personal & Contact Details
+                  </h4>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 text-xs">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-700 font-semibold">Date of Birth</label>
+                      {computedAge !== null && (
+                        <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
+                          Age: {computedAge} yrs
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="date"
+                      value={addFormData.date_of_birth}
+                      onChange={(e) => setAddFormData({ ...addFormData, date_of_birth: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                    {formErrors?.date_of_birth && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.date_of_birth.join(' ')}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">Gender</label>
+                    <select
+                      value={addFormData.gender}
+                      onChange={(e) => setAddFormData({ ...addFormData, gender: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-semibold text-slate-800 cursor-pointer"
+                    >
+                      <option value="Male">Male</option>
+                      <option value="Female">Female</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">
+                      Student Email <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      placeholder="student@college.edu"
+                      value={addFormData.email}
+                      onChange={(e) => setAddFormData({ ...addFormData, email: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                    {formErrors?.email && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.email.join(' ')}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">Student Phone</label>
+                    <input
+                      type="text"
+                      placeholder="10-digit mobile number"
+                      value={addFormData.phone}
+                      onChange={(e) => setAddFormData({ ...addFormData, phone: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                    {formErrors?.phone && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.phone.join(' ')}</p>
+                    )}
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-slate-700 font-semibold mb-1">Emergency Contact Number</label>
+                    <input
+                      type="text"
+                      placeholder="Alternate phone number"
+                      value={addFormData.emergency_contact}
+                      onChange={(e) => setAddFormData({ ...addFormData, emergency_contact: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 3: Parent / Guardian Details */}
+              <div className="pt-2 border-t border-slate-100">
+                <div className="flex items-center gap-2 mb-2 pb-1 border-b border-slate-100">
+                  <span className="w-2 h-2 rounded-full bg-teal-800"></span>
+                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                    Parent / Guardian Details
+                  </h4>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">Guardian Name</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Rajesh Sharma"
+                      value={addFormData.guardian_name}
+                      onChange={(e) => setAddFormData({ ...addFormData, guardian_name: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">Relationship</label>
+                    <select
+                      value={addFormData.guardian_relationship}
+                      onChange={(e) => setAddFormData({ ...addFormData, guardian_relationship: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-semibold text-slate-800 cursor-pointer"
+                    >
+                      <option value="Father">Father</option>
+                      <option value="Mother">Mother</option>
+                      <option value="Guardian">Guardian</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">Guardian Phone</label>
+                    <input
+                      type="text"
+                      placeholder="Guardian mobile number"
+                      value={addFormData.guardian_phone}
+                      onChange={(e) => setAddFormData({ ...addFormData, guardian_phone: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">Guardian Email</label>
+                    <input
+                      type="email"
+                      placeholder="guardian@example.com"
+                      value={addFormData.guardian_email}
+                      onChange={(e) => setAddFormData({ ...addFormData, guardian_email: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Form Buttons */}
+              <div className="p-4 bg-slate-50 -mx-6 -mb-6 mt-4 border-t border-slate-100 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsAddModalOpen(false)}
+                  className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="px-5 py-2 bg-teal-800 hover:bg-teal-900 disabled:opacity-50 text-white rounded-xl text-xs font-semibold shadow-sm transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Registering & Enrolling...
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-3.5 h-3.5" />
+                      Register Student
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

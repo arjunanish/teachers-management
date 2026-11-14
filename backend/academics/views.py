@@ -826,8 +826,23 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         if dept:
             qs = qs.filter(academic_class__course__department=dept)
         if class_id:
-            qs = qs.filter(academic_class_id=class_id)
-        if semester_param:
+            class_obj = AcademicClass.objects.filter(id=class_id).first()
+            if class_obj and semester_param:
+                try:
+                    sem_val = parse_semester_number(semester_param)
+                    if not qs.filter(academic_class_id=class_id, semester_number=sem_val).exists():
+                        qs = qs.filter(
+                            academic_class__course=class_obj.course,
+                            academic_class__academic_year=class_obj.academic_year,
+                            semester_number=sem_val
+                        )
+                    else:
+                        qs = qs.filter(academic_class_id=class_id, semester_number=sem_val)
+                except Exception:
+                    qs = qs.filter(academic_class_id=class_id)
+            else:
+                qs = qs.filter(academic_class_id=class_id)
+        elif semester_param:
             try:
                 sem_val = parse_semester_number(semester_param)
                 qs = qs.filter(semester_number=sem_val)

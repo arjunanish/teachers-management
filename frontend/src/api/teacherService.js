@@ -132,8 +132,13 @@ export const teacherService = {
   },
 
   // Course Registration Audit for Class Teacher
-  getCourseRegistrationAudit: async () => {
-    const res = await apiClient.get('/students/course-registration/class-audit/');
+  getCourseRegistrationAudit: async (params = {}) => {
+    const res = await apiClient.get('/students/course-registration/class-audit/', { params });
+    return res.data;
+  },
+
+  addStudent: async (payload) => {
+    const res = await apiClient.post('/students/class-teacher/add-student/', payload);
     return res.data;
   },
 

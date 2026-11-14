@@ -3,7 +3,7 @@ from django.db import models
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.utils import timezone
-from academics.models import Department, AcademicClass
+from academics.models import Department, AcademicClass, Course
 
 
 class StudentMaster(models.Model):
@@ -23,12 +23,32 @@ class StudentMaster(models.Model):
     )
     admission_number = models.CharField(max_length=50, unique=True)
     register_number = models.CharField(max_length=50, unique=True)
+    apaar_id = models.CharField(
+        max_length=20,
+        null=True,
+        blank=True,
+        unique=True,
+        help_text="12-digit APAAR / Academic Bank of Credits ID used for exam marks & credit uploads"
+    )
     department = models.ForeignKey(
         Department,
         on_delete=models.PROTECT,
         related_name='students'
     )
+    course = models.ForeignKey(
+        Course,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='students'
+    )
     date_of_birth = models.DateField(null=True, blank=True)
+    gender = models.CharField(
+        max_length=10,
+        choices=[('Male', 'Male'), ('Female', 'Female'), ('Other', 'Other')],
+        default='Male',
+        blank=True
+    )
     emergency_contact = models.CharField(max_length=15, blank=True)
     academic_status = models.CharField(
         max_length=20,
@@ -43,6 +63,15 @@ class StudentMaster(models.Model):
         ordering = ['admission_number']
         verbose_name = 'Student Master'
         verbose_name_plural = 'Students Master Records'
+
+    @property
+    def age(self):
+        if self.date_of_birth:
+            today = timezone.now().date()
+            return today.year - self.date_of_birth.year - (
+                (today.month, today.day) < (self.date_of_birth.month, self.date_of_birth.day)
+            )
+        return None
 
     def __str__(self):
         return f"{self.register_number} - {self.user.get_full_name() or self.user.username}"

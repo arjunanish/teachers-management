@@ -6,6 +6,7 @@ from .views import (
     StudentSubjectEnrollmentViewSet,
     HODStudentDetailModularView,
     ClassTeacherRosterView,
+    ClassTeacherAddStudentView,
     StudentHistoricalDossierView,
     StudentSemesterResultView,
     StudentDisciplinaryView
@@ -32,6 +33,7 @@ urlpatterns = [
         name='hod-student-modules'
     ),
     path('class-roster/', ClassTeacherRosterView.as_view(), name='class-teacher-roster'),
+    path('class-teacher/add-student/', ClassTeacherAddStudentView.as_view(), name='class-teacher-add-student'),
     path('<str:student_id>/dossier/', StudentHistoricalDossierView.as_view(), name='student-historical-dossier'),
     path('results/<str:student_id>/', StudentSemesterResultView.as_view(), name='student-semester-results'),
     path('disciplinary/', StudentDisciplinaryView.as_view(), name='student-disciplinary'),

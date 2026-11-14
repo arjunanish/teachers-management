@@ -112,6 +112,9 @@ export default function TeacherStudents() {
   if (viewMode === 'course-registration') {
     return (
       <CourseRegistration
+        classId={data?.class_id || data?.id}
+        initialSemester={data?.year_number ? String(data.year_number * 2 - 1) : undefined}
+        cohortName={data?.class_name}
         onBack={() => setViewMode('hub')}
         onSelectStudentProfile={(id) => handleOpenProfile(id, 'course-registration')}
       />

@@ -56,17 +56,19 @@ class StudentMasterSerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField()
     department_code = serializers.CharField(source='department.code', read_only=True)
 
+    age = serializers.IntegerField(read_only=True)
+
     class Meta:
         model = StudentMaster
         fields = [
             'id', 'user', 'username', 'full_name',
-            'admission_number', 'register_number',
-            'department', 'department_code',
-            'date_of_birth', 'emergency_contact',
+            'admission_number', 'register_number', 'apaar_id',
+            'department', 'department_code', 'course',
+            'date_of_birth', 'gender', 'age', 'emergency_contact',
             'academic_status', 'admission_date',
             'created_at', 'updated_at'
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'created_at', 'updated_at', 'age']
 
     def get_full_name(self, obj):
         return obj.user.get_full_name() or obj.user.username

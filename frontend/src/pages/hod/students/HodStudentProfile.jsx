@@ -118,10 +118,13 @@ export default function HodStudentProfile() {
         const userObj = typeof s.user === 'object' && s.user !== null ? s.user : {};
         const fullName = s.full_name || s.name || `${userObj.first_name || s.first_name || ''} ${userObj.last_name || s.last_name || ''}`.trim() || userObj.username || `Student ${index + 1}`;
         const className = activeClassObj ? `${activeClassObj.course?.code || 'Class'} Sem ${activeClassObj.sem_number || 1}` : 'Class';
+        const studentUuid = s.student_id || s.uuid || s.studentMasterId || null;
 
         return {
           ...s,
           id: s.id || index + 1,
+          student_id: studentUuid,
+          uuid: studentUuid,
           studentId: roll,
           name: fullName,
           className: className,
@@ -130,6 +133,8 @@ export default function HodStudentProfile() {
           phone: s.phone || s.emergency_contact || userObj.phone_number || '—',
           dob: s.date_of_birth || s.dob || '—',
           gender: s.gender || userObj.gender || '—',
+          apaar_id: s.apaar_id || '—',
+          home_city: s.home_city || s.city || s.address || '—',
           guardian_name: s.guardian_name || s.guardian?.name || '—',
           guardian_mobile: s.guardian_mobile || s.guardian?.phone || '—',
           guardian_email: s.guardian_email || s.guardian?.email || '—',
@@ -143,7 +148,11 @@ export default function HodStudentProfile() {
       setCurrentPage(1);
 
       if (selectedStudent) {
-        const matched = mapped.find(st => String(st.id) === String(selectedStudent.id) || st.studentId === selectedStudent.studentId);
+        const matched = mapped.find(st => 
+          (st.student_id && selectedStudent.student_id && String(st.student_id) === String(selectedStudent.student_id)) ||
+          String(st.id) === String(selectedStudent.id) || 
+          st.studentId === selectedStudent.studentId
+        );
         if (matched) setSelectedStudent(matched);
       }
     } catch (err) {
@@ -168,7 +177,8 @@ export default function HodStudentProfile() {
       try {
         setDossierLoading(true);
         if (typeof hodService.getStudentModules === 'function') {
-          const data = await hodService.getStudentModules(selectedStudent.id || selectedStudent.studentId);
+          const targetId = selectedStudent.student_id || selectedStudent.uuid || selectedStudent.id || selectedStudent.studentId;
+          const data = await hodService.getStudentModules(targetId);
           setStudentDossier(data);
         }
       } catch (err) {
@@ -243,7 +253,8 @@ export default function HodStudentProfile() {
       setStudents(prev => prev.map(s => s.studentId === updated.studentId ? updated : s));
 
       if (typeof hodService.updateStudentProfile === 'function') {
-        await hodService.updateStudentProfile(selectedStudent.id, editFormData);
+        const targetId = selectedStudent.student_id || selectedStudent.uuid || selectedStudent.id;
+        await hodService.updateStudentProfile(targetId, editFormData);
       }
 
       setIsEditModalOpen(false);
@@ -576,12 +587,12 @@ export default function HodStudentProfile() {
                   <span className="font-bold text-slate-800">{selectedStudent.gender}</span>
                 </div>
                 <div>
-                  <span className="text-[10px] text-slate-400 block font-medium">Nationality</span>
-                  <span className="font-bold text-slate-800">Indian</span>
+                  <span className="text-[10px] text-slate-400 block font-medium">APAAR / ABC ID</span>
+                  <span className="font-bold text-slate-800 font-mono text-teal-800">{selectedStudent.apaar_id || '—'}</span>
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-400 block font-medium">Home city</span>
-                  <span className="font-bold text-slate-800">Thiruvananthapuram, Kerala</span>
+                  <span className="font-bold text-slate-800">{selectedStudent.home_city || '—'}</span>
                 </div>
               </div>
             </div>

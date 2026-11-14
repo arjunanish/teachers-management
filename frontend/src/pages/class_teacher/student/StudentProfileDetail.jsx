@@ -34,6 +34,8 @@ export default function StudentProfileDetail({ studentId, onBack }) {
     phone: '',
     email: '',
     date_of_birth: '',
+    gender: 'Male',
+    apaar_id: '',
     emergency_contact: '',
     guardian_name: '',
     guardian_phone: '',
@@ -60,6 +62,8 @@ export default function StudentProfileDetail({ studentId, onBack }) {
         phone: res.phone || '',
         email: res.email || '',
         date_of_birth: res.date_of_birth || '',
+        gender: res.gender || 'Male',
+        apaar_id: res.apaar_id || '',
         emergency_contact: res.emergency_contact || '',
         guardian_name: res.guardian?.name || '',
         guardian_phone: res.guardian?.phone || '',
@@ -88,7 +92,9 @@ export default function StudentProfileDetail({ studentId, onBack }) {
       await teacherService.updateStudentProfile(studentId, {
         phone: editFormData.phone,
         email: editFormData.email,
-        date_of_birth: editFormData.date_of_birth,
+        date_of_birth: editFormData.date_of_birth || null,
+        gender: editFormData.gender,
+        apaar_id: editFormData.apaar_id.trim() || null,
         emergency_contact: editFormData.emergency_contact,
         guardian: {
           name: editFormData.guardian_name,
@@ -100,7 +106,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
       setIsEditModalOpen(false);
       await fetchDossier();
     } catch (err) {
-      alert(err?.response?.data?.detail || 'Failed to update student profile.');
+      alert(err?.response?.data?.detail || err?.response?.data?.errors?.apaar_id?.[0] || 'Failed to update student profile.');
     } finally {
       setIsSaving(false);
     }
@@ -151,17 +157,17 @@ export default function StudentProfileDetail({ studentId, onBack }) {
   }
 
   const fullName = dossier.full_name || 'Student Name';
-  const admissionNo = dossier.admission_number || 'N/A';
-  const email = dossier.email || 'N/A';
-  const phone = dossier.phone || 'N/A';
-  const dob = dossier.date_of_birth || '14 March 2006';
-  const gender = dossier.gender || 'Male';
-  const department = dossier.department || 'Department of BCA';
+  const admissionNo = dossier.admission_number || '—';
+  const email = dossier.email || '—';
+  const phone = dossier.phone || '—';
+  const dob = dossier.date_of_birth || '—';
+  const gender = dossier.gender || '—';
+  const department = dossier.department || '—';
   const guardian = dossier.guardian || {
-    name: 'Guardian Not Recorded',
-    relationship: 'Guardian',
-    phone: 'N/A',
-    email: 'N/A'
+    name: '—',
+    relationship: '—',
+    phone: '—',
+    email: '—'
   };
 
   const progression = dossier.progression_history || [];
@@ -233,7 +239,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              {activeProg.academic_year || '2024–27'} · {activeProg.class_name || 'BCA Semester 5'} · Student ID: {admissionNo}
+              {activeProg.academic_year || '—'} · {activeProg.class_name || 'Active Class'} · Student ID: {admissionNo}
             </p>
             <p className="text-[11px] text-slate-400 mt-1 flex items-center gap-3">
               <span>{email}</span>
@@ -271,24 +277,32 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                   <p className="font-semibold text-slate-800 mt-0.5">{fullName}</p>
                 </div>
                 <div>
-                  <p className="text-slate-400 text-[11px]">Student ID</p>
-                  <p className="font-semibold text-slate-800 mt-0.5">{admissionNo}</p>
+                  <p className="text-slate-400 text-[11px]">Student ID / Admission</p>
+                  <p className="font-semibold text-slate-800 mt-0.5 font-mono">{admissionNo}</p>
                 </div>
                 <div>
                   <p className="text-slate-400 text-[11px]">Date of birth</p>
                   <p className="font-semibold text-slate-800 mt-0.5">{dob}</p>
                 </div>
                 <div>
+                  <p className="text-slate-400 text-[11px]">Age</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">{dossier.age ? `${dossier.age} yrs` : '—'}</p>
+                </div>
+                <div>
                   <p className="text-slate-400 text-[11px]">Gender</p>
                   <p className="font-semibold text-slate-800 mt-0.5">{gender}</p>
                 </div>
                 <div>
+                  <p className="text-slate-400 text-[11px]">APAAR / ABC ID</p>
+                  <p className="font-semibold text-slate-800 mt-0.5 font-mono text-teal-800">{dossier.apaar_id || '—'}</p>
+                </div>
+                <div>
                   <p className="text-slate-400 text-[11px]">Emergency Contact</p>
-                  <p className="font-semibold text-slate-800 mt-0.5">{dossier.emergency_contact || phone}</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">{dossier.emergency_contact || phone || '—'}</p>
                 </div>
                 <div>
                   <p className="text-slate-400 text-[11px]">Home city</p>
-                  <p className="font-semibold text-slate-800 mt-0.5">Thiruvananthapuram, Kerala</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">{dossier.home_city || dossier.city || dossier.address || '—'}</p>
                 </div>
               </div>
             </div>
@@ -337,7 +351,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                 <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
                   Academic enrollment
                 </h3>
-                <p className="text-[11px] text-slate-400">Current enrollment - Academic year 2026–27</p>
+                <p className="text-[11px] text-slate-400">Current enrollment · Academic year {activeProg.academic_year || dossier.admission_batch || '—'}</p>
               </div>
               <span className="text-[10px] font-bold text-teal-800 bg-teal-50 px-2.5 py-1 rounded-md border border-teal-200">
                 Enrollment verified
@@ -346,7 +360,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
               <div>
                 <p className="text-slate-400 text-[11px]">Programme</p>
-                <p className="font-semibold text-slate-800 mt-0.5">Bachelor of Computer Applications</p>
+                <p className="font-semibold text-slate-800 mt-0.5">{dossier.programme || dossier.course || activeProg.course_name || '—'}</p>
               </div>
               <div>
                 <p className="text-slate-400 text-[11px]">Department</p>
@@ -354,11 +368,11 @@ export default function StudentProfileDetail({ studentId, onBack }) {
               </div>
               <div>
                 <p className="text-slate-400 text-[11px]">Batch</p>
-                <p className="font-semibold text-slate-800 mt-0.5">Batch 1 · 2024–27</p>
+                <p className="font-semibold text-slate-800 mt-0.5">{activeProg.academic_year || dossier.admission_batch || '—'}</p>
               </div>
               <div>
                 <p className="text-slate-400 text-[11px]">Semester / Class</p>
-                <p className="font-semibold text-slate-800 mt-0.5">{activeProg.class_name || 'Semester 5'}</p>
+                <p className="font-semibold text-slate-800 mt-0.5">{activeProg.class_name || (activeProg.semester ? `Semester ${activeProg.semester}` : '—')}</p>
               </div>
             </div>
           </div>
@@ -372,7 +386,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                 </h3>
                 <p className="text-[11px] text-slate-400">Current semester continuous assessment</p>
               </div>
-              <span className="text-[11px] text-slate-400">● Updated Recently</span>
+              <span className="text-[11px] text-slate-400">● Live Marks Registry</span>
             </div>
 
             <div className="overflow-x-auto">
@@ -380,33 +394,60 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                 <thead>
                   <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-400 uppercase">
                     <th className="py-2.5 px-3">Subject</th>
-                    <th className="py-2.5 px-3">Assignment</th>
-                    <th className="py-2.5 px-3">Internal Exam</th>
-                    <th className="py-2.5 px-3 text-right">Grade</th>
+                    <th className="py-2.5 px-3">Assessment Title</th>
+                    <th className="py-2.5 px-3">Marks Obtained</th>
+                    <th className="py-2.5 px-3">Percentage</th>
+                    <th className="py-2.5 px-3 text-right">Grade / Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs font-medium text-slate-700">
                   {marksList.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="py-6 text-center text-slate-400">
+                      <td colSpan={5} className="py-6 text-center text-slate-400">
                         No continuous assessment marks published yet.
                       </td>
                     </tr>
                   ) : (
-                    marksList.map((m, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50/50">
-                        <td className="py-3 px-3 font-bold text-slate-800">{m.subject}</td>
-                        <td className="py-3 px-3 text-slate-600">18 / 20</td>
-                        <td className="py-3 px-3 font-semibold text-slate-900">
-                          {m.marks_obtained} / {m.max_marks}
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
-                            ● A+
-                          </span>
-                        </td>
-                      </tr>
-                    ))
+                    marksList.map((m, idx) => {
+                      const pct = m.percentage != null ? m.percentage : (m.max_marks > 0 ? Math.round((m.marks_obtained / m.max_marks) * 100) : null);
+                      return (
+                        <tr key={idx} className="hover:bg-slate-50/50">
+                          <td className="py-3 px-3">
+                            <span className="font-bold text-slate-800 block">{m.subject}</span>
+                            {m.subject_code && (
+                              <span className="text-[10px] text-slate-400 font-mono">{m.subject_code}</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-slate-600">
+                            <span className="font-medium text-slate-800 block">{m.title || 'Continuous Assessment'}</span>
+                            {m.assessment_type_display && (
+                              <span className="text-[10px] text-slate-400">{m.assessment_type_display}</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 font-semibold text-slate-900">
+                            {m.is_absent ? (
+                              <span className="text-rose-600 font-bold">Absent</span>
+                            ) : (
+                              <span>{m.marks_obtained} <span className="text-slate-400 font-normal">/ {m.max_marks}</span></span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 font-semibold text-slate-700">
+                            {m.is_absent ? '—' : (pct != null ? `${pct}%` : '—')}
+                          </td>
+                          <td className="py-3 px-3 text-right">
+                            <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                              m.is_absent
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : (m.grade === 'F' || (pct != null && pct < 50))
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : 'bg-teal-50 text-teal-800 border-teal-200'
+                            }`}>
+                              ● {m.grade || (m.is_absent ? 'Absent' : (pct != null && pct >= 50 ? 'Passed' : 'Pending'))}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -732,6 +773,29 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                       value={editFormData.date_of_birth}
                       onChange={(e) => setEditFormData({ ...editFormData, date_of_birth: e.target.value })}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Gender</label>
+                    <select
+                      value={editFormData.gender}
+                      onChange={(e) => setEditFormData({ ...editFormData, gender: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-semibold text-slate-800 cursor-pointer"
+                    >
+                      <option value="Male">Male</option>
+                      <option value="Female">Female</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">APAAR / ABC ID</label>
+                    <input
+                      type="text"
+                      maxLength={20}
+                      placeholder="12-digit APAAR ID"
+                      value={editFormData.apaar_id}
+                      onChange={(e) => setEditFormData({ ...editFormData, apaar_id: e.target.value.replace(/\s+/g, '') })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono font-medium"
                     />
                   </div>
                   <div>

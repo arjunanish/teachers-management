@@ -24,14 +24,20 @@ import {
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
 
-export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
+export default function CourseRegistration({
+  onBack,
+  onSelectStudentProfile,
+  classId,
+  initialSemester,
+  cohortName
+}) {
   const [viewMode, setViewMode] = useState('list'); // 'list' | 'detail'
 
   // Master Data
   const [auditData, setAuditData] = useState(null);
   const [basketSubjects, setBasketSubjects] = useState([]);
   const [availableSemesters, setAvailableSemesters] = useState([]);
-  const [selectedSemester, setSelectedSemester] = useState('');
+  const [selectedSemester, setSelectedSemester] = useState(initialSemester ? String(initialSemester) : '');
   const [loading, setLoading] = useState(true);
 
   // List View Filter State
@@ -84,20 +90,32 @@ export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
   const [isSaving, setIsSaving] = useState(false);
 
   // 1. Fetch initial audit & class data
-  const loadInitialData = async () => {
+  const loadInitialData = useCallback(async (targetSem, targetClassId) => {
     try {
       setLoading(true);
-      const auditRes = await teacherService.getCourseRegistrationAudit();
+      const semToFetch = targetSem !== undefined ? targetSem : (selectedSemester || initialSemester);
+      const classToFetch = targetClassId || classId;
+
+      const params = {};
+      if (classToFetch) params.class_id = classToFetch;
+      if (semToFetch) params.semester = semToFetch;
+
+      const auditRes = await teacherService.getCourseRegistrationAudit(params);
       setAuditData(auditRes);
 
-      const semList = (auditRes?.baskets || []).map(b => Number(b.semester_number)).filter(Boolean);
-      const uniqueSems = Array.from(new Set(semList));
+      let semList = [];
+      if (Array.isArray(auditRes?.semesters_available) && auditRes.semesters_available.length > 0) {
+        semList = auditRes.semesters_available.map(Number).filter(Boolean);
+      } else if (Array.isArray(auditRes?.baskets) && auditRes.baskets.length > 0) {
+        semList = auditRes.baskets.map(b => Number(b.semester_number)).filter(Boolean);
+      }
+      const uniqueSems = Array.from(new Set(semList)).sort((a, b) => a - b);
 
       const activeSem = auditRes?.active_semester
         ? String(auditRes.active_semester)
-        : (uniqueSems.length > 0 ? String(uniqueSems[0]) : '1');
+        : (semToFetch ? String(semToFetch) : (uniqueSems.length > 0 ? String(uniqueSems[0]) : (initialSemester ? String(initialSemester) : '')));
 
-      setAvailableSemesters(uniqueSems.length > 0 ? uniqueSems : [Number(activeSem)]);
+      setAvailableSemesters(uniqueSems.length > 0 ? uniqueSems : (activeSem ? [Number(activeSem)] : []));
       setSelectedSemester(activeSem);
 
       if (auditRes?.students?.length > 0) {
@@ -108,11 +126,11 @@ export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [classId, initialSemester, selectedSemester]);
 
   useEffect(() => {
-    loadInitialData();
-  }, []);
+    loadInitialData(initialSemester, classId);
+  }, [classId, initialSemester]);
 
   // 2. Fetch live basket subjects for selected semester
   useEffect(() => {
@@ -128,7 +146,7 @@ export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
       apiClient.get('/academics/course-baskets/by-context/', {
         params: {
           semester: selectedSemester,
-          academic_class_id: auditData?.academic_class_id
+          academic_class_id: auditData?.academic_class_id || classId
         }
       }).then(res => {
         const subs = res.data?.subjects || res.data?.allocated_subjects || [];
@@ -143,7 +161,7 @@ export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
         setBasketSubjects([]);
       });
     }
-  }, [selectedSemester, auditData]);
+  }, [selectedSemester, auditData, classId]);
 
   // 3. Load Student Dossier (Detail View)
   const loadStudentDossier = async (student) => {
@@ -334,7 +352,7 @@ export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
         studentId,
         enrollmentId,
         selectedSemester,
-        auditData?.academic_class_id
+        auditData?.academic_class_id || classId
       );
       setModalConfig(cfg);
 
@@ -662,7 +680,7 @@ export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
       });
 
       setIsModalOpen(false);
-      await loadInitialData();
+      await loadInitialData(selectedSemester, auditData?.academic_class_id || classId);
       if (viewMode === 'detail' && activeStudent) {
         await loadStudentDossier(activeStudent);
       }
@@ -929,7 +947,7 @@ export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
               <div>
                 <h1 className="text-2xl font-black text-slate-900 tracking-tight">Course Registration</h1>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Student course enrollments · Semester {selectedSemester} · Academic year {auditData?.academic_year || '2026-27'}
+                  Student course enrollments · {auditData?.class_name || cohortName || ''} · Semester {selectedSemester} · Academic year {auditData?.academic_year || auditData?.batch_name || ''}
                 </p>
               </div>
             </div>
@@ -961,10 +979,10 @@ export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
               <span className="text-[11px] font-medium text-slate-400 block">Semester credit load</span>
               <div className="flex items-baseline justify-between">
                 <span className="text-3xl font-black text-slate-900 leading-none">
-                  {basketSubjects.reduce((sum, b) => sum + (b.credits || 4), 0) || 24}
+                  {basketSubjects.reduce((sum, b) => sum + (b.credits || 4), 0)}
                 </span>
               </div>
-              <p className="text-[10px] text-slate-400">{basketSubjects.length || 6} courses configured in basket</p>
+              <p className="text-[10px] text-slate-400">{basketSubjects.length} courses configured in basket</p>
             </div>
 
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1">
@@ -994,7 +1012,12 @@ export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
 
               <select
                 value={selectedSemester}
-                onChange={(e) => { setSelectedSemester(e.target.value); setCurrentPage(1); }}
+                onChange={(e) => {
+                  const newSem = e.target.value;
+                  setSelectedSemester(newSem);
+                  setCurrentPage(1);
+                  loadInitialData(newSem, auditData?.academic_class_id || classId);
+                }}
                 className="px-3 py-1.5 bg-slate-50 border border-teal-300 rounded-xl text-xs font-bold text-[#085447] outline-none cursor-pointer"
               >
                 {availableSemesters.map(sNum => (
@@ -1204,7 +1227,7 @@ export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
                     {selectedRowStudent.full_name || selectedRowStudent.student_name} · Enrolled Courses
                   </h3>
                   <p className="text-[11px] text-slate-400">
-                    Semester {selectedSemester} · {selectedRowStudent.admission_number || selectedRowStudent.student_id} · Roll {selectedRowStudent.roll_number || '01'}
+                    Semester {selectedSemester} · {selectedRowStudent.admission_number || selectedRowStudent.student_id} · Roll {selectedRowStudent.roll_number || '—'}
                   </p>
                 </div>
 
@@ -1269,7 +1292,7 @@ export default function CourseRegistration({ onBack, onSelectStudentProfile }) {
                 <p className="text-xs text-slate-500">
                   {modalConfig.class_name} · Semester {modalConfig.semester}
                   {isSem1or2
-                    ? ' · FYUGP Sem 1/2 Foundation Package (6 Subjects)'
+                    ? ' · FYUGP Sem 1/2 Foundation Package'
                     : isSem3
                       ? ' · FYUGP Sem 3 Language MDC Package'
                       : ` · College Basket (${modalConfig.available_papers?.length || 0} Courses)`}
