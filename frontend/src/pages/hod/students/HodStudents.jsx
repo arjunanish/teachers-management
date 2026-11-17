@@ -11,7 +11,8 @@ import {
   ShieldAlert, 
   ArrowUpRight,
   Search,
-  Loader2
+  Loader2,
+  ArrowLeftRight
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
@@ -83,6 +84,7 @@ export default function HodStudents() {
       icon: BookMarked,
       path: '/hod/students/course-registration'
     },
+    
     { 
       id: 'notes', 
       title: 'Notes & Materials', 

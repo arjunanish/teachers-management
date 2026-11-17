@@ -9,7 +9,8 @@ from .views import (
     ClassTeacherAddStudentView,
     StudentHistoricalDossierView,
     StudentSemesterResultView,
-    StudentDisciplinaryView
+    StudentDisciplinaryView,
+    HODInterDepartmentalStudentsView
 )
 
 router = NoSuffixRouter()
@@ -27,6 +28,11 @@ router.register(
 )
 
 urlpatterns = [
+    path(
+        'inter-departmental/',
+        HODInterDepartmentalStudentsView.as_view(),
+        name='hod-inter-departmental-students'
+    ),
     path(
         'hod/<str:student_id>/modules/',
         HODStudentDetailModularView.as_view(),

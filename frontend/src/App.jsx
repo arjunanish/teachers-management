@@ -36,6 +36,7 @@ import HodStudentNotes from './pages/hod/students/HodStudentNotes';
 import HodStudentInternals from './pages/hod/students/HodStudentInternals';
 import HodStudentResults from './pages/hod/students/HodStudentResults';
 import HodStudentDisciplinary from './pages/hod/students/HodStudentDisciplinary';
+import HodInterDeptStudents from './pages/hod/HodInterDeptStudents';
 
 // Modular HOD Faculty Pages
 import HodFaculty from './pages/hod/HodFaculty';
@@ -129,6 +130,8 @@ export default function App() {
 
               {/* Modular HOD Students Section */}
               <Route path="students" element={<HodStudents />} />
+              <Route path="inter-dept-students" element={<HodInterDeptStudents />} />
+              <Route path="students/inter-dept" element={<Navigate to="/hod/inter-dept-students" replace />} />
               <Route path="students/attendance" element={<HodStudentAttendance />} />
               <Route path="students/profile" element={<HodStudentProfile />} />
               <Route path="students/course-registration" element={<HodStudentCourseRegistration />} />

@@ -57,6 +57,12 @@ export default function Login() {
       }
     } catch (err) {
       console.error('Login error:', err);
+
+      if (!err.response) {
+        setErrorMsg('Cannot reach server. Please check network or backend URL.');
+        return;
+      }
+
       const detail = err.response?.data?.detail;
       const code = err.response?.data?.code;
 
@@ -141,7 +147,10 @@ export default function Login() {
                 type="text"
                 required
                 autoComplete="username"
-                placeholder="Enter your username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="Enter your username or email"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"

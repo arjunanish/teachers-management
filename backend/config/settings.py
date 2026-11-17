@@ -27,11 +27,20 @@ if not SECRET_KEY:
     else:
         raise ValueError("CRITICAL SECURITY RISK: SECRET_KEY environment variable is not set in .env")
 
-ALLOWED_HOSTS = [
+base_allowed_hosts = [
     host.strip() 
     for host in os.getenv('ALLOWED_HOSTS', '127.0.0.1,localhost').split(',') 
     if host.strip()
 ]
+# Subdomain wildcards (.domain) match the apex domain and all subdomains (e.g. *.devtunnels.ms, *.trycloudflare.com, *.onrender.com)
+tunnel_and_cloud_hosts = [
+    '.devtunnels.ms',
+    '.trycloudflare.com',
+    '.onrender.com',
+    '127.0.0.1',
+    'localhost',
+]
+ALLOWED_HOSTS = list(dict.fromkeys(base_allowed_hosts + tunnel_and_cloud_hosts))
 
 # Custom Authentication User Model
 AUTH_USER_MODEL = 'accounts.CustomUser'
@@ -157,20 +166,36 @@ SIMPLE_JWT = {
 # CORS & CSRF CONFIGURATION
 # ==============================================================================
 
+from corsheaders.defaults import default_headers
+
 raw_cors = os.getenv(
     'CORS_ALLOWED_ORIGINS',
     'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000'
 )
 CORS_ALLOWED_ORIGINS = [origin.strip() for origin in raw_cors.split(',') if origin.strip()]
 
-# CSRF ട്രസ്റ്റഡ് ഒറിജിൻസ് ചേർത്തു
+# Wildcard origin regexes for VS Code Port Forwarding, Cloudflare Tunnels, and Render
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^https://.*\.devtunnels\.ms$",
+    r"^https://.*\.trycloudflare\.com$",
+    r"^https://.*\.onrender\.com$",
+]
+
 raw_csrf = os.getenv('CSRF_TRUSTED_ORIGINS', '')
-if raw_csrf:
-    CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in raw_csrf.split(',') if origin.strip()]
-else:
-    CSRF_TRUSTED_ORIGINS = [
+env_csrf = [origin.strip() for origin in raw_csrf.split(',') if origin.strip()]
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(
+    env_csrf + [
         origin for origin in CORS_ALLOWED_ORIGINS if origin.startswith(('http://', 'https://'))
+    ] + [
+        'https://*.devtunnels.ms',
+        'https://*.trycloudflare.com',
+        'https://*.onrender.com',
+        'http://localhost:5173',
+        'http://127.0.0.1:5173',
+        'http://localhost:3000',
+        'http://127.0.0.1:3000',
     ]
+))
 
 CORS_ALLOW_CREDENTIALS = True
 
@@ -183,13 +208,9 @@ CORS_ALLOW_METHODS = [
     "PUT",
 ]
 
-CORS_ALLOW_HEADERS = [
-    "accept",
-    "authorization",
-    "content-type",
-    "user-agent",
-    "x-csrftoken",
-    "x-requested-with",
+# Extend standard headers to support all standard browser headers plus custom portal headers
+CORS_ALLOW_HEADERS = list(default_headers) + [
+    "x-active-department-id",
 ]
 
 # ==============================================================================
@@ -229,10 +250,11 @@ MEDIA_ROOT = BASE_DIR / 'media'
 # SECURITY TRANSPORT & COOKIE HEADERS
 # ==============================================================================
 
+# Unconditionally trust reverse proxy SSL headers (Render, Cloudflare, DevTunnels)
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
 # Default to secure in production (when not DEBUG), while allowing explicit override via env vars
 SECURE_SSL_REDIRECT = os.getenv('SECURE_SSL_REDIRECT', str(not DEBUG)).strip().lower() in ('true', '1', 'yes')
-if SECURE_SSL_REDIRECT:
-    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 SESSION_COOKIE_SECURE = os.getenv('SESSION_COOKIE_SECURE', str(not DEBUG)).strip().lower() in ('true', '1', 'yes')
 CSRF_COOKIE_SECURE = os.getenv('CSRF_COOKIE_SECURE', str(not DEBUG)).strip().lower() in ('true', '1', 'yes')

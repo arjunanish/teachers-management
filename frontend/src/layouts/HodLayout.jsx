@@ -14,7 +14,8 @@ import {
   LogOut,
   Menu,
   X,
-  ChevronDown
+  ChevronDown,
+  ArrowLeftRight
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { hodService } from '../api/hodService';
@@ -102,6 +103,8 @@ export default function HodLayout() {
     { name: 'College Basket', path: '/hod/college-basket', icon: ShoppingBag },
     { name: 'Department Basket', path: '/hod/course-basket', icon: Layers },
     { name: 'Students', path: '/hod/students', icon: GraduationCap },
+    { name: 'Inter-Dept. Students', path: '/hod/inter-dept-students', icon: ArrowLeftRight },
+
     { 
       name: 'Faculty', 
       path: '/hod/faculty', 
@@ -123,6 +126,7 @@ export default function HodLayout() {
 
   const getHeaderTitle = () => {
     const path = location.pathname.toLowerCase();
+    if (path.includes('/hod/inter-dept-students')) return 'Inter-Departmental Students';
     if (path.includes('/hod/announcements')) return 'Announcements';
     if (path.includes('/hod/faculty/subject-allocation')) return 'Subject Allocation';
     if (path.includes('/hod/faculty')) return 'Faculty';

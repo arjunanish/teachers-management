@@ -333,63 +333,65 @@ export default function HodCollegeBasket() {
   };
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto space-y-6 pb-20 font-sans text-slate-800">
+    <div className="w-full max-w-[1600px] mx-auto space-y-4 sm:space-y-6 pb-16 sm:pb-20 px-3 sm:px-0 font-sans text-slate-800 overflow-x-hidden">
       
       {/* 1. Header Bar with Direct "Add New Semester" Action */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-teal-50 text-teal-800 border border-teal-200">
-            <ShoppingBag className="w-6 h-6" />
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="p-2.5 rounded-xl bg-teal-50 text-teal-800 border border-teal-200 shrink-0">
+            <ShoppingBag className="w-5 h-5 sm:w-6 sm:h-6" />
           </div>
-          <div>
-            <h1 className="text-xl font-black text-slate-900 tracking-tight">
+          <div className="min-w-0">
+            <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight leading-snug">
               College Course Basket (Master Pool)
             </h1>
-            <p className="text-xs text-slate-500 font-medium">
+            <p className="text-xs text-slate-500 font-medium mt-0.5 leading-relaxed">
               Enter and manage university course syllabus pools for all admission batches and semesters.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto shrink-0">
           <button
             onClick={loadMasterCatalog}
             disabled={loading}
-            className="flex items-center gap-1.5 px-3 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 transition cursor-pointer"
+            className="flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 transition cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
           </button>
 
           <button
             onClick={openCreateModal}
-            className="flex items-center gap-1.5 px-4 py-2 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+            className="flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap"
           >
-            <Plus className="w-4 h-4" /> Add New Semester
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>Add New Semester</span>
           </button>
         </div>
       </div>
 
       {/* Global Feedback Banner */}
       {feedback && (
-        <div className={`p-4 rounded-xl text-xs font-bold flex items-center gap-2 border animate-fadeIn ${
+        <div className={`p-3.5 sm:p-4 rounded-xl text-xs font-bold flex items-start sm:items-center gap-2 border animate-fadeIn ${
           feedback.type === 'success' 
             ? 'bg-emerald-50 text-emerald-800 border-emerald-200' 
             : 'bg-rose-50 text-rose-800 border-rose-200'
         }`}>
-          {feedback.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
-          <span>{feedback.text}</span>
+          {feedback.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" /> : <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />}
+          <span className="break-words">{feedback.text}</span>
         </div>
       )}
 
       {/* 2. Top Filter Controls */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-4 shadow-xs">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-slate-500">Admission Batch:</span>
+      <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 shadow-xs">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 sm:gap-3 w-full sm:w-auto">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 min-w-0">
+            <span className="text-[11px] sm:text-xs font-bold text-slate-500 whitespace-nowrap">Admission Batch:</span>
             <select
               value={selectedBatch}
               onChange={(e) => setSelectedBatch(e.target.value)}
-              className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-pointer"
+              className="w-full sm:w-auto px-3 py-2 sm:py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-pointer"
             >
               <option value="ALL">All Batches</option>
               {existingBatches.map(b => (
@@ -398,12 +400,12 @@ export default function HodCollegeBasket() {
             </select>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-slate-500">Semester:</span>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 min-w-0">
+            <span className="text-[11px] sm:text-xs font-bold text-slate-500 whitespace-nowrap">Semester:</span>
             <select
               value={selectedSem}
               onChange={(e) => setSelectedSem(e.target.value)}
-              className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-pointer"
+              className="w-full sm:w-auto px-3 py-2 sm:py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-pointer"
             >
               <option value="ALL">All Semesters</option>
               {[1, 2, 3, 4, 5, 6, 7, 8].map(s => (
@@ -413,34 +415,34 @@ export default function HodCollegeBasket() {
           </div>
         </div>
 
-        <div className="text-xs font-bold text-slate-500">
+        <div className="text-xs font-bold text-slate-500 text-right sm:text-left">
           Showing <span className="text-teal-800">{filteredBaskets.length}</span> Configured Semesters
         </div>
       </div>
 
       {/* 3. Semester Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
         {filteredBaskets.map((basket) => {
           const isSelected = currentBasket?.id === basket.id;
           return (
             <div
               key={`basket-card-${basket.id}`}
               onClick={() => setActiveBasketId(basket.id)}
-              className={`p-4 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between ${
+              className={`p-4 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between min-w-0 ${
                 isSelected 
                   ? 'bg-teal-900 text-white border-teal-900 shadow-md ring-2 ring-teal-500/30' 
                   : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800 shadow-2xs'
               }`}
             >
               <div>
-                <div className="flex items-center justify-between">
-                  <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md ${
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md whitespace-nowrap ${
                     isSelected ? 'bg-teal-800 text-teal-100' : 'bg-teal-50 text-teal-800 border border-teal-200'
                   }`}>
                     Semester {basket.semester_number}
                   </span>
 
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -471,14 +473,14 @@ export default function HodCollegeBasket() {
                 <h3 className="font-bold text-sm mt-3 truncate">
                   {basket.name || `Semester ${basket.semester_number} Pool`}
                 </h3>
-                <p className={`text-[11px] font-medium mt-0.5 ${isSelected ? 'text-teal-200' : 'text-slate-400'}`}>
+                <p className={`text-[11px] font-medium mt-0.5 truncate ${isSelected ? 'text-teal-200' : 'text-slate-400'}`}>
                   Batch: {basket.academic_year || 'College Level'}
                 </p>
               </div>
 
-              <div className="mt-4 pt-3 border-t border-slate-100/20 flex items-center justify-between text-xs font-bold">
-                <span>{basket.subjects_count || basket.subjects?.length || 0} Subjects</span>
-                <span className="flex items-center gap-1 text-[11px]">
+              <div className="mt-4 pt-3 border-t border-slate-100/20 flex items-center justify-between text-xs font-bold gap-2">
+                <span className="truncate">{basket.subjects_count || basket.subjects?.length || 0} Subjects</span>
+                <span className="flex items-center gap-1 text-[11px] shrink-0">
                   {isSelected ? 'Active Pool' : 'Select'} <ArrowRight className="w-3 h-3" />
                 </span>
               </div>
@@ -490,43 +492,80 @@ export default function HodCollegeBasket() {
       {/* 4. Active Semester Table View (Code, Title, Credits) */}
       {currentBasket ? (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/50">
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-teal-50 text-teal-800 border border-teal-200">
+          <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-slate-50/50">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-teal-50 text-teal-800 border border-teal-200 whitespace-nowrap">
                   Semester {currentBasket.semester_number} Pool
                 </span>
-                <h2 className="text-base font-black text-slate-900">
+                <h2 className="text-sm sm:text-base font-black text-slate-900 truncate">
                   {currentBasket.name}
                 </h2>
               </div>
-              <p className="text-xs text-slate-400 font-medium mt-0.5">
+              <p className="text-xs text-slate-400 font-medium mt-1">
                 Scheme: <strong className="text-slate-700">{currentBasket.curriculum_scheme}</strong> · Batch: <strong className="text-slate-700">{currentBasket.academic_year}</strong>
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="relative">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto">
+              <div className="relative flex-1 sm:flex-initial">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
                   placeholder="Search code or title..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs outline-none focus:border-teal-700 w-52 font-medium"
+                  className="pl-8 pr-3 py-2 sm:py-1.5 bg-white border border-slate-200 rounded-xl text-xs outline-none focus:border-teal-700 w-full sm:w-52 font-medium"
                 />
               </div>
 
               <button
                 onClick={() => openEditModal(currentBasket)}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+                className="flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer whitespace-nowrap"
               >
-                <Plus className="w-3.5 h-3.5" /> Add / Edit Subjects
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Add / Edit Subjects</span>
               </button>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Card View (< md) */}
+          <div className="md:hidden divide-y divide-slate-100">
+            {currentSubjects.length === 0 ? (
+              <div className="py-10 px-4 text-center text-xs text-slate-400 leading-relaxed">
+                No subjects configured for Semester {currentBasket.semester_number}. Tap &quot;Add / Edit Subjects&quot; to insert courses.
+              </div>
+            ) : (
+              currentSubjects.map((sub, idx) => (
+                <div key={`mob-row-${sub.item_id || idx}`} className="p-3.5 flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] font-bold text-slate-400">{idx + 1}.</span>
+                      <span className="font-mono font-bold text-teal-900 bg-teal-50 px-2 py-0.5 rounded border border-teal-200 text-[11px]">
+                        {sub.code}
+                      </span>
+                      <span className="text-[11px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded">
+                        {sub.credits} Credits
+                      </span>
+                    </div>
+                    <div className="font-bold text-xs text-slate-900 leading-snug break-words">
+                      {sub.name}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => handleDeleteSubject(sub.item_id, sub.code)}
+                    className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer shrink-0"
+                    title="Remove Subject"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Desktop Table View (>= md) */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200/80 text-[11px] font-black uppercase tracking-wider text-slate-500">
@@ -541,7 +580,7 @@ export default function HodCollegeBasket() {
                 {currentSubjects.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="py-12 text-center text-slate-400">
-                      No subjects configured for Semester {currentBasket.semester_number}. Click "Add / Edit Subjects" to insert courses.
+                      No subjects configured for Semester {currentBasket.semester_number}. Click &quot;Add / Edit Subjects&quot; to insert courses.
                     </td>
                   </tr>
                 ) : (
@@ -577,27 +616,27 @@ export default function HodCollegeBasket() {
 
           {/* Direct Action Footer: Carry current Batch & Semester directly to Department Basket */}
           <div className="p-4 sm:p-5 bg-slate-50/80 border-t border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <h4 className="text-xs font-black text-slate-900">
                 Next Step: Department Basket Configuration
               </h4>
-              <p className="text-[11px] text-slate-500 mt-0.5">
+              <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
                 Open <strong>{currentBasket.academic_year} · Semester {currentBasket.semester_number}</strong> directly in Department Basket to pick and classify your offered subjects.
               </p>
             </div>
             <button
               type="button"
               onClick={handleProceedToDepartmentBasket}
-              className="px-5 py-2.5 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shrink-0 cursor-pointer shadow-xs"
+              className="w-full sm:w-auto px-5 py-2.5 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shrink-0 cursor-pointer shadow-xs"
             >
               <span>Continue to Department Basket</span>
-              <ArrowRight className="w-4 h-4" />
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
           </div>
         </div>
       ) : (
-        <div className="bg-white p-12 text-center rounded-2xl border border-slate-200 text-slate-400 text-xs">
-          No semester pools found for the active filter. Click "Add New Semester" to create one.
+        <div className="bg-white p-8 sm:p-12 text-center rounded-2xl border border-slate-200 text-slate-400 text-xs leading-relaxed">
+          No semester pools found for the active filter. Click &quot;Add New Semester&quot; to create one.
         </div>
       )}
 
@@ -605,24 +644,24 @@ export default function HodCollegeBasket() {
       {/* 5. MASTER MODAL: DROPDOWN FOR EXISTING BATCHES + AUTO NEXT SEMESTER       */}
       {/* ========================================================================= */}
       {showBasketModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-slate-100 space-y-5 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-2 sm:p-4">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-4 sm:p-6 shadow-2xl border border-slate-100 space-y-4 sm:space-y-5 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-start sm:items-center justify-between border-b border-slate-100 pb-3 gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-bold text-slate-900">
                   {editingBasketId ? `Edit Semester ${basketFormData.semester} Pool` : 'Add New Semester Course Pool'}
                 </h3>
-                <p className="text-xs text-slate-400">
+                <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5">
                   Select an existing admission batch (or add a new one) and enter its syllabus subjects.
                 </p>
               </div>
-              <button onClick={() => setShowBasketModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+              <button onClick={() => setShowBasketModal(false)} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer shrink-0">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleSaveBasket} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-3.5 sm:p-4 rounded-xl border border-slate-200">
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">Admission Batch *</label>
                   {!editingBasketId && existingBatches.length > 0 && !isAddingCustomBatch ? (
@@ -689,29 +728,52 @@ export default function HodCollegeBasket() {
 
               {/* Dynamic Subject Rows (Code, Title, Credits) */}
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="font-bold text-slate-800 text-xs">Semester Subjects:</h4>
                   <button
                     type="button"
                     onClick={handleAddRow}
-                    className="flex items-center gap-1 text-[11px] font-bold text-teal-800 hover:text-teal-900 bg-teal-50 border border-teal-200 px-2.5 py-1 rounded-lg transition cursor-pointer"
+                    className="flex items-center gap-1 text-[11px] font-bold text-teal-800 hover:text-teal-900 bg-teal-50 border border-teal-200 px-2.5 py-1.5 sm:py-1 rounded-lg transition cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" /> Add Another Subject
+                    <Plus className="w-3.5 h-3.5 shrink-0" /> Add Another Subject
                   </button>
                 </div>
 
-                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                <div className="space-y-2.5 max-h-64 sm:max-h-60 overflow-y-auto pr-1">
                   {basketFormData.items.map((item, idx) => (
-                    <div key={`row-${idx}`} className="flex items-center gap-2 p-2 bg-slate-50/70 border border-slate-200 rounded-xl">
-                      <div className="w-36 shrink-0">
-                        <input
-                          type="text"
-                          required
-                          placeholder="Code (e.g. BCA101)"
-                          value={item.code}
-                          onChange={(e) => handleItemChange(idx, 'code', e.target.value)}
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-mono font-bold uppercase outline-none focus:border-teal-700 text-xs"
-                        />
+                    <div key={`row-${idx}`} className="flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 sm:p-2 bg-slate-50/70 border border-slate-200 rounded-xl">
+                      <div className="flex items-center gap-2 w-full sm:w-auto">
+                        <div className="flex-1 sm:w-36 sm:flex-initial">
+                          <input
+                            type="text"
+                            required
+                            placeholder="Code (e.g. BCA101)"
+                            value={item.code}
+                            onChange={(e) => handleItemChange(idx, 'code', e.target.value)}
+                            className="w-full px-2.5 py-2 sm:py-1.5 bg-white border border-slate-200 rounded-lg font-mono font-bold uppercase outline-none focus:border-teal-700 text-xs"
+                          />
+                        </div>
+
+                        <div className="w-20 sm:hidden">
+                          <input
+                            type="number"
+                            min="1"
+                            max="8"
+                            placeholder="Cr"
+                            value={item.credits}
+                            onChange={(e) => handleItemChange(idx, 'credits', e.target.value)}
+                            className="w-full px-2 py-2 bg-white border border-slate-200 rounded-lg font-bold text-center outline-none focus:border-teal-700 text-xs"
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveRow(idx)}
+                          disabled={basketFormData.items.length === 1}
+                          className="sm:hidden p-2 text-slate-400 hover:text-rose-600 disabled:opacity-30 rounded-lg transition cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
 
                       <div className="flex-1">
@@ -721,11 +783,11 @@ export default function HodCollegeBasket() {
                           placeholder="Subject Title (e.g. Computer Fundamentals)"
                           value={item.name}
                           onChange={(e) => handleItemChange(idx, 'name', e.target.value)}
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-semibold outline-none focus:border-teal-700 text-xs"
+                          className="w-full px-2.5 py-2 sm:py-1.5 bg-white border border-slate-200 rounded-lg font-semibold outline-none focus:border-teal-700 text-xs"
                         />
                       </div>
 
-                      <div className="w-20 shrink-0">
+                      <div className="hidden sm:block w-20 shrink-0">
                         <input
                           type="number"
                           min="1"
@@ -741,7 +803,7 @@ export default function HodCollegeBasket() {
                         type="button"
                         onClick={() => handleRemoveRow(idx)}
                         disabled={basketFormData.items.length === 1}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30 rounded-lg transition cursor-pointer"
+                        className="hidden sm:block p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30 rounded-lg transition cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -751,21 +813,21 @@ export default function HodCollegeBasket() {
               </div>
 
               {/* Modal Actions */}
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+              <div className="pt-3 border-t border-slate-100 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowBasketModal(false)}
-                  className="px-4 py-2 border border-slate-200 rounded-xl text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer"
+                  className="px-4 py-2.5 sm:py-2 border border-slate-200 rounded-xl text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer text-center"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={actionLoading}
-                  className="px-5 py-2 bg-teal-800 hover:bg-teal-900 text-white font-bold rounded-xl flex items-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2.5 sm:py-2 bg-teal-800 hover:bg-teal-900 text-white font-bold rounded-xl flex items-center justify-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
                 >
                   {actionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                  Save Semester Pool
+                  <span>Save Semester Pool</span>
                 </button>
               </div>
             </form>
@@ -775,24 +837,24 @@ export default function HodCollegeBasket() {
 
       {/* 6. Modal: Delete Basket Confirmation */}
       {deleteConfirmBasket && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 space-y-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-slate-100 space-y-4">
             <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center border border-rose-100">
               <Trash2 className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900">
+              <h3 className="text-sm sm:text-base font-bold text-slate-900">
                 Delete Semester {deleteConfirmBasket.semester_number} Master Pool?
               </h3>
-              <p className="text-xs text-slate-500 mt-1">
+              <p className="text-xs text-slate-500 mt-1 leading-relaxed">
                 Are you sure you want to delete this pool? Active student enrollments will prevent accidental data loss.
               </p>
             </div>
-            <div className="pt-3 flex items-center justify-end gap-2 text-xs">
+            <div className="pt-3 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 text-xs">
               <button
                 type="button"
                 onClick={() => setDeleteConfirmBasket(null)}
-                className="px-4 py-2 border border-slate-200 rounded-xl text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer"
+                className="px-4 py-2.5 sm:py-2 border border-slate-200 rounded-xl text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer text-center"
               >
                 Cancel
               </button>
@@ -800,10 +862,10 @@ export default function HodCollegeBasket() {
                 type="button"
                 disabled={actionLoading}
                 onClick={handleDeleteBasket}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl flex items-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
+                className="px-4 py-2.5 sm:py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl flex items-center justify-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
               >
                 {actionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-                Confirm Delete
+                <span>Confirm Delete</span>
               </button>
             </div>
           </div>

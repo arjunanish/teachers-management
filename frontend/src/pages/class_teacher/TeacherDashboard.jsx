@@ -67,12 +67,10 @@ export default function TeacherDashboard() {
         setTimetableSlots(rawSlots);
       }
 
-      // HOD അസൈൻ ചെയ്ത ക്ലാസ് ടീച്ചർ ലിസ്റ്റിൽ നിന്ന് കൃത്യമായ റഹ്മാൻ മാഷിന്റെ ക്ലാസ് മാത്രം കണ്ടെത്തുന്നു
       if (assignRes.status === 'fulfilled') {
         const rawAssignments = assignRes.value?.data?.results || assignRes.value?.data || [];
         if (Array.isArray(rawAssignments) && rawAssignments.length > 0) {
           
-          // സാധ്യതയുള്ള എല്ലാ ഐഡികളും പരിശോധിക്കുന്നു (user id, profile id, username)
           const targetIds = [
             user?.id,
             user?.user_id,
@@ -95,7 +93,6 @@ export default function TeacherDashboard() {
           });
 
           if (myAssignment) {
-            // ബാക്കെൻഡിൽ നിന്ന് വരുന്ന ക്ലാസ് പേര് കൃത്യമായി ഫോർമാറ്റ് ചെയ്യുന്നു (BCA S3 · 2025-2028)
             const semNumber = myAssignment.semester || myAssignment.semester_number || myAssignment.current_semester;
             const semDisplay = semNumber ? `S${semNumber}` : '';
             const batchDisplay = myAssignment.admission_batch || myAssignment.batch || myAssignment.academic_year || '';
@@ -103,7 +100,6 @@ export default function TeacherDashboard() {
 
             let finalClassName = myAssignment.class_name || myAssignment.name || myAssignment.academic_class_name;
             
-            // പേരിൽ S5 എന്ന് പഴയതുണ്ടെങ്കിൽ അല്ലെങ്കിൽ കൃത്യമായ ബാച്ച് ചേർക്കണമെങ്കിൽ:
             if (semDisplay || batchDisplay) {
               finalClassName = `${courseName} ${semDisplay} ${batchDisplay ? `· ${batchDisplay}` : ''}`.trim();
             }
@@ -143,7 +139,6 @@ export default function TeacherDashboard() {
     teacher_profile?.name || teacher_profile?.first_name || user?.first_name
   ].filter(Boolean).join(' ') || teacherFirstName;
 
-  // ക്ലാസ് പേരിൽ S5 വരുന്ന പഴയ `class_summary` ഒഴിവാക്കി `assignedClassInfo` മുൻഗണന നൽകുന്നു
   const assignedClassName = assignedClassInfo?.className || 
     (class_summary?.class_name && !class_summary.class_name.includes('') ? class_summary.class_name : '[]');
 
@@ -208,7 +203,7 @@ export default function TeacherDashboard() {
 
   if (loading) {
     return (
-      <div className="py-32 text-center text-xs text-slate-400 flex flex-col items-center justify-center gap-3">
+      <div className="py-24 sm:py-32 text-center text-xs text-slate-400 flex flex-col items-center justify-center gap-3 px-4">
         <RefreshCw className="w-6 h-6 animate-spin text-[#085447]" />
         <span>Loading Class Teacher Overview...</span>
       </div>
@@ -216,15 +211,15 @@ export default function TeacherDashboard() {
   }
 
   return (
-    <div className="w-full max-w-[1550px] mx-auto space-y-5 pb-12 font-sans text-slate-800 select-none">
+    <div className="w-full max-w-[1550px] mx-auto space-y-4 sm:space-y-5 pb-10 sm:pb-12 px-1 sm:px-0 font-sans text-slate-800 select-none overflow-x-hidden">
       
       {/* 1. Header Banner & Class Report */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight capitalize">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight capitalize leading-snug">
             Hello {teacherFirstName}, your class dashboard
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-xs text-slate-500 mt-1 leading-relaxed">
             Good morning, <span className="capitalize">{teacherDisplayName}</span>.{' '}
             Here&apos;s what needs your attention in{' '}
             <strong className="text-slate-700 font-bold">{assignedClassName}</strong>.
@@ -233,81 +228,81 @@ export default function TeacherDashboard() {
 
         <button
           onClick={() => navigate('/teacher/students')}
-          className="self-start sm:self-auto flex items-center gap-1.5 px-4 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-xs transition cursor-pointer"
+          className="w-full sm:w-auto justify-center sm:justify-start flex items-center gap-1.5 px-4 py-2.5 sm:py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 active:bg-slate-100 text-xs font-semibold rounded-xl shadow-xs transition cursor-pointer shrink-0"
         >
-          <FileText className="w-3.5 h-3.5 text-slate-500" />
-          Class Roster & Report
+          <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+          <span>Class Roster & Report</span>
         </button>
       </div>
 
       {/* 2. Four Primary Stat Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {/* Total Students */}
-        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
-          <div className="text-[11px] font-semibold text-slate-500">Total Students</div>
-          <div className="text-3xl font-extrabold text-slate-900 mt-2">
+        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
+          <div className="text-[11px] font-semibold text-slate-500 truncate">Total Students</div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5 sm:mt-2">
             {totalStudentsCount}
           </div>
-          <div className="text-[11px] text-slate-400 font-medium mt-3 truncate min-h-[16px]">
+          <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium mt-2.5 sm:mt-3 truncate min-h-[16px]">
             {assignedClassName}
           </div>
         </div>
 
         {/* Present Students Today */}
-        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
-          <div className="text-[11px] font-semibold text-slate-500">Present Students</div>
-          <div className="text-3xl font-extrabold text-slate-900 mt-2">
+        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
+          <div className="text-[11px] font-semibold text-slate-500 truncate">Present Students</div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5 sm:mt-2">
             {String(class_summary?.present_today ?? 0).padStart(2, '0')}
           </div>
-          <div className="text-[11px] text-slate-400 font-medium mt-3">
+          <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium mt-2.5 sm:mt-3 truncate">
             {class_summary?.attendance_recorded_today ? (
               <span className="text-emerald-700 font-semibold">{class_summary?.today_attendance_percentage}% present today</span>
             ) : (
-              <span className="text-slate-400 font-normal">Attendance not marked today</span>
+              <span className="text-slate-400 font-normal">Attendance not marked</span>
             )}
           </div>
         </div>
 
         {/* Absent Students Today */}
-        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
-          <div className="text-[11px] font-semibold text-slate-500">Absent Students</div>
-          <div className="text-3xl font-extrabold text-slate-900 mt-2">
+        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
+          <div className="text-[11px] font-semibold text-slate-500 truncate">Absent Students</div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5 sm:mt-2">
             {String(class_summary?.absent_today ?? 0).padStart(2, '0')}
           </div>
-          <div className="text-[11px] text-slate-400 font-medium mt-3">
-            <span>{class_summary?.leave_requests_today ?? 0} leave requests under review</span>
+          <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium mt-2.5 sm:mt-3 truncate">
+            <span>{class_summary?.leave_requests_today ?? 0} leave requests</span>
           </div>
         </div>
 
         {/* Pending Approvals */}
-        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
-          <div className="text-[11px] font-semibold text-slate-500">Pending Actions</div>
-          <div className="text-3xl font-extrabold text-slate-900 mt-2">
+        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
+          <div className="text-[11px] font-semibold text-slate-500 truncate">Pending Actions</div>
+          <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5 sm:mt-2">
             {String(pending_approvals.length || 0).padStart(2, '0')}
           </div>
-          <div className="text-[11px] text-slate-400 font-medium mt-3">
+          <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium mt-2.5 sm:mt-3 truncate">
             Awaiting your approval
           </div>
         </div>
       </div>
 
       {/* 3. Middle Triple Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
         
         {/* Notice Board */}
-        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
+        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
           <div>
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Notice Board</h3>
-                <p className="text-[11px] text-slate-400">Latest updates for your class</p>
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">Notice Board</h3>
+                <p className="text-[11px] text-slate-400 truncate">Latest updates for your class</p>
               </div>
-              <Pin className="w-3.5 h-3.5 text-teal-700" />
+              <Pin className="w-3.5 h-3.5 text-teal-700 shrink-0" />
             </div>
 
             {pinned_notice ? (
-              <div className="mt-4 p-4 rounded-xl bg-teal-50/50 border border-teal-100">
-                <div className="flex items-center gap-2 mb-2">
+              <div className="mt-4 p-3.5 sm:p-4 rounded-xl bg-teal-50/50 border border-teal-100">
+                <div className="flex flex-wrap items-center gap-2 mb-2">
                   <span className="text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-teal-100 text-teal-800">
                     Pinned
                   </span>
@@ -324,7 +319,7 @@ export default function TeacherDashboard() {
                 </div>
               </div>
             ) : (
-              <div className="py-12 text-center text-xs text-slate-400">
+              <div className="py-10 sm:py-12 text-center text-xs text-slate-400">
                 No active announcements for your class cohort.
               </div>
             )}
@@ -341,16 +336,16 @@ export default function TeacherDashboard() {
         </div>
 
         {/* Attendance Overview */}
-        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
+        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
           <div>
             <div className="pb-3 border-b border-slate-100">
               <h3 className="text-sm font-bold text-slate-900">Attendance Overview</h3>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-slate-400 truncate">
                 {new Date().toLocaleString('en-GB', { month: 'long', year: 'numeric' })} · Class average
               </p>
             </div>
 
-            <div className="flex items-center gap-6 mt-5">
+            <div className="flex flex-col sm:flex-row items-center sm:items-center gap-4 sm:gap-6 mt-5">
               <div className="relative w-24 h-24 flex items-center justify-center shrink-0">
                 <svg className="w-full h-full transform -rotate-90" viewBox="0 0 80 80">
                   <circle
@@ -380,23 +375,25 @@ export default function TeacherDashboard() {
                 </div>
               </div>
 
-              <div className="space-y-1.5 text-xs">
+              <div className="space-y-1.5 text-xs text-center sm:text-left w-full sm:w-auto">
                 <div>
                   <span className="font-bold text-slate-900">Today: </span>
                   <span className="font-semibold text-slate-700">
                     {class_summary?.attendance_recorded_today ? `${class_summary?.today_attendance_percentage}%` : 'Not recorded'}
                   </span>
                 </div>
-                <div className="text-[11px] text-emerald-700 font-medium">
-                  {class_summary?.present_today ?? 0} present
-                </div>
-                {class_summary?.late_today > 0 && (
-                  <div className="text-[11px] text-amber-600 font-medium">
-                    {class_summary.late_today} late arrival{class_summary.late_today > 1 ? 's' : ''}
+                <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 sm:block sm:space-y-1.5">
+                  <div className="text-[11px] text-emerald-700 font-medium">
+                    {class_summary?.present_today ?? 0} present
                   </div>
-                )}
-                <div className="text-[11px] text-rose-600 font-medium">
-                  {class_summary?.absent_today ?? 0} absent
+                  {class_summary?.late_today > 0 && (
+                    <div className="text-[11px] text-amber-600 font-medium">
+                      {class_summary.late_today} late arrival{class_summary.late_today > 1 ? 's' : ''}
+                    </div>
+                  )}
+                  <div className="text-[11px] text-rose-600 font-medium">
+                    {class_summary?.absent_today ?? 0} absent
+                  </div>
                 </div>
                 <div className="text-[10px] text-slate-400 pt-0.5">
                   Minimum required: 75%
@@ -412,8 +409,8 @@ export default function TeacherDashboard() {
                 </div>
                 <div className="space-y-1 max-h-24 overflow-y-auto">
                   {class_summary.late_comers_today.map(lc => (
-                    <div key={lc.id} className="flex items-center justify-between text-[11px] text-slate-700 bg-emerald-50/50 border border-emerald-200/80 px-2.5 py-1.5 rounded-lg">
-                      <div className="flex flex-col truncate pr-2 min-w-0">
+                    <div key={lc.id} className="flex items-center justify-between gap-2 text-[11px] text-slate-700 bg-emerald-50/50 border border-emerald-200/80 px-2.5 py-1.5 rounded-lg">
+                      <div className="flex flex-col truncate min-w-0">
                         <span className="font-semibold truncate text-slate-800">{lc.student_name}</span>
                         {lc.cohort_display && (
                           <span className="text-[9px] text-slate-400 truncate">{lc.cohort_display}</span>
@@ -437,18 +434,18 @@ export default function TeacherDashboard() {
         </div>
 
         {/* Pending Approvals */}
-        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
+        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between md:col-span-2 lg:col-span-1 min-w-0">
           <div>
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Pending Approvals</h3>
-                <p className="text-[11px] text-slate-400">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">Pending Approvals</h3>
+                <p className="text-[11px] text-slate-400 truncate">
                   {pending_approvals.length} requests awaiting a decision
                 </p>
               </div>
               <button
                 onClick={() => navigate('/teacher/approvals')}
-                className="text-xs font-bold text-teal-700 hover:text-teal-800 transition cursor-pointer"
+                className="text-xs font-bold text-teal-700 hover:text-teal-800 transition cursor-pointer shrink-0"
               >
                 View all &rarr;
               </button>
@@ -464,13 +461,13 @@ export default function TeacherDashboard() {
                   <div key={req.id} className="py-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-slate-800 truncate">{req.applicant_name}</div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-slate-400 truncate">
                         {req.type} &middot; {req.date}
                       </div>
                     </div>
                     <button
                       onClick={() => navigate('/teacher/approvals')}
-                      className="px-3 py-1 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-lg shadow-2xs transition cursor-pointer"
+                      className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-lg shadow-2xs transition cursor-pointer shrink-0"
                     >
                       Review
                     </button>
@@ -488,28 +485,28 @@ export default function TeacherDashboard() {
       </div>
 
       {/* 4. Bottom Grid: Daily Interactive Timetable */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
         
         {/* Class Timetable */}
-        <div className="lg:col-span-2 bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
+        <div className="lg:col-span-2 bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
           <div>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-3">
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900">Class Timetable</h3>
-                <p className="text-[11px] text-slate-400">
-                  {assignedClassName} &middot; {activeDayObj.label} Schedule ({activeDaySlots.length} lecture periods)
+                <p className="text-[11px] text-slate-400 truncate">
+                  {assignedClassName} &middot; {activeDayObj.label} ({activeDaySlots.length} periods)
                 </p>
               </div>
 
-              {/* Day Selection Tabs */}
-              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+              {/* Day Selection Tabs (Scrollable on narrow phones) */}
+              <div className="flex items-center justify-between sm:justify-start gap-1 bg-slate-100 p-1 rounded-xl overflow-x-auto w-full sm:w-auto">
                 {WEEK_DAYS.map(day => {
                   const isActive = selectedDay === day.code;
                   return (
                     <button
                       key={day.code}
                       onClick={() => setSelectedDay(day.code)}
-                      className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer relative ${
+                      className={`flex-1 sm:flex-initial px-3 py-1.5 sm:py-1 text-xs font-bold rounded-lg transition-all cursor-pointer relative text-center whitespace-nowrap ${
                         isActive 
                           ? 'bg-teal-700 text-white shadow-2xs' 
                           : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
@@ -527,52 +524,81 @@ export default function TeacherDashboard() {
 
             {/* Timetable Slot List */}
             {activeDaySlots.length === 0 ? (
-              <div className="py-14 text-center text-xs text-slate-400 space-y-1">
+              <div className="py-12 sm:py-14 text-center text-xs text-slate-400 space-y-1 px-2">
                 <Clock className="w-6 h-6 text-slate-300 mx-auto" />
                 <p className="font-bold text-slate-600">No lectures scheduled on {activeDayObj.label}.</p>
                 <p className="text-[11px]">Timetable slots configured by HOD will automatically reflect here.</p>
               </div>
             ) : (
-              <div className="overflow-x-auto mt-3">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 text-[10px] uppercase tracking-wider text-slate-400 font-bold">
-                      <th className="py-2.5 px-2">Time</th>
-                      <th className="py-2.5 px-3">Subject / Paper</th>
-                      <th className="py-2.5 px-3">Faculty Instructor</th>
-                      <th className="py-2.5 px-2 text-center">Classroom</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                    {activeDaySlots.map((slot) => (
-                      <tr key={slot.id} className="hover:bg-slate-50/60 transition">
-                        <td className="py-3 px-2 text-slate-500 font-mono text-[11px] whitespace-nowrap">
+              <>
+                {/* Mobile Card View (Visible below md) */}
+                <div className="md:hidden divide-y divide-slate-100 mt-2">
+                  {activeDaySlots.map((slot) => (
+                    <div key={slot.id} className="py-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-mono font-semibold text-teal-800 bg-teal-50 px-2 py-0.5 rounded-md">
                           {slot.time}
-                        </td>
-                        <td className="py-3 px-3">
-                          <div className="font-bold text-slate-900">{slot.subject}</div>
-                          {slot.subject_code && (
-                            <div className="text-[10px] font-mono text-slate-400">{slot.subject_code}</div>
-                          )}
-                        </td>
-                        <td className="py-3 px-3 text-slate-700">
-                          {slot.faculty}
-                        </td>
-                        <td className="py-3 px-2 text-center">
-                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
-                            <MapPin className="w-2.5 h-2.5 text-slate-400" />
-                            {slot.room}
-                          </span>
-                        </td>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                          <MapPin className="w-2.5 h-2.5 text-slate-400" />
+                          {slot.room}
+                        </span>
+                      </div>
+                      <div className="font-bold text-xs text-slate-900">
+                        {slot.subject}{' '}
+                        {slot.subject_code && (
+                          <span className="text-[10px] font-mono font-normal text-slate-400">({slot.subject_code})</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {slot.faculty}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop Table View (Visible md and up) */}
+                <div className="hidden md:block overflow-x-auto mt-3">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-100 text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+                        <th className="py-2.5 px-2">Time</th>
+                        <th className="py-2.5 px-3">Subject / Paper</th>
+                        <th className="py-2.5 px-3">Faculty Instructor</th>
+                        <th className="py-2.5 px-2 text-center">Classroom</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+                      {activeDaySlots.map((slot) => (
+                        <tr key={slot.id} className="hover:bg-slate-50/60 transition">
+                          <td className="py-3 px-2 text-slate-500 font-mono text-[11px] whitespace-nowrap">
+                            {slot.time}
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="font-bold text-slate-900">{slot.subject}</div>
+                            {slot.subject_code && (
+                              <div className="text-[10px] font-mono text-slate-400">{slot.subject_code}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-slate-700">
+                            {slot.faculty}
+                          </td>
+                          <td className="py-3 px-2 text-center">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                              <MapPin className="w-2.5 h-2.5 text-slate-400" />
+                              {slot.room}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
 
-          <div className="pt-3 border-t border-slate-100 mt-2 flex items-center justify-between text-xs">
+          <div className="pt-3 border-t border-slate-100 mt-3 flex flex-col xs:flex-row sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
             <span className="text-[11px] text-slate-400">
               {isTodayActive ? '● Showing live schedule for today' : `Viewing ${activeDayObj.label} schedule`}
             </span>
@@ -586,7 +612,7 @@ export default function TeacherDashboard() {
         </div>
 
         {/* Recent Notices */}
-        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between">
+        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
           <div>
             <div className="pb-3 border-b border-slate-100">
               <h3 className="text-sm font-bold text-slate-900">Recent Notices</h3>
@@ -619,55 +645,55 @@ export default function TeacherDashboard() {
 
       {/* 5. Quick Actions Row */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-slate-900 uppercase tracking-wider">Quick Actions:</span>
             <span className="text-[11px] text-slate-400 font-medium hidden sm:inline">Direct shortcuts for class teachers</span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
             <button
               onClick={() => navigate('/teacher/attendance')}
-              className="flex items-center gap-1.5 px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
+              className="col-span-2 sm:col-span-1 justify-center flex items-center gap-1.5 px-4 py-2.5 sm:py-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
             >
-              <CheckSquare className="w-3.5 h-3.5" />
-              Mark Attendance Today
+              <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+              <span>Mark Attendance Today</span>
             </button>
 
             <button
               onClick={() => navigate('/teacher/course-registration')}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
+              className="justify-center flex items-center gap-1.5 px-3 py-2.5 sm:py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
             >
-              <BookOpen className="w-3.5 h-3.5 text-teal-700" />
-              Course Registration
+              <BookOpen className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span className="truncate">Course Registration</span>
             </button>
 
             <button
               onClick={() => navigate('/teacher/students')}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
+              className="justify-center flex items-center gap-1.5 px-3 py-2.5 sm:py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
             >
-              <Users className="w-3.5 h-3.5 text-slate-500" />
-              View Students
+              <Users className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <span className="truncate">View Students</span>
             </button>
 
             <button
               onClick={() => navigate('/teacher/approvals')}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
+              className="col-span-2 sm:col-span-1 justify-center flex items-center gap-1.5 px-3 py-2.5 sm:py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
             >
-              <Award className="w-3.5 h-3.5 text-amber-600" />
-              Approvals
+              <Award className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span className="truncate">Approvals</span>
             </button>
           </div>
         </div>
       </div>
 
       {/* 6. Footer Line */}
-      <div className="pt-2 border-t border-slate-200/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-400">
-        <div>
+      <div className="pt-2 border-t border-slate-200/60 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 text-[11px] text-slate-400">
+        <div className="truncate">
           CHMM College{departmentName ? ` · Department of ${departmentName}` : ''}{assignedClassName ? ` · ${assignedClassName}` : ''}
         </div>
         {academicYear && (
-          <div>
+          <div className="shrink-0">
             Academic year {academicYear}
           </div>
         )}

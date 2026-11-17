@@ -1,13 +1,24 @@
 import axios from 'axios';
 
-const envApiUrl = import.meta.env.VITE_API_URL;
-if (!envApiUrl) {
-  console.warn(
-    '[apiClient] WARNING: VITE_API_URL environment variable is not defined. Falling back to default backend URL:',
-    'https://students-management-backend-5sct.onrender.com/api/v1'
-  );
-}
-const BASE_URL = envApiUrl || 'https://students-management-backend-5sct.onrender.com/api/v1';
+const getCleanBaseUrl = () => {
+  const envUrl = import.meta.env.VITE_API_URL?.trim();
+  const rawUrl = envUrl || (import.meta.env.DEV ? 'http://localhost:8000/api/v1' : 'https://students-management-backend-5sct.onrender.com/api/v1');
+
+  // Strip all trailing slashes
+  let clean = rawUrl.replace(/\/+$/, '');
+
+  // Ensure /api/v1 is appended cleanly if not already present
+  if (!clean.endsWith('/api/v1')) {
+    if (clean.endsWith('/api')) {
+      clean += '/v1';
+    } else {
+      clean += '/api/v1';
+    }
+  }
+  return clean;
+};
+
+const BASE_URL = getCleanBaseUrl();
 
 const apiClient = axios.create({
   baseURL: BASE_URL,

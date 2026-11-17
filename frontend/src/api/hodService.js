@@ -238,6 +238,11 @@ export const hodService = {
     return res.data;
   },
 
+  getInterDepartmentalStudents: async (params = {}) => {
+    const res = await apiClient.get('/students/inter-departmental/', { params });
+    return res.data;
+  },
+
   getStudentAttendanceDetail: async (enrollmentId, params = {}) => {
     try {
       const res = await apiClient.get(`/attendance/student/${enrollmentId}/`, { params });

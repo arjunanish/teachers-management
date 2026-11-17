@@ -503,15 +503,8 @@ class ClassTeacherAddStudentView(APIView):
                 status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
             )
 
-            # Auto-register student in active CourseBasket items for this class
-            basket = CourseBasket.objects.filter(academic_class=active_class, is_active=True).first()
-            if basket:
-                for item in basket.items.filter(is_active=True):
-                    StudentSubjectEnrollment.objects.get_or_create(
-                        student_academic_enrollment=enrollment,
-                        course_basket_item=item,
-                        defaults={'status': StudentSubjectEnrollment.Status.REGISTERED}
-                    )
+            # Note: Automatic course registration is disabled. Newly added students start with
+            # 0 registered courses ('PENDING') until explicitly registered by the Class Teacher via Course Registration.
 
             # Link Guardian if provided
             if guardian_name:
@@ -2937,3 +2930,526 @@ class StudentDisciplinaryView(APIView):
             "message": "Disciplinary incident recorded successfully.",
             "record": data
         }, status=status.HTTP_201_CREATED)
+
+
+# =============================================================================
+# HOD INTER-DEPARTMENTAL STUDENTS VIEW
+# =============================================================================
+
+def format_batch_sem(batch_name, sem_num):
+    """
+    Format batch and semester for display, e.g. "2025-2028", 3 -> "2025-28 S3".
+    """
+    if not batch_name:
+        return f"S{sem_num}" if sem_num else "—"
+    parts = str(batch_name).strip().split('-')
+    if len(parts) == 2 and len(parts[0]) == 4 and len(parts[1]) == 4:
+        short_batch = f"{parts[0]}-{parts[1][2:]}"
+    else:
+        short_batch = batch_name
+    return f"{short_batch} S{sem_num}" if sem_num else short_batch
+
+
+class HODInterDepartmentalStudentsView(APIView):
+    """
+    GET /api/v1/students/inter-departmental/
+    Secure HOD-only endpoint returning:
+    - Step A: Dynamic Offered Course Cards configured in the HOD's own Department
+      Basket for the selected batch and semester.
+      FYUGP Curriculum Rules:
+      * Minor 1, Minor 2, and MDC courses exist ONLY in Semesters 1, 2, and 3.
+      * Semesters 1 & 2 can offer Minor 1, Minor 2, and MDC.
+      * Semester 3 offers STRICTLY Minor 1 and Minor 2 (NEVER MDC).
+      * Semesters 4, 5, 6 are core senior semesters and never appear here.
+    - Step B: Live outside-department student registrations for those offered subjects,
+      excluding students from the HOD's own department.
+    - Attached to each offered course card: exact count of enrolled outside students and
+      the feeder home departments text (e.g. "BBA, English, Commerce students").
+    - Dynamic filter lists: batches, semesters (1, 2, 3), course streams, home departments.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        allowed_roles = [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
+        if user.role not in allowed_roles and not user.is_staff:
+            raise PermissionDenied("Access restricted to Head of Department (HOD) and Academic Administrators.")
+
+        # 1. Resolve Target Department with strict authorization
+        dept = None
+        if user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=False)
+            if not dept:
+                profile = getattr(user, 'teacher_profile', None)
+                if profile:
+                    dept = getattr(profile, 'department', None)
+            if not dept:
+                return Response(
+                    {"detail": "No active department assigned to this HOD account."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+        else:
+            req_dept_id = request.query_params.get('department_id') or request.query_params.get('dept_id')
+            if req_dept_id:
+                dept = Department.objects.filter(id=req_dept_id).first()
+            if not dept:
+                dept = Department.objects.filter(is_active=True).first()
+
+        if not dept:
+            return Response(
+                {"detail": "Department could not be resolved."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        # 2. Discover available batches and semesters from HOD's active Department Baskets
+        # FYUGP Rule: Inter-departmental Minor & MDC courses ONLY exist in Semesters 1, 2, and 3.
+        # Semesters 4, 5, 6 are core senior semesters and must NEVER be shown here.
+        all_dept_baskets = CourseBasket.objects.filter(
+            academic_class__course__department=dept,
+            is_active=True,
+            semester_number__in=[1, 2, 3]
+        ).select_related('academic_class__academic_year')
+
+        raw_batches = [
+            b.academic_class.academic_year.name
+            for b in all_dept_baskets
+            if b.academic_class and b.academic_class.academic_year and b.academic_class.academic_year.name
+        ]
+        available_batches = sorted(list(set(raw_batches)), reverse=True)
+        raw_semesters = [b.semester_number for b in all_dept_baskets if b.semester_number in [1, 2, 3]]
+        available_semesters = sorted(list(set(raw_semesters)))
+        if not available_semesters:
+            available_semesters = [1, 2, 3]
+
+        # 3. Determine selected batch and semester
+        batch_param = request.query_params.get('batch')
+        sem_param = request.query_params.get('semester')
+
+        if batch_param and batch_param.upper() != 'ALL':
+            selected_batch = batch_param
+        elif available_batches:
+            selected_batch = available_batches[0]
+        else:
+            selected_batch = 'ALL'
+
+        # Filter available semesters for the selected batch if a specific batch is chosen
+        if selected_batch != 'ALL':
+            batch_baskets = all_dept_baskets.filter(academic_class__academic_year__name=selected_batch)
+            b_sems = sorted(list(set(b.semester_number for b in batch_baskets if b.semester_number in [1, 2, 3])))
+            if b_sems:
+                available_semesters = b_sems
+
+        if sem_param and str(sem_param).isdigit() and int(sem_param) in [1, 2, 3]:
+            selected_semester = int(sem_param)
+        elif sem_param and str(sem_param).upper() == 'ALL':
+            selected_semester = 'ALL'
+        elif available_semesters:
+            selected_semester = available_semesters[0]
+        else:
+            selected_semester = 1
+
+        # 4. Step A: Query Offered Course Cards from HOD's Department Basket
+        # FYUGP Curriculum Rules:
+        # - Semesters 1 & 2 can offer MINOR 1, MINOR 2, and MDC courses.
+        # - Semester 3 offers STRICTLY MINOR 1 and MINOR 2 courses (NO MDC!).
+        target_baskets = all_dept_baskets.filter(semester_number__in=[1, 2, 3])
+        if selected_batch and selected_batch.upper() != 'ALL':
+            target_baskets = target_baskets.filter(academic_class__academic_year__name=selected_batch)
+        if selected_semester and str(selected_semester).upper() != 'ALL' and str(selected_semester).isdigit():
+            target_baskets = target_baskets.filter(semester_number=int(selected_semester))
+
+        offered_items_qs = CourseBasketItem.objects.filter(
+            course_basket__in=target_baskets,
+            is_active=True
+        ).select_related('subject', 'course_basket__academic_class__academic_year').order_by('paper_type', 'subject__code')
+
+        if selected_semester == 3:
+            offered_items_qs = offered_items_qs.filter(paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MINOR'])
+        elif selected_semester in [1, 2]:
+            offered_items_qs = offered_items_qs.filter(paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR'])
+        else:
+            # 'ALL' semesters 1-3: exclude MDC when semester is 3
+            offered_items_qs = offered_items_qs.filter(
+                Q(course_basket__semester_number__in=[1, 2], paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR']) |
+                Q(course_basket__semester_number=3, paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MINOR'])
+            )
+
+        offered_items = list(offered_items_qs)
+        offered_subject_ids = [it.subject_id for it in offered_items if it.subject_id]
+        offered_item_ids = [it.id for it in offered_items]
+
+        ta_map = {}
+        if offered_subject_ids:
+            tas = TeacherAssignment.objects.filter(
+                subject_id__in=offered_subject_ids,
+                is_active=True
+            ).select_related('teacher__user')
+            for ta in tas:
+                t_user = getattr(getattr(ta, 'teacher', None), 'user', None)
+                if t_user and ta.subject_id not in ta_map:
+                    ta_map[ta.subject_id] = t_user.get_full_name() or t_user.username
+
+        # 5. Step B: Query Live Outside-Department Student Registrations for these offered basket items
+        base_regs_qs = StudentSubjectEnrollment.objects.filter(
+            status=StudentSubjectEnrollment.Status.REGISTERED,
+            course_basket_item_id__in=offered_item_ids
+        ).exclude(
+            student_academic_enrollment__student__department=dept
+        ).exclude(
+            student_academic_enrollment__academic_class__course__department=dept
+        ).select_related(
+            'student_academic_enrollment__student__user',
+            'student_academic_enrollment__student__department',
+            'student_academic_enrollment__academic_class__academic_year',
+            'student_academic_enrollment__academic_class__course',
+            'course_basket_item__subject__course__department',
+            'course_basket_item__course_basket'
+        )
+
+        # 6. Build Course Cards with attached outside student count and home departments
+        course_cards = []
+        offered_streams_map = {}
+
+        for it in offered_items:
+            sub = it.subject
+            p_type = it.paper_type
+            p_type_upper = str(p_type).upper()
+
+            if 'MDC' in p_type_upper:
+                stream_label = 'MDC'
+                stream_id = 'MDC'
+            elif '2' in p_type_upper:
+                stream_label = 'Minor 2'
+                stream_id = 'MINOR_2'
+            else:
+                stream_label = 'Minor 1'
+                stream_id = 'MINOR_1'
+
+            offered_streams_map[stream_id] = stream_label
+
+            # Registrations for this specific offered course
+            card_regs = base_regs_qs.filter(course_basket_item=it)
+            outside_count = card_regs.count()
+
+            home_depts_list = sorted(list(set(
+                r.student_academic_enrollment.student.department.name
+                for r in card_regs
+                if r.student_academic_enrollment.student.department
+            )))
+            home_depts_display = (
+                f"{', '.join(home_depts_list)} students"
+                if home_depts_list
+                else "No outside students enrolled yet"
+            )
+
+            b_name = (
+                it.course_basket.academic_class.academic_year.name
+                if it.course_basket.academic_class and it.course_basket.academic_class.academic_year
+                else ''
+            )
+
+            course_cards.append({
+                "basket_item_id": it.id,
+                "subject_id": sub.id,
+                "course_code": sub.code,
+                "course_name": sub.name,
+                "paper_type": p_type,
+                "stream": stream_label,
+                "course_type": stream_id,
+                "credits": getattr(sub, 'credits', 3) or 3,
+                "semester_number": it.course_basket.semester_number,
+                "batch": b_name,
+                "faculty_name": ta_map.get(sub.id, "Faculty Assigned"),
+                "enrolled_outside_students_count": outside_count,
+                "home_departments": home_depts_list,
+                "home_departments_display": home_depts_display,
+            })
+
+        course_types_options = [{"id": "ALL", "label": "All"}]
+        preferred_streams = [
+            ('MINOR_1', 'Minor 1'),
+            ('MINOR_2', 'Minor 2'),
+            ('MDC', 'MDC')
+        ]
+        for s_id, s_lbl in preferred_streams:
+            if s_id in offered_streams_map:
+                course_types_options.append({"id": s_id, "label": s_lbl})
+
+        # Dynamic Feeder Departments: ONLY departments of outside students who actually registered
+        feeder_depts_map = {}
+        for r in base_regs_qs:
+            st = getattr(r.student_academic_enrollment, 'student', None)
+            s_dept = getattr(st, 'department', None)
+            if not s_dept and r.student_academic_enrollment.academic_class and r.student_academic_enrollment.academic_class.course:
+                s_dept = r.student_academic_enrollment.academic_class.course.department
+            if s_dept and s_dept.id != dept.id and s_dept.id not in feeder_depts_map:
+                feeder_depts_map[s_dept.id] = {
+                    "id": s_dept.id,
+                    "code": s_dept.code,
+                    "name": s_dept.name
+                }
+        registered_home_depts = sorted(list(feeder_depts_map.values()), key=lambda x: x['name'])
+
+        # 7. Apply Query Filters to the Student List
+        filtered_regs = base_regs_qs
+
+        card_sub_id = request.query_params.get('subject_id') or request.query_params.get('course_id')
+        card_item_id = request.query_params.get('basket_item_id')
+        if card_item_id and str(card_item_id).isdigit():
+            filtered_regs = filtered_regs.filter(course_basket_item_id=int(card_item_id))
+        elif card_sub_id and str(card_sub_id).isdigit():
+            filtered_regs = filtered_regs.filter(course_basket_item__subject_id=int(card_sub_id))
+
+        req_type = request.query_params.get('course_type')
+        if req_type and req_type.upper() != 'ALL':
+            norm_type = req_type.upper().replace(' ', '_')
+            if norm_type in ['MINOR_1', 'MINOR1']:
+                filtered_regs = filtered_regs.filter(course_basket_item__paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR'])
+            elif norm_type in ['MINOR_2', 'MINOR2']:
+                filtered_regs = filtered_regs.filter(course_basket_item__paper_type__in=['MINOR 2', 'MINOR_2'])
+            elif norm_type == 'MDC':
+                filtered_regs = filtered_regs.filter(course_basket_item__paper_type='MDC')
+
+        req_home_dept = request.query_params.get('home_dept')
+        if req_home_dept and req_home_dept.upper() != 'ALL':
+            if str(req_home_dept).isdigit():
+                filtered_regs = filtered_regs.filter(
+                    Q(student_academic_enrollment__student__department_id=int(req_home_dept)) |
+                    Q(student_academic_enrollment__academic_class__course__department_id=int(req_home_dept))
+                )
+            else:
+                filtered_regs = filtered_regs.filter(
+                    Q(student_academic_enrollment__student__department__code__iexact=req_home_dept) |
+                    Q(student_academic_enrollment__academic_class__course__department__code__iexact=req_home_dept)
+                )
+
+        search_query = request.query_params.get('search')
+        if search_query and search_query.strip():
+            sq = search_query.strip()
+            filtered_regs = filtered_regs.filter(
+                Q(student_academic_enrollment__student__user__first_name__icontains=sq) |
+                Q(student_academic_enrollment__student__user__last_name__icontains=sq) |
+                Q(student_academic_enrollment__student__user__username__icontains=sq) |
+                Q(student_academic_enrollment__student__admission_number__icontains=sq) |
+                Q(student_academic_enrollment__student__register_number__icontains=sq) |
+                Q(student_academic_enrollment__roll_number__icontains=sq) |
+                Q(course_basket_item__subject__name__icontains=sq) |
+                Q(course_basket_item__subject__code__icontains=sq)
+            )
+
+        # 8. Batch Aggregate Attendance & Internal Marks
+        ordered_regs = list(filtered_regs.order_by(
+            'course_basket_item__paper_type',
+            'course_basket_item__subject__code',
+            'student_academic_enrollment__student__admission_number'
+        ))
+
+        enr_ids = [r.student_academic_enrollment_id for r in ordered_regs]
+        sub_ids = [r.course_basket_item.subject_id for r in ordered_regs if r.course_basket_item.subject_id]
+
+        att_map = {}
+        if enr_ids and sub_ids:
+            att_qs = AttendanceRecord.objects.filter(
+                enrollment_id__in=enr_ids,
+                session__assignment__subject_id__in=sub_ids
+            ).values('enrollment_id', 'session__assignment__subject_id').annotate(
+                total=Count('id'),
+                attended=Count('id', filter=Q(status__in=['PRESENT', 'LATE']))
+            )
+            for row in att_qs:
+                att_map[(row['enrollment_id'], row['session__assignment__subject_id'])] = row
+
+        marks_map = {}
+        detailed_marks_map = {}
+        MarkModel = get_grading_mark_model()
+        if MarkModel and enr_ids and sub_ids:
+            try:
+                m_qs = MarkModel.objects.filter(
+                    enrollment_id__in=enr_ids,
+                    assessment__assignment__subject_id__in=sub_ids,
+                    marks_obtained__isnull=False
+                ).values('enrollment_id', 'assessment__assignment__subject_id').annotate(
+                    tot_obtained=Sum('marks_obtained'),
+                    tot_max=Sum('assessment__max_marks')
+                )
+                for row in m_qs:
+                    marks_map[(row['enrollment_id'], row['assessment__assignment__subject_id'])] = row
+
+                # Fetch detailed assessment marks breakdown for modal
+                all_marks = MarkModel.objects.filter(
+                    enrollment_id__in=enr_ids,
+                    assessment__assignment__subject_id__in=sub_ids
+                ).select_related('assessment')
+                for sm in all_marks:
+                    a = sm.assessment
+                    sub_id_val = a.assignment.subject_id if (a and a.assignment) else None
+                    if not sub_id_val:
+                        continue
+                    key = (sm.enrollment_id, sub_id_val)
+                    if key not in detailed_marks_map:
+                        detailed_marks_map[key] = []
+                    detailed_marks_map[key].append({
+                        "assessment_id": a.id,
+                        "title": a.title,
+                        "assessment_type": a.assessment_type,
+                        "marks_obtained": float(sm.marks_obtained) if sm.marks_obtained is not None else None,
+                        "max_marks": float(a.max_marks) if a.max_marks else None,
+                        "pass_marks": float(a.pass_marks) if a.pass_marks else None,
+                        "is_absent": getattr(sm, 'is_absent', False),
+                        "remarks": getattr(sm, 'remarks', '') or ''
+                    })
+            except Exception:
+                marks_map = {}
+                detailed_marks_map = {}
+
+        # 9. Format Student Rows
+        student_records = []
+        for reg in ordered_regs:
+            enr = reg.student_academic_enrollment
+            st = enr.student
+            user_obj = st.user if st else None
+            sub = reg.course_basket_item.subject
+            item = reg.course_basket_item
+            basket = item.course_basket
+
+            # Attendance
+            att_info = att_map.get((enr.id, sub.id)) if sub else None
+            att_pct = None
+            att_display = "Not recorded yet"
+            total_sessions = 0
+            attended_sessions = 0
+            if att_info and att_info['total'] > 0:
+                total_sessions = att_info['total']
+                attended_sessions = att_info['attended']
+                att_pct = round((attended_sessions / total_sessions) * 100, 1)
+                att_display = f"{att_pct}% ({attended_sessions}/{total_sessions} sessions)"
+
+            # Internal Marks (entered by teaching faculty)
+            mark_info = marks_map.get((enr.id, sub.id)) if sub else None
+            student_breakdown = detailed_marks_map.get((enr.id, sub.id), []) if sub else []
+            internal_marks = None
+            marks_display = "Not entered yet"
+            if mark_info and mark_info.get('tot_max') and float(mark_info['tot_max']) > 0 and mark_info.get('tot_obtained') is not None:
+                tot_obt = float(mark_info['tot_obtained'] or 0)
+                tot_mx = float(mark_info['tot_max'] or 0)
+                m_pct = round((tot_obt / tot_mx) * 100, 1)
+                internal_marks = {
+                    "obtained": tot_obt,
+                    "max": tot_mx,
+                    "percentage": m_pct,
+                    "breakdown": student_breakdown
+                }
+                marks_display = f"{tot_obt:g}/{tot_mx:g} ({m_pct}%)"
+            elif student_breakdown:
+                internal_marks = {
+                    "obtained": None,
+                    "max": None,
+                    "percentage": None,
+                    "breakdown": student_breakdown
+                }
+                marks_display = "Not entered yet"
+
+            full_name = user_obj.get_full_name() or user_obj.username if user_obj else 'Student'
+            p_type = item.paper_type
+            p_type_upper = str(p_type).upper()
+            if 'MDC' in p_type_upper:
+                stream_label = 'MDC'
+                stream_id = 'MDC'
+            elif '2' in p_type_upper:
+                stream_label = 'Minor 2'
+                stream_id = 'MINOR_2'
+            else:
+                stream_label = 'Minor 1'
+                stream_id = 'MINOR_1'
+
+            home_dept_obj = (
+                st.department if st else (
+                    enr.academic_class.course.department if enr.academic_class and enr.academic_class.course else None
+                )
+            )
+            batch_name = enr.academic_class.academic_year.name if enr.academic_class and enr.academic_class.academic_year else ''
+            sem_num = basket.semester_number if basket else (getattr(enr.academic_class, 'current_semester', None) or 1)
+
+            home_dept_code = home_dept_obj.code if home_dept_obj else ''
+            home_dept_name = home_dept_obj.name if home_dept_obj else ''
+            batch_sem_disp = format_batch_sem(batch_name, sem_num)
+            stream_course_disp = f"{stream_label}: {sub.name if sub else 'Course'}"
+
+            att_status = 'none'
+            if att_pct is not None:
+                if att_pct >= 75.0:
+                    att_status = 'good'
+                elif att_pct >= 65.0:
+                    att_status = 'warning'
+                else:
+                    att_status = 'critical'
+
+            student_records.append({
+                "registration_id": reg.id,
+                "student_id": str(st.id) if st else None,
+                "enrollment_id": enr.id,
+                "student_name": full_name,
+                "admission_number": st.admission_number if st else '',
+                "register_number": st.register_number if st else (st.admission_number if st else ''),
+                "roll_number": enr.roll_number or '',
+                "apaar_id": getattr(st, 'apaar_id', None),
+                "gender": getattr(st, 'gender', 'Male'),
+                "email": user_obj.email if user_obj else '',
+                "phone": getattr(user_obj, 'phone_number', '') or getattr(st, 'emergency_contact', '') or '',
+                "home_department": {
+                    "id": home_dept_obj.id if home_dept_obj else None,
+                    "code": home_dept_code,
+                    "name": home_dept_name
+                },
+                "home_dept_code": home_dept_code,
+                "home_dept_name": home_dept_name,
+                "admission_batch": batch_name,
+                "class_name": str(enr.academic_class) if enr.academic_class else '',
+                "semester": sem_num,
+                "batch_sem_display": batch_sem_disp,
+                "basket_item_id": item.id,
+                "subject_id": sub.id if sub else None,
+                "course_code": sub.code if sub else '',
+                "course_name": sub.name if sub else '',
+                "paper_type": p_type,
+                "stream": stream_label,
+                "course_type": stream_id,
+                "stream_course_display": stream_course_disp,
+                "credits": getattr(sub, 'credits', 3) or 3,
+                "faculty_name": ta_map.get(sub.id, "Faculty Assigned") if sub else "Faculty Assigned",
+                "attendance_percentage": att_pct,
+                "attendance_display": att_display,
+                "attendance_status": att_status,
+                "total_sessions": total_sessions,
+                "attended_sessions": attended_sessions,
+                "internal_marks": internal_marks,
+                "marks_display": marks_display,
+                "registered_at": reg.registered_at,
+                "status": reg.status
+            })
+
+        # 10. Metrics
+        unique_outside_students_count = len(set(s['student_id'] for s in student_records if s['student_id']))
+
+        return Response({
+            "department": {
+                "id": dept.id,
+                "code": dept.code,
+                "name": dept.name
+            },
+            "selected_batch": selected_batch,
+            "selected_semester": selected_semester,
+            "filter_options": {
+                "batches": available_batches,
+                "semesters": available_semesters,
+                "course_types": course_types_options,
+                "home_departments": registered_home_depts
+            },
+            "course_summaries": course_cards,
+            "metrics": {
+                "total_outside_students": unique_outside_students_count,
+                "total_enrollments": len(student_records),
+                "total_courses_offered": len(course_cards)
+            },
+            "students": student_records
+        }, status=status.HTTP_200_OK)

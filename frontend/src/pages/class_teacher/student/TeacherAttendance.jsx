@@ -466,9 +466,9 @@ export default function TeacherAttendance() {
     if (!lectureSearch.trim()) return lectureStudents;
     const q = lectureSearch.toLowerCase();
     return lectureStudents.filter(s => 
-      (s.name && s.name.toLowerCase().includes(q)) ||
-      (s.full_name && s.full_name.toLowerCase().includes(q)) ||
-      String(s.roll_number || '').includes(q) ||
+      (s.name && s.name.toLowerCase().includes(q)) || 
+      (s.full_name && s.full_name.toLowerCase().includes(q)) || 
+      String(s.roll_number || '').includes(q) || 
       String(s.admission_number || '').toLowerCase().includes(q)
     );
   }, [lectureStudents, lectureSearch]);
@@ -479,81 +479,81 @@ export default function TeacherAttendance() {
   const isDailyRecorded = Boolean(dailySessionData?.is_recorded);
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6 bg-slate-50 min-h-screen">
+    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6 bg-slate-50 min-h-screen overflow-x-hidden">
       {/* Toast Alert Messages */}
       {successMsg && (
-        <div className="p-4 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl flex items-center justify-between shadow-xs animate-fade-in">
-          <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-            <span className="font-semibold text-sm">{successMsg}</span>
+        <div className="p-3.5 sm:p-4 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl flex items-start sm:items-center justify-between gap-3 shadow-xs animate-fade-in">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
+            <span className="font-semibold text-xs sm:text-sm break-words">{successMsg}</span>
           </div>
-          <button onClick={() => setSuccessMsg(null)} className="text-emerald-600 hover:text-emerald-900 font-bold text-lg cursor-pointer">&times;</button>
+          <button onClick={() => setSuccessMsg(null)} className="text-emerald-600 hover:text-emerald-900 font-bold text-lg leading-none cursor-pointer shrink-0">&times;</button>
         </div>
       )}
 
       {error && (
-        <div className="p-4 bg-rose-50 border border-rose-300 text-rose-800 rounded-xl flex items-center justify-between shadow-xs animate-fade-in">
-          <div className="flex items-center gap-2.5">
-            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
-            <span className="font-semibold text-sm">{error}</span>
+        <div className="p-3.5 sm:p-4 bg-rose-50 border border-rose-300 text-rose-800 rounded-xl flex items-start sm:items-center justify-between gap-3 shadow-xs animate-fade-in">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5 sm:mt-0" />
+            <span className="font-semibold text-xs sm:text-sm break-words">{error}</span>
           </div>
-          <button onClick={() => setError(null)} className="text-rose-600 hover:text-rose-900 font-bold text-lg cursor-pointer">&times;</button>
+          <button onClick={() => setError(null)} className="text-rose-600 hover:text-rose-900 font-bold text-lg leading-none cursor-pointer shrink-0">&times;</button>
         </div>
       )}
 
       {/* Primary Top Tab Switcher: Daily Class Attendance vs Subject Lecture Attendance */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4">
-        <div>
-          <div className="text-xs font-semibold text-slate-400 mb-1">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4 border-b border-slate-200 pb-4">
+        <div className="min-w-0">
+          <div className="text-[11px] sm:text-xs font-semibold text-slate-400 mb-1 truncate">
             Faculty Attendance Portal &gt; <span className="text-teal-700 font-bold">{attendanceType === 'daily' ? 'Daily Roll Call' : 'Subject Lecture'}</span>
           </div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight">Attendance Management</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Attendance Management</h1>
+          <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
             Record, verify, and monitor student presence across daily cohorts and teaching periods.
           </p>
         </div>
 
-        <div className="inline-flex p-1 bg-slate-200/80 rounded-xl shadow-inner shrink-0">
+        <div className="grid grid-cols-2 sm:inline-flex p-1 bg-slate-200/80 rounded-xl shadow-inner w-full sm:w-auto shrink-0">
           <button
             type="button"
             onClick={() => setAttendanceType('daily')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer ${
               attendanceType === 'daily'
                 ? 'bg-white text-teal-800 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <CheckSquare className="w-4 h-4 text-teal-600" />
-            <span>Daily Class Attendance</span>
+            <CheckSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-teal-600 shrink-0" />
+            <span className="truncate">Daily Attendance</span>
           </button>
 
           <button
             type="button"
             onClick={() => setAttendanceType('lecture')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-lg text-[11px] sm:text-xs font-bold transition cursor-pointer ${
               attendanceType === 'lecture'
                 ? 'bg-white text-teal-800 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <BookOpen className="w-4 h-4 text-teal-600" />
-            <span>Subject Lecture Attendance</span>
+            <BookOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-teal-600 shrink-0" />
+            <span className="truncate">Subject Lecture</span>
           </button>
         </div>
       </div>
 
       {/* ============================================================== */}
-      {/* MODE 1: DEDICATED CLASS TEACHER DAILY ATTENDANCE              */}
+      {/* MODE 1: DEDICATED CLASS TEACHER DAILY ATTENDANCE               */}
       {/* ============================================================== */}
       {attendanceType === 'daily' && (
-        <div className="space-y-6">
+        <div className="space-y-4 sm:space-y-6">
           {/* Header Row & View Mode Toggle */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs">
-            <div>
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs">
+            <div className="min-w-0">
               <div className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-teal-50 text-teal-700 border border-teal-200 uppercase tracking-wider mb-1">
                 Class Teacher Daily Session
               </div>
-              <h2 className="text-xl font-bold text-slate-900">
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900 truncate">
                 {currentClassInfo.name || 'Assigned Class Cohort'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -561,25 +561,25 @@ export default function TeacherAttendance() {
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3">
               {/* Date Selector with < and > */}
-              <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+              <div className="flex items-center justify-between sm:justify-start bg-slate-50 border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
                 <button
                   type="button"
                   onClick={() => changeDateBy(-1)}
-                  className="p-2 hover:bg-slate-200 text-slate-600 border-r border-slate-200 transition cursor-pointer"
+                  className="p-2.5 sm:p-2 hover:bg-slate-200 text-slate-600 border-r border-slate-200 transition cursor-pointer"
                   title="Previous Day"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <div className="flex items-center gap-2 px-3 py-1.5 text-xs font-bold text-slate-700">
-                  <Calendar className="w-3.5 h-3.5 text-teal-700" />
-                  <span>{formatDateDisplay(selectedDate)}</span>
+                <div className="flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-bold text-slate-700">
+                  <Calendar className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                  <span className="whitespace-nowrap">{formatDateDisplay(selectedDate)}</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => changeDateBy(1)}
-                  className="p-2 hover:bg-slate-200 text-slate-600 border-l border-slate-200 transition cursor-pointer"
+                  className="p-2.5 sm:p-2 hover:bg-slate-200 text-slate-600 border-l border-slate-200 transition cursor-pointer"
                   title="Next Day"
                 >
                   <ChevronRight className="w-4 h-4" />
@@ -591,18 +591,18 @@ export default function TeacherAttendance() {
                 <button
                   type="button"
                   onClick={() => setViewMode('register')}
-                  className="flex items-center gap-2 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
                 >
-                  <BarChart2 className="w-4 h-4 text-teal-700" />
+                  <BarChart2 className="w-4 h-4 text-teal-700 shrink-0" />
                   <span>View Register &amp; Analytics</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => setViewMode('marking')}
-                  className="flex items-center gap-2 px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
                 >
-                  <CheckCircle2 className="w-4 h-4" />
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
                   <span>Mark Today&apos;s Attendance</span>
                 </button>
               )}
@@ -611,53 +611,53 @@ export default function TeacherAttendance() {
 
           {/* VIEW 1A: REGISTER & ANALYTICS VIEW */}
           {viewMode === 'register' && (
-            <div className="space-y-6">
+            <div className="space-y-4 sm:space-y-6">
               {/* 4 Real KPI Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-                  <p className="text-xs font-medium text-slate-400">Present Today</p>
-                  <div className="text-3xl font-black text-slate-900 mt-1">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs min-w-0">
+                  <p className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">Present Today</p>
+                  <div className="text-2xl sm:text-3xl font-black text-slate-900 mt-1">
                     {kpi.present_today ?? 0}
                   </div>
-                  <p className="text-xs text-slate-400 mt-1">
+                  <p className="text-[11px] sm:text-xs text-slate-400 mt-1 truncate">
                     Out of {kpi.total_students ?? currentClassInfo.total_students ?? 0} enrolled
                   </p>
                 </div>
 
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-                  <p className="text-xs font-medium text-slate-400">Absent Today</p>
-                  <div className="text-3xl font-black text-rose-600 mt-1">
+                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs min-w-0">
+                  <p className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">Absent Today</p>
+                  <div className="text-2xl sm:text-3xl font-black text-rose-600 mt-1">
                     {kpi.absent_today ?? 0}
                   </div>
-                  <p className="text-xs text-slate-400 mt-1">
+                  <p className="text-[11px] sm:text-xs text-slate-400 mt-1 truncate">
                     {kpi.shortage_count ?? 0} students under 75%
                   </p>
                 </div>
 
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-                  <p className="text-xs font-medium text-slate-400">Daily Attendance Rate</p>
-                  <div className="text-3xl font-black text-teal-700 mt-1">
+                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs min-w-0">
+                  <p className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">Daily Attendance Rate</p>
+                  <div className="text-2xl sm:text-3xl font-black text-teal-700 mt-1">
                     {kpi.today_percentage ?? 0.0}%
                   </div>
-                  <p className="text-xs text-slate-400 mt-1">For {formatDateDisplay(selectedDate)}</p>
+                  <p className="text-[11px] sm:text-xs text-slate-400 mt-1 truncate">For {formatDateDisplay(selectedDate)}</p>
                 </div>
 
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
-                  <p className="text-xs font-medium text-slate-400">Monthly Average</p>
-                  <div className="text-3xl font-black text-indigo-700 mt-1">
+                <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs min-w-0">
+                  <p className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">Monthly Average</p>
+                  <div className="text-2xl sm:text-3xl font-black text-indigo-700 mt-1">
                     {kpi.monthly_percentage ?? 0.0}%
                   </div>
-                  <p className="text-xs text-slate-400 mt-1">Current academic month</p>
+                  <p className="text-[11px] sm:text-xs text-slate-400 mt-1 truncate">Current academic month</p>
                 </div>
               </div>
 
               {/* Main 2-Column Register & Analytics Grid */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
                 {/* Left 8 Columns: Register Table with Tabs */}
-                <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col justify-between">
+                <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col justify-between min-w-0">
                   <div>
                     {/* Navigation Tabs */}
-                    <div className="flex items-center gap-6 px-6 pt-4 border-b border-slate-100 text-xs font-bold">
+                    <div className="flex items-center gap-5 sm:gap-6 px-4 sm:px-6 pt-4 border-b border-slate-100 text-xs font-bold overflow-x-auto whitespace-nowrap">
                       <button
                         onClick={() => setActiveTab('student-wise')}
                         className={`pb-3 transition relative cursor-pointer ${
@@ -691,7 +691,7 @@ export default function TeacherAttendance() {
                     </div>
 
                     {/* Filter and Search Bar */}
-                    <div className="p-4 flex flex-col sm:flex-row items-center justify-between gap-3 border-b border-slate-100">
+                    <div className="p-3.5 sm:p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 border-b border-slate-100">
                       <div className="relative w-full sm:w-80">
                         <input
                           type="text"
@@ -703,64 +703,60 @@ export default function TeacherAttendance() {
                         <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                       </div>
 
-                      <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 self-end sm:self-auto">
-                        <Calendar className="w-3.5 h-3.5 text-teal-700" />
+                      <div className="flex items-center justify-between sm:justify-start gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 sm:py-1.5">
+                        <Calendar className="w-3.5 h-3.5 text-teal-700 shrink-0" />
                         <input 
                           type="date"
                           value={selectedDate}
                           onChange={(e) => setSelectedDate(e.target.value)}
-                          className="bg-transparent text-xs font-bold text-slate-700 focus:outline-none cursor-pointer"
+                          className="bg-transparent text-xs font-bold text-slate-700 focus:outline-none cursor-pointer w-full sm:w-auto"
                         />
                       </div>
                     </div>
 
-                    {/* TAB 1: Student-wise Table */}
+                    {/* TAB 1: Student-wise Roster (Mobile Cards + Desktop Table) */}
                     {activeTab === 'student-wise' && (
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left border-collapse text-xs">
-                          <thead>
-                            <tr className="border-b border-slate-100 bg-slate-50/50 text-slate-400 font-semibold">
-                              <th className="py-3 px-6">Roll &amp; Student</th>
-                              <th className="py-3 px-4">Student ID</th>
-                              <th className="py-3 px-4">Today&apos;s Status</th>
-                              <th className="py-3 px-4">Overall %</th>
-                              <th className="py-3 px-6 text-right">Status</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-50">
-                            {paginatedDailyStudents.length === 0 ? (
-                              <tr>
-                                <td colSpan={5} className="py-8 text-center text-slate-400">
-                                  No student records found matching search.
-                                </td>
-                              </tr>
-                            ) : (
-                              paginatedDailyStudents.map(student => {
-                                const stStatus = dailyRecords[student.enrollment_id]?.status || student.today_status || 'NOT_RECORDED';
-                                const pct = student.attendance_percentage ?? 0;
-                                const hasShortage = pct > 0 && pct < 75;
+                      <>
+                        {/* Mobile View */}
+                        <div className="md:hidden divide-y divide-slate-100">
+                          {paginatedDailyStudents.length === 0 ? (
+                            <div className="py-8 text-center text-xs text-slate-400 px-4">
+                              No student records found matching search.
+                            </div>
+                          ) : (
+                            paginatedDailyStudents.map(student => {
+                              const stStatus = dailyRecords[student.enrollment_id]?.status || student.today_status || 'NOT_RECORDED';
+                              const pct = student.attendance_percentage ?? 0;
+                              const hasShortage = pct > 0 && pct < 75;
 
-                                return (
-                                  <tr key={student.enrollment_id} className="hover:bg-slate-50/80 transition">
-                                    <td className="py-3 px-6 font-semibold text-slate-900">
-                                      <div className="flex items-center gap-3">
-                                        {student.avatar ? (
-                                          <img src={student.avatar} alt={student.name} className="w-7 h-7 rounded-full object-cover shrink-0" />
-                                        ) : (
-                                          <div className="w-7 h-7 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0">
-                                            {getInitials(student.name)}
-                                          </div>
-                                        )}
-                                        <div>
-                                          <div className="font-bold text-slate-900">{student.name}</div>
-                                          <div className="text-[10px] text-slate-400 font-mono">Roll: {student.roll_number}</div>
+                              return (
+                                <div key={student.enrollment_id} className="p-3.5 space-y-2">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      {student.avatar ? (
+                                        <img src={student.avatar} alt={student.name} className="w-8 h-8 rounded-full object-cover shrink-0" />
+                                      ) : (
+                                        <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0">
+                                          {getInitials(student.name)}
+                                        </div>
+                                      )}
+                                      <div className="min-w-0">
+                                        <div className="font-bold text-xs text-slate-900 truncate">{student.name}</div>
+                                        <div className="text-[10px] text-slate-400 font-mono truncate">
+                                          Roll: {student.roll_number} &bull; {student.student_id}
                                         </div>
                                       </div>
-                                    </td>
-                                    <td className="py-3 px-4 font-medium text-slate-500 font-mono">
-                                      {student.student_id}
-                                    </td>
-                                    <td className="py-3 px-4">
+                                    </div>
+                                    <div className="text-right shrink-0">
+                                      <div className={`text-xs font-extrabold ${hasShortage ? 'text-rose-600' : 'text-slate-800'}`}>
+                                        {pct}%
+                                      </div>
+                                      <div className="text-[9px] text-slate-400">Overall</div>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center justify-between gap-2 pt-1">
+                                    <div>
                                       {stStatus === 'PRESENT' && (
                                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                           Present
@@ -772,11 +768,11 @@ export default function TeacherAttendance() {
                                         </span>
                                       )}
                                       {stStatus === 'LATE' && (
-                                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs whitespace-nowrap">
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300">
                                           <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
                                           <span>Present</span>
                                           <span className="text-amber-700 font-semibold">
-                                            (Late · {student.today_late_time || (dailyRecords[student.enrollment_id]?.late_time ? dailyRecords[student.enrollment_id].late_time : 'Late')})
+                                            (Late · {student.today_late_time || dailyRecords[student.enrollment_id]?.late_time || 'Late'})
                                           </span>
                                         </span>
                                       )}
@@ -790,43 +786,137 @@ export default function TeacherAttendance() {
                                           Not marked
                                         </span>
                                       )}
-                                    </td>
-                                    <td className="py-3 px-4 font-bold text-slate-700">
-                                      <span className={hasShortage ? 'text-rose-600' : 'text-slate-800'}>
-                                        {pct}%
+                                    </div>
+
+                                    {hasShortage ? (
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200">
+                                        Shortage
                                       </span>
-                                    </td>
-                                    <td className="py-3 px-6 text-right">
-                                      {hasShortage ? (
-                                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200">
-                                          Shortage
+                                    ) : (
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-50 text-slate-500 border border-slate-200">
+                                        Regular
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+
+                        {/* Desktop View */}
+                        <div className="hidden md:block overflow-x-auto">
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead>
+                              <tr className="border-b border-slate-100 bg-slate-50/50 text-slate-400 font-semibold">
+                                <th className="py-3 px-6">Roll &amp; Student</th>
+                                <th className="py-3 px-4">Student ID</th>
+                                <th className="py-3 px-4">Today&apos;s Status</th>
+                                <th className="py-3 px-4">Overall %</th>
+                                <th className="py-3 px-6 text-right">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-50">
+                              {paginatedDailyStudents.length === 0 ? (
+                                <tr>
+                                  <td colSpan={5} className="py-8 text-center text-slate-400">
+                                    No student records found matching search.
+                                  </td>
+                                </tr>
+                              ) : (
+                                paginatedDailyStudents.map(student => {
+                                  const stStatus = dailyRecords[student.enrollment_id]?.status || student.today_status || 'NOT_RECORDED';
+                                  const pct = student.attendance_percentage ?? 0;
+                                  const hasShortage = pct > 0 && pct < 75;
+
+                                  return (
+                                    <tr key={student.enrollment_id} className="hover:bg-slate-50/80 transition">
+                                      <td className="py-3 px-6 font-semibold text-slate-900">
+                                        <div className="flex items-center gap-3">
+                                          {student.avatar ? (
+                                            <img src={student.avatar} alt={student.name} className="w-7 h-7 rounded-full object-cover shrink-0" />
+                                          ) : (
+                                            <div className="w-7 h-7 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0">
+                                              {getInitials(student.name)}
+                                            </div>
+                                          )}
+                                          <div>
+                                            <div className="font-bold text-slate-900">{student.name}</div>
+                                            <div className="text-[10px] text-slate-400 font-mono">Roll: {student.roll_number}</div>
+                                          </div>
+                                        </div>
+                                      </td>
+                                      <td className="py-3 px-4 font-medium text-slate-500 font-mono">
+                                        {student.student_id}
+                                      </td>
+                                      <td className="py-3 px-4">
+                                        {stStatus === 'PRESENT' && (
+                                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                            Present
+                                          </span>
+                                        )}
+                                        {stStatus === 'ABSENT' && (
+                                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                                            Absent
+                                          </span>
+                                        )}
+                                        {stStatus === 'LATE' && (
+                                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs whitespace-nowrap">
+                                            <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                                            <span>Present</span>
+                                            <span className="text-amber-700 font-semibold">
+                                              (Late · {student.today_late_time || (dailyRecords[student.enrollment_id]?.late_time ? dailyRecords[student.enrollment_id].late_time : 'Late')})
+                                            </span>
+                                          </span>
+                                        )}
+                                        {stStatus === 'EXCUSED' && (
+                                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
+                                            Excused
+                                          </span>
+                                        )}
+                                        {(stStatus === 'NOT_RECORDED' || !stStatus || stStatus === 'UNMARKED') && (
+                                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-500">
+                                            Not marked
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="py-3 px-4 font-bold text-slate-700">
+                                        <span className={hasShortage ? 'text-rose-600' : 'text-slate-800'}>
+                                          {pct}%
                                         </span>
-                                      ) : (
-                                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-50 text-slate-500 border border-slate-200">
-                                          Regular
-                                        </span>
-                                      )}
-                                    </td>
-                                  </tr>
-                                );
-                              })
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
+                                      </td>
+                                      <td className="py-3 px-6 text-right">
+                                        {hasShortage ? (
+                                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200">
+                                            Shortage
+                                          </span>
+                                        ) : (
+                                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-50 text-slate-500 border border-slate-200">
+                                            Regular
+                                          </span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </>
                     )}
 
                     {/* TAB 2: Date-wise Table */}
                     {activeTab === 'date-wise' && (
-                      <div className="overflow-x-auto p-4">
-                        <table className="w-full text-left border-collapse text-xs">
+                      <div className="overflow-x-auto p-3 sm:p-4">
+                        <table className="w-full text-left border-collapse text-xs min-w-[460px]">
                           <thead>
                             <tr className="border-b border-slate-200 text-slate-400 font-semibold bg-slate-50/50">
-                              <th className="py-3 px-4">Date</th>
-                              <th className="py-3 px-4">Session Scope</th>
-                              <th className="py-3 px-4 text-center">Present</th>
-                              <th className="py-3 px-4 text-center">Absent</th>
-                              <th className="py-3 px-4 text-right">Rate</th>
+                              <th className="py-3 px-3 sm:px-4">Date</th>
+                              <th className="py-3 px-3 sm:px-4">Session Scope</th>
+                              <th className="py-3 px-3 sm:px-4 text-center">Present</th>
+                              <th className="py-3 px-3 sm:px-4 text-center">Absent</th>
+                              <th className="py-3 px-3 sm:px-4 text-right">Rate</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
@@ -839,13 +929,13 @@ export default function TeacherAttendance() {
                             ) : (
                               registerData.date_wise_history.map(sess => (
                                 <tr key={sess.session_id || sess.date} className="hover:bg-slate-50 transition">
-                                  <td className="py-3 px-4 font-bold text-slate-800">{sess.date}</td>
-                                  <td className="py-3 px-4 text-slate-600">
+                                  <td className="py-3 px-3 sm:px-4 font-bold text-slate-800 whitespace-nowrap">{sess.date}</td>
+                                  <td className="py-3 px-3 sm:px-4 text-slate-600">
                                     {sess.subject ? `${sess.subject} (Period ${sess.period})` : 'Daily Class Roll Call'}
                                   </td>
-                                  <td className="py-3 px-4 text-center font-bold text-emerald-600">{sess.present}</td>
-                                  <td className="py-3 px-4 text-center font-bold text-rose-600">{sess.absent}</td>
-                                  <td className="py-3 px-4 text-right font-black text-teal-700">{sess.percentage}%</td>
+                                  <td className="py-3 px-3 sm:px-4 text-center font-bold text-emerald-600">{sess.present}</td>
+                                  <td className="py-3 px-3 sm:px-4 text-center font-bold text-rose-600">{sess.absent}</td>
+                                  <td className="py-3 px-3 sm:px-4 text-right font-black text-teal-700">{sess.percentage}%</td>
                                 </tr>
                               ))
                             )}
@@ -856,10 +946,10 @@ export default function TeacherAttendance() {
 
                     {/* TAB 3: History */}
                     {activeTab === 'history' && (
-                      <div className="p-8 text-center text-slate-400 text-xs space-y-2">
+                      <div className="p-6 sm:p-8 text-center text-slate-400 text-xs space-y-2">
                         <Clock className="w-6 h-6 mx-auto text-slate-300" />
                         <p className="font-semibold text-slate-600">Continuous Academic History</p>
-                        <p className="max-w-md mx-auto text-slate-400">
+                        <p className="max-w-md mx-auto text-slate-400 leading-relaxed">
                           Daily roll-call and subject lecture logs are immutably archived with DRF audit timestamps and synced directly to HOD and Principal dashboards.
                         </p>
                       </div>
@@ -867,15 +957,15 @@ export default function TeacherAttendance() {
                   </div>
 
                   {/* Table Footer with Pagination */}
-                  <div className="p-4 px-6 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
-                    <span>
+                  <div className="p-3.5 sm:p-4 sm:px-6 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-2.5 sm:gap-3 text-xs text-slate-400">
+                    <span className="text-center sm:text-left text-[11px] sm:text-xs">
                       Showing {dailyStudentsList.length > 0 ? (currentPage - 1) * pageSize + 1 : 0}-{Math.min(currentPage * pageSize, dailyStudentsList.length)} of {dailyStudentsList.length} students &bull; {kpi.present_today ?? 0} present / {kpi.absent_today ?? 0} absent
                     </span>
                     <div className="flex items-center gap-1">
                       <button
                         disabled={currentPage === 1}
                         onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                        className="px-3 py-1 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        className="px-3 py-1.5 sm:py-1 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
                         Prev
                       </button>
@@ -885,7 +975,7 @@ export default function TeacherAttendance() {
                       <button
                         disabled={currentPage === totalDailyPages}
                         onClick={() => setCurrentPage(p => Math.min(totalDailyPages, p + 1))}
-                        className="px-3 py-1 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                        className="px-3 py-1.5 sm:py-1 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
                         Next
                       </button>
@@ -894,9 +984,9 @@ export default function TeacherAttendance() {
                 </div>
 
                 {/* Right 4 Columns: Monthly Summary, Date-wise list, Shortage Alert */}
-                <div className="lg:col-span-4 space-y-5">
+                <div className="lg:col-span-4 space-y-4 sm:space-y-5 min-w-0">
                   {/* Monthly Summary */}
-                  <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4 overflow-hidden">
+                  <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4 overflow-hidden">
                     <div>
                       <h3 className="text-sm font-bold text-slate-900">Monthly Attendance Summary</h3>
                       <p className="text-xs text-slate-400">
@@ -905,7 +995,7 @@ export default function TeacherAttendance() {
                     </div>
 
                     <div className="flex items-center justify-between">
-                      <div className="text-3xl font-black text-slate-900">
+                      <div className="text-2xl sm:text-3xl font-black text-slate-900">
                         {kpi.monthly_percentage ?? 0.0}%
                       </div>
                       <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
@@ -953,13 +1043,13 @@ export default function TeacherAttendance() {
                   </div>
 
                   {/* Date-wise Recent Summary */}
-                  <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+                  <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
                     <div>
                       <h3 className="text-sm font-bold text-slate-900">Recent Class Sessions</h3>
                       <p className="text-xs text-slate-400">Daily presence summary</p>
                     </div>
 
-                    <div className="overflow-hidden border border-slate-100 rounded-xl">
+                    <div className="overflow-x-auto border border-slate-100 rounded-xl">
                       <table className="w-full text-left text-xs">
                         <thead>
                           <tr className="bg-slate-50 text-slate-400 font-medium border-b border-slate-100">
@@ -1012,25 +1102,25 @@ export default function TeacherAttendance() {
 
           {/* VIEW 1B: TODAY'S DAILY ATTENDANCE MARKING SHEET */}
           {viewMode === 'marking' && (
-            <div className="space-y-6">
+            <div className="space-y-4 sm:space-y-6">
               {/* 24-Hour Edit Restriction Alert */}
               {!canEditDaily && (
-                <div className="p-4 bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl flex items-center gap-3 shadow-xs">
-                  <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
-                  <div className="text-xs">
+                <div className="p-3.5 sm:p-4 bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl flex items-start sm:items-center gap-3 shadow-xs">
+                  <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+                  <div className="text-xs leading-relaxed">
                     <span className="font-bold">Attendance Session Locked:</span> The 24-hour editing window for this date has expired, or the session was locked by academic administration. Contact HOD to make corrections.
                   </div>
                 </div>
               )}
 
               {canEditDaily && isDailyRecorded && (
-                <div className="p-3 bg-blue-50 border border-blue-200 text-blue-900 rounded-xl flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-2">
-                    <Info className="w-4 h-4 text-blue-600 shrink-0" />
+                <div className="p-3 sm:p-3.5 bg-blue-50 border border-blue-200 text-blue-900 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <div className="flex items-start sm:items-center gap-2">
+                    <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5 sm:mt-0" />
                     <span>Attendance already recorded for this date. You may modify records within the 24-hour window.</span>
                   </div>
                   {dailySessionData?.marked_by && (
-                    <span className="text-[11px] font-mono text-blue-700 font-bold">
+                    <span className="text-[11px] font-mono text-blue-700 font-bold shrink-0">
                       Marked by: {dailySessionData.marked_by}
                     </span>
                   )}
@@ -1038,16 +1128,16 @@ export default function TeacherAttendance() {
               )}
 
               {canEditDaily && (!isDailyRecorded || dailyMarkingSummary.unmarked > 0) && (
-                <div className="p-4 bg-teal-50 border border-teal-300 text-teal-950 rounded-2xl flex items-center justify-between text-xs shadow-xs">
-                  <div className="flex items-center gap-3">
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
+                <div className="p-3.5 sm:p-4 bg-teal-50 border border-teal-300 text-teal-950 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-xs">
+                  <div className="flex items-start sm:items-center gap-3">
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse shrink-0 mt-1 sm:mt-0"></span>
                     <div>
-                      <span className="font-bold text-teal-950 text-sm block">Take Attendance — Session Unmarked</span>
+                      <span className="font-bold text-teal-950 text-xs sm:text-sm block">Take Attendance — Session Unmarked</span>
                       <span className="text-teal-700">Attendance has not been submitted for this session. Mark each student&apos;s status below.</span>
                     </div>
                   </div>
                   {dailyMarkingSummary.unmarked > 0 && (
-                    <span className="px-3 py-1 bg-amber-100 text-amber-900 border border-amber-300 rounded-xl font-bold font-mono">
+                    <span className="self-start sm:self-auto px-3 py-1 bg-amber-100 text-amber-900 border border-amber-300 rounded-xl font-bold font-mono shrink-0">
                       {dailyMarkingSummary.unmarked} Unmarked
                     </span>
                   )}
@@ -1055,50 +1145,50 @@ export default function TeacherAttendance() {
               )}
 
               {/* 4 Summary Stat Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-4">
-                  <div className="w-12 h-12 rounded-xl bg-cyan-50 border border-cyan-100 flex items-center justify-center text-cyan-600 shrink-0">
-                    <Users className="w-6 h-6" />
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-3 sm:gap-4 min-w-0">
+                  <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-cyan-50 border border-cyan-100 flex items-center justify-center text-cyan-600 shrink-0">
+                    <Users className="w-5 h-5 sm:w-6 sm:h-6" />
                   </div>
-                  <div>
-                    <p className="text-xs font-medium text-slate-400">Total Students</p>
-                    <div className="text-2xl font-black text-slate-900">{dailyMarkingSummary.total}</div>
-                    <p className="text-[11px] text-slate-400">{currentClassInfo.name || 'Class Cohort'}</p>
-                  </div>
-                </div>
-
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-4">
-                  <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600 shrink-0">
-                    <CheckCircle2 className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-medium text-slate-400">Present Today</p>
-                    <div className="text-2xl font-black text-slate-900">{dailyMarkingSummary.present}</div>
-                    <p className="text-[11px] text-slate-400">{dailyMarkingSummary.rate}% presence</p>
+                  <div className="min-w-0">
+                    <p className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">Total Students</p>
+                    <div className="text-xl sm:text-2xl font-black text-slate-900">{dailyMarkingSummary.total}</div>
+                    <p className="text-[10px] sm:text-[11px] text-slate-400 truncate">{currentClassInfo.name || 'Class Cohort'}</p>
                   </div>
                 </div>
 
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-4">
-                  <div className="w-12 h-12 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600 shrink-0">
-                    <XCircle className="w-6 h-6" />
+                <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-3 sm:gap-4 min-w-0">
+                  <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600 shrink-0">
+                    <CheckCircle2 className="w-5 h-5 sm:w-6 sm:h-6" />
                   </div>
-                  <div>
-                    <p className="text-xs font-medium text-slate-400">Absent Today</p>
-                    <div className="text-2xl font-black text-rose-600">{String(dailyMarkingSummary.absent).padStart(2, '0')}</div>
-                    <p className="text-[11px] text-slate-400">
+                  <div className="min-w-0">
+                    <p className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">Present Today</p>
+                    <div className="text-xl sm:text-2xl font-black text-slate-900">{dailyMarkingSummary.present}</div>
+                    <p className="text-[10px] sm:text-[11px] text-slate-400 truncate">{dailyMarkingSummary.rate}% presence</p>
+                  </div>
+                </div>
+
+                <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-3 sm:gap-4 min-w-0">
+                  <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600 shrink-0">
+                    <XCircle className="w-5 h-5 sm:w-6 sm:h-6" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">Absent Today</p>
+                    <div className="text-xl sm:text-2xl font-black text-rose-600">{String(dailyMarkingSummary.absent).padStart(2, '0')}</div>
+                    <p className="text-[10px] sm:text-[11px] text-slate-400 truncate">
                       {dailyMarkingSummary.total > 0 ? (((dailyMarkingSummary.absent) / dailyMarkingSummary.total) * 100).toFixed(1) : 0}% absence
                     </p>
                   </div>
                 </div>
 
-                <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-4">
-                  <div className="w-12 h-12 rounded-xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600 shrink-0">
-                    <Clock className="w-6 h-6" />
+                <div className="bg-white p-3.5 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-3 sm:gap-4 min-w-0">
+                  <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600 shrink-0">
+                    <Clock className="w-5 h-5 sm:w-6 sm:h-6" />
                   </div>
-                  <div>
-                    <p className="text-xs font-medium text-slate-400">Late / Excused</p>
-                    <div className="text-2xl font-black text-slate-900">{dailyMarkingSummary.late + dailyMarkingSummary.excused}</div>
-                    <p className="text-[11px] text-slate-400">
+                  <div className="min-w-0">
+                    <p className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">Late / Excused</p>
+                    <div className="text-xl sm:text-2xl font-black text-slate-900">{dailyMarkingSummary.late + dailyMarkingSummary.excused}</div>
+                    <p className="text-[10px] sm:text-[11px] text-slate-400 truncate">
                       {dailyMarkingSummary.late} late &bull; {dailyMarkingSummary.excused} excused
                     </p>
                   </div>
@@ -1106,7 +1196,7 @@ export default function TeacherAttendance() {
               </div>
 
               {/* Quick Action Bar */}
-              <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center justify-between gap-4">
+              <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 sm:gap-4">
                 <div className="relative w-full md:w-96">
                   <input
                     type="text"
@@ -1118,13 +1208,13 @@ export default function TeacherAttendance() {
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 self-end md:self-auto">
-                  <span className="text-xs font-bold text-slate-600 mr-2">Quick Mark:</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold text-slate-600 mr-1 hidden sm:inline">Quick Mark:</span>
                   <button
                     type="button"
                     disabled={!canEditDaily}
                     onClick={() => handleDailyMarkAll('PRESENT')}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-2xs transition disabled:opacity-40 cursor-pointer"
+                    className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-2xs transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
                   >
                     <Check className="w-3.5 h-3.5" />
                     All Present
@@ -1133,7 +1223,7 @@ export default function TeacherAttendance() {
                     type="button"
                     disabled={!canEditDaily}
                     onClick={() => handleDailyMarkAll('ABSENT')}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition disabled:opacity-40 cursor-pointer"
+                    className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
                   >
                     <X className="w-3.5 h-3.5" />
                     All Absent
@@ -1142,7 +1232,7 @@ export default function TeacherAttendance() {
                     type="button"
                     disabled={!canEditDaily}
                     onClick={handleDailyClearAll}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-xl text-xs font-semibold transition disabled:opacity-40 cursor-pointer"
+                    className="flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 bg-white hover:bg-slate-50 text-slate-600 border border-slate-200 rounded-xl text-xs font-semibold transition disabled:opacity-40 cursor-pointer whitespace-nowrap"
                   >
                     <Ban className="w-3.5 h-3.5" />
                     Reset
@@ -1150,9 +1240,159 @@ export default function TeacherAttendance() {
                 </div>
               </div>
 
-              {/* Daily Marking Table */}
+              {/* Daily Marking Container (Mobile Cards + Desktop Table) */}
               <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-                <div className="overflow-x-auto">
+                
+                {/* Mobile Card Marking View (< md) */}
+                <div className="md:hidden divide-y divide-slate-100">
+                  {dailyStudentsList.length === 0 ? (
+                    <div className="py-12 text-center text-xs text-slate-400 font-medium px-4">
+                      No students enrolled in this class roster.
+                    </div>
+                  ) : (
+                    dailyStudentsList.map((student, idx) => {
+                      const currentRec = dailyRecords[student.enrollment_id] || { status: null, late_time: '', remarks: '' };
+
+                      return (
+                        <div key={student.enrollment_id} className="p-3.5 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="text-[11px] font-bold text-slate-400 w-5 shrink-0">{idx + 1}.</span>
+                              {student.avatar ? (
+                                <img src={student.avatar} alt={student.name} className="w-8 h-8 rounded-full object-cover shrink-0" />
+                              ) : (
+                                <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">
+                                  {getInitials(student.name)}
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <div className="font-bold text-xs text-slate-900 truncate">{student.name}</div>
+                                <div className="text-[10px] text-slate-400 font-mono truncate">
+                                  Roll: {student.roll_number} &bull; ID: {student.student_id}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Status Pill */}
+                            <div className="shrink-0">
+                              {!currentRec.status && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 border border-slate-200">
+                                  Unmarked
+                                </span>
+                              )}
+                              {currentRec.status === 'PRESENT' && (
+                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  P
+                                </span>
+                              )}
+                              {currentRec.status === 'ABSENT' && (
+                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                                  A
+                                </span>
+                              )}
+                              {currentRec.status === 'LATE' && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                                  <span>P</span>
+                                  <span className="text-amber-700 font-semibold">(Late)</span>
+                                </span>
+                              )}
+                              {currentRec.status === 'EXCUSED' && (
+                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
+                                  E
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* 4-Button Grid */}
+                          <div className="grid grid-cols-4 p-1 bg-slate-100 rounded-xl gap-1">
+                            <button
+                              type="button"
+                              disabled={!canEditDaily}
+                              onClick={() => handleDailyStatus(student.enrollment_id, 'PRESENT')}
+                              className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
+                                currentRec.status === 'PRESENT'
+                                  ? 'bg-emerald-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:bg-white hover:text-emerald-700'
+                              }`}
+                            >
+                              Present
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={!canEditDaily}
+                              onClick={() => handleDailyStatus(student.enrollment_id, 'ABSENT')}
+                              className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
+                                currentRec.status === 'ABSENT'
+                                  ? 'bg-rose-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:bg-white hover:text-rose-700'
+                              }`}
+                            >
+                              Absent
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={!canEditDaily}
+                              onClick={() => handleDailyStatus(student.enrollment_id, 'LATE')}
+                              className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
+                                currentRec.status === 'LATE'
+                                  ? 'bg-amber-500 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:bg-white hover:text-amber-700'
+                              }`}
+                            >
+                              Late
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={!canEditDaily}
+                              onClick={() => handleDailyStatus(student.enrollment_id, 'EXCUSED')}
+                              className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
+                                currentRec.status === 'EXCUSED'
+                                  ? 'bg-sky-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:bg-white hover:text-sky-700'
+                              }`}
+                            >
+                              Excused
+                            </button>
+                          </div>
+
+                          {currentRec.status === 'LATE' && (
+                            <div className="flex items-center justify-between gap-2 bg-amber-50/80 px-2.5 py-1.5 rounded-lg border border-amber-200">
+                              <div className="flex items-center gap-1.5">
+                                <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                                <span className="text-[11px] font-bold text-amber-800">Arrival Time:</span>
+                              </div>
+                              <input
+                                type="time"
+                                disabled={!canEditDaily}
+                                value={currentRec.late_time || ''}
+                                onChange={(e) => handleDailyLateTime(student.enrollment_id, e.target.value)}
+                                className="px-2 py-1 text-xs font-semibold bg-white border border-amber-300 rounded text-amber-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                required
+                              />
+                            </div>
+                          )}
+
+                          <input
+                            type="text"
+                            disabled={!canEditDaily}
+                            placeholder="Note (e.g. sick, permission)..."
+                            value={currentRec.remarks || ''}
+                            onChange={(e) => handleDailyRemark(student.enrollment_id, e.target.value)}
+                            className="w-full text-xs px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-teal-600 focus:bg-white transition disabled:opacity-50"
+                          />
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Desktop Table Marking View (>= md) */}
+                <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-semibold">
@@ -1318,8 +1558,8 @@ export default function TeacherAttendance() {
                 </div>
 
                 {/* Bottom Footer Bar */}
-                <div className="p-4 px-6 bg-white border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
-                  <div className="text-xs font-bold text-slate-700">
+                <div className="p-3.5 sm:p-4 sm:px-6 bg-white border-t border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 sm:gap-4">
+                  <div className="text-[11px] sm:text-xs font-bold text-slate-700 text-center sm:text-left">
                     Summary: <span className="text-emerald-700">{dailyMarkingSummary.present} Present</span> &bull;{' '}
                     <span className="text-rose-600">{dailyMarkingSummary.absent} Absent</span> &bull;{' '}
                     <span className="text-amber-600">{dailyMarkingSummary.late} Late</span> &bull;{' '}
@@ -1329,11 +1569,11 @@ export default function TeacherAttendance() {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2.5 sm:gap-3">
                     <button
                       type="button"
                       onClick={() => setViewMode('register')}
-                      className="px-5 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
+                      className="flex-1 sm:flex-initial px-4 sm:px-5 py-2.5 sm:py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
                     >
                       Cancel
                     </button>
@@ -1342,14 +1582,14 @@ export default function TeacherAttendance() {
                       type="button"
                       disabled={saving || !canEditDaily}
                       onClick={handleSaveDailyAttendance}
-                      className={`flex items-center gap-2 px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-xs transition cursor-pointer ${
+                      className={`flex-2 sm:flex-initial flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-xs transition cursor-pointer ${
                         !canEditDaily 
                           ? 'bg-slate-400 cursor-not-allowed' 
                           : 'bg-teal-700 hover:bg-teal-800'
                       }`}
                     >
-                      <Save className="w-4 h-4" />
-                      {saving ? 'Saving Records...' : 'Save Daily Attendance'}
+                      <Save className="w-4 h-4 shrink-0" />
+                      <span>{saving ? 'Saving...' : 'Save Daily Attendance'}</span>
                     </button>
                   </div>
                 </div>
@@ -1363,22 +1603,22 @@ export default function TeacherAttendance() {
       {/* MODE 2: SUBJECT LECTURE PERIOD ATTENDANCE                      */}
       {/* ============================================================== */}
       {attendanceType === 'lecture' && (
-        <div className="space-y-6">
+        <div className="space-y-4 sm:space-y-6">
           {/* Lecture Setup Card */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+          <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
             <div className="flex items-center gap-2 text-xs font-bold text-teal-700 uppercase tracking-wider">
-              <BookOpen className="w-4 h-4" />
+              <BookOpen className="w-4 h-4 shrink-0" />
               <span>Subject Lecture Period Configuration</span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3.5 sm:gap-4">
               {/* Assignment Select */}
-              <div className="md:col-span-2 space-y-1">
+              <div className="sm:col-span-2 space-y-1">
                 <label className="text-xs font-bold text-slate-700">Teaching Subject &amp; Class Cohort</label>
                 <select
                   value={selectedAssignmentId}
                   onChange={(e) => setSelectedAssignmentId(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
+                  className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
                 >
                   {myAssignments.length === 0 ? (
                     <option value="">No subject assignments allocated</option>
@@ -1399,7 +1639,7 @@ export default function TeacherAttendance() {
                   type="date"
                   value={lectureDate}
                   onChange={(e) => setLectureDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
+                  className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
                 />
               </div>
 
@@ -1409,7 +1649,7 @@ export default function TeacherAttendance() {
                 <select
                   value={lecturePeriod}
                   onChange={(e) => setLecturePeriod(parseInt(e.target.value, 10))}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
+                  className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
                 >
                   {[1, 2, 3, 4, 5, 6, 7, 8].map(p => (
                     <option key={p} value={p}>Period {p}</option>
@@ -1426,13 +1666,13 @@ export default function TeacherAttendance() {
                 placeholder="e.g. Module 3: Cyber Security Vulnerability Analysis & Buffer Overflows"
                 value={lectureRemarks}
                 onChange={(e) => setLectureRemarks(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition"
+                className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition"
               />
             </div>
           </div>
 
           {/* Quick Action Bar for Lecture */}
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 sm:gap-4">
             <div className="relative w-full md:w-96">
               <input
                 type="text"
@@ -1444,12 +1684,12 @@ export default function TeacherAttendance() {
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             </div>
 
-            <div className="flex items-center gap-2 self-end md:self-auto">
-              <span className="text-xs font-bold text-slate-600 mr-2">Quick Mark:</span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold text-slate-600 mr-1 hidden sm:inline">Quick Mark:</span>
               <button
                 type="button"
                 onClick={() => handleLectureMarkAll('PRESENT')}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-2xs transition cursor-pointer"
+                className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-2xs transition cursor-pointer whitespace-nowrap"
               >
                 <Check className="w-3.5 h-3.5" />
                 All Present
@@ -1457,7 +1697,7 @@ export default function TeacherAttendance() {
               <button
                 type="button"
                 onClick={() => handleLectureMarkAll('ABSENT')}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition cursor-pointer"
+                className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap"
               >
                 <X className="w-3.5 h-3.5" />
                 All Absent
@@ -1465,9 +1705,156 @@ export default function TeacherAttendance() {
             </div>
           </div>
 
-          {/* Lecture Student Marking Table */}
+          {/* Lecture Student Marking Container (Mobile Cards + Desktop Table) */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="overflow-x-auto">
+            
+            {/* Mobile Card Marking View (< md) */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {lectureLoading ? (
+                <div className="py-12 text-center text-xs text-slate-400 font-medium px-4">
+                  Loading student roster for selected subject...
+                </div>
+              ) : filteredLectureStudents.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-400 font-medium px-4">
+                  No students enrolled or found for this subject assignment.
+                </div>
+              ) : (
+                filteredLectureStudents.map((st, idx) => {
+                  const enrId = st.enrollment_id || st.id;
+                  const currentRec = lectureRecords[enrId] || { status: null, late_time: '', remarks: '' };
+
+                  return (
+                    <div key={enrId} className="p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="text-[11px] font-bold text-slate-400 w-5 shrink-0">{idx + 1}.</span>
+                          {st.avatar ? (
+                            <img src={st.avatar} alt={st.name || st.full_name} className="w-8 h-8 rounded-full object-cover shrink-0" />
+                          ) : (
+                            <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">
+                              {getInitials(st.name || st.full_name)}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-bold text-xs text-slate-900 truncate">{st.name || st.full_name}</div>
+                            <div className="text-[10px] text-slate-400 font-mono truncate">
+                              Roll: {st.roll_number} &bull; {st.admission_number || st.studentId}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="shrink-0">
+                          {!currentRec.status && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 border border-slate-200">
+                              Unmarked
+                            </span>
+                          )}
+                          {currentRec.status === 'PRESENT' && (
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              Present
+                            </span>
+                          )}
+                          {currentRec.status === 'ABSENT' && (
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                              Absent
+                            </span>
+                          )}
+                          {currentRec.status === 'LATE' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300">
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                              <span>P</span>
+                              <span className="text-amber-700 font-semibold">(Late)</span>
+                            </span>
+                          )}
+                          {currentRec.status === 'EXCUSED' && (
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
+                              Excused
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-4 p-1 bg-slate-100 rounded-xl gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleLectureSingleStatus(enrId, 'PRESENT')}
+                          className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
+                            currentRec.status === 'PRESENT'
+                              ? 'bg-emerald-600 text-white shadow-2xs'
+                              : 'text-slate-600 hover:bg-white hover:text-emerald-700'
+                          }`}
+                        >
+                          Present
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleLectureSingleStatus(enrId, 'ABSENT')}
+                          className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
+                            currentRec.status === 'ABSENT'
+                              ? 'bg-rose-600 text-white shadow-2xs'
+                              : 'text-slate-600 hover:bg-white hover:text-rose-700'
+                          }`}
+                        >
+                          Absent
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleLectureSingleStatus(enrId, 'LATE')}
+                          className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
+                            currentRec.status === 'LATE'
+                              ? 'bg-amber-500 text-white shadow-2xs'
+                              : 'text-slate-600 hover:bg-white hover:text-amber-700'
+                          }`}
+                        >
+                          Late
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleLectureSingleStatus(enrId, 'EXCUSED')}
+                          className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
+                            currentRec.status === 'EXCUSED'
+                              ? 'bg-sky-600 text-white shadow-2xs'
+                              : 'text-slate-600 hover:bg-white hover:text-sky-700'
+                          }`}
+                        >
+                          Excused
+                        </button>
+                      </div>
+
+                      {currentRec.status === 'LATE' && (
+                        <div className="flex items-center justify-between gap-2 bg-amber-50/80 px-2.5 py-1.5 rounded-lg border border-amber-200">
+                          <div className="flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                            <span className="text-[11px] font-bold text-amber-800">Arrival Time:</span>
+                          </div>
+                          <input
+                            type="time"
+                            value={currentRec.late_time || ''}
+                            onChange={(e) => handleLectureLateTime(enrId, e.target.value)}
+                            className="px-2 py-1 text-xs font-semibold bg-white border border-amber-300 rounded text-amber-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                            required
+                          />
+                        </div>
+                      )}
+
+                      <input
+                        type="text"
+                        placeholder="Lecture notes..."
+                        value={currentRec.remarks || ''}
+                        onChange={(e) => handleLectureSingleRemark(enrId, e.target.value)}
+                        className="w-full text-xs px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-teal-600 focus:bg-white transition"
+                      />
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Desktop Table Marking View (>= md) */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-semibold">
@@ -1634,8 +2021,8 @@ export default function TeacherAttendance() {
             </div>
 
             {/* Lecture Bottom Bar */}
-            <div className="p-4 px-6 bg-white border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-4">
-              <div className="text-xs font-bold text-slate-700">
+            <div className="p-3.5 sm:p-4 sm:px-6 bg-white border-t border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 sm:gap-4">
+              <div className="text-[11px] sm:text-xs font-bold text-slate-700 text-center sm:text-left">
                 Period {lecturePeriod} Roster: <span className="text-emerald-700">{lectureMarkingSummary.present} Present</span> &bull;{' '}
                 <span className="text-rose-600">{lectureMarkingSummary.absent} Absent</span> &bull;{' '}
                 <span className="text-amber-600">{lectureMarkingSummary.late} Late</span> &bull;{' '}
@@ -1649,10 +2036,10 @@ export default function TeacherAttendance() {
                 type="button"
                 disabled={saving || !selectedAssignmentId || lectureStudents.length === 0}
                 onClick={handleSubmitLectureAttendance}
-                className="flex items-center gap-2 px-6 py-2.5 bg-teal-700 hover:bg-teal-800 disabled:bg-slate-400 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+                className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-2.5 bg-teal-700 hover:bg-teal-800 disabled:bg-slate-400 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
               >
-                <Save className="w-4 h-4" />
-                {saving ? 'Recording Period Attendance...' : `Submit Period ${lecturePeriod} Attendance`}
+                <Save className="w-4 h-4 shrink-0" />
+                <span>{saving ? 'Recording Period Attendance...' : `Submit Period ${lecturePeriod} Attendance`}</span>
               </button>
             </div>
           </div>

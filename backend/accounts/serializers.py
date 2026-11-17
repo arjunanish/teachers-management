@@ -24,29 +24,41 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         return token
 
     def validate(self, attrs):
+        # Resolve case-insensitive username or email to canonical username before authentication
+        raw_login = attrs.get(self.username_field, '')
+        if isinstance(raw_login, str):
+            clean_login = raw_login.strip()
+            matched_user = CustomUser.objects.filter(
+                models.Q(username__iexact=clean_login) | models.Q(email__iexact=clean_login)
+            ).first()
+            if matched_user:
+                attrs[self.username_field] = matched_user.username
+            else:
+                attrs[self.username_field] = clean_login
+
         data = super().validate(attrs)
 
         if self.user.account_status == CustomUser.AccountStatus.PENDING:
-            raise AuthenticationFailed(
-                detail="Your account registration is currently pending administrative approval.",
-                code="account_pending"
-            )
+            raise AuthenticationFailed({
+                "detail": "Your account registration is currently pending administrative approval.",
+                "code": "account_pending"
+            })
         elif self.user.account_status == CustomUser.AccountStatus.REJECTED:
             reason = f": {self.user.rejection_reason}" if self.user.rejection_reason else "."
-            raise AuthenticationFailed(
-                detail=f"Your account registration was rejected{reason}",
-                code="account_rejected"
-            )
+            raise AuthenticationFailed({
+                "detail": f"Your account registration was rejected{reason}",
+                "code": "account_rejected"
+            })
         elif self.user.account_status == CustomUser.AccountStatus.SUSPENDED:
-            raise AuthenticationFailed(
-                detail="Your account has been suspended. Please contact administration.",
-                code="account_suspended"
-            )
+            raise AuthenticationFailed({
+                "detail": "Your account has been suspended. Please contact administration.",
+                "code": "account_suspended"
+            })
         elif self.user.account_status != CustomUser.AccountStatus.ACTIVE:
-            raise AuthenticationFailed(
-                detail="Account is inactive or unverified.",
-                code="account_inactive"
-            )
+            raise AuthenticationFailed({
+                "detail": "Account is inactive or unverified.",
+                "code": "account_inactive"
+            })
 
         # Dynamically resolve department for HOD / Teacher / Student
         dept_name = None
