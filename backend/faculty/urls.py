@@ -12,7 +12,11 @@ from .views import (
     TeacherFineViewSet,
     TeacherNotesViewSet,
     FacultyProfileListView,
-    ClassTeacherAssignmentView
+    ClassTeacherAssignmentView,
+    TeacherClassJoinCodeView,
+    TeacherStudentOfficialDetailsView,
+    TeacherStudentHistoricalMarksView,
+    TeacherStudentDeleteView,
 )
 
 router = DefaultRouter()
@@ -45,6 +49,15 @@ urlpatterns = [
     # Standard class-teacher approvals
     path('approvals/', TeacherPendingApprovalsView.as_view(), name='teacher-approvals'),
     path('approvals/<str:pk>/action/', TeacherPendingApprovalsView.as_view(), name='teacher-approval-action'),
+
+    # Class join code management
+    path('class/join-code/', TeacherClassJoinCodeView.as_view(), name='teacher-class-join-code'),
+    path('class/regenerate-join-code/', TeacherClassJoinCodeView.as_view(), name='teacher-class-regenerate-join-code'),
+
+    # Official student management & historical semester marks
+    path('students/<str:student_id>/official-details/', TeacherStudentOfficialDetailsView.as_view(), name='teacher-student-official-details'),
+    path('students/<str:student_id>/historical-marks/', TeacherStudentHistoricalMarksView.as_view(), name='teacher-student-historical-marks'),
+    path('students/<str:student_id>/delete/', TeacherStudentDeleteView.as_view(), name='teacher-student-delete'),
 
     path('department-code/', HODDepartmentCodeUpdateView.as_view(), name='hod-department-code'),
 

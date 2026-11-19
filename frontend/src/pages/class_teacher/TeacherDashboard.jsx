@@ -14,7 +14,10 @@ import {
   Clock,
   MapPin,
   CheckCircle2,
-  ChevronRight
+  ChevronRight,
+  KeyRound,
+  Copy,
+  Check
 } from 'lucide-react';
 import { teacherService } from '../../api/teacherService';
 import apiClient from '../../api/client';
@@ -35,6 +38,9 @@ export default function TeacherDashboard() {
   const [timetableSlots, setTimetableSlots] = useState([]);
   const [loading, setLoading] = useState(true);
   const [assignedClassInfo, setAssignedClassInfo] = useState(null);
+  const [joinCode, setJoinCode] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [regeneratingCode, setRegeneratingCode] = useState(false);
 
   const getInitialDayCode = () => {
     const dayIndex = new Date().getDay();
@@ -45,15 +51,44 @@ export default function TeacherDashboard() {
 
   const [selectedDay, setSelectedDay] = useState(getInitialDayCode());
 
+  const handleCopyJoinCode = () => {
+    if (!joinCode) return;
+    navigator.clipboard.writeText(joinCode);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleRegenerateJoinCode = async () => {
+    if (!window.confirm('Are you sure you want to regenerate the Class Join Code? Students must use the new code for self-registration.')) return;
+    try {
+      setRegeneratingCode(true);
+      const res = await teacherService.regenerateClassJoinCode();
+      if (res && res.join_code) {
+        setJoinCode(res.join_code);
+        alert('Class Join Code regenerated successfully: ' + res.join_code);
+      }
+    } catch (err) {
+      console.error('Failed to regenerate code', err);
+      alert('Could not regenerate join code. Please try again.');
+    } finally {
+      setRegeneratingCode(false);
+    }
+  };
+
   const fetchDashboardData = async () => {
     try {
       setLoading(true);
 
-      const [summaryRes, slotsRes, assignRes] = await Promise.allSettled([
+      const [summaryRes, slotsRes, assignRes, codeRes] = await Promise.allSettled([
         teacherService.getDashboardSummary(),
         teacherService.getClassTimetable ? teacherService.getClassTimetable() : Promise.resolve([]),
-        apiClient.get('/faculty/class-teacher-assignments/').catch(() => ({ data: [] }))
+        apiClient.get('/faculty/class-teacher-assignments/').catch(() => ({ data: [] })),
+        teacherService.getClassJoinCode().catch(() => null)
       ]);
+
+      if (codeRes.status === 'fulfilled' && codeRes.value?.join_code) {
+        setJoinCode(codeRes.value.join_code);
+      }
 
       if (summaryRes.status === 'fulfilled') {
         const payload = summaryRes.value?.class_summary !== undefined 
@@ -233,6 +268,62 @@ export default function TeacherDashboard() {
           <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
           <span>Class Roster & Report</span>
         </button>
+      </div>
+
+      {/* Class Join Code Card */}
+      <div className="bg-gradient-to-r from-[#0D5C46] via-[#094A38] to-[#063326] rounded-2xl p-4 sm:p-5 text-white shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 border border-emerald-900/40">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="w-12 h-12 rounded-xl bg-white/15 backdrop-blur-md border border-white/20 flex items-center justify-center shrink-0 shadow-inner">
+            <KeyRound className="w-6 h-6 text-emerald-200" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-200 bg-white/15 px-2 py-0.5 rounded-md backdrop-blur-xs">
+                CLASS JOIN CODE
+              </span>
+              <span className="text-xs text-emerald-100/90 font-medium truncate">
+                {assignedClassName} · {academicYear}
+              </span>
+            </div>
+            <div className="flex items-center gap-3 mt-1.5 flex-wrap">
+              <span className="text-2xl sm:text-3xl font-black font-mono tracking-wider text-white select-all">
+                {joinCode || (loading ? 'Loading...' : '—')}
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyJoinCode}
+                className="px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 backdrop-blur-sm cursor-pointer shadow-xs active:scale-95"
+                title="Copy Join Code to Clipboard"
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copied ? 'Copied!' : 'Copy Code'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5 flex-wrap sm:self-end md:self-center">
+          <button
+            type="button"
+            onClick={handleRegenerateJoinCode}
+            disabled={regeneratingCode}
+            className="px-3.5 py-2 bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold rounded-xl transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 shadow-xs"
+            title="Generate a fresh unique join code for your cohort"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${regeneratingCode ? 'animate-spin' : ''}`} />
+            <span>Regenerate Code</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/teacher/approvals')}
+            className="px-3.5 py-2 bg-white text-[#0D5C46] hover:bg-emerald-50 text-xs font-bold rounded-xl transition shadow-sm flex items-center gap-2 cursor-pointer active:scale-95"
+          >
+            <span>Pending Approvals</span>
+            <span className="w-5 h-5 rounded-full bg-[#0D5C46] text-white text-[10px] flex items-center justify-center font-bold">
+              {pending_approvals.length || 0}
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* 2. Four Primary Stat Cards */}

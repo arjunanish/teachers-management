@@ -219,59 +219,37 @@ class AssessmentViewSet(viewsets.ModelViewSet):
         if assignment.course_basket_item_id:
 
             enrollments = StudentAcademicEnrollment.objects.filter(
-
-                status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED,
-
+                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
                 subject_registrations__course_basket_item=assignment.course_basket_item,
-
                 subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED
-
             ).select_related('student__user', 'academic_class').distinct().order_by('roll_number')
-
         else:
-
             enrollments = StudentAcademicEnrollment.objects.filter(
-
                 academic_class=assignment.academic_class,
-
-                status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
-
+                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
             ).select_related('student__user', 'academic_class').order_by('roll_number')
 
         # Existing marks map
-
         existing_marks = {
-
             m.enrollment_id: m
-
             for m in StudentMark.objects.filter(assessment=assessment).select_related('enrollment')
-
         }
 
         roster_data = []
-
         for e in enrollments:
-
             mark_obj = existing_marks.get(e.id)
-
             roster_data.append({
-
                 "enrollment_id": e.id,
-
                 "student_id": e.student.id,
-
+                "admission_number": getattr(e.student, 'admission_number', '') or '',
                 "roll_number": e.roll_number,
-
                 "student_name": e.student.user.get_full_name() or e.student.user.username,
-
+                "username": e.student.user.username,
+                "email": e.student.user.email,
                 "marks_obtained": float(mark_obj.marks_obtained) if mark_obj and mark_obj.marks_obtained is not None else None,
-
                 "is_absent": getattr(mark_obj, 'is_absent', False) if mark_obj else False,
-
                 "status": getattr(mark_obj, 'status', 'NOT_ENTERED') if mark_obj else 'NOT_ENTERED',
-
                 "remarks": getattr(mark_obj, 'remarks', '') if mark_obj else ''
-
             })
 
         return Response({

@@ -918,3 +918,123 @@ class ChangePasswordView(APIView):
         user.set_password(new_pwd)
         user.save()
         return Response({"message": "Password updated successfully."}, status=status.HTTP_200_OK)
+
+
+class PasswordResetRequestOTPView(APIView):
+    permission_classes = [AllowAny]
+    throttle_scope = 'login'
+
+    def post(self, request):
+        import secrets
+        from datetime import timedelta
+        from django.utils import timezone
+        from django.conf import settings
+        from accounts.models import PasswordResetOTP
+
+        identifier = (request.data.get('email') or request.data.get('username') or request.data.get('identifier') or '').strip()
+        if not identifier:
+            return Response({"error": "Please provide your registered institutional email or username."}, status=status.HTTP_400_BAD_REQUEST)
+
+        user = CustomUser.objects.filter(
+            models.Q(email__iexact=identifier) | models.Q(username__iexact=identifier)
+        ).first()
+
+        if not user:
+            return Response({
+                "message": "If an account exists with this email, a 6-digit verification code has been sent.",
+                "email_hint": identifier
+            }, status=status.HTTP_200_OK)
+
+        PasswordResetOTP.objects.filter(user=user, is_used=False).update(is_used=True)
+
+        otp_code = ''.join([str(secrets.randbelow(10)) for _ in range(6)])
+        expires_at = timezone.now() + timedelta(minutes=15)
+        
+        PasswordResetOTP.objects.create(
+            user=user,
+            otp_code=otp_code,
+            expires_at=expires_at
+        )
+
+        user_email = user.email or identifier
+        parts = user_email.split('@')
+        if len(parts) == 2 and len(parts[0]) > 2:
+            masked_email = f"{parts[0][0]}***{parts[0][-1]}@{parts[1]}"
+        else:
+            masked_email = user_email
+
+        try:
+            from django.core.mail import send_mail
+            send_mail(
+                subject="CHMM Portal - Password Reset Verification Code",
+                message=f"Hello {user.get_full_name() or user.username},\n\nYour 6-digit password reset verification code is: {otp_code}\n\nThis code will expire in 15 minutes. If you did not request this reset, please contact your Class Teacher or Administrator immediately.",
+                from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'noreply@chmm.edu'),
+                recipient_list=[user.email],
+                fail_silently=True
+            )
+        except Exception:
+            pass
+
+        print(f"[OTP DEBUG] Generated OTP {otp_code} for user {user.username} ({user.email})")
+
+        return Response({
+            "status": "success",
+            "message": "A 6-digit verification code has been dispatched to your email.",
+            "email_hint": masked_email,
+            "dev_otp": otp_code if getattr(settings, 'DEBUG', False) else None
+        }, status=status.HTTP_200_OK)
+
+
+class PasswordResetVerifyOTPView(APIView):
+    permission_classes = [AllowAny]
+    throttle_scope = 'login'
+
+    def post(self, request):
+        from django.utils import timezone
+        from accounts.models import PasswordResetOTP
+        from django.contrib.auth.password_validation import validate_password
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
+        identifier = (request.data.get('email') or request.data.get('username') or request.data.get('identifier') or '').strip()
+        otp = (request.data.get('otp') or request.data.get('code') or '').strip()
+        new_pwd = request.data.get('new_password', '')
+        confirm_pwd = request.data.get('confirm_password', '')
+
+        if not identifier or not otp or not new_pwd:
+            return Response({"error": "Email/username, OTP code, and new password are required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if new_pwd != confirm_pwd:
+            return Response({"error": "Passwords do not match."}, status=status.HTTP_400_BAD_REQUEST)
+
+        user = CustomUser.objects.filter(
+            models.Q(email__iexact=identifier) | models.Q(username__iexact=identifier)
+        ).first()
+
+        if not user:
+            return Response({"error": "Invalid verification code or email."}, status=status.HTTP_400_BAD_REQUEST)
+
+        otp_record = PasswordResetOTP.objects.filter(
+            user=user,
+            otp_code=otp,
+            is_used=False,
+            expires_at__gte=timezone.now()
+        ).first()
+
+        if not otp_record:
+            return Response({"error": "Invalid or expired verification code. Please request a new code."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            validate_password(new_pwd, user=user)
+        except DjangoValidationError as e:
+            return Response({"error": e.messages}, status=status.HTTP_400_BAD_REQUEST)
+
+        user.set_password(new_pwd)
+        user.save()
+
+        otp_record.is_used = True
+        otp_record.save(update_fields=['is_used'])
+
+        return Response({
+            "status": "success",
+            "message": "Password reset successfully. You can now log in with your new password."
+        }, status=status.HTTP_200_OK)

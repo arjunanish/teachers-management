@@ -157,6 +157,13 @@ export const teacherService = {
     return res.data;
   },
 
+  deleteStudentPermanently: async (studentId, enrollmentId = null) => {
+    const res = await apiClient.delete(`/faculty/students/${studentId}/delete/`, {
+      data: { student_id: studentId, enrollment_id: enrollmentId }
+    });
+    return res.data;
+  },
+
   getRegistrationConfig: async (studentId, enrollmentId, semester, classId) => {
     const params = { student_id: studentId, enrollment_id: enrollmentId };
     if (semester) params.semester = semester;
@@ -180,5 +187,15 @@ export const teacherService = {
   getDepartmentPapers: async (params = {}) => {
     const res = await apiClient.get('/academics/department-papers/', { params });
     return res.data?.papers || res.data || [];
-  }
+  },
+
+  // Class Join Code & Student Management
+  getClassJoinCode: async () => (await apiClient.get('/faculty/class/join-code/')).data,
+  regenerateClassJoinCode: async () => (await apiClient.post('/faculty/class/regenerate-join-code/')).data,
+  getStudentOfficialDetails: async (studentId) => (await apiClient.get(`/faculty/students/${studentId}/official-details/`)).data,
+  updateStudentOfficialDetails: async (studentId, payload) => (await apiClient.post(`/faculty/students/${studentId}/official-details/`, payload)).data,
+  getHistoricalMarks: async (studentId) => (await apiClient.get(`/faculty/students/${studentId}/historical-marks/`)).data,
+  saveHistoricalMarks: async (studentId, payload) => (await apiClient.post(`/faculty/students/${studentId}/historical-marks/`, payload)).data,
+  getPendingApprovals: async () => (await apiClient.get('/faculty/approvals/')).data,
+  actionPendingApproval: async (pk, payload) => (await apiClient.post(`/faculty/approvals/${pk}/action/`, payload)).data,
 };

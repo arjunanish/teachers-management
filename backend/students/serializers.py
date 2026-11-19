@@ -53,25 +53,69 @@ class CourseBasketSerializer(serializers.ModelSerializer):
 
 class StudentMasterSerializer(serializers.ModelSerializer):
     username = serializers.CharField(source='user.username', read_only=True)
+    email = serializers.CharField(source='user.email', read_only=True)
+    phone_number = serializers.CharField(source='user.phone_number', read_only=True)
     full_name = serializers.SerializerMethodField()
     department_code = serializers.CharField(source='department.code', read_only=True)
-
     age = serializers.IntegerField(read_only=True)
+    current_class_name = serializers.SerializerMethodField()
+    current_semester = serializers.SerializerMethodField()
+    roll_number = serializers.SerializerMethodField()
+    historical_marks = serializers.SerializerMethodField()
 
     class Meta:
         model = StudentMaster
         fields = [
-            'id', 'user', 'username', 'full_name',
+            'id', 'user', 'username', 'email', 'phone_number', 'full_name',
             'admission_number', 'register_number', 'apaar_id',
             'department', 'department_code', 'course',
             'date_of_birth', 'gender', 'age', 'emergency_contact',
+            'government_id', 'father_name', 'mother_name',
+            'guardian_email', 'guardian_phone', 'address', 'photo', 'is_approved',
             'academic_status', 'admission_date',
+            'current_class_name', 'current_semester', 'roll_number', 'historical_marks',
             'created_at', 'updated_at'
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at', 'age']
+        read_only_fields = [
+            'id', 'created_at', 'updated_at', 'age',
+            'admission_number', 'register_number', 'is_approved',
+            'academic_status', 'department', 'course'
+        ]
 
     def get_full_name(self, obj):
         return obj.user.get_full_name() or obj.user.username
+
+    def get_current_class_name(self, obj):
+        enr = obj.enrollments.order_by('-created_at').first()
+        return str(enr.academic_class) if (enr and enr.academic_class) else None
+
+    def get_current_semester(self, obj):
+        enr = obj.enrollments.order_by('-created_at').first()
+        if enr and enr.academic_class:
+            return enr.academic_class.current_semester
+        return None
+
+    def get_roll_number(self, obj):
+        enr = obj.enrollments.order_by('-created_at').first()
+        return enr.roll_number if enr else ""
+
+    def get_historical_marks(self, obj):
+        from .models import HistoricalSemesterMark
+        marks = HistoricalSemesterMark.objects.filter(student=obj).order_by('semester_number')
+        return [
+            {
+                "semester_number": m.semester_number,
+                "sgpa": float(m.sgpa) if m.sgpa is not None else None,
+                "total_marks": float(m.total_marks) if m.total_marks is not None else None,
+                "max_marks": float(m.max_marks) if m.max_marks is not None else 600.0,
+                "percentage": float(m.percentage) if m.percentage is not None else None,
+                "credits_earned": float(m.credits_earned) if m.credits_earned is not None else None,
+                "result_status": m.result_status,
+                "subject_marks": m.subject_marks or [],
+                "remarks": m.remarks or ""
+            }
+            for m in marks
+        ]
 
     def validate_admission_number(self, value):
         return value.upper().strip()

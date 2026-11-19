@@ -771,6 +771,23 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                     is_active=True
                 )
 
+            # Automatic Semester Promotion for this cohort
+            if basket.academic_class:
+                ac = basket.academic_class
+                ac.active_semester = sem_number
+                calc_year = max(1, min(4, (sem_number - 1) // 2 + 1))
+                ac.year_number = calc_year
+                ac.save(update_fields=['active_semester', 'year_number'])
+
+                if ac.course_id and ac.academic_year_id:
+                    AcademicClass.objects.filter(
+                        course_id=ac.course_id,
+                        academic_year_id=ac.academic_year_id
+                    ).exclude(pk=ac.pk).update(
+                        active_semester=sem_number,
+                        year_number=calc_year
+                    )
+
         serializer = self.get_serializer(basket)
         return Response({
             "detail": "Cohort package saved successfully.",

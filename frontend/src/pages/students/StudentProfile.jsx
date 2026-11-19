@@ -1,0 +1,470 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Camera,
+  Trash2,
+  Lock,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  ShieldCheck,
+  Save,
+} from 'lucide-react';
+import studentService from '../../api/studentService';
+
+const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+
+const StudentProfile = () => {
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [photoLoading, setPhotoLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+  const [profile, setProfile] = useState(null);
+  const [bloodGroup, setBloodGroup] = useState('');
+  const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    fetchProfile();
+  }, []);
+
+  const fetchProfile = async () => {
+    try {
+      setLoading(true);
+      setError('');
+      const data = await studentService.getProfile();
+      setProfile(data);
+      setBloodGroup(data?.blood_group || '');
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Unable to load student profile.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSaveBloodGroup = async (e) => {
+    e.preventDefault();
+    try {
+      setSaving(true);
+      setError('');
+      setSuccessMsg('');
+      const updated = await studentService.updateProfile({ blood_group: bloodGroup });
+      setProfile((prev) => ({ ...prev, ...updated, blood_group: bloodGroup }));
+      setSuccessMsg('Blood group updated successfully.');
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Failed to update blood group.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePhotoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) {
+      setError('Profile photo must be smaller than 3 MB.');
+      return;
+    }
+
+    try {
+      setPhotoLoading(true);
+      setError('');
+      setSuccessMsg('');
+      const formData = new FormData();
+      formData.append('photo', file);
+      const updated = await studentService.uploadProfilePhoto(formData);
+      setProfile((prev) => ({ ...prev, photo_url: updated?.photo_url || prev?.photo_url }));
+      setSuccessMsg('Profile photo updated.');
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Failed to upload profile photo.');
+    } finally {
+      setPhotoLoading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handlePhotoDelete = async () => {
+    try {
+      setPhotoLoading(true);
+      setError('');
+      setSuccessMsg('');
+      await studentService.deleteProfilePhoto();
+      setProfile((prev) => ({ ...prev, photo_url: null }));
+      setSuccessMsg('Profile photo removed.');
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Failed to remove profile photo.');
+    } finally {
+      setPhotoLoading(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-[60vh] flex flex-col items-center justify-center gap-2.5 text-slate-500">
+        <Loader2 className="w-7 h-7 animate-spin text-[#085447]" />
+        <p className="text-xs font-semibold">Loading student profile...</p>
+      </div>
+    );
+  }
+
+  const p = profile || {};
+  const initials = (p.full_name || 'ST')
+    .split(' ')
+    .map((n) => n[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  return (
+    <div className="max-w-7xl mx-auto px-3 sm:px-5 py-3.5 space-y-3.5 text-slate-800">
+      {/* Compact Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Student profile</h1>
+          <p className="text-xs text-slate-500">
+            Official college record managed by your Class Teacher · Only photo & blood group can be updated by students.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleSaveBloodGroup}
+          disabled={saving || bloodGroup === (p.blood_group || '')}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#085447] rounded-xl hover:bg-[#064237] disabled:opacity-45 transition self-start sm:self-auto cursor-pointer"
+        >
+          <Save className="w-3.5 h-3.5" />
+          {saving ? 'Saving...' : 'Save changes'}
+        </button>
+      </div>
+
+      {error && (
+        <div className="px-4 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          {error}
+        </div>
+      )}
+
+      {successMsg && (
+        <div className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          {successMsg}
+        </div>
+      )}
+
+      {/* Main 12-Col Bento Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
+        {/* Left Column: Identity Card + Account Status (4 Cols) */}
+        <div className="lg:col-span-4 space-y-3.5">
+          <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3.5">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Student identity</h2>
+              <p className="text-[11px] text-slate-400">Official college register</p>
+            </div>
+
+            {/* Avatar + Upload / Delete Actions */}
+            <div className="flex flex-col items-center text-center pt-1">
+              <div className="relative w-20 h-20 rounded-full overflow-hidden border-2 border-[#085447]/20 bg-teal-50 flex items-center justify-center">
+                {p.photo_url ? (
+                  <img
+                    src={p.photo_url}
+                    alt={p.full_name || 'Student'}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="text-xl font-black text-[#085447]">{initials}</span>
+                )}
+              </div>
+
+              <h3 className="text-base font-bold text-slate-900 mt-2.5">{p.full_name || '—'}</h3>
+              <p className="text-xs text-slate-500">
+                {[p.admission_number || p.roll_number, p.current_semester ? `Semester ${p.current_semester}` : null, p.section ? `Section ${p.section}` : null]
+                  .filter(Boolean)
+                  .join(' · ') || 'Active Student'}
+              </p>
+
+              <span className="mt-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                <ShieldCheck className="w-3 h-3" />
+                {p.academic_status || 'Good standing'}
+              </span>
+
+              {/* Photo Upload & Delete Controls */}
+              <div className="flex items-center gap-2 mt-3">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handlePhotoUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={photoLoading}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5 text-[#085447]" />
+                  {photoLoading ? 'Updating...' : p.photo_url ? 'Change photo' : 'Upload photo'}
+                </button>
+
+                {p.photo_url && (
+                  <button
+                    type="button"
+                    disabled={photoLoading}
+                    onClick={handlePhotoDelete}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-rose-600 bg-rose-50/70 border border-rose-200 rounded-lg hover:bg-rose-100/70 transition cursor-pointer"
+                    title="Remove photo"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 space-y-2 text-xs">
+              <div>
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Programme</p>
+                <p className="font-semibold text-slate-800">{p.programme_name || p.department_name || '—'}</p>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">University Reg. No</p>
+                  <p className="font-mono font-semibold text-slate-800">{p.university_reg_no || 'Pending'}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Admission No</p>
+                  <p className="font-mono font-semibold text-slate-800">{p.admission_number || '—'}</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Batch</p>
+                  <p className="font-semibold text-slate-800">{p.batch_name || '—'}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Class Teacher</p>
+                  <p className="font-semibold text-slate-800">{p.class_teacher_name || '—'}</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Account Status Card */}
+          <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900">Account status</h2>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                Active
+              </span>
+            </div>
+            <div className="text-xs space-y-1.5">
+              <div>
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Login Username / Email</p>
+                <p className="font-medium text-slate-800">{p.email || p.username || '—'}</p>
+              </div>
+              {p.last_login && (
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Last Login</p>
+                  <p className="text-slate-600">{p.last_login}</p>
+                </div>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400 pt-1 border-t border-slate-100 flex items-center gap-1.5">
+              <Lock className="w-3 h-3 shrink-0" />
+              Identity corrections are managed exclusively by your Class Teacher.
+            </p>
+          </div>
+        </div>
+
+        {/* Right Column: Read-Only Institutional Details + Blood Group Edit (8 Cols) */}
+        <div className="lg:col-span-8 space-y-3.5">
+          {/* Personal Information */}
+          <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Personal information</h2>
+                <p className="text-[11px] text-slate-400">Verified details held in the student register</p>
+              </div>
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                <Lock className="w-3 h-3" /> Read-only fields
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Full name</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={p.full_name || '—'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 font-medium cursor-not-allowed"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Roll number / Student ID</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={p.roll_number || p.admission_number || '—'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 font-mono cursor-not-allowed"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Date of birth</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={p.date_of_birth || 'Not recorded'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 cursor-not-allowed"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">Gender</label>
+                  <input
+                    type="text"
+                    readOnly
+                    value={p.gender || 'Not recorded'}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 cursor-not-allowed"
+                  />
+                </div>
+
+                {/* Editable Blood Group Field */}
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#085447] mb-1">
+                    Blood group (Editable)
+                  </label>
+                  <select
+                    value={bloodGroup}
+                    onChange={(e) => setBloodGroup(e.target.value)}
+                    className="w-full rounded-lg border border-[#085447]/40 bg-white px-2.5 py-2 text-slate-900 font-semibold focus:outline-none focus:border-[#085447]"
+                  >
+                    <option value="">Select</option>
+                    {BLOOD_GROUPS.map((bg) => (
+                      <option key={bg} value={bg}>
+                        {bg}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Department</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={p.department_name || '—'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 cursor-not-allowed"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Current semester</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={
+                    p.current_semester
+                      ? `Semester ${p.current_semester}${p.section ? ` · Section ${p.section}` : ''}`
+                      : '—'
+                  }
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 cursor-not-allowed"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Contact Information (Read-Only - Synced from Class Teacher) */}
+          <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Contact information</h2>
+              <p className="text-[11px] text-slate-400">Synced with your Class Teacher's student register</p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Registered email</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={p.email || 'Not recorded'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 cursor-not-allowed"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Phone number</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={p.phone || 'Not recorded'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 cursor-not-allowed"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Residential address</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={p.address || 'Not recorded'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 cursor-not-allowed"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Guardian Information (Read-Only - Synced from Class Teacher) */}
+          <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Guardian information</h2>
+              <p className="text-[11px] text-slate-400">Primary parent / emergency contact verified by Class Teacher</p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Guardian full name</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={p.guardian_name || 'Not recorded'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 cursor-not-allowed"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Relationship</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={p.guardian_relationship || 'Parent / Guardian'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 cursor-not-allowed"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Guardian phone</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={p.guardian_phone || 'Not recorded'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 cursor-not-allowed"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">Guardian email</label>
+                <input
+                  type="text"
+                  readOnly
+                  value={p.guardian_email || 'Not recorded'}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-slate-700 cursor-not-allowed"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default StudentProfile;

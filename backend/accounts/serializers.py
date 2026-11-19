@@ -24,8 +24,9 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         return token
 
     def validate(self, attrs):
-        # Resolve case-insensitive username or email to canonical username before authentication
+        # Step 1: Resolve case-insensitive username OR email to canonical username
         raw_login = attrs.get(self.username_field, '')
+        matched_user = None
         if isinstance(raw_login, str):
             clean_login = raw_login.strip()
             matched_user = CustomUser.objects.filter(
@@ -34,19 +35,59 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             if matched_user:
                 attrs[self.username_field] = matched_user.username
             else:
-                attrs[self.username_field] = clean_login
+                # No account found with this identifier — give a clear error immediately
+                raise AuthenticationFailed({
+                    "detail": "No account found with that username or email address.",
+                    "code": "user_not_found"
+                })
 
-        data = super().validate(attrs)
+        # Step 2: Check account status BEFORE attempting password verification
+        # (gives specific blocked-account messages instead of generic "wrong credentials")
+        if matched_user:
+            if matched_user.account_status == CustomUser.AccountStatus.PENDING:
+                raise AuthenticationFailed({
+                    "detail": (
+                        "Your account is awaiting Class Teacher approval. "
+                        "You will be notified once it is approved."
+                    ),
+                    "code": "account_pending"
+                })
+            elif matched_user.account_status == CustomUser.AccountStatus.REJECTED:
+                reason = f": {matched_user.rejection_reason}" if matched_user.rejection_reason else "."
+                raise AuthenticationFailed({
+                    "detail": f"Your account registration was declined{reason}",
+                    "code": "account_rejected"
+                })
+            elif matched_user.account_status == CustomUser.AccountStatus.SUSPENDED:
+                raise AuthenticationFailed({
+                    "detail": "Your account has been suspended. Please contact the administration.",
+                    "code": "account_suspended"
+                })
+            elif not matched_user.is_active:
+                raise AuthenticationFailed({
+                    "detail": "Your account is disabled. Please contact the administration.",
+                    "code": "account_disabled"
+                })
 
+        # Step 3: Attempt password verification via SimpleJWT
+        try:
+            data = super().validate(attrs)
+        except Exception:
+            raise AuthenticationFailed({
+                "detail": "Incorrect password. Please try again.",
+                "code": "wrong_password"
+            })
+
+        # Step 4: Final guard — ensure account is still ACTIVE after token is issued
         if self.user.account_status == CustomUser.AccountStatus.PENDING:
             raise AuthenticationFailed({
-                "detail": "Your account registration is currently pending administrative approval.",
+                "detail": "Your account is awaiting approval. Please contact your class teacher.",
                 "code": "account_pending"
             })
         elif self.user.account_status == CustomUser.AccountStatus.REJECTED:
             reason = f": {self.user.rejection_reason}" if self.user.rejection_reason else "."
             raise AuthenticationFailed({
-                "detail": f"Your account registration was rejected{reason}",
+                "detail": f"Your account registration was declined{reason}",
                 "code": "account_rejected"
             })
         elif self.user.account_status == CustomUser.AccountStatus.SUSPENDED:
@@ -56,7 +97,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             })
         elif self.user.account_status != CustomUser.AccountStatus.ACTIVE:
             raise AuthenticationFailed({
-                "detail": "Account is inactive or unverified.",
+                "detail": "Account is inactive or unverified. Contact administration.",
                 "code": "account_inactive"
             })
 
@@ -370,11 +411,15 @@ class PendingTeacherApprovalSerializer(serializers.ModelSerializer):
 # ==================== STUDENT SERIALIZERS ====================
 
 class StudentRegistrationSerializer(serializers.ModelSerializer):
-    department_code = serializers.CharField(write_only=True)
-    academic_class_id = serializers.IntegerField(write_only=True)
-    admission_number = serializers.CharField(write_only=True, max_length=50)
-    register_number = serializers.CharField(write_only=True, max_length=50)
-    roll_number = serializers.CharField(write_only=True, max_length=20)
+    username = serializers.CharField(required=False, allow_blank=True)
+    full_name = serializers.CharField(write_only=True, required=False, max_length=150)
+    class_join_code = serializers.CharField(write_only=True, required=False, max_length=30)
+    phone = serializers.CharField(write_only=True, required=False, allow_blank=True, max_length=20)
+    department_code = serializers.CharField(write_only=True, required=False)
+    academic_class_id = serializers.IntegerField(write_only=True, required=False)
+    admission_number = serializers.CharField(write_only=True, required=False, max_length=50)
+    register_number = serializers.CharField(write_only=True, required=False, max_length=50)
+    roll_number = serializers.CharField(write_only=True, required=False, max_length=20)
     date_of_birth = serializers.DateField(write_only=True, required=False, allow_null=True)
     emergency_contact = serializers.CharField(write_only=True, required=False, allow_blank=True)
     password = serializers.CharField(write_only=True, min_length=8)
@@ -383,14 +428,17 @@ class StudentRegistrationSerializer(serializers.ModelSerializer):
     class Meta:
         model = CustomUser
         fields = [
-            'username', 'email', 'first_name', 'last_name',
-            'phone_number', 'department_code', 'academic_class_id',
+            'username', 'email', 'first_name', 'last_name', 'full_name',
+            'phone', 'phone_number', 'class_join_code',
+            'department_code', 'academic_class_id',
             'admission_number', 'register_number', 'roll_number',
             'date_of_birth', 'emergency_contact',
             'password', 'confirm_password',
         ]
 
     def validate_department_code(self, value):
+        if not value:
+            return value
         from academics.models import Department
         code = value.strip().upper()
         if not Department.objects.filter(code__iexact=code, is_active=True).exists():
@@ -400,6 +448,7 @@ class StudentRegistrationSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         from academics.models import AcademicClass
         from students.models import StudentMaster, StudentAcademicEnrollment
+        import re
 
         if attrs['password'] != attrs['confirm_password']:
             raise serializers.ValidationError({"confirm_password": "Passwords do not match."})
@@ -409,69 +458,110 @@ class StudentRegistrationSerializer(serializers.ModelSerializer):
         except DjangoValidationError as e:
             raise serializers.ValidationError({"password": list(e.messages)})
 
-        dept_code = attrs['department_code'].strip().upper()
-        class_id = attrs['academic_class_id']
-        admission_number = attrs['admission_number'].strip().upper()
-        register_number = attrs['register_number'].strip().upper()
-        roll_number = attrs['roll_number'].strip().upper()
+        email = (attrs.get('email') or '').strip().lower()
+        if not email:
+            raise serializers.ValidationError({"email": "Email address is required."})
 
-        try:
-            academic_class = AcademicClass.objects.get(id=class_id, is_active=True)
-        except AcademicClass.DoesNotExist:
-            raise serializers.ValidationError({"academic_class_id": "Specified academic class does not exist."})
+        # Permanent immutable username is student's lowercase email
+        attrs['email'] = email
+        attrs['username'] = email
 
-        dept_match = False
-        if hasattr(academic_class, 'department') and academic_class.department:
-            dept_match = academic_class.department.code.upper() == dept_code
-        elif hasattr(academic_class, 'course') and academic_class.course:
-            dept_match = academic_class.course.department.code.upper() == dept_code
+        if CustomUser.objects.filter(models.Q(email__iexact=email) | models.Q(username__iexact=email)).exists():
+            raise serializers.ValidationError({"email": "An account with this email address already exists. Please log in instead."})
 
-        if not dept_match:
-            raise serializers.ValidationError({"academic_class_id": "Class does not belong to the selected department."})
+        # Process full_name
+        full_name = (attrs.get('full_name') or '').strip()
+        if full_name:
+            name_parts = full_name.split(maxsplit=1)
+            attrs['first_name'] = name_parts[0]
+            attrs['last_name'] = name_parts[1] if len(name_parts) > 1 else ''
 
-        if StudentMaster.objects.filter(admission_number=admission_number).exists():
+        # Join code validation
+        join_code = (attrs.get('class_join_code') or '').strip().upper()
+        academic_class = None
+        if join_code:
+            try:
+                academic_class = AcademicClass.objects.select_related('course__department', 'academic_year').get(
+                    join_code__iexact=join_code,
+                    is_active=True
+                )
+                attrs['_academic_class'] = academic_class
+            except AcademicClass.DoesNotExist:
+                raise serializers.ValidationError({
+                    "class_join_code": f"Invalid Class Join Code '{join_code}'. Please request the current active join code from your Class Teacher."
+                })
+        else:
+            # Fallback to legacy academic_class_id
+            class_id = attrs.get('academic_class_id')
+            if not class_id:
+                raise serializers.ValidationError({
+                    "class_join_code": "Class Join Code is required to register."
+                })
+            try:
+                academic_class = AcademicClass.objects.select_related('course__department', 'academic_year').get(id=class_id, is_active=True)
+                attrs['_academic_class'] = academic_class
+            except AcademicClass.DoesNotExist:
+                raise serializers.ValidationError({"academic_class_id": "Specified academic class does not exist."})
+
+        # Optional admission / register number check
+        adm_no = (attrs.get('admission_number') or '').strip().upper()
+        if adm_no and StudentMaster.objects.filter(admission_number=adm_no).exists():
             raise serializers.ValidationError({"admission_number": "Admission number already registered."})
 
-        if StudentMaster.objects.filter(register_number=register_number).exists():
+        reg_no = (attrs.get('register_number') or '').strip().upper()
+        if reg_no and StudentMaster.objects.filter(register_number=reg_no).exists():
             raise serializers.ValidationError({"register_number": "Register number already registered."})
 
-        if StudentAcademicEnrollment.objects.filter(academic_class=academic_class, roll_number=roll_number).exists():
-            raise serializers.ValidationError({"roll_number": f"Roll number {roll_number} already exists in this class."})
+        roll_no = (attrs.get('roll_number') or '').strip().upper()
+        if roll_no and StudentAcademicEnrollment.objects.filter(academic_class=academic_class, roll_number=roll_no).exists():
+            raise serializers.ValidationError({"roll_number": f"Roll number {roll_no} already exists in this class."})
 
         return attrs
 
     def create(self, validated_data):
+        import uuid
         from academics.models import Department, AcademicClass
         from students.models import StudentMaster, StudentAcademicEnrollment
 
-        dept_code = validated_data.pop('department_code').strip().upper()
-        class_id = validated_data.pop('academic_class_id')
-        admission_number = validated_data.pop('admission_number').strip().upper()
-        register_number = validated_data.pop('register_number').strip().upper()
-        roll_number = validated_data.pop('roll_number').strip().upper()
+        academic_class = validated_data.pop('_academic_class', None)
+        validated_data.pop('full_name', None)
+        validated_data.pop('class_join_code', None)
+        validated_data.pop('department_code', None)
+        validated_data.pop('academic_class_id', None)
+        
+        phone = validated_data.pop('phone', None)
+        if phone and not validated_data.get('phone_number'):
+            validated_data['phone_number'] = phone
+
+        token = uuid.uuid4().hex[:6].upper()
+        admission_number = (validated_data.pop('admission_number', None) or f"ADM-P-{token}").strip().upper()
+        register_number = (validated_data.pop('register_number', None) or f"REG-P-{token}").strip().upper()
+        roll_number = (validated_data.pop('roll_number', None) or f"P-{token[:4]}").strip().upper()
         date_of_birth = validated_data.pop('date_of_birth', None)
-        emergency_contact = validated_data.pop('emergency_contact', '')
-        validated_data.pop('confirm_password')
+        emergency_contact = validated_data.pop('emergency_contact', '') or validated_data.get('phone_number', '')
+        validated_data.pop('confirm_password', None)
         password = validated_data.pop('password')
 
-        department = Department.objects.get(code__iexact=dept_code, is_active=True)
-        academic_class = AcademicClass.objects.get(id=class_id)
+        department = academic_class.course.department if (academic_class and academic_class.course) else None
 
         user = CustomUser.objects.create_user(
             role=CustomUser.Role.STUDENT,
             account_status=CustomUser.AccountStatus.PENDING,
             password=password,
+            requested_department=department,
             **validated_data
         )
 
         student_master = StudentMaster.objects.create(
             user=user,
             department=department,
+            course=academic_class.course if academic_class else None,
             admission_number=admission_number,
             register_number=register_number,
             date_of_birth=date_of_birth,
             emergency_contact=emergency_contact,
-            academic_status=StudentMaster.AcademicStatus.PENDING
+            academic_status=StudentMaster.AcademicStatus.PENDING,
+            is_approved=False
         )
 
         StudentAcademicEnrollment.objects.create(

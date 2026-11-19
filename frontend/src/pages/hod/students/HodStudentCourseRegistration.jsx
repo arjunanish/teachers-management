@@ -40,9 +40,24 @@ export default function HodStudentCourseRegistration() {
   const [batchesList, setBatchesList] = useState([]);
 
   // Selected Cohort Filters
-  const [selectedBatch, setSelectedBatch] = useState('');
-  const [selectedYear, setSelectedYear] = useState('1');
-  const [selectedSemester, setSelectedSemester] = useState('1');
+  const [selectedBatch, setSelectedBatch] = useState(
+    location.state?.batch || 
+    location.state?.student?.batch_name || 
+    location.state?.student?.academic_year_name || 
+    ''
+  );
+  const [selectedYear, setSelectedYear] = useState(() => {
+    const sem = location.state?.semester || location.state?.student?.current_semester || location.state?.student?.semester;
+    if (sem) {
+      const yr = Math.ceil(Number(sem) / 2);
+      return String(yr || 1);
+    }
+    return '1';
+  });
+  const [selectedSemester, setSelectedSemester] = useState(() => {
+    const sem = location.state?.semester || location.state?.student?.current_semester || location.state?.student?.semester;
+    return sem ? String(sem) : '1';
+  });
 
   // Student State & Live Data
   const [students, setStudents] = useState([]);
@@ -174,25 +189,30 @@ export default function HodStudentCourseRegistration() {
       setStudents(mapped);
       setCurrentPage(1);
 
-      if (selectedStudent) {
-        const matched = mapped.find(st => String(st.id) === String(selectedStudent.id) || st.studentId === selectedStudent.studentId);
-        if (matched) setSelectedStudent(matched);
-      }
+      setSelectedStudent(prev => {
+        if (!prev) return null;
+        const matched = mapped.find(st => String(st.id) === String(prev.id) || st.studentId === prev.studentId);
+        return matched || prev;
+      });
     } catch (err) {
       console.error('Failed to load students:', err);
       setStudents([]);
     } finally {
       setLoading(false);
     }
-  }, [currentAcademicClass?.id, selectedStudent]);
+  }, [currentAcademicClass?.id]);
 
   useEffect(() => {
     fetchStudents();
   }, [fetchStudents]);
 
   // 3. Fetch Registered Papers for Selected Student from Backend API
+  const selectedStudentId = selectedStudent?.student_id || selectedStudent?.id || selectedStudent?.studentId;
+  const selectedEnrollmentId = selectedStudent?.enrollment_id;
+  const selectedStudentIsRegistered = selectedStudent?.is_registered;
+
   const fetchStudentRegistrationDetails = useCallback(async () => {
-    if (!selectedStudent) {
+    if (!selectedStudentId) {
       setRegistrationConfigData(null);
       return;
     }
@@ -203,9 +223,10 @@ export default function HodStudentCourseRegistration() {
 
       if (typeof hodService.getRegistrationConfig === 'function') {
         data = await hodService.getRegistrationConfig({
-          student_id: selectedStudent.student_id || selectedStudent.id,
-          enrollment_id: selectedStudent.enrollment_id || selectedStudent.id,
-          semester: selectedSemester
+          student_id: selectedStudentId,
+          enrollment_id: selectedEnrollmentId,
+          semester: selectedSemester,
+          academic_class_id: currentAcademicClass?.id
         });
       }
 
@@ -216,7 +237,6 @@ export default function HodStudentCourseRegistration() {
         });
 
         const subjects = basketData?.subjects || [];
-        const isStudentReg = selectedStudent.is_registered;
 
         data = {
           available_papers: subjects.map((sub, idx) => ({
@@ -227,7 +247,7 @@ export default function HodStudentCourseRegistration() {
             paper_type: sub.paper_type || 'CORE',
             faculty_name: sub.teacher_name || sub.assigned_teacher_name || 'Faculty Assigned'
           })),
-          already_registered_ids: isStudentReg ? subjects.map((s, idx) => String(s.basket_item_id || s.id || idx)) : [],
+          already_registered_ids: selectedStudentIsRegistered ? subjects.map((s, idx) => String(s.basket_item_id || s.id || idx)) : [],
           required_count: subjects.length || 6
         };
       }
@@ -239,7 +259,7 @@ export default function HodStudentCourseRegistration() {
     } finally {
       setPapersLoading(false);
     }
-  }, [selectedStudent, selectedSemester, currentAcademicClass?.id]);
+  }, [selectedStudentId, selectedEnrollmentId, selectedStudentIsRegistered, selectedSemester, currentAcademicClass?.id]);
 
   useEffect(() => {
     fetchStudentRegistrationDetails();

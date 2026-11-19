@@ -12,7 +12,19 @@ import Unauthorized from './pages/Unauthorized';
 // Dashboards & Portals
 import AdminDashboard from './pages/AdminDashboard';
 import AdminPortal from './pages/admin/AdminPortal';
-import StudentDashboard from './pages/StudentDashboard';
+
+// Student Portal Layout & Modular Pages
+import StudentLayout from './pages/layout/StudentLayout';
+import StudentDashboard from './pages/students/StudentDashboard';
+import StudentAttendance from './pages/students/StudentAttendance';
+import StudentMarks from './pages/students/StudentMarks';
+import StudentCourseRegistration from './pages/students/StudentCourseRegistration';
+import { 
+  StudentProfile, 
+  StudentProgressReport, 
+  StudentDisciplinary, 
+  StudentNotes 
+} from './pages/students/StudentOtherPages';
 
 // HOD Layout & Main Hub
 import HodLayout from './layouts/HodLayout';
@@ -189,7 +201,17 @@ export default function App() {
 
           {/* Student Scope */}
           <Route element={<ProtectedRoute allowedRoles={['STUDENT']} />}>
-            <Route path="/student/dashboard" element={<StudentDashboard />} />
+            <Route path="/student" element={<StudentLayout />}>
+              <Route index element={<Navigate to="/student/dashboard" replace />} />
+              <Route path="dashboard" element={<StudentDashboard />} />
+              <Route path="attendance" element={<StudentAttendance />} />
+              <Route path="marks" element={<StudentMarks />} />
+              <Route path="course-registration" element={<StudentCourseRegistration />} />
+              <Route path="profile" element={<StudentProfile />} />
+              <Route path="progress-report" element={<StudentProgressReport />} />
+              <Route path="disciplinary" element={<StudentDisciplinary />} />
+              <Route path="notes" element={<StudentNotes />} />
+            </Route>
           </Route>
 
           {/* Fallback to Login */}

@@ -17,6 +17,7 @@ import {
   MapPin,
   FileText,
   UserMinus,
+  Trash2,
   Save,
   X
 } from 'lucide-react';
@@ -31,6 +32,15 @@ export default function StudentProfileDetail({ studentId, onBack }) {
   // Edit Profile Modal State
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editFormData, setEditFormData] = useState({
+    admission_number: '',
+    register_number: '',
+    roll_number: '',
+    government_id: '',
+    father_name: '',
+    mother_name: '',
+    guardian_phone: '',
+    guardian_email: '',
+    address: '',
     phone: '',
     email: '',
     date_of_birth: '',
@@ -38,17 +48,85 @@ export default function StudentProfileDetail({ studentId, onBack }) {
     apaar_id: '',
     emergency_contact: '',
     guardian_name: '',
-    guardian_phone: '',
-    guardian_relationship: '',
-    guardian_email: ''
+    guardian_relationship: 'Parent'
   });
   const [isSaving, setIsSaving] = useState(false);
+
+  // Historical Semester Marks State
+  const [historicalMarks, setHistoricalMarks] = useState([]);
+  const [loadingMarks, setLoadingMarks] = useState(false);
+  const [markModalOpen, setMarkModalOpen] = useState(false);
+  const [selectedSemester, setSelectedSemester] = useState(1);
+  const [markForm, setMarkForm] = useState({
+    sgpa: '',
+    total_marks: '',
+    max_marks: '600',
+    percentage: '',
+    credits_earned: '',
+    result_status: 'PASSED',
+    remarks: ''
+  });
+  const [savingMark, setSavingMark] = useState(false);
 
   // Drop Student State
   const [isDropConfirmOpen, setIsDropConfirmOpen] = useState(false);
   const [isDropping, setIsDropping] = useState(false);
 
-  const tabs = ['Attendance', 'Profile', 'Internals', 'Course Registration'];
+  // Delete Student State
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const tabs = ['Attendance', 'Profile', 'Historical Marks', 'Internals', 'Course Registration'];
+
+  const fetchHistoricalMarks = async () => {
+    try {
+      setLoadingMarks(true);
+      const res = await teacherService.getHistoricalMarks(studentId);
+      setHistoricalMarks(Array.isArray(res) ? res : []);
+    } catch (err) {
+      console.error('Failed to load historical marks:', err);
+    } finally {
+      setLoadingMarks(false);
+    }
+  };
+
+  const handleOpenMarkModal = (semNum, mark) => {
+    setSelectedSemester(semNum);
+    setMarkForm({
+      sgpa: mark?.sgpa !== null && mark?.sgpa !== undefined ? String(mark.sgpa) : '',
+      total_marks: mark?.total_marks !== null && mark?.total_marks !== undefined ? String(mark.total_marks) : '',
+      max_marks: mark?.max_marks ? String(mark.max_marks) : '600',
+      percentage: mark?.percentage !== null && mark?.percentage !== undefined ? String(mark.percentage) : '',
+      credits_earned: mark?.credits_earned !== null && mark?.credits_earned !== undefined ? String(mark.credits_earned) : '',
+      result_status: mark?.result_status || 'PASSED',
+      remarks: mark?.remarks || ''
+    });
+    setMarkModalOpen(true);
+  };
+
+  const handleSaveHistoricalMark = async (e) => {
+    e.preventDefault();
+    try {
+      setSavingMark(true);
+      await teacherService.saveHistoricalMarks(studentId, {
+        semester_number: selectedSemester,
+        sgpa: markForm.sgpa ? parseFloat(markForm.sgpa) : null,
+        total_marks: markForm.total_marks ? parseFloat(markForm.total_marks) : null,
+        max_marks: markForm.max_marks ? parseFloat(markForm.max_marks) : 600,
+        percentage: markForm.percentage ? parseFloat(markForm.percentage) : null,
+        credits_earned: markForm.credits_earned ? parseFloat(markForm.credits_earned) : null,
+        result_status: markForm.result_status,
+        remarks: markForm.remarks
+      });
+      setMarkModalOpen(false);
+      await fetchHistoricalMarks();
+      alert(`Semester ${selectedSemester} marks saved successfully.`);
+    } catch (err) {
+      alert(err?.response?.data?.detail || 'Failed to save historical marks.');
+    } finally {
+      setSavingMark(false);
+    }
+  };
 
   const fetchDossier = async () => {
     try {
@@ -59,16 +137,23 @@ export default function StudentProfileDetail({ studentId, onBack }) {
 
       // Populate edit form initial values
       setEditFormData({
+        admission_number: res.admission_number || '',
+        register_number: res.register_number || '',
+        roll_number: res.roll_number || res.progression_history?.[0]?.roll_number || '',
+        government_id: res.government_id || '',
+        father_name: res.father_name || '',
+        mother_name: res.mother_name || '',
+        guardian_phone: res.guardian_phone || res.guardian?.phone || '',
+        guardian_email: res.guardian_email || res.guardian?.email || '',
+        address: res.address || '',
         phone: res.phone || '',
         email: res.email || '',
         date_of_birth: res.date_of_birth || '',
         gender: res.gender || 'Male',
         apaar_id: res.apaar_id || '',
         emergency_contact: res.emergency_contact || '',
-        guardian_name: res.guardian?.name || '',
-        guardian_phone: res.guardian?.phone || '',
-        guardian_relationship: res.guardian?.relationship || 'Parent',
-        guardian_email: res.guardian?.email || ''
+        guardian_name: res.guardian?.name || res.father_name || '',
+        guardian_relationship: res.guardian?.relationship || 'Parent'
       });
     } catch (err) {
       console.error('Failed to load student dossier:', err);
@@ -81,6 +166,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
   useEffect(() => {
     if (studentId) {
       fetchDossier();
+      fetchHistoricalMarks();
     }
   }, [studentId]);
 
@@ -89,7 +175,31 @@ export default function StudentProfileDetail({ studentId, onBack }) {
     e.preventDefault();
     try {
       setIsSaving(true);
+      if (teacherService.updateStudentOfficialDetails) {
+        await teacherService.updateStudentOfficialDetails(studentId, {
+          admission_number: editFormData.admission_number,
+          register_number: editFormData.register_number,
+          roll_number: editFormData.roll_number,
+          government_id: editFormData.government_id,
+          father_name: editFormData.father_name,
+          mother_name: editFormData.mother_name,
+          guardian_email: editFormData.guardian_email,
+          guardian_phone: editFormData.guardian_phone,
+          address: editFormData.address,
+          date_of_birth: editFormData.date_of_birth || null,
+        });
+      }
+
       await teacherService.updateStudentProfile(studentId, {
+        admission_number: editFormData.admission_number,
+        register_number: editFormData.register_number,
+        roll_number: editFormData.roll_number,
+        government_id: editFormData.government_id,
+        father_name: editFormData.father_name,
+        mother_name: editFormData.mother_name,
+        guardian_email: editFormData.guardian_email,
+        guardian_phone: editFormData.guardian_phone,
+        address: editFormData.address,
         phone: editFormData.phone,
         email: editFormData.email,
         date_of_birth: editFormData.date_of_birth || null,
@@ -97,7 +207,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
         apaar_id: editFormData.apaar_id.trim() || null,
         emergency_contact: editFormData.emergency_contact,
         guardian: {
-          name: editFormData.guardian_name,
+          name: editFormData.guardian_name || editFormData.father_name,
           phone: editFormData.guardian_phone,
           relationship: editFormData.guardian_relationship,
           email: editFormData.guardian_email
@@ -106,7 +216,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
       setIsEditModalOpen(false);
       await fetchDossier();
     } catch (err) {
-      alert(err?.response?.data?.detail || err?.response?.data?.errors?.apaar_id?.[0] || 'Failed to update student profile.');
+      alert(err?.response?.data?.detail || err?.response?.data?.error || 'Failed to update student profile.');
     } finally {
       setIsSaving(false);
     }
@@ -129,6 +239,22 @@ export default function StudentProfileDetail({ studentId, onBack }) {
       alert(err?.response?.data?.detail || 'Failed to withdraw student.');
     } finally {
       setIsDropping(false);
+    }
+  };
+
+  // Handle Permanent Delete Student
+  const handleDeleteStudent = async () => {
+    try {
+      setIsDeleting(true);
+      const activeEnr = dossier?.progression_history?.[0];
+      await teacherService.deleteStudentPermanently(studentId, activeEnr?.enrollment_id);
+      setIsDeleteConfirmOpen(false);
+      alert('Student record, enrollments, marks, attendance, and login account have been permanently purged from the database.');
+      onBack();
+    } catch (err) {
+      alert(err?.response?.data?.detail || err?.response?.data?.message || 'Failed to delete student.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -204,6 +330,13 @@ export default function StudentProfileDetail({ studentId, onBack }) {
             className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-semibold transition cursor-pointer"
           >
             <UserMinus className="w-3.5 h-3.5" /> Drop from Class
+          </button>
+          <button
+            onClick={() => setIsDeleteConfirmOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold shadow-sm transition cursor-pointer"
+            title="Permanently purge student from database"
+          >
+            <Trash2 className="w-3.5 h-3.5" /> Delete Student
           </button>
         </div>
       </div>
@@ -726,6 +859,244 @@ export default function StudentProfileDetail({ studentId, onBack }) {
           </div>
         )}
 
+        {/* ============================================================== */}
+        {/* TAB 2.5: HISTORICAL SEMESTER MARKS VIEW (SEM 1..5)             */}
+        {/* ============================================================== */}
+        {activeTab === 'Historical Marks' && (
+          <div className="space-y-5">
+            <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Historical Semester Grades & SGPA (Semesters 1 to 5)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Official historical academic records maintained by the Class Teacher.
+                  </p>
+                </div>
+              </div>
+
+              {loadingMarks ? (
+                <div className="py-8 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin text-teal-700" />
+                  <span>Loading semester marks...</span>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50/70 border-b border-slate-200 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                      <tr>
+                        <th className="py-3 px-4">Semester</th>
+                        <th className="py-3 px-4">SGPA</th>
+                        <th className="py-3 px-4">Marks Obtained / Max</th>
+                        <th className="py-3 px-4">Percentage</th>
+                        <th className="py-3 px-4">Credits Earned</th>
+                        <th className="py-3 px-4">Result Status</th>
+                        <th className="py-3 px-4">Remarks</th>
+                        <th className="py-3 px-4 text-center">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {[1, 2, 3, 4, 5].map((semNum) => {
+                        const mark = historicalMarks.find(m => m.semester_number === semNum);
+                        return (
+                          <tr key={semNum} className="hover:bg-slate-50/60 transition">
+                            <td className="py-3 px-4 font-bold text-slate-900">
+                              Semester {semNum}
+                            </td>
+                            <td className="py-3 px-4 font-mono font-bold text-teal-800">
+                              {mark?.sgpa !== null && mark?.sgpa !== undefined ? Number(mark.sgpa).toFixed(2) : '—'}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-slate-700">
+                              {mark?.total_marks !== null && mark?.total_marks !== undefined ? `${mark.total_marks} / ${mark.max_marks || 600}` : '—'}
+                            </td>
+                            <td className="py-3 px-4 font-mono font-medium text-slate-700">
+                              {mark?.percentage !== null && mark?.percentage !== undefined ? `${mark.percentage}%` : '—'}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-slate-600">
+                              {mark?.credits_earned !== null && mark?.credits_earned !== undefined ? mark.credits_earned : '—'}
+                            </td>
+                            <td className="py-3 px-4">
+                              {mark ? (
+                                <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                  mark.result_status === 'PASSED'
+                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                }`}>
+                                  {mark.result_status}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-slate-400 font-medium">Pending Entry</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-slate-500 text-[11px] truncate max-w-xs">
+                              {mark?.remarks || '—'}
+                            </td>
+                            <td className="py-3 px-4 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenMarkModal(semNum, mark)}
+                                className="px-3 py-1 bg-slate-100 hover:bg-teal-50 hover:text-teal-800 text-slate-700 rounded-lg text-xs font-semibold transition border border-slate-200/80 cursor-pointer"
+                              >
+                                {mark ? 'Edit Marks' : 'Enter Marks'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Mark Entry Modal */}
+        {markModalOpen && (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 animate-scaleUp">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Semester {selectedSemester} Marks Record
+                  </h3>
+                  <p className="text-xs text-slate-500">{fullName}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMarkModalOpen(false)}
+                  className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 transition cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveHistoricalMark} className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">SGPA</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="10"
+                      placeholder="e.g. 8.45"
+                      value={markForm.sgpa}
+                      onChange={(e) => setMarkForm({ ...markForm, sgpa: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Credits Earned</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      placeholder="e.g. 20"
+                      value={markForm.credits_earned}
+                      onChange={(e) => setMarkForm({ ...markForm, credits_earned: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Total Marks</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      placeholder="e.g. 520"
+                      value={markForm.total_marks}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const max = markForm.max_marks || 600;
+                        const pct = val && max ? ((parseFloat(val) / parseFloat(max)) * 100).toFixed(2) : '';
+                        setMarkForm({ ...markForm, total_marks: val, percentage: pct });
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Max Marks</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={markForm.max_marks}
+                      onChange={(e) => {
+                        const max = e.target.value;
+                        const val = markForm.total_marks;
+                        const pct = val && max ? ((parseFloat(val) / parseFloat(max)) * 100).toFixed(2) : '';
+                        setMarkForm({ ...markForm, max_marks: max, percentage: pct });
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Percentage (%)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max="100"
+                      placeholder="e.g. 86.67"
+                      value={markForm.percentage}
+                      onChange={(e) => setMarkForm({ ...markForm, percentage: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Result Status</label>
+                    <select
+                      value={markForm.result_status}
+                      onChange={(e) => setMarkForm({ ...markForm, result_status: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
+                    >
+                      <option value="PASSED">PASSED</option>
+                      <option value="FAILED">FAILED / BACKLOG</option>
+                      <option value="WITHHELD">WITHHELD</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Remarks</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. First class with distinction"
+                    value={markForm.remarks}
+                    onChange={(e) => setMarkForm({ ...markForm, remarks: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
+                  />
+                </div>
+
+                <div className="p-4 bg-slate-50 -mx-6 -mb-6 mt-4 border-t border-slate-100 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMarkModalOpen(false)}
+                    className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingMark}
+                    className="px-5 py-2 bg-teal-800 hover:bg-teal-900 disabled:opacity-50 text-white rounded-xl text-xs font-semibold shadow-sm transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {savingMark ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    Save Semester Marks
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
         {isEditModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden animate-scaleUp">
@@ -743,6 +1114,85 @@ export default function StudentProfileDetail({ studentId, onBack }) {
             </div>
 
             <form onSubmit={handleSaveProfile} className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+              <div>
+                <h4 className="text-xs font-bold text-[#0D5C46] uppercase tracking-wider mb-2 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#0D5C46]" />
+                  Official Student Credentials (Class Teacher Only)
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs mb-3">
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Admission Number</label>
+                    <input
+                      type="text"
+                      value={editFormData.admission_number}
+                      onChange={(e) => setEditFormData({ ...editFormData, admission_number: e.target.value.toUpperCase() })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Register Number</label>
+                    <input
+                      type="text"
+                      value={editFormData.register_number}
+                      onChange={(e) => setEditFormData({ ...editFormData, register_number: e.target.value.toUpperCase() })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Roll Number</label>
+                    <input
+                      type="text"
+                      value={editFormData.roll_number}
+                      onChange={(e) => setEditFormData({ ...editFormData, roll_number: e.target.value.toUpperCase() })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs mb-3">
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Government ID (Aadhaar / ID)</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 12-digit Aadhaar"
+                      value={editFormData.government_id}
+                      onChange={(e) => setEditFormData({ ...editFormData, government_id: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Permanent Address</label>
+                    <input
+                      type="text"
+                      placeholder="Residential address"
+                      value={editFormData.address}
+                      onChange={(e) => setEditFormData({ ...editFormData, address: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs mb-3">
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Father's Name</label>
+                    <input
+                      type="text"
+                      value={editFormData.father_name}
+                      onChange={(e) => setEditFormData({ ...editFormData, father_name: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 font-semibold mb-1">Mother's Name</label>
+                    <input
+                      type="text"
+                      value={editFormData.mother_name}
+                      onChange={(e) => setEditFormData({ ...editFormData, mother_name: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
+                    />
+                  </div>
+                </div>
+              </div>
               <div>
                 <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">
                   Student Contact & Info
@@ -909,6 +1359,46 @@ export default function StudentProfileDetail({ studentId, onBack }) {
               >
                 {isDropping ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : null}
                 Yes, Drop Student
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* MODAL 3: PERMANENT DELETE CONFIRMATION DIALOG                  */}
+      {/* ============================================================== */}
+      {isDeleteConfirmOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 animate-scaleUp text-center">
+            <div className="w-12 h-12 rounded-full bg-red-100 border border-red-200 text-red-600 flex items-center justify-center mx-auto">
+              <Trash2 className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Permanently Delete Student?</h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Are you sure you want to permanently delete <span className="font-bold text-slate-800">{fullName}</span>?
+              </p>
+              <div className="p-3 mt-3 bg-red-50 rounded-xl border border-red-200 text-[11px] text-red-700 text-left space-y-1">
+                <p className="font-bold">⚠️ Warning: Full Database Purge</p>
+                <p>This will permanently purge this student record, their academic enrollments, attendance records, internal marks, course registrations, and their login credentials from the database. This action cannot be undone.</p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-center gap-2 pt-2">
+              <button
+                onClick={() => setIsDeleteConfirmOpen(false)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={isDeleting}
+                onClick={handleDeleteStudent}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1 cursor-pointer"
+              >
+                {isDeleting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : null}
+                Yes, Permanently Delete
               </button>
             </div>
           </div>

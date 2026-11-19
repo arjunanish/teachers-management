@@ -49,7 +49,22 @@ class StudentMaster(models.Model):
         default='Male',
         blank=True
     )
+    blood_group = models.CharField(max_length=10, blank=True, default='')
     emergency_contact = models.CharField(max_length=15, blank=True)
+    government_id = models.CharField(
+        max_length=50,
+        blank=True,
+        default='',
+        help_text="Aadhaar / National ID / Govt ID"
+    )
+    father_name = models.CharField(max_length=150, blank=True, default='')
+    mother_name = models.CharField(max_length=150, blank=True, default='')
+    guardian_relationship = models.CharField(max_length=50, blank=True, default='Parent / Guardian')
+    guardian_email = models.EmailField(blank=True, default='')
+    guardian_phone = models.CharField(max_length=20, blank=True, default='')
+    address = models.TextField(blank=True, default='')
+    photo = models.TextField(blank=True, default='', help_text="Base64 or URL of student photo")
+    is_approved = models.BooleanField(default=False, db_index=True)
     academic_status = models.CharField(
         max_length=20,
         choices=AcademicStatus.choices,
@@ -63,6 +78,37 @@ class StudentMaster(models.Model):
         ordering = ['admission_number']
         verbose_name = 'Student Master'
         verbose_name_plural = 'Students Master Records'
+
+    @property
+    def latest_enrollment(self):
+        return (
+            self.enrollments.filter(status__in=['ENROLLED', 'ACTIVE']).order_by('-created_at').first() or
+            self.enrollments.order_by('-created_at').first()
+        )
+
+    @property
+    def academic_class(self):
+        enr = self.latest_enrollment
+        return enr.academic_class if enr else None
+
+    @property
+    def batch(self):
+        ac = self.academic_class
+        return ac.academic_year if ac else None
+
+    @property
+    def admission_batch(self):
+        return self.batch
+
+    @property
+    def current_semester(self):
+        ac = self.academic_class
+        return ac.current_semester if ac else 1
+
+    @property
+    def class_teacher(self):
+        ac = self.academic_class
+        return ac.class_teacher if ac else None
 
     @property
     def age(self):
@@ -329,3 +375,52 @@ class StudentFine(models.Model):
 
     def __str__(self):
         return f"{self.enrollment.student} - {self.fine_type} (₹{self.amount})"
+
+
+class HistoricalSemesterMark(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    student = models.ForeignKey(
+        StudentMaster,
+        on_delete=models.CASCADE,
+        related_name='historical_marks'
+    )
+    semester_number = models.PositiveSmallIntegerField(
+        help_text="Historical semester number (e.g. 1 to 5)"
+    )
+    sgpa = models.DecimalField(max_digits=4, decimal_places=2, null=True, blank=True)
+    total_marks = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    max_marks = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True, default=600.00)
+    percentage = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    credits_earned = models.DecimalField(max_digits=4, decimal_places=1, null=True, blank=True)
+    result_status = models.CharField(
+        max_length=20,
+        choices=[('PASSED', 'Passed'), ('FAILED', 'Failed / Backlog'), ('WITHHELD', 'Withheld')],
+        default='PASSED'
+    )
+    subject_marks = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Subject breakdown: [{'code': '...', 'title': '...', 'marks': 85, 'max_marks': 100, 'grade': 'A+'}]"
+    )
+    remarks = models.TextField(blank=True, default='')
+    entered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='entered_historical_marks'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['student', 'semester_number']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['student', 'semester_number'],
+                name='unique_student_historical_semester'
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.student.admission_number} - Semester {self.semester_number} (SGPA: {self.sgpa})"

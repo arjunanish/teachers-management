@@ -12,6 +12,7 @@ import {
   Clock,
   Loader2,
   History,
+  Trash2,
   AlertCircle
 } from 'lucide-react';
 import apiClient from '../../api/client';
@@ -36,6 +37,35 @@ export default function TeacherApprovals() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
+  // Student Approval Modal State
+  const [approvalModalItem, setApprovalModalItem] = useState(null);
+  const [studentToDelete, setStudentToDelete] = useState(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [approvalForm, setApprovalForm] = useState({
+    admission_number: '',
+    register_number: '',
+    roll_number: '',
+    government_id: '',
+    father_name: '',
+    mother_name: '',
+    guardian_email: '',
+    guardian_phone: ''
+  });
+
+  const handleOpenApprovalModal = (req) => {
+    setApprovalModalItem(req);
+    setApprovalForm({
+      admission_number: req.admission_number || '',
+      register_number: req.register_number || '',
+      roll_number: req.roll_number || '',
+      government_id: req.government_id || '',
+      father_name: req.father_name || '',
+      mother_name: req.mother_name || '',
+      guardian_email: req.guardian_email || '',
+      guardian_phone: req.guardian_phone || ''
+    });
+  };
+
   // Load live data from backend API
   const loadApprovalsData = async () => {
     try {
@@ -56,12 +86,13 @@ export default function TeacherApprovals() {
   }, []);
 
   // Handle Approve or Deny Action
-  const handleAction = async (id, actionType, category) => {
+  const handleAction = async (id, actionType, category, extraData = {}) => {
     try {
       setActionLoadingId(id);
       await apiClient.post(`/faculty/approvals/${id}/action/`, {
         action: actionType, // 'APPROVE' | 'DENY'
-        category: category  // 'APPROVAL' | 'LEAVE' | 'STUDENT'
+        category: category, // 'APPROVAL' | 'LEAVE' | 'STUDENT'
+        ...extraData
       });
 
       // Optimistic Local State Update
@@ -99,6 +130,31 @@ export default function TeacherApprovals() {
       alert('Failed to process approval action. Please try again.');
     } finally {
       setActionLoadingId(null);
+    }
+  };
+
+  const handlePermanentDelete = async () => {
+    if (!studentToDelete) return;
+    try {
+      setIsDeleting(true);
+      const targetId = studentToDelete.student_id || studentToDelete.id;
+      await apiClient.delete(`/faculty/students/${targetId}/delete/`);
+      setData((prev) => {
+        const next = { ...prev };
+        next.registered_students = (next.registered_students || []).filter(
+          (r) => r.id !== studentToDelete.id && r.student_id !== studentToDelete.student_id
+        );
+        next.registered_history = (next.registered_history || []).filter(
+          (r) => r.id !== studentToDelete.id && r.student_id !== studentToDelete.student_id
+        );
+        next.counts.registered_students = next.registered_students.length;
+        return next;
+      });
+      setStudentToDelete(null);
+    } catch (err) {
+      alert(err?.response?.data?.detail || err?.response?.data?.message || 'Failed to delete student.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -141,7 +197,9 @@ export default function TeacherApprovals() {
       if (q) {
         const matchName = (item.student_name || '').toLowerCase().includes(q);
         const matchApp = (item.application_id || '').toLowerCase().includes(q);
-        if (!matchName && !matchApp) return false;
+        const matchEmail = (item.email || '').toLowerCase().includes(q);
+        const matchUser = (item.username || '').toLowerCase().includes(q);
+        if (!matchName && !matchApp && !matchEmail && !matchUser) return false;
       }
       return true;
     });
@@ -675,10 +733,11 @@ export default function TeacherApprovals() {
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50/70 border-b border-slate-200 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
               <tr>
-                <th className="py-3 px-4 w-12">#</th>
-                <th className="py-3 px-4">Student Name</th>
-                <th className="py-3 px-4">Application ID</th>
-                <th className="py-3 px-4">Course</th>
+                <th className="py-3 px-4 w-10">#</th>
+                <th className="py-3 px-4">Student & Account</th>
+                <th className="py-3 px-4">Contact & DOB</th>
+                <th className="py-3 px-4">Batch & Cohort</th>
+                <th className="py-3 px-4">App ID / Adm No.</th>
                 <th className="py-3 px-4">Submitted On</th>
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-center">Action</th>
@@ -687,7 +746,7 @@ export default function TeacherApprovals() {
             <tbody className="divide-y divide-slate-100">
               {filteredRegistered.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="py-12 text-center text-slate-400 font-medium">
+                  <td colSpan="8" className="py-12 text-center text-slate-400 font-medium">
                     No student registrations found matching your criteria.
                   </td>
                 </tr>
@@ -695,9 +754,28 @@ export default function TeacherApprovals() {
                 filteredRegistered.map((req, idx) => (
                   <tr key={req.id || idx} className="hover:bg-slate-50/60 transition">
                     <td className="py-3 px-4 text-slate-400 font-mono">{idx + 1}</td>
-                    <td className="py-3 px-4 font-bold text-slate-900">{req.student_name}</td>
-                    <td className="py-3 px-4 font-mono font-medium text-slate-700 text-[11px]">{req.application_id}</td>
-                    <td className="py-3 px-4 text-slate-600">{req.course}</td>
+                    <td className="py-3 px-4">
+                      <div className="font-bold text-slate-900">{req.student_name}</div>
+                      <div className="text-[11px] text-slate-500 font-mono flex items-center gap-1.5 mt-0.5">
+                        <span className="text-[#085447] font-semibold">{req.email || req.username}</span>
+                        {req.username && req.email && req.username !== req.email && (
+                          <span className="text-slate-400 font-normal">(@{req.username})</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="text-slate-800 font-medium">{req.phone || '—'}</div>
+                      <div className="text-[11px] text-slate-400 font-mono mt-0.5">DOB: {req.date_of_birth || '—'}</div>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="text-slate-800 font-medium">{req.course}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {req.batch ? `${req.batch} · ` : ''}{req.semester_label || 'Current Sem'}
+                      </div>
+                    </td>
+                    <td className="py-3 px-4 font-mono font-medium text-slate-700 text-[11px]">
+                      {req.admission_number || req.application_id}
+                    </td>
                     <td className="py-3 px-4 text-slate-500 font-mono text-[11px]">{req.submitted_on}</td>
                     <td className="py-3 px-4">
                       <span
@@ -716,11 +794,11 @@ export default function TeacherApprovals() {
                       {req.status === 'Pending' ? (
                         <div className="flex items-center justify-center gap-2">
                           <button
-                            onClick={() => handleAction(req.id, 'APPROVE', 'STUDENT')}
+                            onClick={() => handleOpenApprovalModal(req)}
                             disabled={actionLoadingId === req.id}
                             className="px-3.5 py-1 bg-[#085447] hover:bg-[#064237] text-white rounded-lg font-bold text-xs transition shadow-xs cursor-pointer disabled:opacity-50"
                           >
-                            Approve
+                            Review & Approve
                           </button>
                           <button
                             onClick={() => handleAction(req.id, 'DENY', 'STUDENT')}
@@ -729,9 +807,26 @@ export default function TeacherApprovals() {
                           >
                             Deny
                           </button>
+                          <button
+                            onClick={() => setStudentToDelete(req)}
+                            disabled={actionLoadingId === req.id}
+                            className="p-1 hover:bg-rose-100 text-rose-500 rounded-lg transition cursor-pointer"
+                            title="Permanently Delete Student"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       ) : (
-                        <span className="text-[11px] text-slate-400 text-center block font-medium">Completed</span>
+                        <div className="flex items-center justify-center gap-2">
+                          <span className="text-[11px] text-slate-400 font-medium">Completed</span>
+                          <button
+                            onClick={() => setStudentToDelete(req)}
+                            className="p-1 hover:bg-rose-100 text-slate-400 hover:text-rose-600 rounded-lg transition cursor-pointer"
+                            title="Permanently Purge Record from DB"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -741,6 +836,234 @@ export default function TeacherApprovals() {
           </table>
         </div>
       </div>
+
+      {/* Student Approval & Official Credentials Modal */}
+      {approvalModalItem && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-lg rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 animate-scaleUp">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">
+                  ENROLLMENT APPROVAL
+                </span>
+                <h3 className="text-base font-bold text-slate-900 mt-1">
+                  Approve Student: {approvalModalItem.student_name}
+                </h3>
+                <p className="text-xs text-slate-500 font-mono">
+                  {approvalModalItem.email || approvalModalItem.username || 'Student Account'} · {approvalModalItem.course}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApprovalModalItem(null)}
+                className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 transition cursor-pointer text-base font-bold"
+              >
+                &times;
+              </button>
+            </div>
+
+            {/* Registration Summary Card */}
+            <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200/70 text-xs">
+              <div className="grid grid-cols-2 gap-2.5 text-[11px]">
+                <div>
+                  <span className="text-slate-400 block font-medium">Username / Login ID:</span>
+                  <span className="font-mono font-bold text-[#085447]">{approvalModalItem.username || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block font-medium">Institutional Email:</span>
+                  <span className="font-mono font-medium text-slate-800 break-all">{approvalModalItem.email || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block font-medium">Contact Phone:</span>
+                  <span className="font-semibold text-slate-800">{approvalModalItem.phone || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block font-medium">Date of Birth:</span>
+                  <span className="font-mono text-slate-800">{approvalModalItem.date_of_birth || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block font-medium">Batch & Semester:</span>
+                  <span className="font-medium text-slate-800">
+                    {approvalModalItem.batch ? `${approvalModalItem.batch} · ` : ''}{approvalModalItem.semester_label || 'Semester'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block font-medium">Department:</span>
+                  <span className="font-medium text-slate-800">{approvalModalItem.department || 'BCA'}</span>
+                </div>
+              </div>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await handleAction(approvalModalItem.id, 'APPROVE', 'STUDENT', approvalForm);
+                setApprovalModalItem(null);
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div className="p-2.5 bg-emerald-50/60 rounded-xl border border-emerald-200/60 text-[11px] text-emerald-900 font-medium">
+                Assign official roll and admission numbers. Approving activates the account and syncs the student across rosters, course registrations, and faculty attendance/marks portals.
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Official Admission No.</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. BCA2401"
+                    value={approvalForm.admission_number}
+                    onChange={(e) => setApprovalForm({ ...approvalForm, admission_number: e.target.value.toUpperCase() })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Class Roll Number</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. 01"
+                    value={approvalForm.roll_number}
+                    onChange={(e) => setApprovalForm({ ...approvalForm, roll_number: e.target.value.toUpperCase() })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-mono font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Register Number (Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 2400123"
+                    value={approvalForm.register_number}
+                    onChange={(e) => setApprovalForm({ ...approvalForm, register_number: e.target.value.toUpperCase() })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Government ID (Aadhaar/ID)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 12-digit Aadhaar"
+                    value={approvalForm.government_id}
+                    onChange={(e) => setApprovalForm({ ...approvalForm, government_id: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Father's Name</label>
+                  <input
+                    type="text"
+                    placeholder="Father's full name"
+                    value={approvalForm.father_name}
+                    onChange={(e) => setApprovalForm({ ...approvalForm, father_name: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Mother's Name</label>
+                  <input
+                    type="text"
+                    placeholder="Mother's full name"
+                    value={approvalForm.mother_name}
+                    onChange={(e) => setApprovalForm({ ...approvalForm, mother_name: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Guardian Phone</label>
+                  <input
+                    type="tel"
+                    placeholder="Guardian phone number"
+                    value={approvalForm.guardian_phone}
+                    onChange={(e) => setApprovalForm({ ...approvalForm, guardian_phone: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Guardian Email</label>
+                  <input
+                    type="email"
+                    placeholder="Guardian email address"
+                    value={approvalForm.guardian_email}
+                    onChange={(e) => setApprovalForm({ ...approvalForm, guardian_email: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447]"
+                  />
+                </div>
+              </div>
+
+              <div className="p-4 bg-slate-50 -mx-6 -mb-6 mt-4 border-t border-slate-100 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setApprovalModalItem(null)}
+                  className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={actionLoadingId === approvalModalItem.id}
+                  className="px-5 py-2 bg-[#085447] hover:bg-[#064237] disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  {actionLoadingId === approvalModalItem.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>Approve & Activate Student</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Delete Student Confirmation Modal */}
+      {studentToDelete && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 animate-scaleUp text-center">
+            <div className="w-12 h-12 rounded-full bg-red-100 border border-red-200 text-red-600 flex items-center justify-center mx-auto">
+              <Trash2 className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Permanently Delete Student Record?</h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Are you sure you want to permanently delete <span className="font-bold text-slate-800">{studentToDelete.student_name || studentToDelete.full_name || studentToDelete.name}</span>?
+              </p>
+              <div className="p-3 mt-3 bg-red-50 rounded-xl border border-red-200 text-[11px] text-red-700 text-left space-y-1">
+                <p className="font-bold">⚠️ Warning: Full Database Purge</p>
+                <p>This will completely purge this student, their academic enrollments, attendance, internal marks, course registrations, and auth login account from the database. This action cannot be undone.</p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setStudentToDelete(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={handlePermanentDelete}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1 cursor-pointer"
+              >
+                {isDeleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                Yes, Permanently Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -10,7 +10,15 @@ from .views import (
     StudentHistoricalDossierView,
     StudentSemesterResultView,
     StudentDisciplinaryView,
-    HODInterDepartmentalStudentsView
+    HODInterDepartmentalStudentsView,
+    StudentSelfDashboardView,
+    StudentSelfAttendanceView,
+    StudentSelfMarksView,
+    StudentSelfProfileView,
+    StudentSelfProfilePhotoView,
+    StudentSelfProgressReportView,
+    StudentSelfDisciplinaryView,
+    StudentSelfCourseRegistrationView,
 )
 
 router = NoSuffixRouter()
@@ -28,6 +36,16 @@ router.register(
 )
 
 urlpatterns = [
+    # Core Student Self-Service Endpoints
+    path('me/profile/', StudentSelfProfileView.as_view(), name='student-self-profile'),
+    path('me/profile/photo/', StudentSelfProfilePhotoView.as_view(), name='student-self-profile-photo'),
+    path('me/progress-report/', StudentSelfProgressReportView.as_view(), name='student-self-progress-report'),
+    path('me/disciplinary/', StudentSelfDisciplinaryView.as_view(), name='student-self-disciplinary'),
+    path('me/dashboard/', StudentSelfDashboardView.as_view(), name='student-self-dashboard'),
+    path('me/attendance/', StudentSelfAttendanceView.as_view(), name='student-self-attendance'),
+    path('me/marks/', StudentSelfMarksView.as_view(), name='student-self-marks'),
+    path('me/course-registration/', StudentSelfCourseRegistrationView.as_view(), name='student-self-course-registration'),
+
     path(
         'inter-departmental/',
         HODInterDepartmentalStudentsView.as_view(),

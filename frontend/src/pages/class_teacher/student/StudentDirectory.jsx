@@ -10,6 +10,7 @@ import {
   Save,
   X,
   Loader2,
+  Trash2,
   CheckCircle2
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
@@ -33,6 +34,35 @@ export default function StudentDirectory({
 
   // Direct navigation to full StudentProfileDetail page
   const [selectedStudentId, setSelectedStudentId] = useState(null);
+
+  // Delete Student State
+  const [studentToDelete, setStudentToDelete] = useState(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const handleConfirmDelete = async () => {
+    if (!studentToDelete) return;
+    try {
+      setIsDeleting(true);
+      await teacherService.deleteStudentPermanently(
+        studentToDelete.student_id,
+        studentToDelete.enrollment_id || studentToDelete.id
+      );
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          students: (prev.students || []).filter(
+            (s) => s.student_id !== studentToDelete.student_id && s.id !== studentToDelete.id
+          )
+        };
+      });
+      setStudentToDelete(null);
+    } catch (err) {
+      alert(err?.response?.data?.detail || err?.response?.data?.message || 'Failed to delete student.');
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   // Add Student Modal State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -428,8 +458,13 @@ export default function StudentDirectory({
                   >
                     <td className="py-3.5 px-4">
                       <span className="text-teal-800 font-bold block">{st.full_name}</span>
-                      <div className="flex items-center gap-1.5 mt-0.5">
-                        <span className="text-[11px] text-slate-400 font-mono">{st.admission_number}</span>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                        <span className="text-[11px] text-slate-500 font-mono font-medium">{st.admission_number}</span>
+                        {(st.username || st.email) && (
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            • {st.username || st.email}
+                          </span>
+                        )}
                         {st.apaar_id && (
                           <span className="text-[10px] bg-teal-50 text-teal-800 border border-teal-200/60 px-1.5 py-0.2 rounded font-mono font-medium" title="APAAR / ABC ID">
                             {st.apaar_id}
@@ -460,16 +495,28 @@ export default function StudentDirectory({
                       )}
                     </td>
                     <td className="py-3.5 px-4 text-right">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenStudentDetail(st.student_id);
-                        }}
-                        className="p-1 hover:bg-slate-200 rounded-lg text-slate-400 hover:text-teal-800 transition cursor-pointer"
-                        title="Open Full Student Profile"
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setStudentToDelete(st);
+                          }}
+                          className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg transition cursor-pointer"
+                          title="Permanently Delete Student"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenStudentDetail(st.student_id);
+                          }}
+                          className="p-1 hover:bg-slate-200 rounded-lg text-slate-400 hover:text-teal-800 transition cursor-pointer"
+                          title="Open Full Student Profile"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -805,6 +852,45 @@ export default function StudentDirectory({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Delete Student Confirmation Modal */}
+      {studentToDelete && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 animate-scaleUp text-center">
+            <div className="w-12 h-12 rounded-full bg-red-100 border border-red-200 text-red-600 flex items-center justify-center mx-auto">
+              <Trash2 className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-slate-900">Permanently Delete Student?</h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Are you sure you want to permanently delete <span className="font-bold text-slate-800">{studentToDelete.full_name || studentToDelete.student_name || studentToDelete.name}</span> (Roll: {studentToDelete.roll_number})?
+              </p>
+              <div className="p-3 mt-3 bg-red-50 rounded-xl border border-red-200 text-[11px] text-red-700 text-left space-y-1">
+                <p className="font-bold">⚠️ Warning: Full Database Purge</p>
+                <p>This will completely purge this student, their academic enrollments, attendance, internal marks, course registrations, and auth login account from the database. This action cannot be undone.</p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setStudentToDelete(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1 cursor-pointer"
+              >
+                {isDeleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                Yes, Permanently Delete
+              </button>
+            </div>
           </div>
         </div>
       )}

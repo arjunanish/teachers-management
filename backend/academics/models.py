@@ -1,3 +1,4 @@
+import secrets
 from django.db import models
 from django.conf import settings
 from django.core.validators import MinValueValidator, MaxValueValidator
@@ -244,6 +245,33 @@ class Subject(models.Model):
         return f"{self.code} - {self.name} (Sem {self.semester_number})"
 
 
+def generate_class_join_code(academic_class=None, course_code=None, batch_year=None):
+    if academic_class:
+        if getattr(academic_class, 'course', None):
+            course_code = academic_class.course.code
+        elif getattr(academic_class, 'course_id', None):
+            from academics.models import Course
+            course_code = Course.objects.filter(id=academic_class.course_id).values_list('code', flat=True).first()
+        if getattr(academic_class, 'academic_year', None):
+            batch_year = academic_class.academic_year.name[:4]
+        elif getattr(academic_class, 'academic_year_id', None):
+            from academics.models import AcademicYear
+            batch_name = AcademicYear.objects.filter(id=academic_class.academic_year_id).values_list('name', flat=True).first()
+            if batch_name:
+                batch_year = batch_name[:4]
+
+    c_prefix = ((course_code or 'CLS')[:4]).upper()
+    b_suffix = (str(batch_year)[-2:] if batch_year else '24')
+    prefix = f"{c_prefix}{b_suffix}-"
+    alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+    for _ in range(50):
+        suffix = ''.join(secrets.choice(alphabet) for _ in range(5))
+        candidate = f"{prefix}{suffix}"
+        if not AcademicClass.objects.filter(join_code=candidate).exists():
+            return candidate
+    return f"{prefix}{secrets.token_hex(3).upper()}"
+
+
 class AcademicClass(models.Model):
     class YearLevel(models.IntegerChoices):
         FIRST_YEAR = 1, '1st Year'
@@ -272,6 +300,19 @@ class AcademicClass(models.Model):
         choices=YearLevel.choices,
         help_text="Academic year level (1, 2, 3, etc.)"
     )
+    join_code = models.CharField(
+        max_length=20,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Unique Class Join Code for student self-registration"
+    )
+    active_semester = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        help_text="Current active semester number for this cohort (e.g. 5, 6)"
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -289,19 +330,37 @@ class AcademicClass(models.Model):
 
     @property
     def current_semester(self):
-        latest_basket = self.course_baskets.filter(is_active=True).order_by('-semester_number').first()
-        if latest_basket:
-            return latest_basket.semester_number
+        # Always prioritize the true configured active semester directly from the database
+        if self.active_semester:
+            return self.active_semester
 
-        from datetime import datetime
-        current_month = datetime.now().month
-        is_odd_sem = 6 <= current_month <= 11
+        # Check if configured with an active CourseBasket
+        try:
+            basket = self.course_baskets.filter(is_active=True).order_by('-semester_number').first()
+            if basket and basket.semester_number:
+                return basket.semester_number
+        except Exception:
+            pass
 
-        if is_odd_sem:
-            return (self.year_number * 2) - 1
-        return self.year_number * 2
+        # Default to year level if no active semester is configured
+        year_num = self.year_number or 1
+        return (year_num * 2) - 1
 
     def save(self, *args, **kwargs):
+        # 0. Auto-assign join_code if not set
+        if not self.join_code:
+            self.join_code = generate_class_join_code(self)
+
+        # 0.1 Auto-set active_semester if not set
+        if not self.active_semester:
+            try:
+                basket = self.course_baskets.filter(is_active=True).order_by('-semester_number').first() if self.pk else None
+                if basket and basket.semester_number:
+                    self.active_semester = basket.semester_number
+                elif self.year_number:
+                    self.active_semester = (self.year_number * 2) - 1
+            except Exception:
+                pass
         # 1. Auto-inherit Class Teacher from existing sibling in same batch if unassigned
         if not self.class_teacher_id and self.course_id and self.academic_year_id:
             sibling = AcademicClass.objects.filter(

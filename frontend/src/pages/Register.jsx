@@ -1,19 +1,40 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { User, Mail, Phone, Lock, Eye, EyeOff, AlertCircle, CheckCircle2, Loader2, KeyRound } from 'lucide-react';
+import {
+  GraduationCap,
+  User,
+  Mail,
+  Phone,
+  Lock,
+  Eye,
+  EyeOff,
+  AlertCircle,
+  CheckCircle2,
+  Loader2,
+  KeyRound,
+  Calendar,
+  ArrowRight,
+  School,
+  Sparkles,
+  Building2,
+} from 'lucide-react';
 import { authService } from '../api/authService';
 
 export default function Register() {
   const navigate = useNavigate();
 
+  const [activeRole, setActiveRole] = useState('STUDENT');
+  const [departments, setDepartments] = useState([]);
+  const [loadingDepts, setLoadingDepts] = useState(false);
+
   const [formData, setFormData] = useState({
-    username: '',
+    full_name: '',
     email: '',
-    first_name: '',
-    last_name: '',
-    phone_number: '',
-    role: 'FACULTY',
-    department_code: '', // എച്ച്ഒഡി നൽകുന്ന കോഡ്
+    phone: '',
+    date_of_birth: '',
+    class_join_code: '',
+    department_code: '',
+    selected_dept_id: '',
     password: '',
     confirm_password: '',
   });
@@ -24,22 +45,35 @@ export default function Register() {
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
 
+  useEffect(() => {
+    if (activeRole === 'HOD') loadDepartments();
+  }, [activeRole]);
+
+  const loadDepartments = async () => {
+    try {
+      setLoadingDepts(true);
+      const data = await authService.getDepartments();
+      setDepartments(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error('Failed to load departments', err);
+    } finally {
+      setLoadingDepts(false);
+    }
+  };
+
   const handleChange = (e) => {
     const { name, value } = e.target;
     setFormData(prev => ({
       ...prev,
-      [name]: value
+      [name]: name === 'class_join_code' ? value.toUpperCase().trim() : value,
     }));
     if (errorMessage) setErrorMessage('');
   };
 
-  const handleRoleChange = (selectedRole) => {
-    setFormData(prev => ({
-      ...prev,
-      role: selectedRole,
-      department_code: selectedRole === 'HOD' ? '' : prev.department_code
-    }));
-    if (errorMessage) setErrorMessage('');
+  const handleRoleChange = (role) => {
+    setActiveRole(role);
+    setErrorMessage('');
+    setSuccessMessage('');
   };
 
   const handleSubmit = async (e) => {
@@ -51,44 +85,67 @@ export default function Register() {
       setErrorMessage('Passwords do not match.');
       return;
     }
-
-    if (formData.role === 'FACULTY' && !formData.department_code.trim()) {
-      setErrorMessage('Please enter the Department Verification Code provided by your HOD.');
+    if (formData.password.length < 8) {
+      setErrorMessage('Password must be at least 8 characters long.');
       return;
     }
 
     setLoading(true);
-
     try {
-      const payload = {
-        username: formData.username.trim(),
-        email: formData.email.trim(),
-        first_name: formData.first_name.trim(),
-        last_name: formData.last_name.trim(),
-        phone_number: formData.phone_number.trim(),
-        password: formData.password,
-        confirm_password: formData.confirm_password,
-      };
+      if (activeRole === 'STUDENT') {
+        if (!formData.class_join_code.trim()) {
+          setErrorMessage('Class Join Code is required for student registration.');
+          setLoading(false);
+          return;
+        }
+        await authService.registerStudent({
+          full_name: formData.full_name.trim(),
+          email: formData.email.trim().toLowerCase(),
+          phone: formData.phone.trim(),
+          date_of_birth: formData.date_of_birth || null,
+          class_join_code: formData.class_join_code.trim().toUpperCase(),
+          password: formData.password,
+          confirm_password: formData.confirm_password,
+        });
+        setSuccessMessage('Registration submitted! Awaiting Class Teacher approval. Redirecting to login…');
 
-      if (formData.role === 'HOD') {
-        await authService.registerHOD(payload);
-      } else {
-        // HOD നൽകിയ കോഡ് സഹിതം അയക്കുന്നു
-        payload.department_code = formData.department_code.trim();
-        await authService.registerTeacher(payload);
+      } else if (activeRole === 'FACULTY') {
+        if (!formData.department_code.trim()) {
+          setErrorMessage('Please enter the Department Verification Code provided by your HOD.');
+          setLoading(false);
+          return;
+        }
+        const [firstName, ...rest] = formData.full_name.trim().split(' ');
+        await authService.registerTeacher({
+          username: formData.email.trim().toLowerCase(),
+          email: formData.email.trim().toLowerCase(),
+          first_name: firstName || 'Faculty',
+          last_name: rest.join(' '),
+          phone_number: formData.phone.trim(),
+          department_code: formData.department_code.trim().toUpperCase(),
+          password: formData.password,
+          confirm_password: formData.confirm_password,
+        });
+        setSuccessMessage('Faculty registration submitted! Awaiting HOD approval. Redirecting…');
+
+      } else if (activeRole === 'HOD') {
+        const [firstName, ...rest] = formData.full_name.trim().split(' ');
+        await authService.registerHOD({
+          username: formData.email.trim().toLowerCase(),
+          email: formData.email.trim().toLowerCase(),
+          first_name: firstName || 'HOD',
+          last_name: rest.join(' '),
+          phone_number: formData.phone.trim(),
+          department_id: formData.selected_dept_id || null,
+          password: formData.password,
+          confirm_password: formData.confirm_password,
+        });
+        setSuccessMessage('HOD registration submitted! Awaiting Principal verification. Redirecting…');
       }
 
-      setSuccessMessage(
-        formData.role === 'HOD'
-          ? 'HOD registration submitted successfully. Awaiting Principal verification.'
-          : 'Registration submitted successfully! Your application has been routed to your Department HOD for approval.'
-      );
-
-      setTimeout(() => {
-        navigate('/login');
-      }, 3000);
-
+      setTimeout(() => navigate('/login'), 3500);
     } catch (err) {
+      console.error('Registration failed:', err);
       const resData = err.response?.data;
       if (resData) {
         if (typeof resData === 'string') {
@@ -98,244 +155,277 @@ export default function Register() {
         } else {
           const firstKey = Object.keys(resData)[0];
           const val = resData[firstKey];
-          setErrorMessage(`${firstKey}: ${Array.isArray(val) ? val.join(' ') : val}`);
+          setErrorMessage(`${firstKey.replace(/_/g, ' ')}: ${Array.isArray(val) ? val.join(' ') : val}`);
         }
       } else {
-        setErrorMessage('Network error during registration. Please check your connection.');
+        setErrorMessage('Cannot reach server. Please check your network connection.');
       }
     } finally {
       setLoading(false);
     }
   };
 
+  /* shared input class — compact py-2 for density */
+  const inputCls = 'w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-[#0D5C46] focus:ring-2 focus:ring-[#0D5C46]/10 transition shadow-sm';
+
   return (
-    <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4 sm:p-6 lg:p-8 font-sans">
-      <div className="w-full max-w-lg bg-white rounded-3xl shadow-[0_10px_40px_rgba(0,0,0,0.04)] border border-slate-200/80 p-6 sm:p-8">
-        
-        <div className="mb-6 text-center">
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Create Account</h1>
-          <p className="text-xs text-slate-500 font-medium mt-1">Institutional Portal Onboarding</p>
+    /* Outer: exact viewport on desktop, stacked on mobile */
+    <div className="flex flex-col lg:flex-row lg:h-screen lg:overflow-hidden min-h-screen bg-[#F8FAF9] selection:bg-[#0D5C46] selection:text-white">
+
+      {/* ── LEFT PANEL: Campus photo with subtle gradient overlay ── */}
+      <div className="relative lg:w-[42%] xl:w-[46%] lg:h-full overflow-hidden flex-shrink-0
+                      h-36 sm:h-44 lg:h-auto">
+
+        {/* Campus photo — crisp, never blurred */}
+        <img
+          src="/chmm_campus.jpg"
+          alt="CHMM College Campus"
+          className="absolute inset-0 w-full h-full object-cover object-center"
+        />
+
+        {/* Subtle bottom/edge gradient — building stays visible */}
+        <div className="absolute inset-0 bg-gradient-to-t from-[#06372f]/90 via-[#06372f]/40 to-black/25" />
+
+        {/* Desktop panel content */}
+        <div className="hidden lg:flex relative z-10 h-full flex-col justify-between p-10 xl:p-14 text-white">
+          {/* Logo badge */}
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-md border border-white/25 flex items-center justify-center shadow-lg">
+              <GraduationCap className="w-5 h-5 stroke-[2.2]" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold tracking-tight leading-none">CHMM College</h2>
+              <p className="text-[11px] text-emerald-200/90 font-medium mt-0.5">Academic administration</p>
+            </div>
+          </div>
+
+          {/* Bottom headline */}
+          <div className="space-y-3">
+            <span className="inline-block px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-200 bg-white/10 rounded-full border border-white/15">
+              ONBOARDING &amp; ENROLLMENT
+            </span>
+            <h1 className="text-3xl xl:text-4xl font-black leading-[1.15] tracking-tight">
+              Begin your journey<br />with CHMM College.
+            </h1>
+            <p className="text-xs text-emerald-100/80 leading-relaxed max-w-xs">
+              Self-register into your academic cohort with your teacher's join code or institutional credentials.
+            </p>
+            <div className="pt-4 border-t border-white/20">
+              <p className="text-[11px] text-emerald-200/70 font-medium">Connected families. Confident learners.</p>
+            </div>
+          </div>
         </div>
 
-        {errorMessage && (
-          <div className="mb-5 p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2.5">
-            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-            <span>{errorMessage}</span>
+        {/* Mobile mini-logo on banner */}
+        <div className="lg:hidden absolute bottom-3 left-4 flex items-center gap-2 z-10">
+          <div className="w-7 h-7 rounded-xl bg-white/20 backdrop-blur border border-white/25 flex items-center justify-center">
+            <GraduationCap className="w-4 h-4 text-white stroke-[2.2]" />
           </div>
-        )}
+          <span className="text-sm font-bold text-white drop-shadow">CHMM College</span>
+        </div>
+      </div>
 
-        {successMessage && (
-          <div className="mb-5 p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2.5">
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-            <span>{successMessage}</span>
-          </div>
-        )}
+      {/* ── RIGHT PANEL: Registration form — scrolls independently on desktop ── */}
+      <div className="flex-1 lg:h-full lg:overflow-y-auto flex flex-col bg-[#F8FAF9]">
+        <div className="flex-1 flex flex-col justify-center px-6 sm:px-10 lg:px-12 xl:px-16 py-7 lg:py-5">
+          <div className="w-full max-w-lg mx-auto space-y-4">
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          
-          <div>
-            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-              Select Role *
-            </label>
-            <div className="grid grid-cols-2 gap-2">
+            {/* Heading */}
+            <div>
+              <span className="text-[10px] font-bold text-[#0D5C46] tracking-widest uppercase">PORTAL REGISTRATION</span>
+              <h2 className="text-2xl font-extrabold text-slate-900 tracking-tight mt-1 leading-tight">Create your account</h2>
+              <p className="text-xs text-slate-500 mt-0.5">Select your role and complete the registration details.</p>
+            </div>
+
+            {/* Role Tabs */}
+            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-200/60 rounded-2xl">
               {[
-                { id: 'FACULTY', label: 'Faculty / Teacher' },
-                { id: 'HOD', label: 'Head of Department' },
-              ].map((r) => (
+                { role: 'STUDENT', label: 'Student', Icon: GraduationCap },
+                { role: 'FACULTY', label: 'Faculty', Icon: School },
+                { role: 'HOD',     label: 'HOD',     Icon: Building2 },
+              ].map(({ role, label, Icon }) => (
                 <button
+                  key={role}
                   type="button"
-                  key={r.id}
-                  onClick={() => handleRoleChange(r.id)}
-                  className={`py-2 px-3 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                    formData.role === r.id
-                      ? 'bg-teal-700 text-white border-teal-700 shadow-sm'
-                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  onClick={() => handleRoleChange(role)}
+                  className={`py-1.5 px-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 ${
+                    activeRole === role
+                      ? 'bg-white text-[#0D5C46] shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {r.label}
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{label}</span>
                 </button>
               ))}
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">First Name *</label>
-              <div className="relative">
-                <input
-                  type="text"
-                  name="first_name"
-                  required
-                  value={formData.first_name}
-                  onChange={handleChange}
-                  placeholder="e.g. John"
-                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
-                />
-                <User className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+            {/* Alerts */}
+            {errorMessage && (
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{errorMessage}</span>
               </div>
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Last Name *</label>
-              <input
-                type="text"
-                name="last_name"
-                required
-                value={formData.last_name}
-                onChange={handleChange}
-                placeholder="e.g. Doe"
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Username *</label>
-            <input
-              type="text"
-              name="username"
-              required
-              value={formData.username}
-              onChange={handleChange}
-              placeholder="e.g. jdoe_staff"
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Email *</label>
-              <div className="relative">
-                <input
-                  type="email"
-                  name="email"
-                  required
-                  value={formData.email}
-                  onChange={handleChange}
-                  placeholder="name@college.edu"
-                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
-                />
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-              </div>
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Phone Number *</label>
-              <div className="relative">
-                <input
-                  type="tel"
-                  name="phone_number"
-                  required
-                  value={formData.phone_number}
-                  onChange={handleChange}
-                  placeholder="10-digit number"
-                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
-                />
-                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-              </div>
-            </div>
-          </div>
-
-          {/* FACULTY DEPARTMENT VERIFICATION CODE FIELD (NO DROPDOWN) */}
-          {formData.role === 'FACULTY' && (
-            <div className="p-3.5 bg-teal-50/60 border border-teal-200/80 rounded-2xl space-y-1.5">
-              <label className="block text-[11px] font-black uppercase tracking-wider text-teal-900">
-                Department Verification Code *
-              </label>
-              <div className="relative">
-                <input
-                  type="text"
-                  name="department_code"
-                  required
-                  value={formData.department_code}
-                  onChange={handleChange}
-                  placeholder="Enter code given by your HOD (e.g. BCA112)"
-                  className="w-full pl-9 pr-3 py-2 bg-white border border-teal-300 rounded-xl text-xs font-mono font-bold text-teal-950 uppercase outline-none focus:border-teal-700 transition"
-                />
-                <KeyRound className="w-4 h-4 text-teal-700 absolute left-3 top-2.5 pointer-events-none" />
-              </div>
-              <p className="text-[10.5px] text-teal-800 font-medium">
-                Enter the exact department code provided by your HOD. Your registration will automatically be routed to their approval queue.
-              </p>
-            </div>
-          )}
-
-          {formData.role === 'HOD' && (
-            <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-xl text-amber-900 text-[11px] leading-relaxed">
-              <strong>Notice:</strong> As an HOD applicant, your institutional department assignment will be configured directly by the Principal upon account review.
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Password *</label>
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  name="password"
-                  required
-                  minLength={8}
-                  value={formData.password}
-                  onChange={handleChange}
-                  placeholder="Min. 8 characters"
-                  className="w-full pl-9 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
-                />
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(p => !p)}
-                  className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
-                >
-                  {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Confirm Password *</label>
-              <div className="relative">
-                <input
-                  type={showConfirmPassword ? 'text' : 'password'}
-                  name="confirm_password"
-                  required
-                  minLength={8}
-                  value={formData.confirm_password}
-                  onChange={handleChange}
-                  placeholder="Re-enter password"
-                  className="w-full pl-9 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 focus:bg-white transition"
-                />
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmPassword(p => !p)}
-                  className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
-                >
-                  {showConfirmPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-2.5 mt-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-md hover:shadow-lg transition cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
-          >
-            {loading ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Registering Account...</span>
-              </>
-            ) : (
-              <span>Submit Registration</span>
             )}
-          </button>
-        </form>
+            {successMessage && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl text-xs space-y-0.5">
+                <div className="flex items-center gap-2 font-bold text-emerald-800">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Registration Submitted!</span>
+                </div>
+                <p className="leading-relaxed pl-6 text-[11px]">{successMessage}</p>
+              </div>
+            )}
 
-        <div className="mt-6 text-center text-xs text-slate-500 font-medium">
-          Already registered?{' '}
-          <Link to="/login" className="text-teal-700 hover:text-teal-800 font-bold hover:underline">
-            Log In
-          </Link>
+            {/* Form */}
+            <form onSubmit={handleSubmit} className="space-y-3">
+
+              {/* Student notice */}
+              {activeRole === 'STUDENT' && (
+                <div className="p-2.5 bg-emerald-50/70 border border-emerald-100 rounded-xl text-[11px] text-emerald-900 flex items-start gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-[#0D5C46] shrink-0 mt-0.5" />
+                  <span>Your <strong>email</strong> will be your permanent login username. Enter your teacher's <strong>Class Join Code</strong> to link your cohort.</span>
+                </div>
+              )}
+
+              {/* Full Name */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name</label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input type="text" name="full_name" required placeholder="Enter your full name " value={formData.full_name} onChange={handleChange} className={inputCls} />
+                </div>
+              </div>
+
+              {/* Email & Phone */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {activeRole === 'STUDENT' ? 'Email (becomes username)' : 'Institutional Email'}
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input type="email" name="email" required placeholder="student@chmm.edu" value={formData.email} onChange={handleChange} className={inputCls} />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Phone Number</label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input type="tel" name="phone" required placeholder="9876543210" value={formData.phone} onChange={handleChange} className={inputCls} />
+                  </div>
+                </div>
+              </div>
+
+              {/* Student-specific: DOB + Join Code */}
+              {activeRole === 'STUDENT' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Date of Birth</label>
+                    <div className="relative">
+                      <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                      <input type="date" name="date_of_birth" value={formData.date_of_birth} onChange={handleChange} className={inputCls} />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
+                      <span>Class Join Code</span>
+                      <span className="text-[10px] text-[#0D5C46] font-bold normal-case">Ask Class Teacher</span>
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="w-4 h-4 text-[#0D5C46] absolute left-3 top-2.5" />
+                      <input
+                        type="text" name="class_join_code" required
+                        placeholder="e.g. BCA24-6ZKWC"
+                        value={formData.class_join_code} onChange={handleChange}
+                        className="w-full pl-9 pr-3 py-2 bg-white border-2 border-[#0D5C46]/30 font-mono tracking-wider font-bold text-slate-900 rounded-xl text-xs outline-none focus:border-[#0D5C46] focus:ring-2 focus:ring-[#0D5C46]/10 transition shadow-sm"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Faculty: dept code */}
+              {activeRole === 'FACULTY' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center justify-between">
+                    <span>Department Verification Code</span>
+                    <span className="text-[10px] text-slate-400 normal-case">Provided by your HOD</span>
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input type="text" name="department_code" required placeholder="e.g. BCA" value={formData.department_code} onChange={handleChange} className={`${inputCls} font-semibold tracking-wider`} />
+                  </div>
+                </div>
+              )}
+
+              {/* HOD: department select */}
+              {activeRole === 'HOD' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Department</label>
+                  <select name="selected_dept_id" required value={formData.selected_dept_id} onChange={handleChange}
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-[#0D5C46] transition shadow-sm">
+                    <option value="">-- Select Your Department --</option>
+                    {departments.map(d => (
+                      <option key={d.id} value={d.id}>{d.name} ({d.code})</option>
+                    ))}
+                  </select>
+                  {loadingDepts && <p className="text-[11px] text-slate-400 mt-1">Loading departments…</p>}
+                </div>
+              )}
+
+              {/* Passwords */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input type={showPassword ? 'text' : 'password'} name="password" required minLength={8} placeholder="Min. 8 characters" value={formData.password} onChange={handleChange} className={`${inputCls} pr-9`} />
+                    <button type="button" onClick={() => setShowPassword(!showPassword)} className="absolute right-3 top-2 text-slate-400 hover:text-slate-600 transition">
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Confirm Password</label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input type={showConfirmPassword ? 'text' : 'password'} name="confirm_password" required minLength={8} placeholder="Repeat password" value={formData.confirm_password} onChange={handleChange} className={`${inputCls} pr-9`} />
+                    <button type="button" onClick={() => setShowConfirmPassword(!showConfirmPassword)} className="absolute right-3 top-2 text-slate-400 hover:text-slate-600 transition">
+                      {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Submit */}
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 px-4 bg-[#0D5C46] hover:bg-[#0A4A38] text-white rounded-xl text-sm font-bold shadow-md shadow-[#0D5C46]/20 flex items-center justify-center gap-2 transition disabled:opacity-50"
+              >
+                {loading
+                  ? <Loader2 className="w-4 h-4 animate-spin" />
+                  : <> Register as {activeRole === 'STUDENT' ? 'Student' : activeRole === 'FACULTY' ? 'Faculty' : 'HOD'} <ArrowRight className="w-4 h-4" /> </>}
+              </button>
+            </form>
+
+            {/* Sign-in link */}
+            <p className="text-center text-xs text-slate-600">
+              Already have an account?{' '}
+              <Link to="/login" className="font-bold text-[#0D5C46] hover:underline">Sign in here</Link>
+            </p>
+          </div>
         </div>
 
+        {/* Footer */}
+        <div className="px-6 sm:px-10 lg:px-12 xl:px-16 py-4 border-t border-slate-200/60 flex flex-col sm:flex-row items-center justify-between text-[11px] text-slate-400 gap-1 flex-shrink-0">
+          <span>© 2026 CHMM College. All rights reserved.</span>
+          <div className="flex items-center gap-4">
+            <Link to="#" className="hover:underline">Privacy policy</Link>
+            <Link to="#" className="hover:underline">Terms of service</Link>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -253,6 +253,11 @@ export const hodService = {
     }
   },
 
+  updateStudentProfile: async (studentId, payload) => {
+    const res = await apiClient.patch(`/students/profiles/${studentId}/teacher-update/`, payload);
+    return res.data;
+  },
+
   // ==========================================
   // 6. Notes & Learning Materials
   // ==========================================

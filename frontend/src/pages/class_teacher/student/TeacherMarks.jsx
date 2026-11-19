@@ -568,7 +568,12 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
                     >
                       <td className="py-3 px-4">
                         <div className="font-bold text-slate-900">{s.name}</div>
-                        <div className="text-[10px] font-mono text-slate-400">{s.admission_number}</div>
+                        <div className="text-[10px] font-mono text-slate-400 flex items-center gap-1.5 mt-0.5">
+                          <span>{s.admission_number}</span>
+                          {(s.username || s.email) && (
+                            <span className="text-slate-500 font-medium">· {s.username || s.email}</span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-3 px-4 text-center font-mono font-bold text-slate-700">

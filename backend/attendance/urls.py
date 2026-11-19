@@ -4,13 +4,15 @@ from .views import (
     AttendanceSessionViewSet,
     TodayLateComersView,
     DailyAttendanceSessionView,
-    DailyAttendanceMarkView
+    DailyAttendanceMarkView,
+    StudentAttendanceDetailAPIView
 )
 
 router = DefaultRouter()
 router.register(r'sessions', AttendanceSessionViewSet, basename='attendance-session')
 
 urlpatterns = [
+    path('student/<int:enrollment_id>/', StudentAttendanceDetailAPIView.as_view(), name='student-attendance-detail'),
     path('today-late/', TodayLateComersView.as_view(), name='today-late'),
     path('daily-session/', DailyAttendanceSessionView.as_view(), name='daily-attendance-session'),
     path('daily-session/mark/', DailyAttendanceMarkView.as_view(), name='daily-attendance-mark'),

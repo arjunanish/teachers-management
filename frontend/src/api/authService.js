@@ -22,6 +22,17 @@ export const authService = {
     return res.data;
   },
 
+  // Password Reset with OTP
+  requestPasswordResetOTP: async (identifier) => {
+    const res = await apiClient.post('/auth/password-reset/request-otp/', { identifier });
+    return res.data;
+  },
+
+  verifyPasswordResetOTP: async (payload) => {
+    const res = await apiClient.post('/auth/password-reset/verify-otp/', payload);
+    return res.data;
+  },
+
   // Auxiliary data for dropdowns during registration
   getDepartments: async () => {
     const res = await apiClient.get('/academics/departments/?is_active=true');

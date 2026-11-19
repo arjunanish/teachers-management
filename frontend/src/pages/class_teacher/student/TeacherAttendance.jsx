@@ -418,6 +418,8 @@ export default function TeacherAttendance() {
     const q = searchTerm.toLowerCase();
     return list.filter(s => 
       (s.name && s.name.toLowerCase().includes(q)) || 
+      (s.username && s.username.toLowerCase().includes(q)) || 
+      (s.email && s.email.toLowerCase().includes(q)) || 
       String(s.roll_number || '').includes(q) || 
       (s.student_id && String(s.student_id).toLowerCase().includes(q))
     );
@@ -744,6 +746,7 @@ export default function TeacherAttendance() {
                                         <div className="font-bold text-xs text-slate-900 truncate">{student.name}</div>
                                         <div className="text-[10px] text-slate-400 font-mono truncate">
                                           Roll: {student.roll_number} &bull; {student.student_id}
+                                          {(student.username || student.email) && ` • ${student.username || student.email}`}
                                         </div>
                                       </div>
                                     </div>
@@ -842,7 +845,10 @@ export default function TeacherAttendance() {
                                           )}
                                           <div>
                                             <div className="font-bold text-slate-900">{student.name}</div>
-                                            <div className="text-[10px] text-slate-400 font-mono">Roll: {student.roll_number}</div>
+                                            <div className="text-[10px] text-slate-400 font-mono">
+                                              Roll: {student.roll_number}
+                                              {(student.username || student.email) && ` • ${student.username || student.email}`}
+                                            </div>
                                           </div>
                                         </div>
                                       </td>

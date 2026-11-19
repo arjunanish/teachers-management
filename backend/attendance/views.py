@@ -273,21 +273,24 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
         if slot.course_basket_item_id:
             enrollments = StudentAcademicEnrollment.objects.filter(
-                status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED,
+                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
                 subject_registrations__course_basket_item_id=slot.course_basket_item_id,
                 subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED
             ).select_related('student__user', 'academic_class').distinct().order_by('roll_number')
         else:
             enrollments = StudentAcademicEnrollment.objects.filter(
                 academic_class=slot.academic_class,
-                status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
+                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
             ).select_related('student__user', 'academic_class').order_by('roll_number')
 
         roster_data = [
             {
                 'id': e.id,
                 'roll_number': e.roll_number,
+                'admission_number': getattr(e.student, 'admission_number', '') or '',
                 'student_name': e.student.user.get_full_name() or e.student.user.username,
+                'username': e.student.user.username,
+                'email': e.student.user.email,
                 'academic_class_name': str(e.academic_class),
             }
             for e in enrollments
@@ -911,7 +914,7 @@ class DailyAttendanceSessionView(APIView):
         ).first()
 
         enrollments = target_class.student_roster.filter(
-            status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
+            status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
         ).select_related('student__user').order_by('roll_number')
 
         existing_records = {}
@@ -948,8 +951,11 @@ class DailyAttendanceSessionView(APIView):
             records_data.append({
                 "enrollment_id": enr.id,
                 "student_id": getattr(enr.student, 'admission_number', '') or enr.roll_number,
+                "admission_number": getattr(enr.student, 'admission_number', '') or '',
                 "roll_number": enr.roll_number,
                 "name": full_name,
+                "username": getattr(su, 'username', '') if su else '',
+                "email": getattr(su, 'email', '') if su else '',
                 "avatar": avatar_url,
                 "status": current_status,
                 "late_time": late_time_str,
@@ -1120,3 +1126,210 @@ class DailyAttendanceMarkView(APIView):
             "session_date": target_date.isoformat(),
             "records_count": saved_count
         }, status=status.HTTP_200_OK)
+
+
+
+class StudentAttendanceDetailAPIView(APIView):
+    """
+    GET /api/v1/attendance/student/<enrollment_id>/
+    Computes and returns 100% live, real attendance statistics, monthly breakdowns,
+    and recent attendance sessions directly from AttendanceRecord models.
+    Zero hardcoded numbers. Returns clean empty state (0 working days) when unrecorded.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, enrollment_id):
+        from collections import defaultdict
+        # Resolve enrollment
+        enrollment = StudentAcademicEnrollment.objects.select_related(
+            'student__user',
+            'student__department',
+            'academic_class__course',
+            'academic_class__academic_year'
+        ).filter(id=enrollment_id).first()
+
+        if not enrollment:
+            enrollment = StudentAcademicEnrollment.objects.select_related(
+                'student__user',
+                'student__department',
+                'academic_class__course',
+                'academic_class__academic_year'
+            ).filter(student_id=enrollment_id).order_by('-created_at').first()
+
+        if not enrollment:
+            return Response({"detail": "Student academic enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        student = enrollment.student
+        student_user = student.user
+        student_name = student_user.get_full_name() or student_user.username
+        acad_class = enrollment.academic_class
+        session_label = f"Batch {acad_class.academic_year.name if acad_class and acad_class.academic_year else ''} · Semester {acad_class.current_semester if acad_class else 1}"
+
+        # Fetch all attendance records for this enrollment
+        records = list(AttendanceRecord.objects.filter(
+            enrollment=enrollment
+        ).select_related(
+            'session',
+            'session__assignment__subject'
+        ).order_by('-session__session_date', '-session__period_number'))
+
+        daily_records = [r for r in records if r.session.session_type == AttendanceSession.SessionType.CLASS_DAILY]
+        lecture_records = [r for r in records if r.session.session_type == AttendanceSession.SessionType.SUBJECT_LECTURE]
+
+        attended_statuses = {'PRESENT', 'LATE', 'EXCUSED'}
+
+        # Calculate daily roll-call attendance
+        daily_total = len(daily_records)
+        daily_present = sum(1 for r in daily_records if r.status in attended_statuses)
+        daily_absent = sum(1 for r in daily_records if r.status == 'ABSENT')
+        daily_late = sum(1 for r in daily_records if r.status == 'LATE')
+        daily_rate = round((daily_present / daily_total * 100), 2) if daily_total > 0 else 0.0
+
+        # Calculate lecture attendance
+        lecture_total = len(lecture_records)
+        lecture_present = sum(1 for r in lecture_records if r.status in attended_statuses)
+        lecture_absent = sum(1 for r in lecture_records if r.status == 'ABSENT')
+        lecture_late = sum(1 for r in lecture_records if r.status == 'LATE')
+        lecture_rate = round((lecture_present / lecture_total * 100), 2) if lecture_total > 0 else 0.0
+
+        if daily_total > 0:
+            total_working_days = daily_total
+            present_days = daily_present
+            absent_days = daily_absent
+            late_days = daily_late
+            overall_rate = daily_rate
+        elif len(records) > 0:
+            total_working_days = len(records)
+            present_days = sum(1 for r in records if r.status in attended_statuses)
+            absent_days = sum(1 for r in records if r.status == 'ABSENT')
+            late_days = sum(1 for r in records if r.status == 'LATE')
+            overall_rate = round((present_days / total_working_days * 100), 2) if total_working_days > 0 else 0.0
+        else:
+            total_working_days = 0
+            present_days = 0
+            absent_days = 0
+            late_days = 0
+            overall_rate = 0.0
+
+        # 1. Real Monthly Breakdown
+        month_groups = defaultdict(list)
+        for r in records:
+            s_date = r.session.session_date
+            key = (s_date.year, s_date.month)
+            month_groups[key].append(r)
+
+        monthly_history = []
+        for (year, month_num) in sorted(month_groups.keys()):
+            m_records = month_groups[(year, month_num)]
+            m_total = len(m_records)
+            m_present = sum(1 for r in m_records if r.status in attended_statuses)
+            m_absent = sum(1 for r in m_records if r.status == 'ABSENT')
+            m_late = sum(1 for r in m_records if r.status == 'LATE')
+            m_rate = round((m_present / m_total * 100), 2) if m_total > 0 else 0.0
+            month_label = m_records[0].session.session_date.strftime("%B %Y")
+            monthly_history.append({
+                "month": month_label,
+                "working_days": m_total,
+                "present_days": m_present,
+                "absent_days": m_absent,
+                "late_days": m_late,
+                "attendance_rate": m_rate
+            })
+
+        # 2. Real Recent Attendance (Last 5 to 10 records)
+        recent_attendance = []
+        for r in records[:10]:
+            s_date = r.session.session_date
+            sub_name = (
+                r.session.assignment.subject.name
+                if r.session.assignment and r.session.assignment.subject
+                else ("Daily Roll-call" if r.session.session_type == "CLASS_DAILY" else "Class Session")
+            )
+            time_display = "—"
+            if r.late_time:
+                time_display = r.late_time.strftime("%I:%M %p").lstrip('0')
+            elif r.status == 'PRESENT':
+                time_display = "On time"
+
+            disp_status = "Present"
+            if r.status == 'ABSENT':
+                disp_status = "Absent"
+            elif r.status == 'LATE':
+                disp_status = "Late"
+            elif r.status == 'EXCUSED':
+                disp_status = "Excused"
+
+            recent_attendance.append({
+                "date": s_date.strftime("%d %b %Y"),
+                "status": disp_status,
+                "time": time_display,
+                "session_type": sub_name
+            })
+
+        # 3. Subject-wise lecture breakdown
+        subject_groups = defaultdict(list)
+        for r in lecture_records:
+            if r.session.assignment and r.session.assignment.subject:
+                sub = r.session.assignment.subject
+                subject_groups[sub.id].append((sub, r))
+
+        subject_breakdown = []
+        for sub_id, items in subject_groups.items():
+            sub_obj = items[0][0]
+            s_recs = [it[1] for it in items]
+            s_tot = len(s_recs)
+            s_att = sum(1 for r in s_recs if r.status in attended_statuses)
+            s_abs = sum(1 for r in s_recs if r.status == 'ABSENT')
+            s_late = sum(1 for r in s_recs if r.status == 'LATE')
+            s_pct = round((s_att / s_tot * 100), 2) if s_tot > 0 else 0.0
+            subject_breakdown.append({
+                "subject_id": sub_obj.id,
+                "subject_code": sub_obj.code,
+                "subject_name": sub_obj.name,
+                "total_lectures": s_tot,
+                "attended_lectures": s_att,
+                "absent_lectures": s_abs,
+                "late_lectures": s_late,
+                "percentage": s_pct,
+                "is_shortage": s_tot >= 5 and s_pct < 75.0
+            })
+
+        return Response({
+            "enrollment_id": enrollment.id,
+            "student_id": str(student.id),
+            "student_name": student_name,
+            "admission_number": student.admission_number,
+            "roll_number": enrollment.roll_number or '',
+            "session_label": session_label,
+
+            # Direct metrics expected by HOD frontend:
+            "total_working_days": total_working_days,
+            "present_days": present_days,
+            "absent_days": absent_days,
+            "late_days": late_days,
+            "attendance_rate": overall_rate,
+            "overall_percentage": overall_rate,
+            "is_shortage": total_working_days >= 5 and overall_rate < 75.0,
+
+            # Breakdown containers:
+            "daily_attendance": {
+                "total_days": daily_total,
+                "attended_days": daily_present,
+                "absent_days": daily_absent,
+                "late_days": daily_late,
+                "percentage": daily_rate,
+                "is_shortage": daily_total >= 5 and daily_rate < 75.0
+            },
+            "lecture_attendance": {
+                "total_lectures": lecture_total,
+                "attended_lectures": lecture_present,
+                "absent_lectures": lecture_absent,
+                "late_lectures": lecture_late,
+                "percentage": lecture_rate,
+                "is_shortage": lecture_total >= 5 and lecture_rate < 75.0
+            },
+            "monthly_history": monthly_history,
+            "recent_attendance": recent_attendance,
+            "subject_breakdown": subject_breakdown,
+        }, status=status.HTTP_200_OK)
+

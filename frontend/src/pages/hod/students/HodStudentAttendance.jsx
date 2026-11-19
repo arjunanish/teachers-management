@@ -137,7 +137,7 @@ export default function HodStudentAttendance() {
           className: activeClassObj?.course?.code ? `${activeClassObj.course.code} S${activeClassObj.sem_number}` : (s.className || 'Class'),
           status: displayStatus,
           time: checkInTime,
-          overall_percentage: s.attendance_percentage ?? 100.0
+          overall_percentage: (s.total_sessions > 0 || s.total_working_days > 0) ? (s.attendance_percentage ?? 0.0) : (s.attendance_percentage ?? 0.0)
         };
       });
 
@@ -357,176 +357,210 @@ export default function HodStudentAttendance() {
             </div>
           </div>
 
-          {/* 5 Stats Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-            <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-              <span className="text-[11px] font-medium text-slate-400 block">Total Working Days</span>
-              <h3 className="text-3xl font-black text-slate-900 leading-none">
-                {studentDetailData?.total_working_days || 88}
-              </h3>
-              <p className="text-[10px] text-slate-400">1 June–2 October 2026</p>
-            </div>
+          {/* Real Metrics Calculation */}
+          {(() => {
+            const workingDays = studentDetailData?.total_working_days ?? studentDetailData?.daily_attendance?.total_days ?? 0;
+            const presentDays = studentDetailData?.present_days ?? studentDetailData?.daily_attendance?.attended_days ?? 0;
+            const absentDays = studentDetailData?.absent_days ?? studentDetailData?.daily_attendance?.absent_days ?? 0;
+            const lateDays = studentDetailData?.late_days ?? studentDetailData?.daily_attendance?.late_days ?? 0;
+            const overallRate = workingDays > 0 ? (studentDetailData?.attendance_rate ?? selectedStudent.overall_percentage ?? 0) : 0;
+            const isAboveRequirement = overallRate >= 75.0;
+            const diffPct = Math.abs(overallRate - 75.0).toFixed(2);
+            const monthlyList = Array.isArray(studentDetailData?.monthly_history) ? studentDetailData.monthly_history : [];
+            const recentList = Array.isArray(studentDetailData?.recent_attendance) ? studentDetailData.recent_attendance : [];
 
-            <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-              <span className="text-[11px] font-medium text-slate-400 block">Present Days</span>
-              <h3 className="text-3xl font-black text-teal-700 leading-none">
-                {studentDetailData?.present_days || 78}
-              </h3>
-              <p className="text-[10px] text-slate-400">On-time attendance</p>
-            </div>
+            return (
+              <>
+                {/* 5 Stats Cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+                  <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
+                    <span className="text-[11px] font-medium text-slate-400 block">Total Working Days</span>
+                    <h3 className="text-3xl font-black text-slate-900 leading-none">
+                      {workingDays}
+                    </h3>
+                    <p className="text-[10px] text-slate-400">
+                      {studentDetailData?.session_label || 'Current Academic Session'}
+                    </p>
+                  </div>
 
-            <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-              <span className="text-[11px] font-medium text-slate-400 block">Absent Days</span>
-              <h3 className="text-3xl font-black text-rose-600 leading-none">
-                {studentDetailData?.absent_days || 6}
-              </h3>
-              <p className="text-[10px] text-slate-400">Days not attended</p>
-            </div>
+                  <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
+                    <span className="text-[11px] font-medium text-slate-400 block">Present Days</span>
+                    <h3 className="text-3xl font-black text-teal-700 leading-none">
+                      {presentDays}
+                    </h3>
+                    <p className="text-[10px] text-slate-400">On-time & duty attendance</p>
+                  </div>
 
-            <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-              <span className="text-[11px] font-medium text-slate-400 block">Late Days</span>
-              <h3 className="text-3xl font-black text-amber-600 leading-none">
-                {studentDetailData?.late_days || 4}
-              </h3>
-              <p className="text-[10px] text-slate-400">Included in attendance</p>
-            </div>
+                  <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
+                    <span className="text-[11px] font-medium text-slate-400 block">Absent Days</span>
+                    <h3 className="text-3xl font-black text-rose-600 leading-none">
+                      {absentDays}
+                    </h3>
+                    <p className="text-[10px] text-slate-400">Days not attended</p>
+                  </div>
 
-            <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-              <span className="text-[11px] font-medium text-slate-400 block">Overall Attendance</span>
-              <h3 className="text-3xl font-black text-teal-700 leading-none">
-                {studentDetailData?.attendance_rate || selectedStudent.overall_percentage}%
-              </h3>
-              <p className="text-[10px] text-slate-400">82 attended / 88 working days</p>
-            </div>
-          </div>
+                  <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
+                    <span className="text-[11px] font-medium text-slate-400 block">Late Days</span>
+                    <h3 className="text-3xl font-black text-amber-600 leading-none">
+                      {lateDays}
+                    </h3>
+                    <p className="text-[10px] text-slate-400">Included in attendance</p>
+                  </div>
 
-          {/* 75% Requirement Progress Banner */}
-          <div className="bg-teal-50/70 border border-teal-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h4 className="text-xs font-black text-teal-950">
-                Above the 75% attendance requirement
-              </h4>
-              <p className="text-[11px] text-teal-800 font-medium">
-                18.18 percentage points above the minimum. No attendance shortage.
-              </p>
-            </div>
-            <div className="flex items-center gap-3 min-w-[240px]">
-              <div className="flex-1 bg-white/80 rounded-full h-2.5 overflow-hidden border border-teal-200">
-                <div 
-                  className="bg-teal-700 h-full rounded-full transition-all" 
-                  style={{ width: `${selectedStudent.overall_percentage}%` }}
-                />
-              </div>
-              <span className="text-xs font-black text-teal-900 font-mono">
-                {selectedStudent.overall_percentage}%
-              </span>
-            </div>
-          </div>
+                  <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
+                    <span className="text-[11px] font-medium text-slate-400 block">Overall Attendance</span>
+                    <h3 className="text-3xl font-black text-teal-700 leading-none">
+                      {overallRate}%
+                    </h3>
+                    <p className="text-[10px] text-slate-400">
+                      {workingDays > 0 ? `${presentDays} attended / ${workingDays} working days` : 'No attendance recorded yet'}
+                    </p>
+                  </div>
+                </div>
 
-          {/* Monthly Attendance History Table */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Monthly attendance history</h3>
-              <p className="text-xs text-slate-400">Present + Late counts toward attendance. Cumulative breakdown.</p>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs table-auto">
-                <thead>
-                  <tr className="text-[10px] font-bold text-slate-400 border-b border-slate-100 uppercase">
-                    <th className="pb-2.5 px-3">Month</th>
-                    <th className="pb-2.5 px-3">Working Days</th>
-                    <th className="pb-2.5 px-3">Present Days</th>
-                    <th className="pb-2.5 px-3">Absent Days</th>
-                    <th className="pb-2.5 px-3">Late Days</th>
-                    <th className="pb-2.5 px-3 text-right">Attendance %</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
-                  <tr className="hover:bg-slate-50/50">
-                    <td className="py-2.5 px-3 font-semibold text-slate-800">June 2026</td>
-                    <td className="py-2.5 px-3">20</td>
-                    <td className="py-2.5 px-3">18</td>
-                    <td className="py-2.5 px-3">1</td>
-                    <td className="py-2.5 px-3">1</td>
-                    <td className="py-2.5 px-3 text-right font-bold text-slate-800">95.00%</td>
-                  </tr>
-                  <tr className="hover:bg-slate-50/50">
-                    <td className="py-2.5 px-3 font-semibold text-slate-800">July 2026</td>
-                    <td className="py-2.5 px-3">23</td>
-                    <td className="py-2.5 px-3">20</td>
-                    <td className="py-2.5 px-3">2</td>
-                    <td className="py-2.5 px-3">1</td>
-                    <td className="py-2.5 px-3 text-right font-bold text-slate-800">91.30%</td>
-                  </tr>
-                  <tr className="hover:bg-slate-50/50">
-                    <td className="py-2.5 px-3 font-semibold text-slate-800">August 2026</td>
-                    <td className="py-2.5 px-3">21</td>
-                    <td className="py-2.5 px-3">19</td>
-                    <td className="py-2.5 px-3">2</td>
-                    <td className="py-2.5 px-3">0</td>
-                    <td className="py-2.5 px-3 text-right font-bold text-slate-800">90.48%</td>
-                  </tr>
-                  <tr className="hover:bg-slate-50/50">
-                    <td className="py-2.5 px-3 font-semibold text-slate-800">September 2026</td>
-                    <td className="py-2.5 px-3">22</td>
-                    <td className="py-2.5 px-3">20</td>
-                    <td className="py-2.5 px-3">1</td>
-                    <td className="py-2.5 px-3">1</td>
-                    <td className="py-2.5 px-3 text-right font-bold text-slate-800">95.45%</td>
-                  </tr>
-                  <tr className="hover:bg-slate-50/50">
-                    <td className="py-2.5 px-3 font-semibold text-slate-800">October 2026</td>
-                    <td className="py-2.5 px-3">2</td>
-                    <td className="py-2.5 px-3">1</td>
-                    <td className="py-2.5 px-3">0</td>
-                    <td className="py-2.5 px-3">1</td>
-                    <td className="py-2.5 px-3 text-right font-bold text-slate-800">100.00%</td>
-                  </tr>
-                  <tr className="bg-slate-50 font-bold border-t border-slate-200">
-                    <td className="py-3 px-3 text-slate-900">Overall</td>
-                    <td className="py-3 px-3 text-slate-900">88</td>
-                    <td className="py-3 px-3 text-teal-800">78</td>
-                    <td className="py-3 px-3 text-rose-600">6</td>
-                    <td className="py-3 px-3 text-amber-600">4</td>
-                    <td className="py-3 px-3 text-right text-teal-800 text-sm">93.18%</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Recent Attendance (Last 5 Days) */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Recent attendance</h3>
-              <p className="text-xs text-slate-400">Latest five working days · Class {selectedStudent.className}</p>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-              {[
-                { date: '28 Sep 2026', status: 'Absent', time: '—' },
-                { date: '29 Sep 2026', status: 'Present', time: '08:51 AM' },
-                { date: '30 Sep 2026', status: 'Present', time: '08:48 AM' },
-                { date: '1 Oct 2026', status: 'Present', time: '08:50 AM' },
-                { date: '2 Oct 2026', status: 'Late', time: '09:12 AM' }
-              ].map((day, idx) => (
-                <div key={idx} className="p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-2">
-                  <span className="block text-xs font-bold text-slate-800">{day.date}</span>
+                {/* 75% Requirement Progress Banner */}
+                <div className={`border rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  workingDays === 0
+                    ? 'bg-slate-50 border-slate-200'
+                    : isAboveRequirement
+                      ? 'bg-teal-50/70 border-teal-200'
+                      : 'bg-rose-50/70 border-rose-200'
+                }`}>
                   <div>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
-                      day.status === 'Present' ? 'bg-emerald-100 text-emerald-800' :
-                      day.status === 'Late' ? 'bg-amber-100 text-amber-800' :
-                      'bg-rose-100 text-rose-800'
+                    <h4 className={`text-xs font-black ${
+                      workingDays === 0
+                        ? 'text-slate-700'
+                        : isAboveRequirement
+                          ? 'text-teal-950'
+                          : 'text-rose-950'
                     }`}>
-                      {day.status}
+                      {workingDays === 0
+                        ? 'Attendance Tracking Active'
+                        : isAboveRequirement
+                          ? 'Above the 75% attendance requirement'
+                          : 'Below the 75% attendance requirement'}
+                    </h4>
+                    <p className={`text-[11px] font-medium ${
+                      workingDays === 0
+                        ? 'text-slate-500'
+                        : isAboveRequirement
+                          ? 'text-teal-800'
+                          : 'text-rose-800'
+                    }`}>
+                      {workingDays === 0
+                        ? 'Faculty has not marked attendance records for this student yet.'
+                        : isAboveRequirement
+                          ? `${diffPct} percentage points above the minimum. No attendance shortage.`
+                          : `${diffPct} percentage points below the minimum. Attendance shortage flag active.`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 min-w-[240px]">
+                    <div className="flex-1 bg-white/80 rounded-full h-2.5 overflow-hidden border border-slate-200">
+                      <div 
+                        className={`h-full rounded-full transition-all ${
+                          workingDays === 0 ? 'bg-slate-300' : isAboveRequirement ? 'bg-teal-700' : 'bg-rose-600'
+                        }`} 
+                        style={{ width: `${Math.min(overallRate, 100)}%` }}
+                      />
+                    </div>
+                    <span className="text-xs font-black text-slate-800 font-mono">
+                      {overallRate}%
                     </span>
                   </div>
-                  <span className="block text-[11px] font-mono text-slate-500">{day.time}</span>
                 </div>
-              ))}
-            </div>
-          </div>
+
+                {/* Monthly Attendance History Table */}
+                <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Monthly attendance history</h3>
+                    <p className="text-xs text-slate-400">Present + Late counts toward attendance. Cumulative breakdown from database.</p>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs table-auto">
+                      <thead>
+                        <tr className="text-[10px] font-bold text-slate-400 border-b border-slate-100 uppercase">
+                          <th className="pb-2.5 px-3">Month</th>
+                          <th className="pb-2.5 px-3">Working Days</th>
+                          <th className="pb-2.5 px-3">Present Days</th>
+                          <th className="pb-2.5 px-3">Absent Days</th>
+                          <th className="pb-2.5 px-3">Late Days</th>
+                          <th className="pb-2.5 px-3 text-right">Attendance %</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 font-medium">
+                        {monthlyList.length > 0 ? (
+                          <>
+                            {monthlyList.map((m, idx) => (
+                              <tr key={idx} className="hover:bg-slate-50/50">
+                                <td className="py-2.5 px-3 font-semibold text-slate-800">{m.month}</td>
+                                <td className="py-2.5 px-3">{m.working_days}</td>
+                                <td className="py-2.5 px-3">{m.present_days}</td>
+                                <td className="py-2.5 px-3">{m.absent_days}</td>
+                                <td className="py-2.5 px-3">{m.late_days}</td>
+                                <td className="py-2.5 px-3 text-right font-bold text-slate-800">
+                                  {m.attendance_rate}%
+                                </td>
+                              </tr>
+                            ))}
+                            <tr className="bg-slate-50 font-bold border-t border-slate-200">
+                              <td className="py-3 px-3 text-slate-900">Overall</td>
+                              <td className="py-3 px-3 text-slate-900">{workingDays}</td>
+                              <td className="py-3 px-3 text-teal-800">{presentDays}</td>
+                              <td className="py-3 px-3 text-rose-600">{absentDays}</td>
+                              <td className="py-3 px-3 text-amber-600">{lateDays}</td>
+                              <td className="py-3 px-3 text-right text-teal-800 text-sm">{overallRate}%</td>
+                            </tr>
+                          </>
+                        ) : (
+                          <tr>
+                            <td colSpan={6} className="py-8 text-center text-xs text-slate-400">
+                              No monthly attendance statements marked for this student yet.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Recent Attendance (Last 5–10 Sessions) */}
+                <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">Recent attendance</h3>
+                    <p className="text-xs text-slate-400">Recent recorded attendance sessions · Class {selectedStudent.className}</p>
+                  </div>
+
+                  {recentList.length > 0 ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                      {recentList.slice(0, 5).map((day, idx) => (
+                        <div key={idx} className="p-3.5 rounded-xl border border-slate-200/80 bg-slate-50/50 space-y-2">
+                          <span className="block text-xs font-bold text-slate-800">{day.date}</span>
+                          <div>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                              day.status === 'Present' ? 'bg-emerald-100 text-emerald-800' :
+                              day.status === 'Late' ? 'bg-amber-100 text-amber-800' :
+                              day.status === 'Excused' ? 'bg-teal-100 text-teal-800' :
+                              'bg-rose-100 text-rose-800'
+                            }`}>
+                              {day.status}
+                            </span>
+                          </div>
+                          <span className="block text-[11px] font-mono text-slate-500 truncate" title={day.session_type}>
+                            {day.time !== '—' ? day.time : day.session_type}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="py-8 text-center text-xs text-slate-400 bg-slate-50/50 rounded-xl border border-dashed border-slate-200">
+                      No recent attendance entries recorded by faculty yet.
+                    </div>
+                  )}
+                </div>
+              </>
+            );
+          })()}
 
         </div>
       ) : (

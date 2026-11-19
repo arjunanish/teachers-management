@@ -1050,15 +1050,24 @@ class TeacherPendingApprovalsView(APIView):
     def get(self, request):
         user = request.user
         profile, ct_class = self.get_teacher_context(user)
-        class_label = str(ct_class) if ct_class else "BCA · Semester 3 A"
+        ct_classes = AcademicClass.objects.filter(
+            Q(class_teacher=profile) | Q(class_teacher_mapping__faculty=user),
+            is_active=True
+        ).distinct()
+        if not ct_classes.exists() and profile and profile.department:
+            ct_classes = AcademicClass.objects.filter(department=profile.department, is_active=True)
+        if not ct_classes.exists() and ct_class:
+            ct_classes = AcademicClass.objects.filter(id=ct_class.id)
+
+        class_label = str(ct_classes.first()) if ct_classes.exists() else (str(ct_class) if ct_class else "BCA · Semester 3 A")
 
         leave_qs = StudentLeaveRequest.objects.all().select_related(
             'enrollment__student__user',
             'enrollment__academic_class',
             'reviewed_by'
         )
-        if ct_class:
-            leave_qs = leave_qs.filter(enrollment__academic_class=ct_class)
+        if ct_classes.exists():
+            leave_qs = leave_qs.filter(enrollment__academic_class__in=ct_classes)
 
         leave_requests = []
         leave_history = []
@@ -1098,10 +1107,12 @@ class TeacherPendingApprovalsView(APIView):
 
         enroll_qs = StudentAcademicEnrollment.objects.all().select_related(
             'student__user',
-            'academic_class'
+            'student__department',
+            'academic_class__course__department',
+            'academic_class__academic_year'
         )
-        if ct_class:
-            enroll_qs = enroll_qs.filter(academic_class=ct_class)
+        if ct_classes.exists():
+            enroll_qs = enroll_qs.filter(academic_class__in=ct_classes)
 
         registered_students = []
         registered_history = []
@@ -1113,15 +1124,39 @@ class TeacherPendingApprovalsView(APIView):
             is_pending = en.status in ['PENDING', 'APPLIED', 'REGISTERED', 'AWAITING_REVIEW']
             status_display = "Pending" if is_pending else "Approved"
 
+            dept_name = ""
+            if en.student.department:
+                dept_name = en.student.department.name
+            elif en.academic_class and en.academic_class.course and en.academic_class.course.department:
+                dept_name = en.academic_class.course.department.name
+
             student_item = {
                 "id": str(en.id),
                 "student_id": str(en.student.id),
                 "student_name": s_name,
+                "username": getattr(su, 'username', '') or '',
+                "email": getattr(su, 'email', '') or '',
+                "phone": getattr(su, 'phone_number', '') or getattr(en.student, 'emergency_contact', '') or '',
+                "date_of_birth": str(en.student.date_of_birth) if en.student.date_of_birth else "",
+                "roll_number": en.roll_number,
+                "admission_number": en.student.admission_number,
+                "register_number": en.student.register_number,
+                "batch": getattr(en.academic_class.academic_year, 'name', '') if en.academic_class and en.academic_class.academic_year else '',
+                "semester_number": en.academic_class.current_semester if en.academic_class else None,
+                "semester_label": f"Semester {en.academic_class.current_semester}" if en.academic_class and en.academic_class.current_semester else '',
+                "department": dept_name,
+                "government_id": getattr(en.student, 'government_id', '') or '',
+                "father_name": getattr(en.student, 'father_name', '') or '',
+                "mother_name": getattr(en.student, 'mother_name', '') or '',
+                "guardian_email": getattr(en.student, 'guardian_email', '') or '',
+                "guardian_phone": getattr(en.student, 'guardian_phone', '') or '',
+                "address": getattr(en.student, 'address', '') or '',
                 "application_id": app_id,
                 "course": str(en.academic_class) if en.academic_class else class_label,
                 "submitted_on": en.created_at.strftime("%d %b %Y") if hasattr(en, 'created_at') else "Recent",
                 "status": status_display,
-                "raw_status": en.status
+                "raw_status": en.status,
+                "is_approved": getattr(en.student, 'is_approved', False)
             }
 
             if is_pending:
@@ -1134,9 +1169,9 @@ class TeacherPendingApprovalsView(APIView):
             'student_academic_enrollment__academic_class',
             'course_basket_item__subject'
         )
-        if ct_class:
+        if ct_classes.exists():
             subject_enroll_qs = subject_enroll_qs.filter(
-                student_academic_enrollment__academic_class=ct_class
+                student_academic_enrollment__academic_class__in=ct_classes
             )
 
         pending_approvals = []
@@ -1196,8 +1231,12 @@ class TeacherPendingApprovalsView(APIView):
             raise PermissionDenied("Students are not permitted to approve or reject requests.")
 
         action = request.data.get('action', 'APPROVE').upper()
-        category = request.data.get('category', 'LEAVE').upper()
+        category = request.data.get('category', '').upper()
         remarks = request.data.get('remarks', '').strip()
+        target_id = pk or request.data.get('id') or request.data.get('approval_id')
+
+        if not target_id:
+            return Response({"detail": "Approval request ID is required."}, status=status.HTTP_400_BAD_REQUEST)
 
         is_approve = (action == 'APPROVE')
 
@@ -1217,8 +1256,145 @@ class TeacherPendingApprovalsView(APIView):
                 return is_ct
             return False
 
-        if category == 'LEAVE' or StudentLeaveRequest.objects.filter(id=pk).exists():
-            lr = StudentLeaveRequest.objects.filter(id=pk).select_related('enrollment__academic_class__course').first()
+        if action in ['DELETE', 'PURGE']:
+            enroll = StudentAcademicEnrollment.objects.filter(id=target_id).select_related('student__user', 'academic_class__course').first()
+            st = enroll.student if enroll else StudentMaster.objects.filter(Q(id=target_id) | Q(user_id=target_id)).select_related('user').first()
+
+            if not st:
+                return Response({"detail": "Student record not found."}, status=status.HTTP_404_NOT_FOUND)
+
+            if enroll and not is_authorized_for_class(enroll.academic_class):
+                raise PermissionDenied("You are not authorized to delete records from this cohort.")
+
+            st_name = st.user.get_full_name() or st.user.username if st.user else "Student"
+            st_user = st.user
+
+            with transaction.atomic():
+                for en in st.enrollments.all():
+                    if hasattr(en, 'marks'):
+                        en.marks.all().delete()
+                    if hasattr(en, 'attendance_records'):
+                        en.attendance_records.all().delete()
+                    if hasattr(en, 'fines'):
+                        en.fines.all().delete()
+                    if hasattr(en, 'leave_requests'):
+                        en.leave_requests.all().delete()
+                    if hasattr(en, 'subject_registrations'):
+                        en.subject_registrations.all().delete()
+                    en.delete()
+                st.parent_links.all().delete()
+                st.historical_marks.all().delete()
+                st.delete()
+                if st_user:
+                    Notification.objects.filter(Q(recipient=st_user) | Q(sender=st_user)).delete()
+                    if hasattr(st_user, 'password_otps'):
+                        st_user.password_otps.all().delete()
+                    st_user.delete()
+
+            return Response({
+                "status": "success",
+                "message": f"Student '{st_name}' and all associated records have been permanently deleted."
+            }, status=status.HTTP_200_OK)
+
+        if category == 'STUDENT' or StudentAcademicEnrollment.objects.filter(id=target_id).exists():
+            enroll = StudentAcademicEnrollment.objects.filter(id=target_id).select_related('student__user', 'academic_class__course').first()
+            if enroll:
+                if not is_authorized_for_class(enroll.academic_class):
+                    raise PermissionDenied("You are not authorized to approve student registrations for this cohort.")
+
+                st = enroll.student
+                st_user = st.user
+
+                if is_approve:
+                    roll_no = request.data.get('roll_number')
+                    if roll_no:
+                        clean_roll = str(roll_no).strip().upper()
+                        if StudentAcademicEnrollment.objects.filter(
+                            academic_class=enroll.academic_class,
+                            roll_number=clean_roll
+                        ).exclude(id=enroll.id).exists():
+                            return Response({
+                                "error": f"Roll number '{clean_roll}' is already assigned to another student in this class."
+                            }, status=status.HTTP_400_BAD_REQUEST)
+                        enroll.roll_number = clean_roll
+
+                    adm_no = request.data.get('admission_number')
+                    if adm_no:
+                        clean_adm = str(adm_no).strip().upper()
+                        if StudentMaster.objects.filter(admission_number=clean_adm).exclude(id=st.id).exists():
+                            return Response({
+                                "error": f"Admission number '{clean_adm}' is already registered."
+                            }, status=status.HTTP_400_BAD_REQUEST)
+                        st.admission_number = clean_adm
+
+                    reg_no = request.data.get('register_number')
+                    if reg_no:
+                        clean_reg = str(reg_no).strip().upper()
+                        if StudentMaster.objects.filter(register_number=clean_reg).exclude(id=st.id).exists():
+                            return Response({
+                                "error": f"Register number '{clean_reg}' is already registered."
+                            }, status=status.HTTP_400_BAD_REQUEST)
+                        st.register_number = clean_reg
+                    elif adm_no and (not st.register_number or st.register_number.startswith('REG-P')):
+                        st.register_number = st.admission_number
+
+                    enroll.status = 'ENROLLED'
+                    enroll.save()
+
+                    if 'government_id' in request.data:
+                        st.government_id = str(request.data.get('government_id') or '').strip()
+                    if 'father_name' in request.data:
+                        st.father_name = str(request.data.get('father_name') or '').strip()
+                    if 'mother_name' in request.data:
+                        st.mother_name = str(request.data.get('mother_name') or '').strip()
+                    if 'guardian_email' in request.data:
+                        st.guardian_email = str(request.data.get('guardian_email') or '').strip()
+                    if 'guardian_phone' in request.data:
+                        st.guardian_phone = str(request.data.get('guardian_phone') or '').strip()
+
+                    if enroll.academic_class:
+                        if not st.course and enroll.academic_class.course:
+                            st.course = enroll.academic_class.course
+                        if not st.department and enroll.academic_class.course and enroll.academic_class.course.department:
+                            st.department = enroll.academic_class.course.department
+
+                    st.is_approved = True
+                    st.academic_status = StudentMaster.AcademicStatus.ACTIVE
+                    st.save()
+
+                    st_user.account_status = CustomUser.AccountStatus.ACTIVE
+                    st_user.is_active = True
+                    st_user.approved_by = user
+                    st_user.approval_date = timezone.now()
+                    st_user.save(update_fields=['account_status', 'is_active', 'approved_by', 'approval_date'])
+                else:
+                    enroll.status = 'WITHDRAWN'
+                    enroll.save(update_fields=['status'])
+                    st.academic_status = StudentMaster.AcademicStatus.DISCONTINUED
+                    st.is_approved = False
+                    st.save(update_fields=['academic_status', 'is_approved'])
+                    st_user.account_status = CustomUser.AccountStatus.REJECTED
+                    st_user.rejection_reason = remarks or 'Registration declined by class teacher'
+                    st_user.save(update_fields=['account_status', 'rejection_reason'])
+
+                Notification.objects.create(
+                    recipient=st_user,
+                    sender=user,
+                    title=f"Enrollment {'Approved' if is_approve else 'Declined'}",
+                    message=f"Your registration for {enroll.academic_class} has been {'approved' if is_approve else 'declined'} by the class teacher.",
+                    notification_type=Notification.NotificationType.SYSTEM,
+                    status='PUBLISHED'
+                )
+
+                return Response({
+                    "status": "success",
+                    "id": str(enroll.id),
+                    "new_status": "Approved" if is_approve else "Denied",
+                    "message": f"Student registration {'approved' if is_approve else 'declined'} successfully."
+                }, status=status.HTTP_200_OK)
+
+        elif category == 'LEAVE' or StudentLeaveRequest.objects.filter(id=target_id).exists():
+            lr = StudentLeaveRequest.objects.filter(id=target_id).select_related('enrollment__academic_class__course').first()
             if lr:
                 if not is_authorized_for_class(lr.enrollment.academic_class):
                     raise PermissionDenied("You are not authorized to approve leave requests for this cohort.")
@@ -1244,32 +1420,8 @@ class TeacherPendingApprovalsView(APIView):
                     "message": f"Leave application {action.lower()}d successfully."
                 }, status=status.HTTP_200_OK)
 
-        elif category == 'STUDENT' or StudentAcademicEnrollment.objects.filter(id=pk).exists():
-            enroll = StudentAcademicEnrollment.objects.filter(id=pk).select_related('academic_class__course').first()
-            if enroll:
-                if not is_authorized_for_class(enroll.academic_class):
-                    raise PermissionDenied("You are not authorized to approve student registrations for this cohort.")
-                enroll.status = 'ENROLLED' if is_approve else 'REJECTED'
-                enroll.save(update_fields=['status'])
-
-                Notification.objects.create(
-                    recipient=enroll.student.user,
-                    sender=user,
-                    title=f"Enrollment {enroll.status.capitalize()}",
-                    message=f"Your registration for {enroll.academic_class} has been {enroll.status.lower()} by the class teacher.",
-                    notification_type=Notification.NotificationType.SYSTEM,
-                    status='PUBLISHED'
-                )
-
-                return Response({
-                    "status": "success",
-                    "id": str(enroll.id),
-                    "new_status": "Approved" if is_approve else "Denied",
-                    "message": f"Student registration {action.lower()}d successfully."
-                }, status=status.HTTP_200_OK)
-
-        elif category == 'APPROVAL' or StudentSubjectEnrollment.objects.filter(id=pk).exists():
-            se = StudentSubjectEnrollment.objects.filter(id=pk).select_related('student_academic_enrollment__academic_class__course').first()
+        elif category in ['APPROVAL', 'COURSE', 'SUBJECT'] or StudentSubjectEnrollment.objects.filter(id=target_id).exists():
+            se = StudentSubjectEnrollment.objects.filter(id=target_id).select_related('student_academic_enrollment__academic_class__course').first()
             if se:
                 if not is_authorized_for_class(se.student_academic_enrollment.academic_class):
                     raise PermissionDenied("You are not authorized to approve course enrollments for this cohort.")
@@ -3294,3 +3446,430 @@ class NoticeViewSet(viewsets.ModelViewSet):
         if serializer.instance.sender != self.request.user and self.request.user.role not in ['HOD', 'ADMIN']:
             raise PermissionDenied("You are only allowed to edit notices created by you.")
         serializer.save()
+
+
+
+# =============================================================================
+# CLASS TEACHER JOIN CODE & STUDENT OFFICIAL DETAILS & HISTORICAL MARKS
+# =============================================================================
+
+class TeacherClassJoinCodeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get_teacher_class(self, user, requested_class_id=None):
+        tp = TeacherProfile.objects.filter(user=user).first()
+        if requested_class_id:
+            candidate = AcademicClass.objects.filter(id=requested_class_id, is_active=True).select_related('course__department', 'academic_year', 'class_teacher__user').first()
+            if candidate:
+                if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+                    return candidate
+                if user.role == CustomUser.Role.HOD:
+                    dept = resolve_safe_hod_department(user)
+                    if dept and getattr(getattr(candidate, 'course', None), 'department_id', None) == dept.id:
+                        return candidate
+                if (candidate.class_teacher and candidate.class_teacher.user == user) or \
+                   ClassTeacherAssignment.objects.filter(academic_class=candidate, faculty=user).exists():
+                    return candidate
+
+        ct_classes = AcademicClass.objects.filter(
+            Q(class_teacher=tp) | Q(class_teacher_mapping__faculty=user),
+            is_active=True
+        ).select_related('course__department', 'academic_year', 'class_teacher__user')
+
+        if ct_classes.exists():
+            return ct_classes.first()
+
+        if user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            dept = resolve_safe_hod_department(user) if user.role == CustomUser.Role.HOD else None
+            if dept:
+                return AcademicClass.objects.filter(course__department=dept, is_active=True).first()
+            return AcademicClass.objects.filter(is_active=True).first()
+
+        return None
+
+    def get(self, request):
+        user = request.user
+        class_id = request.query_params.get('class_id')
+        ct_class = self.get_teacher_class(user, class_id)
+        if not ct_class:
+            return Response({"detail": "No active class cohort assigned to your account."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not ct_class.join_code:
+            from academics.models import generate_class_join_code
+            ct_class.join_code = generate_class_join_code(ct_class)
+            ct_class.save(update_fields=['join_code'])
+
+        # Also collect all active classes assigned to this teacher
+        tp = TeacherProfile.objects.filter(user=user).first()
+        all_classes = AcademicClass.objects.filter(
+            Q(class_teacher=tp) | Q(class_teacher_mapping__faculty=user),
+            is_active=True
+        ).select_related('course__department', 'academic_year').distinct()
+
+        classes_data = [
+            {
+                "class_id": c.id,
+                "class_name": str(c),
+                "join_code": c.join_code,
+                "course": c.course.code if c.course else "Course",
+                "batch": c.academic_year.name if c.academic_year else "Batch",
+                "semester": c.current_semester,
+                "year_number": c.year_number
+            }
+            for c in all_classes
+        ]
+
+        return Response({
+            "join_code": ct_class.join_code,
+            "class_id": ct_class.id,
+            "class_name": str(ct_class),
+            "course": ct_class.course.code if ct_class.course else "Course",
+            "department": ct_class.course.department.name if (ct_class.course and ct_class.course.department) else "Department",
+            "batch": ct_class.academic_year.name if ct_class.academic_year else "Batch",
+            "semester": ct_class.current_semester,
+            "year_number": ct_class.year_number,
+            "assigned_classes": classes_data
+        }, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        user = request.user
+        class_id = request.data.get('class_id') or request.query_params.get('class_id')
+        ct_class = self.get_teacher_class(user, class_id)
+        if not ct_class:
+            return Response({"detail": "No active class cohort assigned to your account."}, status=status.HTTP_404_NOT_FOUND)
+
+        from academics.models import generate_class_join_code
+        new_code = generate_class_join_code(ct_class)
+        ct_class.join_code = new_code
+        ct_class.save(update_fields=['join_code'])
+
+        return Response({
+            "status": "success",
+            "join_code": ct_class.join_code,
+            "class_id": ct_class.id,
+            "class_name": str(ct_class),
+            "message": "Class join code regenerated successfully."
+        }, status=status.HTTP_200_OK)
+
+
+class TeacherStudentOfficialDetailsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def check_authorization(self, user, student):
+        if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            return True
+        if user.role == CustomUser.Role.HOD:
+            dept = resolve_safe_hod_department(user)
+            return bool(dept and student.department_id == dept.id)
+        if user.role == CustomUser.Role.TEACHER:
+            tp = getattr(user, 'teacher_profile', None)
+            if not tp:
+                return False
+            return AcademicClass.objects.filter(
+                Q(class_teacher=tp) | Q(class_teacher_mapping__faculty=user),
+                student_roster__student=student
+            ).exists()
+        return False
+
+    def get(self, request, student_id):
+        from students.models import StudentMaster
+        student = get_object_or_404(StudentMaster.objects.select_related('user', 'department', 'course'), id=student_id)
+        if not self.check_authorization(request.user, student):
+            raise PermissionDenied("You are not authorized to view official details for this student.")
+
+        enr = student.enrollments.order_by('-created_at').first()
+        g_name = getattr(student, 'father_name', '') or getattr(student, 'mother_name', '') or 'Guardian'
+        g_phone = getattr(student, 'guardian_phone', '') or getattr(student.user, 'phone_number', '') or getattr(student, 'emergency_contact', '') or ''
+        g_email = getattr(student, 'guardian_email', '') or student.user.email
+        g_rel = 'Father' if getattr(student, 'father_name', '') else ('Mother' if getattr(student, 'mother_name', '') else 'Guardian')
+
+        return Response({
+            "id": str(student.id),
+            "full_name": student.user.get_full_name() or student.user.username,
+            "email": student.user.email,
+            "phone": getattr(student.user, 'phone_number', '') or student.emergency_contact or '',
+            "admission_number": student.admission_number,
+            "register_number": student.register_number,
+            "roll_number": enr.roll_number if enr else "",
+            "government_id": getattr(student, 'government_id', '') or '',
+            "father_name": getattr(student, 'father_name', '') or '',
+            "mother_name": getattr(student, 'mother_name', '') or '',
+            "guardian_name": g_name,
+            "guardian_mobile": g_phone,
+            "guardian_phone": g_phone,
+            "guardian_email": g_email,
+            "guardian_relationship": g_rel,
+            "guardian": {
+                "name": g_name,
+                "phone": g_phone,
+                "email": g_email,
+                "relationship": g_rel,
+            },
+            "address": getattr(student, 'address', '') or '',
+            "home_city": getattr(student, 'address', '') or '',
+            "emergency_contact": getattr(student, 'emergency_contact', '') or '',
+            "date_of_birth": str(student.date_of_birth) if student.date_of_birth else "",
+            "is_approved": getattr(student, 'is_approved', False),
+            "academic_status": student.academic_status,
+            "class_name": str(enr.academic_class) if enr and enr.academic_class else ""
+        }, status=status.HTTP_200_OK)
+
+    def post(self, request, student_id):
+        from students.models import StudentMaster
+        student = get_object_or_404(StudentMaster.objects.select_related('user'), id=student_id)
+        if not self.check_authorization(request.user, student):
+            raise PermissionDenied("You are not authorized to edit official details for this student.")
+
+        data = request.data
+        if 'admission_number' in data and data['admission_number']:
+            student.admission_number = str(data['admission_number']).strip().upper()
+        if 'register_number' in data and data['register_number']:
+            student.register_number = str(data['register_number']).strip().upper()
+        if 'government_id' in data:
+            student.government_id = str(data['government_id']).strip()
+        if 'father_name' in data and data['father_name']:
+            student.father_name = str(data['father_name']).strip()
+        elif 'guardian_name' in data and data['guardian_name']:
+            student.father_name = str(data['guardian_name']).strip()
+
+        if 'mother_name' in data:
+            student.mother_name = str(data['mother_name']).strip()
+        if 'guardian_email' in data:
+            student.guardian_email = str(data['guardian_email']).strip()
+        if 'guardian_phone' in data and data['guardian_phone']:
+            student.guardian_phone = str(data['guardian_phone']).strip()
+        elif 'guardian_mobile' in data and data['guardian_mobile']:
+            student.guardian_phone = str(data['guardian_mobile']).strip()
+
+        if 'address' in data:
+            student.address = str(data['address']).strip()
+        elif 'home_city' in data and data['home_city']:
+            student.address = str(data['home_city']).strip()
+
+        if 'date_of_birth' in data and data['date_of_birth']:
+            student.date_of_birth = data['date_of_birth']
+        elif 'dob' in data and data['dob']:
+            student.date_of_birth = data['dob']
+
+        if 'phone' in data and data['phone']:
+            if hasattr(student.user, 'phone_number'):
+                student.user.phone_number = str(data['phone']).strip()
+            student.emergency_contact = str(data['phone']).strip()
+            student.user.save(update_fields=['phone_number'] if hasattr(student.user, 'phone_number') else [])
+
+        if 'email' in data and data['email']:
+            student.user.email = str(data['email']).strip()
+            student.user.save(update_fields=['email'])
+
+        student.save()
+
+        if 'roll_number' in data and data['roll_number']:
+            enr = student.enrollments.order_by('-created_at').first()
+            if enr:
+                enr.roll_number = str(data['roll_number']).strip().upper()
+                enr.save(update_fields=['roll_number'])
+
+        return Response({
+            "status": "success",
+            "message": "Student official details updated successfully."
+        }, status=status.HTTP_200_OK)
+
+
+class TeacherStudentHistoricalMarksView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def check_authorization(self, user, student):
+        if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            return True
+        if user.role == CustomUser.Role.HOD:
+            dept = resolve_safe_hod_department(user)
+            return bool(dept and student.department_id == dept.id)
+        if user.role == CustomUser.Role.TEACHER:
+            tp = getattr(user, 'teacher_profile', None)
+            if not tp:
+                return False
+            return AcademicClass.objects.filter(
+                Q(class_teacher=tp) | Q(class_teacher_mapping__faculty=user),
+                student_roster__student=student
+            ).exists()
+        return False
+
+    def get(self, request, student_id):
+        from students.models import StudentMaster, HistoricalSemesterMark
+        student = get_object_or_404(StudentMaster, id=student_id)
+        if not self.check_authorization(request.user, student):
+            raise PermissionDenied("You are not authorized to view historical marks for this student.")
+
+        marks = HistoricalSemesterMark.objects.filter(student=student).order_by('semester_number')
+        data = []
+        for m in marks:
+            data.append({
+                "id": str(m.id),
+                "semester_number": m.semester_number,
+                "sgpa": float(m.sgpa) if m.sgpa is not None else None,
+                "total_marks": float(m.total_marks) if m.total_marks is not None else None,
+                "max_marks": float(m.max_marks) if m.max_marks is not None else 600.0,
+                "percentage": float(m.percentage) if m.percentage is not None else None,
+                "credits_earned": float(m.credits_earned) if m.credits_earned is not None else None,
+                "result_status": m.result_status,
+                "subject_marks": m.subject_marks or [],
+                "remarks": m.remarks or "",
+                "entered_by": m.entered_by.get_full_name() if m.entered_by else None,
+                "updated_at": m.updated_at.strftime("%d %b %Y") if m.updated_at else None
+            })
+        return Response(data, status=status.HTTP_200_OK)
+
+    def post(self, request, student_id):
+        from students.models import StudentMaster, HistoricalSemesterMark
+        student = get_object_or_404(StudentMaster, id=student_id)
+        if not self.check_authorization(request.user, student):
+            raise PermissionDenied("You are not authorized to enter historical marks for this student.")
+
+        data = request.data
+        sem_num = int(data.get('semester_number') or 1)
+        if not (1 <= sem_num <= 8):
+            return Response({"detail": "Semester number must be between 1 and 8."}, status=status.HTTP_400_BAD_REQUEST)
+
+        sgpa = data.get('sgpa')
+        total_marks = data.get('total_marks')
+        max_marks = data.get('max_marks', 600)
+        credits_earned = data.get('credits_earned')
+        percentage = data.get('percentage')
+        if percentage is None and total_marks and max_marks and float(max_marks) > 0:
+            percentage = round((float(total_marks) / float(max_marks)) * 100, 2)
+
+        result_status = data.get('result_status', 'PASSED')
+        subject_marks = data.get('subject_marks', [])
+        remarks = data.get('remarks', '')
+
+        record, created = HistoricalSemesterMark.objects.update_or_create(
+            student=student,
+            semester_number=sem_num,
+            defaults={
+                'sgpa': sgpa,
+                'total_marks': total_marks,
+                'max_marks': max_marks,
+                'percentage': percentage,
+                'credits_earned': credits_earned,
+                'result_status': result_status,
+                'subject_marks': subject_marks,
+                'remarks': remarks,
+                'entered_by': request.user
+            }
+        )
+
+        return Response({
+            "status": "success",
+            "message": f"Semester {sem_num} marks {'recorded' if created else 'updated'} successfully.",
+            "record_id": str(record.id)
+        }, status=status.HTTP_200_OK)
+
+
+class TeacherStudentDeleteView(APIView):
+    """
+    DELETE & POST /api/v1/faculty/students/<str:student_id>/delete/
+    Permanently purges a student, cascade-deleting all academic enrollments,
+    subject registrations, attendance records, marks, fines, leave requests,
+    parent links, historical marks, and the associated auth CustomUser account.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, student_id):
+        return self._purge_student(request, student_id)
+
+    def post(self, request, student_id):
+        return self._purge_student(request, student_id)
+
+    def _purge_student(self, request, student_id):
+        user = request.user
+        allowed_roles = [
+            CustomUser.Role.TEACHER,
+            CustomUser.Role.HOD,
+            CustomUser.Role.ADMIN,
+            CustomUser.Role.PRINCIPAL
+        ]
+        if user.role not in allowed_roles and not user.is_staff:
+            raise PermissionDenied("You do not have permission to delete student records.")
+
+        target_str = str(student_id).strip()
+        student = None
+        is_uuid = False
+        try:
+            uuid.UUID(target_str)
+            is_uuid = True
+        except (ValueError, TypeError):
+            is_uuid = False
+
+        if is_uuid:
+            student = StudentMaster.objects.filter(
+                Q(id=target_str) | Q(user_id=target_str)
+            ).select_related('user', 'department', 'course').first()
+
+        if not student:
+            lookup = Q(admission_number__iexact=target_str) | Q(register_number__iexact=target_str)
+            if target_str.isdigit():
+                lookup |= Q(enrollments__id=int(target_str))
+            student = StudentMaster.objects.filter(lookup).select_related('user', 'department', 'course').first()
+
+        if not student and target_str.isdigit():
+            enr = StudentAcademicEnrollment.objects.filter(id=int(target_str)).select_related('student__user').first()
+            if enr:
+                student = enr.student
+
+        if not student:
+            return Response({"detail": "Student record not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # Authorization checks
+        if user.role == CustomUser.Role.TEACHER:
+            tp = getattr(user, 'teacher_profile', None)
+            is_ct = False
+            for en in student.enrollments.all():
+                ac = en.academic_class
+                if ac and (ac.class_teacher == tp or ClassTeacherAssignment.objects.filter(academic_class=ac, faculty=user).exists()):
+                    is_ct = True
+                    break
+            if not is_ct and not user.is_staff:
+                raise PermissionDenied("You can only delete students belonging to your assigned class cohort.")
+
+        elif user.role == CustomUser.Role.HOD:
+            dept = resolve_safe_hod_department(user)
+            if dept and student.department_id and student.department_id != dept.id:
+                raise PermissionDenied("You can only delete students from your department.")
+
+        student_name = student.user.get_full_name() or student.user.username if student.user else student.admission_number
+        auth_user = student.user
+
+        from attendance.models import AttendanceRecord
+        from notifications.models import Notification
+
+        with transaction.atomic():
+            # 1. Purge all academic enrollments and related items
+            for en in student.enrollments.all():
+                if hasattr(en, 'marks'):
+                    en.marks.all().delete()
+                if hasattr(en, 'attendance_records'):
+                    en.attendance_records.all().delete()
+                if hasattr(en, 'fines'):
+                    en.fines.all().delete()
+                if hasattr(en, 'leave_requests'):
+                    en.leave_requests.all().delete()
+                if hasattr(en, 'subject_registrations'):
+                    en.subject_registrations.all().delete()
+                en.delete()
+
+            # 2. Purge student master and relations
+            student.parent_links.all().delete()
+            student.historical_marks.all().delete()
+            student.delete()
+
+            # 3. Purge user account and associated auth records
+            if auth_user:
+                Notification.objects.filter(Q(recipient=auth_user) | Q(sender=auth_user)).delete()
+                if hasattr(auth_user, 'password_otps'):
+                    auth_user.password_otps.all().delete()
+                auth_user.delete()
+
+        return Response({
+            "status": "success",
+            "message": f"Student '{student_name}' and all associated enrollments, marks, attendance, and login credentials have been permanently deleted from the database."
+        }, status=status.HTTP_200_OK)

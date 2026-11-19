@@ -135,10 +135,10 @@ export default function HodStudentProfile() {
           gender: s.gender || userObj.gender || '—',
           apaar_id: s.apaar_id || '—',
           home_city: s.home_city || s.city || s.address || '—',
-          guardian_name: s.guardian_name || s.guardian?.name || '—',
-          guardian_mobile: s.guardian_mobile || s.guardian?.phone || '—',
+          guardian_name: s.guardian_name || s.guardian?.name || s.father_name || '—',
+          guardian_mobile: s.guardian_mobile || s.guardian_phone || s.guardian?.phone || '—',
           guardian_email: s.guardian_email || s.guardian?.email || '—',
-          relationship: s.relationship || s.guardian?.relationship || 'Guardian',
+          relationship: s.relationship || s.guardian_relationship || s.guardian?.relationship || 'Guardian',
           faculty_advisor: s.faculty_advisor || activeClassObj?.class_teacher_name || 'Department Faculty',
           mentor_name: s.mentor_name || activeClassObj?.class_teacher_name || 'Class Mentor'
         };
@@ -180,6 +180,20 @@ export default function HodStudentProfile() {
           const targetId = selectedStudent.student_id || selectedStudent.uuid || selectedStudent.id || selectedStudent.studentId;
           const data = await hodService.getStudentModules(targetId);
           setStudentDossier(data);
+
+          if (data?.profile) {
+            const p = data.profile;
+            setSelectedStudent(prev => ({
+              ...prev,
+              phone: p.phone && p.phone !== '—' ? p.phone : prev.phone,
+              email: p.email || prev.email,
+              guardian_name: p.guardian_name && p.guardian_name !== '—' ? p.guardian_name : (p.father_name || prev.guardian_name),
+              guardian_mobile: p.guardian_mobile && p.guardian_mobile !== '—' ? p.guardian_mobile : (p.guardian_phone || prev.guardian_mobile),
+              guardian_email: p.guardian_email && p.guardian_email !== '—' ? p.guardian_email : prev.guardian_email,
+              relationship: p.guardian_relationship || prev.relationship,
+              home_city: p.address || p.home_city || prev.home_city,
+            }));
+          }
         }
       } catch (err) {
         console.warn('Student dossier lookup fallback:', err);
@@ -252,14 +266,31 @@ export default function HodStudentProfile() {
       setSelectedStudent(updated);
       setStudents(prev => prev.map(s => s.studentId === updated.studentId ? updated : s));
 
+      const targetId = selectedStudent.student_id || selectedStudent.uuid || selectedStudent.id;
+      const payload = {
+        name: editFormData.name,
+        full_name: editFormData.name,
+        phone: editFormData.phone,
+        email: editFormData.email,
+        date_of_birth: editFormData.dob && editFormData.dob !== '—' ? editFormData.dob : null,
+        gender: editFormData.gender,
+        father_name: editFormData.guardian_name,
+        guardian_name: editFormData.guardian_name,
+        guardian_mobile: editFormData.guardian_mobile,
+        guardian_phone: editFormData.guardian_mobile,
+        guardian_email: editFormData.guardian_email,
+        guardian_relationship: editFormData.relationship,
+        emergency_contact: editFormData.phone,
+      };
+
       if (typeof hodService.updateStudentProfile === 'function') {
-        const targetId = selectedStudent.student_id || selectedStudent.uuid || selectedStudent.id;
-        await hodService.updateStudentProfile(targetId, editFormData);
+        await hodService.updateStudentProfile(targetId, payload);
       }
 
       setIsEditModalOpen(false);
       setActionMsg({ type: 'success', text: 'Student profile updated successfully.' });
       setTimeout(() => setActionMsg(null), 3500);
+      await fetchStudents();
     } catch (err) {
       alert(err?.response?.data?.detail || 'Failed to update student profile.');
     } finally {
