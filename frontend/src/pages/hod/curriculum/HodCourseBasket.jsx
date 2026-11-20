@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Layers,
@@ -15,7 +15,8 @@ import {
   RefreshCw,
   Sliders,
   Info,
-  Check
+  Check,
+  CheckCircle2
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import apiClient from '../../../api/client';
@@ -31,6 +32,27 @@ export default function HodCourseBasket() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
+  const feedbackTimerRef = useRef(null);
+
+  const showFeedback = useCallback((type, title, text, duration = 5000) => {
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+    }
+    setFeedback({ type, title, text });
+    if (duration > 0) {
+      feedbackTimerRef.current = setTimeout(() => {
+        setFeedback(null);
+      }, duration);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   const [departmentInfo, setDepartmentInfo] = useState({ name: '', code: '' });
   const [allCollegeBaskets, setAllCollegeBaskets] = useState([]);
@@ -112,7 +134,6 @@ export default function HodCourseBasket() {
       if (structRes && structRes.department) {
         setDepartmentInfo(structRes.department);
 
-        // Merge batches from structure and configured baskets so newly added batches always appear
         const basketBatches = normalizedBaskets
           .map(b => b.admission_batch || b.academic_year_name)
           .filter(b => b && b !== 'College Level');
@@ -174,7 +195,7 @@ export default function HodCourseBasket() {
     }
   }, [availableSemestersForBatch, selectedSemester, allCollegeBaskets.length]);
 
-  const fetchPoolSubjects = useCallback(async () => {
+  const fetchPoolSubjects = useCallback(async ({ clearExistingFeedback = true } = {}) => {
     if (!selectedBatch || !selectedSemester) {
       setPoolSubjects([]);
       setSelectedCourseMap({});
@@ -184,7 +205,9 @@ export default function HodCourseBasket() {
 
     try {
       setLoading(true);
-      setFeedback(null);
+      if (clearExistingFeedback) {
+        setFeedback(null);
+      }
       setSwapTargetId(null);
 
       const res = await hodService.getBasketByContext({
@@ -221,7 +244,6 @@ export default function HodCourseBasket() {
 
         setPoolSubjects(mapped);
 
-        // Populate active cohort package strictly from persisted database records
         const activeItems = mapped.filter(item => item.is_active);
         const restoredSelection = {};
 
@@ -252,7 +274,7 @@ export default function HodCourseBasket() {
   }, [selectedBatch, selectedSemester, selectedScheme]);
 
   useEffect(() => {
-    fetchPoolSubjects();
+    fetchPoolSubjects({ clearExistingFeedback: true });
   }, [fetchPoolSubjects]);
 
   const selectedCount = Object.keys(selectedCourseMap).length;
@@ -272,7 +294,11 @@ export default function HodCourseBasket() {
         delete next[id];
       } else {
         if (Object.keys(next).length >= targetOfferCount) {
-          alert(`You have set this basket target to ${targetOfferCount} subjects. Change the 'Target Subject Offer' dropdown if you wish to offer more courses, or use 'Swap'.`);
+          showFeedback(
+            'error',
+            'Target Limit Reached',
+            `You have set this basket target to ${targetOfferCount} subjects. Change the 'Target Subject Offer' dropdown or use 'Swap'.`
+          );
           return prev;
         }
 
@@ -302,7 +328,6 @@ export default function HodCourseBasket() {
       };
     });
 
-    // Synchronize the master pool badge in real-time
     setPoolSubjects(prev =>
       prev.map(p => p.basket_item_id === basketItemId ? { ...p, paper_type: cleanType } : p)
     );
@@ -331,11 +356,12 @@ export default function HodCourseBasket() {
     });
 
     setSwapTargetId(null);
-    setFeedback({
-      type: 'success',
-      text: `Swapped with ${candidateCourse.code} · ${candidateCourse.name}.`
-    });
-    setTimeout(() => setFeedback(null), 3000);
+    showFeedback(
+      'success',
+      'Course Swapped',
+      `Swapped with ${candidateCourse.code} · ${candidateCourse.name}. Click "Save Course Package" to save changes.`,
+      3500
+    );
   };
 
   const filteredPool = useMemo(() => {
@@ -356,18 +382,21 @@ export default function HodCourseBasket() {
 
   const handleSaveCourseBasket = async () => {
     if (selectedCount === 0) {
-      alert("Please select at least one course for this cohort package.");
+      showFeedback('error', 'No Courses Selected', 'Please select at least one course for this cohort package.');
       return;
     }
 
     if (selectedCount !== targetOfferCount) {
-      alert(`Please select exactly ${targetOfferCount} subjects as per your configured target limit. Currently selected: ${selectedCount}`);
+      showFeedback(
+        'error',
+        'Incomplete Selection',
+        `Please select exactly ${targetOfferCount} subjects as per your configured target limit. Currently selected: ${selectedCount}`
+      );
       return;
     }
 
     try {
       setSaving(true);
-      setFeedback(null);
 
       const allocations = Object.entries(selectedCourseMap).map(([basketItemId, meta]) => ({
         basket_item_id: parseInt(basketItemId, 10),
@@ -409,22 +438,26 @@ export default function HodCourseBasket() {
         }
       }
 
-      setFeedback({
-        type: 'success',
-        text: `Active ${targetOfferCount}-subject basket successfully locked and saved for Semester ${selectedSemester} (${selectedBatch}).`
-      });
+      // Reload pool without wiping out the success notification
+      await fetchPoolSubjects({ clearExistingFeedback: false });
 
-      await fetchPoolSubjects();
+      showFeedback(
+        'success',
+        'Saved Successfully!',
+        `Your ${targetOfferCount}-subject course basket (including Core, Minor & MDC tags) has been saved for Semester ${selectedSemester} (${selectedBatch}).`,
+        6000
+      );
     } catch (err) {
       console.error('Failed to save course basket package:', err);
       const detail = err.response?.data?.detail || err.response?.data?.paper_type || err.message;
-      setFeedback({
-        type: 'error',
-        text: 'Failed to save package: ' + (typeof detail === 'object' ? JSON.stringify(detail) : detail)
-      });
+      showFeedback(
+        'error',
+        'Failed to Save Package',
+        typeof detail === 'object' ? JSON.stringify(detail) : detail,
+        6000
+      );
     } finally {
       setSaving(false);
-      setTimeout(() => setFeedback(null), 5000);
     }
   };
 
@@ -451,6 +484,40 @@ export default function HodCourseBasket() {
   return (
     <div className="w-full max-w-[1600px] mx-auto space-y-4 sm:space-y-6 pb-12 sm:pb-16 px-3 sm:px-0 animate-fadeIn font-sans overflow-x-hidden">
       
+      {/* Floating Alert Toast Notification */}
+      {feedback && (
+        <div
+          role="alert"
+          className={`fixed top-5 right-5 z-50 max-w-md w-[calc(100%-2.5rem)] p-4 rounded-2xl shadow-xl border flex items-start gap-3 transition-all animate-fadeIn ${
+            feedback.type === 'success'
+              ? 'bg-emerald-600 text-white border-emerald-500'
+              : 'bg-rose-600 text-white border-rose-500'
+          }`}
+        >
+          {feedback.type === 'success' ? (
+            <CheckCircle2 className="w-5 h-5 text-emerald-100 shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle className="w-5 h-5 text-rose-100 shrink-0 mt-0.5" />
+          )}
+          <div className="flex-1 min-w-0">
+            <h4 className="text-sm font-black tracking-tight">
+              {feedback.title || (feedback.type === 'success' ? 'Saved Successfully!' : 'Error')}
+            </h4>
+            <p className="text-xs text-white/90 mt-0.5 leading-relaxed break-words">
+              {feedback.text}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="p-1 rounded-lg hover:bg-white/20 text-white/80 hover:text-white transition cursor-pointer shrink-0"
+            aria-label="Close notification"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
@@ -473,13 +540,35 @@ export default function HodCourseBasket() {
         </div>
       </div>
 
+      {/* Inline Alert Banner (Visible right above configuration card as well) */}
       {feedback && (
-        <div className={`p-3.5 rounded-2xl text-xs font-bold transition-all shadow-2xs break-words ${
+        <div className={`p-4 rounded-2xl flex items-start justify-between gap-3 transition-all shadow-xs ${
           feedback.type === 'success'
-            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-            : 'bg-rose-50 text-rose-800 border border-rose-200'
+            ? 'bg-emerald-50 text-emerald-900 border border-emerald-300'
+            : 'bg-rose-50 text-rose-900 border border-rose-300'
         }`}>
-          {feedback.text}
+          <div className="flex items-start gap-2.5 min-w-0">
+            {feedback.type === 'success' ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            )}
+            <div className="min-w-0">
+              <p className="text-xs font-black uppercase tracking-wide">
+                {feedback.title || (feedback.type === 'success' ? 'Saved Successfully!' : 'Alert')}
+              </p>
+              <p className="text-xs font-medium mt-0.5 leading-relaxed break-words">
+                {feedback.text}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="p-1 rounded-lg hover:bg-black/5 text-slate-500 hover:text-slate-800 transition cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -513,7 +602,7 @@ export default function HodCourseBasket() {
               }`}
             >
               {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <Save className="w-3.5 h-3.5 shrink-0" />}
-              <span>Save Course Package</span>
+              <span>{saving ? 'Saving...' : 'Save Course Package'}</span>
             </button>
           </div>
         </div>
@@ -665,7 +754,7 @@ export default function HodCourseBasket() {
               </div>
               <button
                 type="button"
-                onClick={fetchPoolSubjects}
+                onClick={() => fetchPoolSubjects({ clearExistingFeedback: true })}
                 className="p-2 text-slate-400 hover:text-teal-700 rounded-xl hover:bg-slate-50 border border-transparent hover:border-slate-200 transition cursor-pointer shrink-0"
                 title="Refresh pool"
               >
@@ -888,7 +977,7 @@ export default function HodCourseBasket() {
               }`}
             >
               {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <Save className="w-3.5 h-3.5 shrink-0" />}
-              <span>Save Course Package</span>
+              <span>{saving ? 'Saving...' : 'Save Course Package'}</span>
             </button>
           </div>
         </div>
