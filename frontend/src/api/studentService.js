@@ -41,6 +41,11 @@ export const studentService = {
     return res.data;
   },
 
+  changePassword: async (payload) => {
+    const res = await apiClient.post('/auth/change-password/', payload);
+    return res.data;
+  },
+
   uploadProfilePhoto: async (formData) => {
     const res = await apiClient.post('/students/me/profile/photo/', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },

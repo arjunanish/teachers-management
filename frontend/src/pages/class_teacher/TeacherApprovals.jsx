@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Users,
   Calendar,
@@ -8,18 +9,31 @@ import {
   Search,
   Filter,
   CheckCircle2,
-  XCircle,
-  Clock,
   Loader2,
   History,
   Trash2,
-  AlertCircle
+  Eye,
+  X,
 } from 'lucide-react';
 import apiClient from '../../api/client';
 
 export default function TeacherApprovals() {
+  const [searchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab');
+
   // Navigation State: 'HUB' | 'PENDING_APPROVALS' | 'LEAVE_REQUESTS' | 'REGISTERED_STUDENTS'
-  const [viewMode, setViewMode] = useState('HUB');
+  const [viewMode, setViewMode] = useState(
+    ['PENDING_APPROVALS', 'LEAVE_REQUESTS', 'REGISTERED_STUDENTS'].includes(initialTab)
+      ? initialTab
+      : 'HUB'
+  );
+
+  useEffect(() => {
+    const tab = searchParams.get('tab');
+    if (['HUB', 'PENDING_APPROVALS', 'LEAVE_REQUESTS', 'REGISTERED_STUDENTS'].includes(tab)) {
+      setViewMode(tab);
+    }
+  }, [searchParams]);
 
   const [data, setData] = useState({
     counts: { pending_approvals: 0, leave_requests: 0, registered_students: 0 },
@@ -29,42 +43,20 @@ export default function TeacherApprovals() {
     leave_requests: [],
     leave_history: [],
     registered_students: [],
-    registered_history: []
+    registered_history: [],
   });
 
   const [loading, setLoading] = useState(true);
   const [actionLoadingId, setActionLoadingId] = useState(null);
+  const [bulkApproving, setBulkApproving] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
-  // Student Approval Modal State
-  const [approvalModalItem, setApprovalModalItem] = useState(null);
+  // View Student Details Modal State
+  const [viewingStudent, setViewingStudent] = useState(null);
+
   const [studentToDelete, setStudentToDelete] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
-  const [approvalForm, setApprovalForm] = useState({
-    admission_number: '',
-    register_number: '',
-    roll_number: '',
-    government_id: '',
-    father_name: '',
-    mother_name: '',
-    guardian_email: '',
-    guardian_phone: ''
-  });
-
-  const handleOpenApprovalModal = (req) => {
-    setApprovalModalItem(req);
-    setApprovalForm({
-      admission_number: req.admission_number || '',
-      register_number: req.register_number || '',
-      roll_number: req.roll_number || '',
-      government_id: req.government_id || '',
-      father_name: req.father_name || '',
-      mother_name: req.mother_name || '',
-      guardian_email: req.guardian_email || '',
-      guardian_phone: req.guardian_phone || ''
-    });
-  };
 
   // Load live data from backend API
   const loadApprovalsData = async () => {
@@ -85,17 +77,16 @@ export default function TeacherApprovals() {
     loadApprovalsData();
   }, []);
 
-  // Handle Approve or Deny Action
+  // Handle Instant 1-Click Approve or Deny Action
   const handleAction = async (id, actionType, category, extraData = {}) => {
     try {
       setActionLoadingId(id);
       await apiClient.post(`/faculty/approvals/${id}/action/`, {
         action: actionType, // 'APPROVE' | 'DENY'
         category: category, // 'APPROVAL' | 'LEAVE' | 'STUDENT'
-        ...extraData
+        ...extraData,
       });
 
-      // Optimistic Local State Update
       const newStatus = actionType === 'APPROVE' ? 'Approved' : 'Denied';
 
       setData((prev) => {
@@ -125,11 +116,43 @@ export default function TeacherApprovals() {
         }
         return next;
       });
+
+      if (viewingStudent && viewingStudent.id === id) {
+        setViewingStudent(null);
+      }
+
+      // Notify TeacherLayout sidebar & top bell badge immediately
+      window.dispatchEvent(new Event('approvalsUpdated'));
     } catch (err) {
       console.error('Failed to update action:', err);
-      alert('Failed to process approval action. Please try again.');
+      alert(err?.response?.data?.error || err?.response?.data?.detail || 'Failed to process approval action. Please try again.');
     } finally {
       setActionLoadingId(null);
+    }
+  };
+
+  // Bulk 1-Click Approve All Pending Students
+  const handleApproveAllStudents = async () => {
+    const pendingList = data.registered_students || [];
+    if (pendingList.length === 0) return;
+
+    try {
+      setBulkApproving(true);
+      for (const req of pendingList) {
+        await apiClient.post(`/faculty/approvals/${req.id}/action/`, {
+          action: 'APPROVE',
+          category: 'STUDENT',
+        });
+      }
+      await loadApprovalsData();
+      window.dispatchEvent(new Event('approvalsUpdated'));
+    } catch (err) {
+      console.error('Bulk approval error:', err);
+      alert('Some student approvals could not be completed. Refreshing list.');
+      await loadApprovalsData();
+      window.dispatchEvent(new Event('approvalsUpdated'));
+    } finally {
+      setBulkApproving(false);
     }
   };
 
@@ -150,7 +173,11 @@ export default function TeacherApprovals() {
         next.counts.registered_students = next.registered_students.length;
         return next;
       });
+      if (viewingStudent && viewingStudent.id === studentToDelete.id) {
+        setViewingStudent(null);
+      }
       setStudentToDelete(null);
+      window.dispatchEvent(new Event('approvalsUpdated'));
     } catch (err) {
       alert(err?.response?.data?.detail || err?.response?.data?.message || 'Failed to delete student.');
     } finally {
@@ -205,7 +232,6 @@ export default function TeacherApprovals() {
     });
   }, [data.registered_students, data.registered_history, searchQuery, statusFilter]);
 
-  // Leave stats summary when searching a student
   const studentLeaveStats = useMemo(() => {
     if (!searchQuery.trim()) return null;
     const allLeaves = [...(data.leave_requests || []), ...(data.leave_history || [])];
@@ -224,7 +250,7 @@ export default function TeacherApprovals() {
       total_days: totalDays,
       approved_count: approvedCount,
       pending_count: pendingCount,
-      records: studentRecords
+      records: studentRecords,
     };
   }, [searchQuery, data.leave_requests, data.leave_history]);
 
@@ -238,25 +264,22 @@ export default function TeacherApprovals() {
   }
 
   // -------------------------------------------------------------
-  // 1. HUB VIEW (Screenshot 1)
+  // 1. HUB VIEW
   // -------------------------------------------------------------
   if (viewMode === 'HUB') {
     return (
       <div className="space-y-6 max-w-7xl mx-auto pb-16 font-sans">
-        {/* Breadcrumb */}
         <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
           <span>Class Management</span>
           <span>&rsaquo;</span>
           <span className="text-slate-700 font-bold">Pending Approval</span>
         </div>
 
-        {/* Title & Subtitle */}
         <div>
           <h1 className="text-2xl font-black text-slate-900 tracking-tight">Pending Approval</h1>
           <p className="text-xs text-slate-500 mt-1">Review student and class requests</p>
         </div>
 
-        {/* 3 Cards Grid */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-2">
           {/* Card 1: Pending Approvals */}
           <div className="bg-white rounded-2xl border border-slate-200/90 p-6 shadow-xs flex flex-col justify-between hover:shadow-md transition">
@@ -270,10 +293,10 @@ export default function TeacherApprovals() {
 
               <div>
                 <div className="text-3xl font-black text-slate-900">
-                  {String(data.counts?.pending_approvals ?? 8).padStart(2, '0')}
+                  {String(data.counts?.pending_approvals ?? 0).padStart(2, '0')}
                 </div>
                 <h3 className="text-sm font-bold text-slate-900 mt-1">Pending Approvals</h3>
-                <p className="text-xs text-slate-500 mt-1">Student requests awaiting review</p>
+                <p className="text-xs text-slate-500 mt-1">Student course requests awaiting review</p>
               </div>
             </div>
 
@@ -304,7 +327,7 @@ export default function TeacherApprovals() {
 
               <div>
                 <div className="text-3xl font-black text-slate-900">
-                  {String(data.counts?.leave_requests ?? 4).padStart(2, '0')}
+                  {String(data.counts?.leave_requests ?? 0).padStart(2, '0')}
                 </div>
                 <h3 className="text-sm font-bold text-slate-900 mt-1">Leave Requests</h3>
                 <p className="text-xs text-slate-500 mt-1">Leave applications to review</p>
@@ -333,12 +356,18 @@ export default function TeacherApprovals() {
                 <div className="w-12 h-12 rounded-full bg-[#e8f5f1] flex items-center justify-center text-[#085447]">
                   <UserPlus className="w-6 h-6" />
                 </div>
-                <ChevronRight className="w-5 h-5 text-[#085447]" />
+                {(data.counts?.registered_students ?? 0) > 0 ? (
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                    Action Needed
+                  </span>
+                ) : (
+                  <ChevronRight className="w-5 h-5 text-[#085447]" />
+                )}
               </div>
 
               <div>
                 <div className="text-3xl font-black text-slate-900">
-                  {String(data.counts?.registered_students ?? 12).padStart(2, '0')}
+                  {String(data.counts?.registered_students ?? 0).padStart(2, '0')}
                 </div>
                 <h3 className="text-sm font-bold text-slate-900 mt-1">Registered Students</h3>
                 <p className="text-xs text-slate-500 mt-1">New student registrations awaiting review</p>
@@ -365,12 +394,11 @@ export default function TeacherApprovals() {
   }
 
   // -------------------------------------------------------------
-  // 2. PENDING APPROVALS DETAIL TABLE (Screenshot 2)
+  // 2. PENDING APPROVALS DETAIL TABLE
   // -------------------------------------------------------------
   if (viewMode === 'PENDING_APPROVALS') {
     return (
       <div className="space-y-6 max-w-7xl mx-auto pb-16 font-sans">
-        {/* Breadcrumb */}
         <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
           <span>Class Management</span>
           <span>&rsaquo;</span>
@@ -381,13 +409,11 @@ export default function TeacherApprovals() {
           <span className="text-slate-800 font-bold">Pending Approvals</span>
         </div>
 
-        {/* Title */}
         <div>
           <h1 className="text-2xl font-black text-slate-900 tracking-tight">Pending Approvals</h1>
           <p className="text-xs text-slate-500 mt-1">Review and approve student requests</p>
         </div>
 
-        {/* Action Bar: Back Button, Search & Filter */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1">
           <button
             onClick={() => setViewMode('HUB')}
@@ -425,7 +451,6 @@ export default function TeacherApprovals() {
           </div>
         </div>
 
-        {/* Table Container */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -502,12 +527,11 @@ export default function TeacherApprovals() {
   }
 
   // -------------------------------------------------------------
-  // 3. LEAVE REQUESTS DETAIL TABLE (Screenshot 3)
+  // 3. LEAVE REQUESTS DETAIL TABLE
   // -------------------------------------------------------------
   if (viewMode === 'LEAVE_REQUESTS') {
     return (
       <div className="space-y-6 max-w-7xl mx-auto pb-16 font-sans">
-        {/* Breadcrumb */}
         <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
           <span>Class Management</span>
           <span>&rsaquo;</span>
@@ -518,13 +542,11 @@ export default function TeacherApprovals() {
           <span className="text-slate-800 font-bold">Leave Requests</span>
         </div>
 
-        {/* Title */}
         <div>
           <h1 className="text-2xl font-black text-slate-900 tracking-tight">Leave Requests</h1>
           <p className="text-xs text-slate-500 mt-1">Review and approve leave applications</p>
         </div>
 
-        {/* Action Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1">
           <button
             onClick={() => setViewMode('HUB')}
@@ -562,7 +584,6 @@ export default function TeacherApprovals() {
           </div>
         </div>
 
-        {/* Student Leave History Box (Shown when searching a student) */}
         {studentLeaveStats && (
           <div className="bg-teal-50/70 border border-teal-200 rounded-2xl p-4 shadow-xs space-y-2">
             <div className="flex items-center justify-between">
@@ -589,7 +610,6 @@ export default function TeacherApprovals() {
           </div>
         )}
 
-        {/* Table Container */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -668,11 +688,10 @@ export default function TeacherApprovals() {
   }
 
   // -------------------------------------------------------------
-  // 4. REGISTERED STUDENTS DETAIL TABLE (Screenshot 4)
+  // 4. REGISTERED STUDENTS DETAIL TABLE (View + Instant 1-Click Approve)
   // -------------------------------------------------------------
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-16 font-sans">
-      {/* Breadcrumb */}
       <div className="flex items-center gap-2 text-xs font-medium text-slate-400">
         <span>Class Management</span>
         <span>&rsaquo;</span>
@@ -683,10 +702,33 @@ export default function TeacherApprovals() {
         <span className="text-slate-800 font-bold">Registered Students</span>
       </div>
 
-      {/* Title */}
-      <div>
-        <h1 className="text-2xl font-black text-slate-900 tracking-tight">Registered Students</h1>
-        <p className="text-xs text-slate-500 mt-1">Review and approve new student registrations</p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-black text-slate-900 tracking-tight">Registered Students</h1>
+          <p className="text-xs text-slate-500 mt-1">
+            Inspect registration details and approve new student accounts immediately · Additional official details can be updated anytime from Students &rarr; Edit Profile.
+          </p>
+        </div>
+
+        {(data.registered_students || []).length > 1 && (
+          <button
+            type="button"
+            disabled={bulkApproving}
+            onClick={handleApproveAllStudents}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold shadow-xs transition disabled:opacity-50 self-start sm:self-auto cursor-pointer"
+          >
+            {bulkApproving ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <CheckCircle2 className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {bulkApproving
+                ? 'Approving all...'
+                : `Approve All Pending (${data.registered_students.length})`}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Action Bar */}
@@ -792,24 +834,36 @@ export default function TeacherApprovals() {
                     </td>
                     <td className="py-3 px-4">
                       {req.status === 'Pending' ? (
-                        <div className="flex items-center justify-center gap-2">
+                        <div className="flex items-center justify-center gap-1.5">
                           <button
-                            onClick={() => handleOpenApprovalModal(req)}
-                            disabled={actionLoadingId === req.id}
-                            className="px-3.5 py-1 bg-[#085447] hover:bg-[#064237] text-white rounded-lg font-bold text-xs transition shadow-xs cursor-pointer disabled:opacity-50"
+                            type="button"
+                            onClick={() => setViewingStudent(req)}
+                            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-bold text-xs transition cursor-pointer inline-flex items-center gap-1"
+                            title="View Student Registration Details"
                           >
-                            Review & Approve
+                            <Eye className="w-3.5 h-3.5 text-[#085447]" />
+                            <span>View</span>
+                          </button>
+                          <button
+                            onClick={() => handleAction(req.id, 'APPROVE', 'STUDENT')}
+                            disabled={actionLoadingId === req.id || bulkApproving}
+                            className="px-3 py-1 bg-[#085447] hover:bg-[#064237] text-white rounded-lg font-bold text-xs transition shadow-xs cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                          >
+                            {actionLoadingId === req.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : null}
+                            <span>Approve</span>
                           </button>
                           <button
                             onClick={() => handleAction(req.id, 'DENY', 'STUDENT')}
-                            disabled={actionLoadingId === req.id}
-                            className="px-3.5 py-1 border border-rose-300 text-rose-600 hover:bg-rose-50 rounded-lg font-bold text-xs transition shadow-xs cursor-pointer disabled:opacity-50"
+                            disabled={actionLoadingId === req.id || bulkApproving}
+                            className="px-3 py-1 border border-rose-300 text-rose-600 hover:bg-rose-50 rounded-lg font-bold text-xs transition shadow-xs cursor-pointer disabled:opacity-50"
                           >
                             Deny
                           </button>
                           <button
                             onClick={() => setStudentToDelete(req)}
-                            disabled={actionLoadingId === req.id}
+                            disabled={actionLoadingId === req.id || bulkApproving}
                             className="p-1 hover:bg-rose-100 text-rose-500 rounded-lg transition cursor-pointer"
                             title="Permanently Delete Student"
                           >
@@ -818,7 +872,15 @@ export default function TeacherApprovals() {
                         </div>
                       ) : (
                         <div className="flex items-center justify-center gap-2">
-                          <span className="text-[11px] text-slate-400 font-medium">Completed</span>
+                          <button
+                            type="button"
+                            onClick={() => setViewingStudent(req)}
+                            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-bold text-xs transition cursor-pointer inline-flex items-center gap-1"
+                            title="View Student Registration Details"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-[#085447]" />
+                            <span>View</span>
+                          </button>
                           <button
                             onClick={() => setStudentToDelete(req)}
                             className="p-1 hover:bg-rose-100 text-slate-400 hover:text-rose-600 rounded-lg transition cursor-pointer"
@@ -837,194 +899,153 @@ export default function TeacherApprovals() {
         </div>
       </div>
 
-      {/* Student Approval & Official Credentials Modal */}
-      {approvalModalItem && (
+      {/* View Student Registration Details Modal (Read-Only Summary) */}
+      {viewingStudent && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-lg rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 animate-scaleUp">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
               <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">
-                  ENROLLMENT APPROVAL
-                </span>
-                <h3 className="text-base font-bold text-slate-900 mt-1">
-                  Approve Student: {approvalModalItem.student_name}
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/80">
+                    STUDENT REGISTRATION DETAILS
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      viewingStudent.status === 'Pending'
+                        ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                        : viewingStudent.status === 'Approved'
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : 'bg-rose-50 text-rose-700 border border-rose-200'
+                    }`}
+                  >
+                    {viewingStudent.status}
+                  </span>
+                </div>
+                <h3 className="text-lg font-black text-slate-900 mt-1.5">
+                  {viewingStudent.student_name}
                 </h3>
-                <p className="text-xs text-slate-500 font-mono">
-                  {approvalModalItem.email || approvalModalItem.username || 'Student Account'} · {approvalModalItem.course}
+                <p className="text-xs text-slate-500">
+                  {viewingStudent.course} · Submitted on {viewingStudent.submitted_on}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setApprovalModalItem(null)}
-                className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 transition cursor-pointer text-base font-bold"
+                onClick={() => setViewingStudent(null)}
+                className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 transition cursor-pointer"
               >
-                &times;
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Registration Summary Card */}
-            <div className="bg-slate-50 rounded-2xl p-3.5 border border-slate-200/70 text-xs">
-              <div className="grid grid-cols-2 gap-2.5 text-[11px]">
+            <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/80 grid grid-cols-2 gap-3.5 text-xs">
+              <div>
+                <span className="text-[11px] text-slate-400 font-medium block">Admission / Application ID</span>
+                <span className="font-mono font-bold text-slate-900 mt-0.5 block">
+                  {viewingStudent.admission_number || viewingStudent.application_id || '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] text-slate-400 font-medium block">Class Roll Number</span>
+                <span className="font-mono font-bold text-slate-900 mt-0.5 block">
+                  {viewingStudent.roll_number || 'Not Assigned Yet'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] text-slate-400 font-medium block">University Register No.</span>
+                <span className="font-mono font-semibold text-slate-800 mt-0.5 block">
+                  {viewingStudent.register_number || '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] text-slate-400 font-medium block">Login Username</span>
+                <span className="font-mono font-bold text-[#085447] mt-0.5 block break-all">
+                  {viewingStudent.username || viewingStudent.email || '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] text-slate-400 font-medium block">Institutional / Personal Email</span>
+                <span className="font-mono font-medium text-slate-800 mt-0.5 block break-all">
+                  {viewingStudent.email || '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] text-slate-400 font-medium block">Phone Number</span>
+                <span className="font-semibold text-slate-800 mt-0.5 block">
+                  {viewingStudent.phone || '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] text-slate-400 font-medium block">Date of Birth</span>
+                <span className="font-mono font-medium text-slate-800 mt-0.5 block">
+                  {viewingStudent.date_of_birth || '—'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[11px] text-slate-400 font-medium block">Batch & Semester</span>
+                <span className="font-medium text-slate-800 mt-0.5 block">
+                  {viewingStudent.batch ? `${viewingStudent.batch} · ` : ''}{viewingStudent.semester_label || 'Current Sem'}
+                </span>
+              </div>
+              {viewingStudent.department && (
                 <div>
-                  <span className="text-slate-400 block font-medium">Username / Login ID:</span>
-                  <span className="font-mono font-bold text-[#085447]">{approvalModalItem.username || '—'}</span>
+                  <span className="text-[11px] text-slate-400 font-medium block">Department</span>
+                  <span className="font-medium text-slate-800 mt-0.5 block">{viewingStudent.department}</span>
                 </div>
+              )}
+              {(viewingStudent.father_name || viewingStudent.mother_name) && (
                 <div>
-                  <span className="text-slate-400 block font-medium">Institutional Email:</span>
-                  <span className="font-mono font-medium text-slate-800 break-all">{approvalModalItem.email || '—'}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block font-medium">Contact Phone:</span>
-                  <span className="font-semibold text-slate-800">{approvalModalItem.phone || '—'}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block font-medium">Date of Birth:</span>
-                  <span className="font-mono text-slate-800">{approvalModalItem.date_of_birth || '—'}</span>
-                </div>
-                <div>
-                  <span className="text-slate-400 block font-medium">Batch & Semester:</span>
-                  <span className="font-medium text-slate-800">
-                    {approvalModalItem.batch ? `${approvalModalItem.batch} · ` : ''}{approvalModalItem.semester_label || 'Semester'}
+                  <span className="text-[11px] text-slate-400 font-medium block">Parent / Guardian</span>
+                  <span className="font-medium text-slate-800 mt-0.5 block">
+                    {viewingStudent.father_name || viewingStudent.mother_name}
                   </span>
                 </div>
-                <div>
-                  <span className="text-slate-400 block font-medium">Department:</span>
-                  <span className="font-medium text-slate-800">{approvalModalItem.department || 'BCA'}</span>
+              )}
+              {viewingStudent.address && (
+                <div className="col-span-2">
+                  <span className="text-[11px] text-slate-400 font-medium block">Address</span>
+                  <span className="font-medium text-slate-800 mt-0.5 block">{viewingStudent.address}</span>
                 </div>
-              </div>
+              )}
             </div>
 
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                await handleAction(approvalModalItem.id, 'APPROVE', 'STUDENT', approvalForm);
-                setApprovalModalItem(null);
-              }}
-              className="space-y-3 text-xs"
-            >
-              <div className="p-2.5 bg-emerald-50/60 rounded-xl border border-emerald-200/60 text-[11px] text-emerald-900 font-medium">
-                Assign official roll and admission numbers. Approving activates the account and syncs the student across rosters, course registrations, and faculty attendance/marks portals.
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-600 font-semibold mb-1">Official Admission No.</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. BCA2401"
-                    value={approvalForm.admission_number}
-                    onChange={(e) => setApprovalForm({ ...approvalForm, admission_number: e.target.value.toUpperCase() })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-mono font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-600 font-semibold mb-1">Class Roll Number</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. 01"
-                    value={approvalForm.roll_number}
-                    onChange={(e) => setApprovalForm({ ...approvalForm, roll_number: e.target.value.toUpperCase() })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-mono font-bold"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-600 font-semibold mb-1">Register Number (Optional)</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 2400123"
-                    value={approvalForm.register_number}
-                    onChange={(e) => setApprovalForm({ ...approvalForm, register_number: e.target.value.toUpperCase() })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-600 font-semibold mb-1">Government ID (Aadhaar/ID)</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 12-digit Aadhaar"
-                    value={approvalForm.government_id}
-                    onChange={(e) => setApprovalForm({ ...approvalForm, government_id: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-600 font-semibold mb-1">Father's Name</label>
-                  <input
-                    type="text"
-                    placeholder="Father's full name"
-                    value={approvalForm.father_name}
-                    onChange={(e) => setApprovalForm({ ...approvalForm, father_name: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-600 font-semibold mb-1">Mother's Name</label>
-                  <input
-                    type="text"
-                    placeholder="Mother's full name"
-                    value={approvalForm.mother_name}
-                    onChange={(e) => setApprovalForm({ ...approvalForm, mother_name: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-600 font-semibold mb-1">Guardian Phone</label>
-                  <input
-                    type="tel"
-                    placeholder="Guardian phone number"
-                    value={approvalForm.guardian_phone}
-                    onChange={(e) => setApprovalForm({ ...approvalForm, guardian_phone: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-600 font-semibold mb-1">Guardian Email</label>
-                  <input
-                    type="email"
-                    placeholder="Guardian email address"
-                    value={approvalForm.guardian_email}
-                    onChange={(e) => setApprovalForm({ ...approvalForm, guardian_email: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447]"
-                  />
-                </div>
-              </div>
-
-              <div className="p-4 bg-slate-50 -mx-6 -mb-6 mt-4 border-t border-slate-100 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setApprovalModalItem(null)}
-                  className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={actionLoadingId === approvalModalItem.id}
-                  className="px-5 py-2 bg-[#085447] hover:bg-[#064237] disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1.5 cursor-pointer"
-                >
-                  {actionLoadingId === approvalModalItem.id ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                  )}
-                  <span>Approve & Activate Student</span>
-                </button>
-              </div>
-            </form>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setViewingStudent(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
+              >
+                Close
+              </button>
+              {viewingStudent.status === 'Pending' && (
+                <>
+                  <button
+                    type="button"
+                    disabled={actionLoadingId === viewingStudent.id}
+                    onClick={() => handleAction(viewingStudent.id, 'DENY', 'STUDENT')}
+                    className="px-4 py-2 border border-rose-300 text-rose-600 hover:bg-rose-50 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                  >
+                    Deny
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actionLoadingId === viewingStudent.id}
+                    onClick={() => handleAction(viewingStudent.id, 'APPROVE', 'STUDENT')}
+                    className="px-5 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {actionLoadingId === viewingStudent.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>Approve Student</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}
+
       {/* Delete Student Confirmation Modal */}
       {studentToDelete && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -1035,11 +1056,17 @@ export default function TeacherApprovals() {
             <div>
               <h3 className="text-base font-bold text-slate-900">Permanently Delete Student Record?</h3>
               <p className="text-xs text-slate-500 mt-1">
-                Are you sure you want to permanently delete <span className="font-bold text-slate-800">{studentToDelete.student_name || studentToDelete.full_name || studentToDelete.name}</span>?
+                Are you sure you want to permanently delete{' '}
+                <span className="font-bold text-slate-800">
+                  {studentToDelete.student_name || studentToDelete.full_name || studentToDelete.name}
+                </span>
+                ?
               </p>
               <div className="p-3 mt-3 bg-red-50 rounded-xl border border-red-200 text-[11px] text-red-700 text-left space-y-1">
-                <p className="font-bold">⚠️ Warning: Full Database Purge</p>
-                <p>This will completely purge this student, their academic enrollments, attendance, internal marks, course registrations, and auth login account from the database. This action cannot be undone.</p>
+                <p className="font-bold">Warning: Full Database Purge</p>
+                <p>
+                  This will completely purge this student, their academic enrollments, attendance, internal marks, course registrations, and auth login account from the database. This action cannot be undone.
+                </p>
               </div>
             </div>
 

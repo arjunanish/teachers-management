@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -25,6 +25,7 @@ export default function TeacherLayout() {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+  const [registeredStudentsCount, setRegisteredStudentsCount] = useState(0);
   const [leaveCount, setLeaveCount] = useState(0);
 
   const [meta, setMeta] = useState({
@@ -37,6 +38,22 @@ export default function TeacherLayout() {
     designation: 'Faculty Member'
   });
 
+  const refreshApprovalCounts = useCallback(async () => {
+    try {
+      const approvalsRes = await teacherService.getPendingApprovals().catch(() => null);
+      if (approvalsRes?.counts) {
+        const regCount = Number(approvalsRes.counts.registered_students || 0);
+        const lvCount = Number(approvalsRes.counts.leave_requests || 0);
+        const courseCount = Number(approvalsRes.counts.pending_approvals || 0);
+        setRegisteredStudentsCount(regCount);
+        setLeaveCount(lvCount);
+        setPendingApprovalsCount(regCount + lvCount + courseCount);
+      }
+    } catch (err) {
+      console.error('Failed to refresh approval counts:', err);
+    }
+  }, []);
+
   useEffect(() => {
     const loadLayoutData = async () => {
       try {
@@ -48,7 +65,6 @@ export default function TeacherLayout() {
 
         const rawAssignments = assignmentRes?.data?.results || assignmentRes?.data || [];
         
-        // 1. ലോഗിൻ ചെയ്ത അധ്യാപകന്റെ യഥാർത്ഥ ഐഡികൾ
         const targetIds = [
           user?.id,
           user?.user_id,
@@ -59,7 +75,6 @@ export default function TeacherLayout() {
         const currentUsername = (user?.username || '').toLowerCase().trim();
         const currentFirstName = (user?.first_name || '').toLowerCase().trim();
 
-        // 2. ഈ അധ്യാപകനെ HOD ക്ലാസ് ടീച്ചറായി അസൈൻ ചെയ്തിട്ടുണ്ടോ എന്ന് പരിശോധിക്കുന്നു
         const myAssignments = rawAssignments.filter(a => {
           const facId = String(a.faculty_id || a.faculty || a.teacher_id || a.teacher || '');
           const facName = (a.faculty_name || a.teacher_name || '').toLowerCase();
@@ -70,7 +85,6 @@ export default function TeacherLayout() {
           return idMatch || nameMatch;
         });
 
-        // 3. ഒന്നിലധികം സെമസ്റ്റർ ഉണ്ടെങ്കിൽ ഏറ്റവും ഉയർന്ന ആക്ടീവ് സെമസ്റ്റർ എടുക്കുന്നു
         let selectedAssignment = null;
         if (myAssignments.length > 0) {
           selectedAssignment = myAssignments.reduce((prev, current) => {
@@ -88,7 +102,6 @@ export default function TeacherLayout() {
           }, myAssignments[0]);
         }
 
-        // 4. അധ്യാപകൻ രജിസ്റ്റർ ചെയ്ത് അപ്രൂവ് ആയ യഥാർത്ഥ ഡിപ്പാർട്ട്‌മെന്റ് (ഡമ്മി 'BCA' ഒഴിവാക്കി)
         const profile = summaryRes?.teacher_profile || {};
         const realDepartment = profile.department_name || 
                                profile.department?.name || 
@@ -97,7 +110,6 @@ export default function TeacherLayout() {
                                (typeof user?.department === 'string' ? user.department : '') || 
                                'Faculty';
 
-        // 5. ക്ലാസ് വിവരങ്ങൾ നിർണ്ണയിക്കുന്നു
         let isClassTeacher = false;
         let resolvedClassName = 'No Class Assigned';
         let resolvedYear = '';
@@ -125,14 +137,12 @@ export default function TeacherLayout() {
           resolvedYear = selectedAssignment.academic_year || selectedAssignment.academic_year_name || '';
           resolvedStudentCount = summaryRes?.class_summary?.total_students ?? selectedAssignment.students_count ?? selectedAssignment.student_count ?? selectedAssignment.total_students ?? 0;
         } else if (summaryRes?.class_summary?.class_name) {
-          // ഡാഷ്‌ബോർഡ് സമ്മറിയിൽ യഥാർത്ഥ ക്ലാസ് ഉണ്ടെങ്കിൽ മാത്രം
           isClassTeacher = true;
           resolvedClassName = summaryRes.class_summary.class_name;
           resolvedYear = summaryRes.class_summary.academic_year || '';
           resolvedStudentCount = summaryRes.class_summary.total_students || 0;
         }
 
-        // Real teacher name
         const fullName = profile.name ||
                          user?.full_name ||
                          (profile.first_name ? `${profile.first_name} ${profile.last_name || ''}`.trim() : null) ||
@@ -153,10 +163,16 @@ export default function TeacherLayout() {
         });
 
         const summary = summaryRes?.class_summary || {};
-        setLeaveCount(summary.pending_leave_requests ?? 0);
-
-        if (approvalsRes?.counts?.pending_reviews !== undefined) {
-          setPendingApprovalsCount(approvalsRes.counts.pending_reviews);
+        if (approvalsRes?.counts) {
+          const regCount = Number(approvalsRes.counts.registered_students || 0);
+          const lvCount = Number(approvalsRes.counts.leave_requests || 0);
+          const courseCount = Number(approvalsRes.counts.pending_approvals || 0);
+          setRegisteredStudentsCount(regCount);
+          setLeaveCount(lvCount);
+          setPendingApprovalsCount(regCount + lvCount + courseCount);
+        } else {
+          setLeaveCount(summary.pending_leave_requests ?? 0);
+          setPendingApprovalsCount(summary.pending_leave_requests ?? 0);
         }
       } catch (err) {
         console.error('Layout initialization failed:', err);
@@ -166,9 +182,17 @@ export default function TeacherLayout() {
     loadLayoutData();
   }, [user]);
 
+  // Listen for instant approval updates from TeacherApprovals page
+  useEffect(() => {
+    const handler = () => refreshApprovalCounts();
+    window.addEventListener('approvalsUpdated', handler);
+    return () => window.removeEventListener('approvalsUpdated', handler);
+  }, [refreshApprovalCounts]);
+
   useEffect(() => {
     setSidebarOpen(false);
-  }, [location.pathname]);
+    refreshApprovalCounts();
+  }, [location.pathname, refreshApprovalCounts]);
 
   const handleLogout = () => {
     if (logout) logout();
@@ -189,7 +213,8 @@ export default function TeacherLayout() {
       name: 'Pending Approvals',
       path: '/teacher/approvals',
       icon: CheckCheck,
-      badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : null
+      badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : null,
+      isNotification: pendingApprovalsCount > 0
     },
     { name: 'Notices', path: '/teacher/notices', icon: Megaphone },
     { name: 'Profile', path: '/teacher/profile', icon: User },
@@ -285,7 +310,13 @@ export default function TeacherLayout() {
                     <span className="truncate">{item.name}</span>
                   </div>
                   {item.badge !== null && item.badge !== undefined && (
-                    <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-[#137a6b] text-white border border-white/20 shrink-0">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                        item.isNotification
+                          ? 'bg-amber-400 text-slate-950 shadow-xs animate-pulse'
+                          : 'bg-[#137a6b] text-white border border-white/20'
+                      }`}
+                    >
                       {item.badge}
                     </span>
                   )}
@@ -358,12 +389,18 @@ export default function TeacherLayout() {
 
             <button
               onClick={() => navigate('/teacher/approvals')}
-              className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 transition relative"
-              title="Approvals"
+              className="p-1.5 text-slate-500 hover:text-slate-700 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 transition relative cursor-pointer"
+              title={
+                pendingApprovalsCount > 0
+                  ? `${registeredStudentsCount} New Student(s), ${leaveCount} Leave(s) awaiting approval`
+                  : 'Pending Approvals'
+              }
             >
               <Bell className="w-4 h-4" />
-              {(pendingApprovalsCount > 0 || leaveCount > 0) && (
-                <span className="w-2 h-2 rounded-full bg-rose-500 absolute top-1 right-1"></span>
+              {pendingApprovalsCount > 0 && (
+                <span className="min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center absolute -top-1.5 -right-1.5 shadow-xs">
+                  {pendingApprovalsCount}
+                </span>
               )}
             </button>
 

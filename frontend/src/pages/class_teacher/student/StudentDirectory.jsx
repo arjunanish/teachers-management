@@ -11,7 +11,10 @@ import {
   X,
   Loader2,
   Trash2,
-  CheckCircle2
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Lock
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 import StudentProfileDetail from './StudentProfileDetail';
@@ -64,26 +67,37 @@ export default function StudentDirectory({
     }
   };
 
-  // Add Student Modal State
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [formErrors, setFormErrors] = useState({});
-  const [feedbackMsg, setFeedbackMsg] = useState(null);
-  const [addFormData, setAddFormData] = useState({
+  // Add Student Modal State (Complete Profile + Login Credentials)
+  const initialAddForm = {
     full_name: '',
     admission_number: '',
+    register_number: '',
     roll_number: '',
     apaar_id: '',
+    government_id: '',
     date_of_birth: '',
     gender: 'Male',
     email: '',
+    password: '',
+    confirm_password: '',
     phone: '',
     emergency_contact: '',
+    address: '',
+    father_name: '',
+    mother_name: '',
     guardian_name: '',
     guardian_relationship: 'Father',
     guardian_phone: '',
     guardian_email: ''
-  });
+  };
+
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formErrors, setFormErrors] = useState({});
+  const [feedbackMsg, setFeedbackMsg] = useState(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [addFormData, setAddFormData] = useState(initialAddForm);
 
   // Computed Age from DOB
   const computedAge = useMemo(() => {
@@ -124,48 +138,59 @@ export default function StudentDirectory({
   const handleAddStudentSubmit = async (e) => {
     e.preventDefault();
     setFormErrors({});
+
+    // Client-side password verification before submitting
+    const clientErrors = {};
+    if (!addFormData.password || addFormData.password.length < 6) {
+      clientErrors.password = ['Password must be at least 6 characters long.'];
+    }
+    if (addFormData.password !== addFormData.confirm_password) {
+      clientErrors.confirm_password = ['Password and Confirm Password do not match.'];
+    }
+    if (Object.keys(clientErrors).length > 0) {
+      setFormErrors(clientErrors);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const res = await teacherService.addStudent({
         full_name: addFormData.full_name.trim(),
         admission_number: addFormData.admission_number.trim(),
+        register_number: addFormData.register_number.trim() || null,
         roll_number: addFormData.roll_number.trim(),
         apaar_id: addFormData.apaar_id.trim() || null,
+        government_id: addFormData.government_id.trim() || null,
         date_of_birth: addFormData.date_of_birth || null,
         gender: addFormData.gender,
-        email: addFormData.email.trim(),
+        email: addFormData.email.trim().toLowerCase(),
+        password: addFormData.password,
+        confirm_password: addFormData.confirm_password,
         phone: addFormData.phone.trim(),
         emergency_contact: addFormData.emergency_contact.trim(),
-        guardian_name: addFormData.guardian_name.trim(),
+        address: addFormData.address.trim(),
+        father_name: addFormData.father_name.trim(),
+        mother_name: addFormData.mother_name.trim(),
+        guardian_name: (addFormData.guardian_name || addFormData.father_name || addFormData.mother_name).trim(),
         guardian_relationship: addFormData.guardian_relationship,
         guardian_phone: addFormData.guardian_phone.trim(),
-        guardian_email: addFormData.guardian_email.trim()
+        guardian_email: addFormData.guardian_email.trim().toLowerCase()
       });
 
       setIsAddModalOpen(false);
-      setAddFormData({
-        full_name: '',
-        admission_number: '',
-        roll_number: '',
-        apaar_id: '',
-        date_of_birth: '',
-        gender: 'Male',
-        email: '',
-        phone: '',
-        emergency_contact: '',
-        guardian_name: '',
-        guardian_relationship: 'Father',
-        guardian_phone: '',
-        guardian_email: ''
-      });
+      setAddFormData(initialAddForm);
+      setShowPassword(false);
+      setShowConfirmPassword(false);
 
       setFeedbackMsg({
         type: 'success',
-        message: res.detail || `Student ${res.student?.full_name || ''} registered successfully and enrolled into class!`
+        message:
+          res.message ||
+          res.detail ||
+          `Student ${res.full_name || ''} registered and activated! Login username is ${addFormData.email.trim().toLowerCase()}.`
       });
-      setTimeout(() => setFeedbackMsg(null), 6000);
+      setTimeout(() => setFeedbackMsg(null), 7000);
 
-      // Refresh directory
       await fetchRoster();
     } catch (err) {
       console.error('Error adding student:', err);
@@ -202,12 +227,10 @@ export default function StudentDirectory({
     });
   }, [data, searchQuery, statusFilter]);
 
-  // Reset to page 1 on search or filter change
   useEffect(() => {
     setCurrentPage(1);
   }, [searchQuery, statusFilter]);
 
-  // Pagination
   const totalStudents = filteredStudents.length;
   const totalPages = Math.ceil(totalStudents / pageSize) || 1;
   const paginatedStudents = useMemo(() => {
@@ -215,7 +238,6 @@ export default function StudentDirectory({
     return filteredStudents.slice(start, start + pageSize);
   }, [filteredStudents, currentPage, pageSize]);
 
-  // Metrics
   const metrics = useMemo(() => {
     if (!data?.students || data.students.length === 0) {
       return { total: 0, avgAttendance: 0, shortageCount: 0, goodStandingCount: 0 };
@@ -232,7 +254,6 @@ export default function StudentDirectory({
     };
   }, [data]);
 
-  // Export CSV
   const handleExportCSV = () => {
     if (!filteredStudents.length) return;
     const headers = ['Roll No', 'Admission No', 'Student Name', 'Email', 'Phone', 'Attendance %', 'Status'];
@@ -255,7 +276,6 @@ export default function StudentDirectory({
     document.body.removeChild(link);
   };
 
-  // Open StudentProfileDetail directly on student click
   const handleOpenStudentDetail = (studentId) => {
     if (onOpenProfile) {
       onOpenProfile(studentId);
@@ -268,7 +288,6 @@ export default function StudentDirectory({
     setSelectedStudentId(studentId);
   };
 
-  // Render full StudentProfileDetail when a student is selected locally
   if (selectedStudentId) {
     return (
       <StudentProfileDetail
@@ -301,6 +320,11 @@ export default function StudentDirectory({
       </div>
     );
   }
+
+  const passwordsMatch =
+    addFormData.password.length > 0 &&
+    addFormData.confirm_password.length > 0 &&
+    addFormData.password === addFormData.confirm_password;
 
   return (
     <div className="w-full max-w-[1500px] mx-auto space-y-6 pb-12 animate-fadeIn">
@@ -348,11 +372,19 @@ export default function StudentDirectory({
 
       {/* Action / Success Banner */}
       {feedbackMsg && (
-        <div className={`p-4 rounded-2xl flex items-center justify-between text-xs font-semibold transition ${
-          feedbackMsg.type === 'success' ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-rose-50 text-rose-800 border border-rose-200'
-        }`}>
+        <div
+          className={`p-4 rounded-2xl flex items-center justify-between text-xs font-semibold transition ${
+            feedbackMsg.type === 'success'
+              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+              : 'bg-rose-50 text-rose-800 border border-rose-200'
+          }`}
+        >
           <div className="flex items-center gap-2">
-            {feedbackMsg.type === 'success' ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> : <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />}
+            {feedbackMsg.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
             <span>{feedbackMsg.message}</span>
           </div>
           <button onClick={() => setFeedbackMsg(null)} className="p-1 hover:bg-black/5 rounded-lg cursor-pointer">
@@ -462,11 +494,14 @@ export default function StudentDirectory({
                         <span className="text-[11px] text-slate-500 font-mono font-medium">{st.admission_number}</span>
                         {(st.username || st.email) && (
                           <span className="text-[10px] text-slate-400 font-mono">
-                            • {st.username || st.email}
+                            - {st.username || st.email}
                           </span>
                         )}
                         {st.apaar_id && (
-                          <span className="text-[10px] bg-teal-50 text-teal-800 border border-teal-200/60 px-1.5 py-0.2 rounded font-mono font-medium" title="APAAR / ABC ID">
+                          <span
+                            className="text-[10px] bg-teal-50 text-teal-800 border border-teal-200/60 px-1.5 py-0.2 rounded font-mono font-medium"
+                            title="APAAR / ABC ID"
+                          >
                             {st.apaar_id}
                           </span>
                         )}
@@ -474,12 +509,10 @@ export default function StudentDirectory({
                     </td>
                     <td className="py-3.5 px-3 text-slate-700 font-mono font-semibold">{st.roll_number}</td>
                     <td className="py-3.5 px-3 text-slate-600">
-                      {st.semester || (st.semester_number ? `Sem ${st.semester_number}` : (data.class_name || '—'))}
+                      {st.semester || (st.semester_number ? `Sem ${st.semester_number}` : data.class_name || '—')}
                     </td>
                     <td className="py-3.5 px-3 text-slate-600">{st.phone || '—'}</td>
-                    <td className="py-3.5 px-3 font-semibold text-slate-800">
-                      {st.attendance_percentage}%
-                    </td>
+                    <td className="py-3.5 px-3 font-semibold text-slate-800">{st.attendance_percentage}%</td>
                     <td className="py-3.5 px-3 font-semibold text-slate-700">
                       {st.cgpa != null ? Number(st.cgpa).toFixed(2) : '—'}
                     </td>
@@ -564,7 +597,7 @@ export default function StudentDirectory({
       </div>
 
       {/* ============================================================== */}
-      {/* MODAL: REGISTER / ADD STUDENT                                   */}
+      {/* MODAL: REGISTER / ADD STUDENT (FULL PROFILE + LOGIN PASSWORD)  */}
       {/* ============================================================== */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -573,10 +606,10 @@ export default function StudentDirectory({
               <div>
                 <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
                   <UserPlus className="w-5 h-5 text-teal-800" />
-                  Add New Student to Class
+                  Add & Activate New Student
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Enrolls student directly into <strong className="text-slate-700">{data?.class_name || 'your class'}</strong> and auto-registers active subjects
+                  Directly enrolls student into <strong className="text-slate-700">{data?.class_name || 'your class'}</strong> with full profile and active portal login credentials.
                 </p>
               </div>
               <button
@@ -587,19 +620,121 @@ export default function StudentDirectory({
               </button>
             </div>
 
-            <form onSubmit={handleAddStudentSubmit} className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+            <form onSubmit={handleAddStudentSubmit} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
               {formErrors?.non_field_errors && (
                 <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
                   {formErrors.non_field_errors.join(' ')}
                 </div>
               )}
 
-              {/* Section 1: Academic & Exam Identity */}
+              {/* Section 1: Portal Login Credentials (Email = Username + Password) */}
+              <div className="bg-teal-50/40 p-4 rounded-2xl border border-teal-200/70 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Lock className="w-3.5 h-3.5 text-teal-800" />
+                    <h4 className="text-xs font-bold text-teal-900 uppercase tracking-wider">
+                      Portal Login Credentials
+                    </h4>
+                  </div>
+                  <span className="text-[10px] font-bold text-teal-800 bg-white px-2 py-0.5 rounded-md border border-teal-200">
+                    Email = Login Username
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">
+                      Student Email (Username) <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      placeholder="student@college.edu"
+                      value={addFormData.email}
+                      onChange={(e) => setAddFormData({ ...addFormData, email: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                    {formErrors?.email && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.email.join(' ')}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">
+                      Password <span className="text-rose-500">*</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        placeholder="Min 6 characters"
+                        value={addFormData.password}
+                        onChange={(e) => setAddFormData({ ...addFormData, password: e.target.value })}
+                        className="w-full pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    {formErrors?.password && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.password.join(' ')}</p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">
+                      Confirm Password <span className="text-rose-500">*</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        placeholder="Re-enter password"
+                        value={addFormData.confirm_password}
+                        onChange={(e) => setAddFormData({ ...addFormData, confirm_password: e.target.value })}
+                        className={`w-full pl-3 pr-8 py-2 bg-white border rounded-xl outline-none font-medium text-slate-900 ${
+                          addFormData.confirm_password && !passwordsMatch
+                            ? 'border-rose-400 focus:border-rose-500'
+                            : passwordsMatch
+                            ? 'border-emerald-400 focus:border-emerald-600'
+                            : 'border-slate-200 focus:border-teal-700'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        {showConfirmPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    {addFormData.confirm_password && !passwordsMatch && (
+                      <p className="text-[11px] text-rose-600 font-semibold mt-1">Passwords do not match</p>
+                    )}
+                    {passwordsMatch && (
+                      <p className="text-[11px] text-emerald-700 font-semibold mt-1">Passwords match</p>
+                    )}
+                    {formErrors?.confirm_password && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">
+                        {formErrors.confirm_password.join(' ')}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 2: Academic & Exam Identity */}
               <div>
                 <div className="flex items-center gap-2 mb-2 pb-1 border-b border-slate-100">
                   <span className="w-2 h-2 rounded-full bg-teal-800"></span>
                   <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                    Academic & Exam Identity
+                    Official Academic & Exam Identity
                   </h4>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
@@ -627,13 +762,17 @@ export default function StudentDirectory({
                     <input
                       type="text"
                       required
-                      placeholder="e.g. ADM2026BCA045"
+                      placeholder="e.g. ADM-P-BE4095"
                       value={addFormData.admission_number}
-                      onChange={(e) => setAddFormData({ ...addFormData, admission_number: e.target.value.toUpperCase() })}
+                      onChange={(e) =>
+                        setAddFormData({ ...addFormData, admission_number: e.target.value.toUpperCase() })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono text-slate-900"
                     />
                     {formErrors?.admission_number && (
-                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.admission_number.join(' ')}</p>
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">
+                        {formErrors.admission_number.join(' ')}
+                      </p>
                     )}
                   </div>
 
@@ -644,9 +783,9 @@ export default function StudentDirectory({
                     <input
                       type="text"
                       required
-                      placeholder="e.g. BCA-26-045"
+                      placeholder="e.g. 53"
                       value={addFormData.roll_number}
-                      onChange={(e) => setAddFormData({ ...addFormData, roll_number: e.target.value })}
+                      onChange={(e) => setAddFormData({ ...addFormData, roll_number: e.target.value.toUpperCase() })}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono text-slate-900"
                     />
                     {formErrors?.roll_number && (
@@ -655,10 +794,26 @@ export default function StudentDirectory({
                   </div>
 
                   <div>
+                    <label className="block text-slate-700 font-semibold mb-1">University Register Number</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 250021098"
+                      value={addFormData.register_number}
+                      onChange={(e) =>
+                        setAddFormData({ ...addFormData, register_number: e.target.value.toUpperCase() })
+                      }
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono text-slate-900 font-medium"
+                    />
+                    {formErrors?.register_number && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">
+                        {formErrors.register_number.join(' ')}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="text-slate-700 font-semibold">
-                        APAAR / ABC ID
-                      </label>
+                      <label className="text-slate-700 font-semibold">APAAR / ABC ID</label>
                       <span className="text-[10px] text-teal-800 font-bold bg-teal-50 px-1.5 py-0.5 rounded">
                         12 Digits
                       </span>
@@ -668,20 +823,30 @@ export default function StudentDirectory({
                       maxLength={20}
                       placeholder="e.g. 123456789012"
                       value={addFormData.apaar_id}
-                      onChange={(e) => setAddFormData({ ...addFormData, apaar_id: e.target.value.replace(/\s+/g, '') })}
+                      onChange={(e) =>
+                        setAddFormData({ ...addFormData, apaar_id: e.target.value.replace(/\s+/g, '') })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono text-slate-900 font-medium"
                     />
-                    <p className="text-[10px] text-slate-400 mt-0.5">
-                      Automated Permanent Academic Account Registry for university exam & ABC credits
-                    </p>
                     {formErrors?.apaar_id && (
                       <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.apaar_id.join(' ')}</p>
                     )}
                   </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">Government ID (Aadhaar / ID)</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 12-digit Aadhaar / ID"
+                      value={addFormData.government_id}
+                      onChange={(e) => setAddFormData({ ...addFormData, government_id: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono text-slate-900 font-medium"
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* Section 2: Personal & Contact Details */}
+              {/* Section 3: Personal & Contact Details */}
               <div className="pt-2 border-t border-slate-100">
                 <div className="flex items-center gap-2 mb-2 pb-1 border-b border-slate-100">
                   <span className="w-2 h-2 rounded-full bg-teal-800"></span>
@@ -705,9 +870,6 @@ export default function StudentDirectory({
                       onChange={(e) => setAddFormData({ ...addFormData, date_of_birth: e.target.value })}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
                     />
-                    {formErrors?.date_of_birth && (
-                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.date_of_birth.join(' ')}</p>
-                    )}
                   </div>
 
                   <div>
@@ -724,23 +886,6 @@ export default function StudentDirectory({
                   </div>
 
                   <div>
-                    <label className="block text-slate-700 font-semibold mb-1">
-                      Student Email <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      placeholder="student@college.edu"
-                      value={addFormData.email}
-                      onChange={(e) => setAddFormData({ ...addFormData, email: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
-                    />
-                    {formErrors?.email && (
-                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.email.join(' ')}</p>
-                    )}
-                  </div>
-
-                  <div>
                     <label className="block text-slate-700 font-semibold mb-1">Student Phone</label>
                     <input
                       type="text"
@@ -749,13 +894,10 @@ export default function StudentDirectory({
                       onChange={(e) => setAddFormData({ ...addFormData, phone: e.target.value })}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
                     />
-                    {formErrors?.phone && (
-                      <p className="text-[11px] text-rose-600 font-medium mt-1">{formErrors.phone.join(' ')}</p>
-                    )}
                   </div>
 
-                  <div className="sm:col-span-2">
-                    <label className="block text-slate-700 font-semibold mb-1">Emergency Contact Number</label>
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">Emergency Contact</label>
                     <input
                       type="text"
                       placeholder="Alternate phone number"
@@ -764,10 +906,21 @@ export default function StudentDirectory({
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
                     />
                   </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-slate-700 font-semibold mb-1">Permanent Address</label>
+                    <input
+                      type="text"
+                      placeholder="House name, street, city, PIN"
+                      value={addFormData.address}
+                      onChange={(e) => setAddFormData({ ...addFormData, address: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* Section 3: Parent / Guardian Details */}
+              {/* Section 4: Parent / Guardian Details */}
               <div className="pt-2 border-t border-slate-100">
                 <div className="flex items-center gap-2 mb-2 pb-1 border-b border-slate-100">
                   <span className="w-2 h-2 rounded-full bg-teal-800"></span>
@@ -777,7 +930,29 @@ export default function StudentDirectory({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
                   <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Guardian Name</label>
+                    <label className="block text-slate-700 font-semibold mb-1">Father's Name</label>
+                    <input
+                      type="text"
+                      placeholder="Father's full name"
+                      value={addFormData.father_name}
+                      onChange={(e) => setAddFormData({ ...addFormData, father_name: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">Mother's Name</label>
+                    <input
+                      type="text"
+                      placeholder="Mother's full name"
+                      value={addFormData.mother_name}
+                      onChange={(e) => setAddFormData({ ...addFormData, mother_name: e.target.value })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-semibold mb-1">Primary Guardian Name</label>
                     <input
                       type="text"
                       placeholder="e.g. Rajesh Sharma"
@@ -835,18 +1010,18 @@ export default function StudentDirectory({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || (addFormData.confirm_password.length > 0 && !passwordsMatch)}
                   className="px-5 py-2 bg-teal-800 hover:bg-teal-900 disabled:opacity-50 text-white rounded-xl text-xs font-semibold shadow-sm transition flex items-center gap-1.5 cursor-pointer"
                 >
                   {isSubmitting ? (
                     <>
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      Registering & Enrolling...
+                      Creating Account & Enrolling...
                     </>
                   ) : (
                     <>
                       <Save className="w-3.5 h-3.5" />
-                      Register Student
+                      Register & Activate Student
                     </>
                   )}
                 </button>
@@ -855,6 +1030,7 @@ export default function StudentDirectory({
           </div>
         </div>
       )}
+
       {/* Delete Student Confirmation Modal */}
       {studentToDelete && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -865,11 +1041,17 @@ export default function StudentDirectory({
             <div>
               <h3 className="text-base font-bold text-slate-900">Permanently Delete Student?</h3>
               <p className="text-xs text-slate-500 mt-1">
-                Are you sure you want to permanently delete <span className="font-bold text-slate-800">{studentToDelete.full_name || studentToDelete.student_name || studentToDelete.name}</span> (Roll: {studentToDelete.roll_number})?
+                Are you sure you want to permanently delete{' '}
+                <span className="font-bold text-slate-800">
+                  {studentToDelete.full_name || studentToDelete.student_name || studentToDelete.name}
+                </span>{' '}
+                (Roll: {studentToDelete.roll_number})?
               </p>
               <div className="p-3 mt-3 bg-red-50 rounded-xl border border-red-200 text-[11px] text-red-700 text-left space-y-1">
-                <p className="font-bold">⚠️ Warning: Full Database Purge</p>
-                <p>This will completely purge this student, their academic enrollments, attendance, internal marks, course registrations, and auth login account from the database. This action cannot be undone.</p>
+                <p className="font-bold">Warning: Full Database Purge</p>
+                <p>
+                  This will completely purge this student, their academic enrollments, attendance, internal marks, course registrations, and auth login account from the database. This action cannot be undone.
+                </p>
               </div>
             </div>
 

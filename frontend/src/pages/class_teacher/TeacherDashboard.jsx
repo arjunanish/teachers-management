@@ -13,8 +13,6 @@ import {
   Award,
   Clock,
   MapPin,
-  CheckCircle2,
-  ChevronRight,
   KeyRound,
   Copy,
   Check
@@ -35,6 +33,7 @@ export default function TeacherDashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [data, setData] = useState(null);
+  const [approvalsData, setApprovalsData] = useState(null);
   const [timetableSlots, setTimetableSlots] = useState([]);
   const [loading, setLoading] = useState(true);
   const [assignedClassInfo, setAssignedClassInfo] = useState(null);
@@ -79,12 +78,17 @@ export default function TeacherDashboard() {
     try {
       setLoading(true);
 
-      const [summaryRes, slotsRes, assignRes, codeRes] = await Promise.allSettled([
+      const [summaryRes, slotsRes, assignRes, codeRes, appRes] = await Promise.allSettled([
         teacherService.getDashboardSummary(),
         teacherService.getClassTimetable ? teacherService.getClassTimetable() : Promise.resolve([]),
         apiClient.get('/faculty/class-teacher-assignments/').catch(() => ({ data: [] })),
-        teacherService.getClassJoinCode().catch(() => null)
+        teacherService.getClassJoinCode().catch(() => null),
+        teacherService.getPendingApprovals().catch(() => null)
       ]);
+
+      if (appRes.status === 'fulfilled' && appRes.value) {
+        setApprovalsData(appRes.value);
+      }
 
       if (codeRes.status === 'fulfilled' && codeRes.value?.join_code) {
         setJoinCode(codeRes.value.join_code);
@@ -167,6 +171,46 @@ export default function TeacherDashboard() {
     pinned_notice,
     recent_notices = []
   } = data || {};
+
+  // Unified Pending Approvals List (Registered Students + Leave Requests + Course Approvals)
+  const combinedPendingItems = useMemo(() => {
+    if (approvalsData) {
+      const regItems = (approvalsData.registered_students || []).map((st) => ({
+        id: `reg-${st.id}`,
+        applicant_name: st.student_name,
+        type: 'New Student Registration',
+        date: st.submitted_on || 'Recent',
+        category: 'REGISTERED_STUDENTS',
+        subtext: st.email || st.application_id
+      }));
+
+      const leaveItems = (approvalsData.leave_requests || []).map((lv) => ({
+        id: `leave-${lv.id}`,
+        applicant_name: lv.student_name,
+        type: `Leave (${lv.leave_dates})`,
+        date: lv.submitted_on || 'Recent',
+        category: 'LEAVE_REQUESTS'
+      }));
+
+      const courseItems = (approvalsData.pending_approvals || []).map((ap) => ({
+        id: `app-${ap.id}`,
+        applicant_name: ap.student_name,
+        type: ap.request_type || 'Course Request',
+        date: ap.submitted_on || 'Recent',
+        category: 'PENDING_APPROVALS'
+      }));
+
+      return [...regItems, ...leaveItems, ...courseItems];
+    }
+
+    return pending_approvals.map((req) => ({
+      ...req,
+      category: 'PENDING_APPROVALS'
+    }));
+  }, [approvalsData, pending_approvals]);
+
+  const totalPendingCount = combinedPendingItems.length;
+  const registeredStudentsPendingCount = approvalsData?.counts?.registered_students ?? 0;
 
   const teacherFirstName = teacher_profile?.first_name || teacher_profile?.name?.split(' ')[0] || user?.first_name || 'Teacher';
   const teacherDisplayName = [
@@ -315,12 +359,18 @@ export default function TeacherDashboard() {
           </button>
           <button
             type="button"
-            onClick={() => navigate('/teacher/approvals')}
+            onClick={() =>
+              navigate(
+                registeredStudentsPendingCount > 0
+                  ? '/teacher/approvals?tab=REGISTERED_STUDENTS'
+                  : '/teacher/approvals'
+              )
+            }
             className="px-3.5 py-2 bg-white text-[#0D5C46] hover:bg-emerald-50 text-xs font-bold rounded-xl transition shadow-sm flex items-center gap-2 cursor-pointer active:scale-95"
           >
             <span>Pending Approvals</span>
-            <span className="w-5 h-5 rounded-full bg-[#0D5C46] text-white text-[10px] flex items-center justify-center font-bold">
-              {pending_approvals.length || 0}
+            <span className="px-1.5 min-w-[20px] h-5 rounded-full bg-[#0D5C46] text-white text-[10px] flex items-center justify-center font-bold">
+              {totalPendingCount}
             </span>
           </button>
         </div>
@@ -361,18 +411,36 @@ export default function TeacherDashboard() {
             {String(class_summary?.absent_today ?? 0).padStart(2, '0')}
           </div>
           <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium mt-2.5 sm:mt-3 truncate">
-            <span>{class_summary?.leave_requests_today ?? 0} leave requests</span>
+            <span>{approvalsData?.counts?.leave_requests ?? class_summary?.leave_requests_today ?? 0} leave requests</span>
           </div>
         </div>
 
         {/* Pending Approvals */}
-        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
-          <div className="text-[11px] font-semibold text-slate-500 truncate">Pending Actions</div>
+        <div
+          onClick={() =>
+            navigate(
+              registeredStudentsPendingCount > 0
+                ? '/teacher/approvals?tab=REGISTERED_STUDENTS'
+                : '/teacher/approvals'
+            )
+          }
+          className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0 cursor-pointer hover:border-teal-600/40 transition"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-500 truncate">Pending Actions</span>
+            {registeredStudentsPendingCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[9px] font-extrabold">
+                {registeredStudentsPendingCount} New Student{registeredStudentsPendingCount > 1 ? 's' : ''}
+              </span>
+            )}
+          </div>
           <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5 sm:mt-2">
-            {String(pending_approvals.length || 0).padStart(2, '0')}
+            {String(totalPendingCount).padStart(2, '0')}
           </div>
           <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium mt-2.5 sm:mt-3 truncate">
-            Awaiting your approval
+            {registeredStudentsPendingCount > 0
+              ? `${registeredStudentsPendingCount} registration${registeredStudentsPendingCount > 1 ? 's' : ''} awaiting approval`
+              : 'Awaiting your approval'}
           </div>
         </div>
       </div>
@@ -524,41 +592,61 @@ export default function TeacherDashboard() {
           </div>
         </div>
 
-        {/* Pending Approvals */}
+        {/* Pending Approvals (Includes New Registered Students, Leave & Course Requests) */}
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between md:col-span-2 lg:col-span-1 min-w-0">
           <div>
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 gap-2">
               <div className="min-w-0">
-                <h3 className="text-sm font-bold text-slate-900 truncate">Pending Approvals</h3>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 truncate">Pending Approvals</h3>
+                  {totalPendingCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                      {totalPendingCount}
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] text-slate-400 truncate">
-                  {pending_approvals.length} requests awaiting a decision
+                  {totalPendingCount} request{totalPendingCount !== 1 ? 's' : ''} awaiting a decision
                 </p>
               </div>
               <button
-                onClick={() => navigate('/teacher/approvals')}
+                onClick={() =>
+                  navigate(
+                    registeredStudentsPendingCount > 0
+                      ? '/teacher/approvals?tab=REGISTERED_STUDENTS'
+                      : '/teacher/approvals'
+                  )
+                }
                 className="text-xs font-bold text-teal-700 hover:text-teal-800 transition cursor-pointer shrink-0"
               >
                 View all &rarr;
               </button>
             </div>
 
-            <div className="divide-y divide-slate-100 mt-1">
-              {pending_approvals.length === 0 ? (
+            <div className="divide-y divide-slate-100 mt-1 max-h-64 overflow-y-auto">
+              {combinedPendingItems.length === 0 ? (
                 <div className="py-8 text-center text-xs text-slate-400">
                   No pending student requests.
                 </div>
               ) : (
-                pending_approvals.map((req) => (
+                combinedPendingItems.slice(0, 6).map((req) => (
                   <div key={req.id} className="py-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-800 truncate">{req.applicant_name}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-slate-800 truncate">{req.applicant_name}</span>
+                        {req.category === 'REGISTERED_STUDENTS' && (
+                          <span className="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 text-[9px] font-bold shrink-0">
+                            New Student
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-slate-400 truncate">
                         {req.type} &middot; {req.date}
                       </div>
                     </div>
                     <button
-                      onClick={() => navigate('/teacher/approvals')}
-                      className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold rounded-lg shadow-2xs transition cursor-pointer shrink-0"
+                      onClick={() => navigate(`/teacher/approvals?tab=${req.category || 'HUB'}`)}
+                      className="px-3 py-1.5 bg-white hover:bg-teal-50 text-teal-800 border border-slate-200 hover:border-teal-300 text-xs font-semibold rounded-lg shadow-2xs transition cursor-pointer shrink-0"
                     >
                       Review
                     </button>
@@ -589,7 +677,6 @@ export default function TeacherDashboard() {
                 </p>
               </div>
 
-              {/* Day Selection Tabs (Scrollable on narrow phones) */}
               <div className="flex items-center justify-between sm:justify-start gap-1 bg-slate-100 p-1 rounded-xl overflow-x-auto w-full sm:w-auto">
                 {WEEK_DAYS.map(day => {
                   const isActive = selectedDay === day.code;
@@ -613,7 +700,6 @@ export default function TeacherDashboard() {
               </div>
             </div>
 
-            {/* Timetable Slot List */}
             {activeDaySlots.length === 0 ? (
               <div className="py-12 sm:py-14 text-center text-xs text-slate-400 space-y-1 px-2">
                 <Clock className="w-6 h-6 text-slate-300 mx-auto" />
@@ -622,7 +708,6 @@ export default function TeacherDashboard() {
               </div>
             ) : (
               <>
-                {/* Mobile Card View (Visible below md) */}
                 <div className="md:hidden divide-y divide-slate-100 mt-2">
                   {activeDaySlots.map((slot) => (
                     <div key={slot.id} className="py-3 space-y-1.5">
@@ -648,7 +733,6 @@ export default function TeacherDashboard() {
                   ))}
                 </div>
 
-                {/* Desktop Table View (Visible md and up) */}
                 <div className="hidden md:block overflow-x-auto mt-3">
                   <table className="w-full text-left text-xs">
                     <thead>
@@ -768,11 +852,22 @@ export default function TeacherDashboard() {
             </button>
 
             <button
-              onClick={() => navigate('/teacher/approvals')}
+              onClick={() =>
+                navigate(
+                  registeredStudentsPendingCount > 0
+                    ? '/teacher/approvals?tab=REGISTERED_STUDENTS'
+                    : '/teacher/approvals'
+                )
+              }
               className="col-span-2 sm:col-span-1 justify-center flex items-center gap-1.5 px-3 py-2.5 sm:py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
             >
               <Award className="w-3.5 h-3.5 text-amber-600 shrink-0" />
               <span className="truncate">Approvals</span>
+              {totalPendingCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                  {totalPendingCount}
+                </span>
+              )}
             </button>
           </div>
         </div>

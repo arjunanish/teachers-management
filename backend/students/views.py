@@ -447,7 +447,14 @@ class ClassTeacherAddStudentView(APIView):
         data = request.data
         full_name = str(data.get('full_name') or '').strip()
         admission_number = str(data.get('admission_number') or '').strip().upper()
+        register_number = str(data.get('register_number') or '').strip().upper()
         roll_number = str(data.get('roll_number') or '').strip().upper()
+        password = str(data.get('password') or '').strip()
+        confirm_password = str(data.get('confirm_password') or '').strip()
+        government_id = str(data.get('government_id') or '').strip()
+        address = str(data.get('address') or '').strip()
+        father_name = str(data.get('father_name') or '').strip()
+        mother_name = str(data.get('mother_name') or '').strip()
         email = str(data.get('email') or '').strip().lower()
         apaar_id = str(data.get('apaar_id') or '').strip().replace(' ', '').replace('-', '')
         phone = str(data.get('phone') or data.get('phone_number') or '').strip()
@@ -476,8 +483,16 @@ class ClassTeacherAddStudentView(APIView):
 
         if not email:
             errors['email'] = ["Student Email is required."]
-        elif CustomUser.objects.filter(email=email).exists():
-            errors['email'] = [f"Account with email '{email}' already exists."]
+        elif CustomUser.objects.filter(Q(email=email) | Q(username=email)).exists():
+            errors['email'] = [f"Account with email / username '{email}' already exists."]
+        if register_number and StudentMaster.objects.filter(register_number=register_number).exists():
+            errors['register_number'] = [f"Student with Register Number '{register_number}' already exists."]
+        if not password:
+            errors['password'] = ['Password is required so the student can log in.']
+        elif len(password) < 6:
+            errors['password'] = ['Password must be at least 6 characters long.']
+        if password and password != confirm_password:
+            errors['confirm_password'] = ['Password and Confirm Password do not match.']
 
         if apaar_id:
             if StudentMaster.objects.filter(apaar_id=apaar_id).exists():
@@ -491,43 +506,13 @@ class ClassTeacherAddStudentView(APIView):
             first_name = name_parts[0]
             last_name = name_parts[1] if len(name_parts) > 1 else ''
 
-            base_username = f"std_{admission_number.lower()}"
-            username = base_username
-            counter = 1
-            while CustomUser.objects.filter(username=username).exists():
-                username = f"{base_username}_{counter}"
-                counter += 1
-
-            student_user = CustomUser.objects.create_user(
-                username=username,
-                email=email,
-                first_name=first_name,
-                last_name=last_name,
-                role=CustomUser.Role.STUDENT,
-                account_status=CustomUser.AccountStatus.ACTIVE,
-                phone_number=phone or None,
-                requested_department=active_class.course.department
-            )
-            student_user.set_password(f"Student@{admission_number}")
+            username = email
+            student_user = CustomUser.objects.create_user(username=username, email=email, first_name=first_name, last_name=last_name, role=CustomUser.Role.STUDENT, account_status=CustomUser.AccountStatus.ACTIVE, is_active=True, phone_number=phone or None, requested_department=active_class.course.department)
+            student_user.set_password(password)
             student_user.save()
-
-            reg_num = f"REG{admission_number}"
-            if StudentMaster.objects.filter(register_number=reg_num).exists():
-                import uuid
-                reg_num = f"REG{admission_number}_{uuid.uuid4().hex[:4].upper()}"
-
-            student_master = StudentMaster.objects.create(
-                user=student_user,
-                admission_number=admission_number,
-                register_number=reg_num,
-                apaar_id=apaar_id or None,
-                department=active_class.course.department,
-                course=active_class.course,
-                date_of_birth=date_of_birth,
-                gender=gender,
-                emergency_contact=emergency_contact or phone,
-                academic_status=StudentMaster.AcademicStatus.ACTIVE
-            )
+            reg_num = register_number if register_number else f"REG{admission_number}"
+            if StudentMaster.objects.filter(register_number=reg_num).exists(): reg_num = f"{reg_num}_{uuid.uuid4().hex[:4].upper()}"
+            student_master = StudentMaster.objects.create(user=student_user, admission_number=admission_number, register_number=reg_num, apaar_id=apaar_id or None, government_id=government_id or None, address=address or '', father_name=father_name or '', mother_name=mother_name or '', guardian_phone=guardian_phone or '', guardian_email=guardian_email or '', guardian_relationship=guardian_relationship or 'Guardian', department=active_class.course.department, course=active_class.course, date_of_birth=date_of_birth, gender=gender, emergency_contact=emergency_contact or phone, is_approved=True, academic_status=StudentMaster.AcademicStatus.ACTIVE)
 
             enrollment = StudentAcademicEnrollment.objects.create(
                 student=student_master,

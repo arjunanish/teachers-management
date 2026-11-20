@@ -14,7 +14,7 @@ import AdminDashboard from './pages/AdminDashboard';
 import AdminPortal from './pages/admin/AdminPortal';
 
 // Student Portal Layout & Modular Pages
-import StudentLayout from './pages/layout/StudentLayout';
+import StudentLayout from './layouts/StudentLayout';
 import StudentDashboard from './pages/students/StudentDashboard';
 import StudentAttendance from './pages/students/StudentAttendance';
 import StudentMarks from './pages/students/StudentMarks';
