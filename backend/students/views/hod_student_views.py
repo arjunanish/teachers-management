@@ -1,0 +1,738 @@
+import uuid
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Q, Count, Sum
+
+from rest_framework import status
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import PermissionDenied
+
+from accounts.models import CustomUser
+from academics.models import CourseBasket, CourseBasketItem, Department
+from academics.views import get_active_hod_department
+from common.permissions import IsActiveHODUser
+from attendance.models import AttendanceRecord
+from faculty.models import TeacherAssignment, SubjectNote
+
+from ..models import (
+    StudentMaster,
+    StudentSubjectEnrollment,
+    StudentFine,
+)
+from .utils import get_grading_mark_model, format_batch_sem
+
+
+class HODStudentDetailModularView(APIView):
+    """
+    GET /api/v1/students/hod/<uuid:student_id>/modules/
+    Provides modular breakdown for student detail drawers strictly isolated to HOD's department.
+    """
+    permission_classes = [IsActiveHODUser]
+
+    def get(self, request, student_id=None, student_uuid=None):
+        target_id = student_id or student_uuid
+        dept = get_active_hod_department(request.user, raise_exception=True)
+
+        dept_filter = Q(department=dept) | Q(enrollments__academic_class__course__department=dept)
+
+        is_uuid = False
+        try:
+            uuid.UUID(str(target_id))
+            is_uuid = True
+        except (ValueError, TypeError):
+            is_uuid = False
+
+        student = None
+        if is_uuid:
+            try:
+                student = StudentMaster.objects.select_related('user', 'department').filter(
+                    dept_filter,
+                    Q(id=target_id) | Q(user__id=target_id)
+                ).distinct().first()
+            except (DjangoValidationError, ValueError):
+                student = None
+
+        if not student:
+            target_str = str(target_id).strip()
+            lookup = Q(admission_number__iexact=target_str) | Q(register_number__iexact=target_str)
+            if target_str.isdigit():
+                lookup |= Q(enrollments__id=int(target_str))
+
+            try:
+                student = StudentMaster.objects.select_related('user', 'department').filter(
+                    lookup,
+                    dept_filter
+                ).distinct().first()
+            except (ValueError, TypeError, DjangoValidationError):
+                student = None
+
+        if not student:
+            return Response(
+                {"detail": f"Student not found within {dept.name}."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        enrollment = student.enrollments.filter(status='ENROLLED').select_related(
+            'academic_class', 'academic_class__course'
+        ).first()
+        academic_class = enrollment.academic_class if enrollment else None
+
+        g_name = getattr(student, 'father_name', '') or getattr(student, 'mother_name', '') or 'Guardian'
+        g_phone = getattr(student, 'guardian_phone', '') or getattr(student.user, 'phone_number', '') or getattr(student, 'emergency_contact', '') or ''
+        g_email = getattr(student, 'guardian_email', '') or student.user.email
+        g_rel = 'Father' if getattr(student, 'father_name', '') else ('Mother' if getattr(student, 'mother_name', '') else 'Guardian')
+
+        profile_data = {
+            "id": str(student.id),
+            "student_id": str(student.id),
+            "full_name": student.user.get_full_name() or student.user.username,
+            "username": student.user.username,
+            "email": student.user.email,
+            "phone": getattr(student.user, 'phone_number', '') or student.emergency_contact or '',
+            "admission_number": getattr(student, 'admission_number', ''),
+            "register_number": getattr(student, 'register_number', ''),
+            "roll_number": enrollment.roll_number if enrollment else '',
+            "government_id": getattr(student, 'government_id', '') or '',
+            "father_name": getattr(student, 'father_name', '') or '',
+            "mother_name": getattr(student, 'mother_name', '') or '',
+            "guardian_name": g_name,
+            "guardian_mobile": g_phone,
+            "guardian_phone": g_phone,
+            "guardian_email": g_email,
+            "guardian_relationship": g_rel,
+            "guardian": {
+                "name": g_name,
+                "phone": g_phone,
+                "email": g_email,
+                "relationship": g_rel,
+            },
+            "address": getattr(student, 'address', '') or '',
+            "home_city": getattr(student, 'address', '') or '',
+            "emergency_contact": getattr(student, 'emergency_contact', '') or '',
+            "apaar_id": getattr(student, 'apaar_id', None),
+            "gender": getattr(student, 'gender', None) or 'Male',
+            "date_of_birth": str(student.date_of_birth) if student.date_of_birth else None,
+            "age": student.age,
+            "department": dept.name,
+            "department_code": dept.code,
+            "course": academic_class.course.name if academic_class and hasattr(academic_class, 'course') else '',
+            "semester": getattr(academic_class, 'semester', 1) if academic_class else 1,
+            "academic_status": student.academic_status or 'Active',
+        }
+
+        att_metrics = None
+        if enrollment:
+            try:
+                from analytics.services import calculate_student_attendance
+                att_metrics = calculate_student_attendance(enrollment.id)
+            except Exception:
+                pass
+
+        if att_metrics:
+            overall_pct = att_metrics.get("overall_percentage") or att_metrics.get("percentage", 100.0)
+            lec_att = att_metrics.get("lecture_attendance", {})
+            daily_att = att_metrics.get("daily_attendance", {})
+            attendance_data = {
+                "total_sessions": lec_att.get("total_lectures", 0) or daily_att.get("total_days", 0),
+                "attended_sessions": lec_att.get("attended_lectures", 0) or daily_att.get("attended_days", 0),
+                "percentage": overall_pct,
+                "status_flag": "NORMAL" if overall_pct >= 75.0 else "SHORTAGE",
+                "daily_attendance": daily_att,
+                "lecture_attendance": lec_att,
+                "subject_breakdown": att_metrics.get("subject_breakdown", []),
+                "overall_percentage": overall_pct,
+            }
+        else:
+            if enrollment:
+                att_qs = AttendanceRecord.objects.filter(enrollment=enrollment)
+            else:
+                att_qs = AttendanceRecord.objects.filter(enrollment__student=student)
+
+            total_records = att_qs.count()
+            present_records = att_qs.filter(status='PRESENT').count()
+            late_records = att_qs.filter(status='LATE').count()
+            pct = round(((present_records + late_records) / total_records * 100), 1) if total_records > 0 else 100.0
+
+            attendance_data = {
+                "total_sessions": total_records,
+                "attended_sessions": present_records + late_records,
+                "percentage": pct,
+                "status_flag": "NORMAL" if pct >= 75.0 else "SHORTAGE",
+                "daily_attendance": {"total_days": 0, "attended_days": 0, "absent_days": 0, "percentage": 100.0, "is_shortage": False},
+                "lecture_attendance": {"total_lectures": total_records, "attended_lectures": present_records + late_records, "absent_lectures": total_records - (present_records + late_records), "percentage": pct, "is_shortage": pct < 75.0},
+                "subject_breakdown": [],
+                "overall_percentage": pct
+            }
+
+        internals_data = []
+        MarkModel = get_grading_mark_model()
+        if MarkModel and enrollment:
+            try:
+                marks_records = MarkModel.objects.filter(
+                    enrollment=enrollment
+                ).select_related('assessment__assignment__subject')
+
+                for m in marks_records:
+                    subject_name = "Subject"
+                    sub_code = "—"
+                    if hasattr(m, 'assessment') and getattr(m.assessment, 'assignment', None) and getattr(m.assessment.assignment, 'subject', None):
+                        subject_name = m.assessment.assignment.subject.name
+                        sub_code = getattr(m.assessment.assignment.subject, 'code', '—')
+                    elif hasattr(m, 'subject'):
+                        subject_name = m.subject.name
+                        sub_code = getattr(m.subject, 'code', '—')
+
+                    assessment_name = getattr(m, 'assessment_name', None) or (
+                        m.assessment.title if hasattr(m, 'assessment') and hasattr(m.assessment, 'title') else (
+                            m.assessment.name if hasattr(m, 'assessment') and hasattr(m.assessment, 'name') else 'Internal'
+                        )
+                    )
+                    obtained = getattr(m, 'marks_obtained', getattr(m, 'obtained_marks', getattr(m, 'marks', 0)))
+                    max_marks = 50.0
+                    if hasattr(m, 'assessment') and hasattr(m.assessment, 'max_marks'):
+                        max_marks = float(m.assessment.max_marks)
+
+                    pct = round((float(obtained) / float(max_marks) * 100), 1) if (obtained is not None and max_marks > 0) else 0.0
+                    grade_val = "A+" if pct >= 90 else ("A" if pct >= 80 else ("B+" if pct >= 70 else ("B" if pct >= 60 else ("C" if pct >= 50 else "F"))))
+
+                    internals_data.append({
+                        "id": getattr(m, 'id', None),
+                        "subject": subject_name,
+                        "subject_code": sub_code,
+                        "assessment_name": assessment_name,
+                        "assessment_type": getattr(m.assessment, 'assessment_type', 'INTERNAL') if hasattr(m, 'assessment') else 'INTERNAL',
+                        "obtained": float(obtained) if obtained is not None else 0.0,
+                        "maximum": float(max_marks) if max_marks is not None else 50.0,
+                        "percentage": pct,
+                        "grade": grade_val,
+                        "remarks": getattr(m, 'remarks', '') or ("Cleared" if pct >= 50 else "Failed")
+                    })
+            except Exception:
+                internals_data = []
+
+        enrolled_subjects = []
+        if enrollment:
+            enrolled_subjects = [
+                {
+                    "name": registration.course_basket_item.subject.name,
+                    "code": registration.course_basket_item.subject.code,
+                    "credits": getattr(registration.course_basket_item.subject, 'credits', 4),
+                    "paper_type": registration.course_basket_item.paper_type,
+                    "status": registration.status,
+                }
+                for registration in StudentSubjectEnrollment.objects.filter(
+                    student_academic_enrollment=enrollment,
+                    status='REGISTERED'
+                ).select_related('course_basket_item__subject')
+            ]
+
+        disciplinary_records = []
+        if enrollment:
+            for f in StudentFine.objects.filter(enrollment=enrollment).order_by('-date')[:10]:
+                disciplinary_records.append({
+                    "id": f.id,
+                    "type": f.fine_type,
+                    "reason": f.reason,
+                    "amount": float(f.amount),
+                    "date": str(f.date),
+                    "status": f.status,
+                })
+
+        notes_data = []
+        if academic_class:
+            for n in SubjectNote.objects.filter(academic_class=academic_class).select_related('uploaded_by')[:5]:
+                notes_data.append({
+                    "id": n.id,
+                    "title": n.title,
+                    "module": n.module,
+                    "description": n.description,
+                    "author": (n.uploaded_by.get_full_name() or n.uploaded_by.username) if n.uploaded_by else 'Faculty Member',
+                    "date": n.created_at.strftime("%b %d, %Y") if n.created_at else ''
+                })
+
+        return Response({
+            "profile": profile_data,
+            "attendance": attendance_data,
+            "daily_attendance": attendance_data.get("daily_attendance"),
+            "lecture_attendance": attendance_data.get("lecture_attendance"),
+            "subject_attendance": attendance_data.get("subject_breakdown", []),
+            "internals": internals_data,
+            "results": {"gpa": getattr(student, 'current_gpa', 'N/A'), "status": "In Progress"},
+            "course_registration": enrolled_subjects,
+            "notes": notes_data,
+            "disciplinary": disciplinary_records
+        }, status=status.HTTP_200_OK)
+
+
+HODStudentModulesView = HODStudentDetailModularView
+
+
+class HODInterDepartmentalStudentsView(APIView):
+    """
+    GET /api/v1/students/inter-departmental/
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        allowed_roles = [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
+        if user.role not in allowed_roles and not user.is_staff:
+            raise PermissionDenied("Access restricted to Head of Department (HOD) and Academic Administrators.")
+
+        dept = None
+        if user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=False)
+            if not dept:
+                profile = getattr(user, 'teacher_profile', None)
+                if profile:
+                    dept = getattr(profile, 'department', None)
+            if not dept:
+                return Response(
+                    {"detail": "No active department assigned to this HOD account."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+        else:
+            req_dept_id = request.query_params.get('department_id') or request.query_params.get('dept_id')
+            if req_dept_id:
+                dept = Department.objects.filter(id=req_dept_id).first()
+            if not dept:
+                dept = Department.objects.filter(is_active=True).first()
+
+        if not dept:
+            return Response(
+                {"detail": "Department could not be resolved."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        all_dept_baskets = CourseBasket.objects.filter(
+            academic_class__course__department=dept,
+            is_active=True,
+            semester_number__in=[1, 2, 3]
+        ).select_related('academic_class__academic_year')
+
+        raw_batches = [
+            b.academic_class.academic_year.name
+            for b in all_dept_baskets
+            if b.academic_class and b.academic_class.academic_year and b.academic_class.academic_year.name
+        ]
+        available_batches = sorted(list(set(raw_batches)), reverse=True)
+        raw_semesters = [b.semester_number for b in all_dept_baskets if b.semester_number in [1, 2, 3]]
+        available_semesters = sorted(list(set(raw_semesters)))
+        if not available_semesters:
+            available_semesters = [1, 2, 3]
+
+        batch_param = request.query_params.get('batch')
+        sem_param = request.query_params.get('semester')
+
+        if batch_param and batch_param.upper() != 'ALL':
+            selected_batch = batch_param
+        elif available_batches:
+            selected_batch = available_batches[0]
+        else:
+            selected_batch = 'ALL'
+
+        if selected_batch != 'ALL':
+            batch_baskets = all_dept_baskets.filter(academic_class__academic_year__name=selected_batch)
+            b_sems = sorted(list(set(b.semester_number for b in batch_baskets if b.semester_number in [1, 2, 3])))
+            if b_sems:
+                available_semesters = b_sems
+
+        if sem_param and str(sem_param).isdigit() and int(sem_param) in [1, 2, 3]:
+            selected_semester = int(sem_param)
+        elif sem_param and str(sem_param).upper() == 'ALL':
+            selected_semester = 'ALL'
+        elif available_semesters:
+            selected_semester = available_semesters[0]
+        else:
+            selected_semester = 1
+
+        target_baskets = all_dept_baskets.filter(semester_number__in=[1, 2, 3])
+        if selected_batch and selected_batch.upper() != 'ALL':
+            target_baskets = target_baskets.filter(academic_class__academic_year__name=selected_batch)
+        if selected_semester and str(selected_semester).upper() != 'ALL' and str(selected_semester).isdigit():
+            target_baskets = target_baskets.filter(semester_number=int(selected_semester))
+
+        offered_items_qs = CourseBasketItem.objects.filter(
+            course_basket__in=target_baskets,
+            is_active=True
+        ).select_related('subject', 'course_basket__academic_class__academic_year').order_by('paper_type', 'subject__code')
+
+        if selected_semester == 3:
+            offered_items_qs = offered_items_qs.filter(paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MINOR'])
+        elif selected_semester in [1, 2]:
+            offered_items_qs = offered_items_qs.filter(paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR'])
+        else:
+            offered_items_qs = offered_items_qs.filter(
+                Q(course_basket__semester_number__in=[1, 2], paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR']) |
+                Q(course_basket__semester_number=3, paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MINOR'])
+            )
+
+        offered_items = list(offered_items_qs)
+        offered_subject_ids = [it.subject_id for it in offered_items if it.subject_id]
+        offered_item_ids = [it.id for it in offered_items]
+
+        ta_map = {}
+        if offered_subject_ids:
+            tas = TeacherAssignment.objects.filter(
+                subject_id__in=offered_subject_ids,
+                is_active=True
+            ).select_related('teacher__user')
+            for ta in tas:
+                t_user = getattr(getattr(ta, 'teacher', None), 'user', None)
+                if t_user and ta.subject_id not in ta_map:
+                    ta_map[ta.subject_id] = t_user.get_full_name() or t_user.username
+
+        base_regs_qs = StudentSubjectEnrollment.objects.filter(
+            status=StudentSubjectEnrollment.Status.REGISTERED,
+            course_basket_item_id__in=offered_item_ids
+        ).exclude(
+            student_academic_enrollment__student__department=dept
+        ).exclude(
+            student_academic_enrollment__academic_class__course__department=dept
+        ).select_related(
+            'student_academic_enrollment__student__user',
+            'student_academic_enrollment__student__department',
+            'student_academic_enrollment__academic_class__academic_year',
+            'student_academic_enrollment__academic_class__course',
+            'course_basket_item__subject__course__department',
+            'course_basket_item__course_basket'
+        )
+
+        course_cards = []
+        offered_streams_map = {}
+
+        for it in offered_items:
+            sub = it.subject
+            p_type = it.paper_type
+            p_type_upper = str(p_type).upper()
+
+            if 'MDC' in p_type_upper:
+                stream_label = 'MDC'
+                stream_id = 'MDC'
+            elif '2' in p_type_upper:
+                stream_label = 'Minor 2'
+                stream_id = 'MINOR_2'
+            else:
+                stream_label = 'Minor 1'
+                stream_id = 'MINOR_1'
+
+            offered_streams_map[stream_id] = stream_label
+
+            card_regs = base_regs_qs.filter(course_basket_item=it)
+            outside_count = card_regs.count()
+
+            home_depts_list = sorted(list(set(
+                r.student_academic_enrollment.student.department.name
+                for r in card_regs
+                if r.student_academic_enrollment.student.department
+            )))
+            home_depts_display = (
+                f"{', '.join(home_depts_list)} students"
+                if home_depts_list
+                else "No outside students enrolled yet"
+            )
+
+            b_name = (
+                it.course_basket.academic_class.academic_year.name
+                if it.course_basket.academic_class and it.course_basket.academic_class.academic_year
+                else ''
+            )
+
+            course_cards.append({
+                "basket_item_id": it.id,
+                "subject_id": sub.id,
+                "course_code": sub.code,
+                "course_name": sub.name,
+                "paper_type": p_type,
+                "stream": stream_label,
+                "course_type": stream_id,
+                "credits": getattr(sub, 'credits', 3) or 3,
+                "semester_number": it.course_basket.semester_number,
+                "batch": b_name,
+                "faculty_name": ta_map.get(sub.id, "Faculty Assigned"),
+                "enrolled_outside_students_count": outside_count,
+                "home_departments": home_depts_list,
+                "home_departments_display": home_depts_display,
+            })
+
+        course_types_options = [{"id": "ALL", "label": "All"}]
+        preferred_streams = [
+            ('MINOR_1', 'Minor 1'),
+            ('MINOR_2', 'Minor 2'),
+            ('MDC', 'MDC')
+        ]
+        for s_id, s_lbl in preferred_streams:
+            if s_id in offered_streams_map:
+                course_types_options.append({"id": s_id, "label": s_lbl})
+
+        feeder_depts_map = {}
+        for r in base_regs_qs:
+            st = getattr(r.student_academic_enrollment, 'student', None)
+            s_dept = getattr(st, 'department', None)
+            if not s_dept and r.student_academic_enrollment.academic_class and r.student_academic_enrollment.academic_class.course:
+                s_dept = r.student_academic_enrollment.academic_class.course.department
+            if s_dept and s_dept.id != dept.id and s_dept.id not in feeder_depts_map:
+                feeder_depts_map[s_dept.id] = {
+                    "id": s_dept.id,
+                    "code": s_dept.code,
+                    "name": s_dept.name
+                }
+        registered_home_depts = sorted(list(feeder_depts_map.values()), key=lambda x: x['name'])
+
+        filtered_regs = base_regs_qs
+
+        card_sub_id = request.query_params.get('subject_id') or request.query_params.get('course_id')
+        card_item_id = request.query_params.get('basket_item_id')
+        if card_item_id and str(card_item_id).isdigit():
+            filtered_regs = filtered_regs.filter(course_basket_item_id=int(card_item_id))
+        elif card_sub_id and str(card_sub_id).isdigit():
+            filtered_regs = filtered_regs.filter(course_basket_item__subject_id=int(card_sub_id))
+
+        req_type = request.query_params.get('course_type')
+        if req_type and req_type.upper() != 'ALL':
+            norm_type = req_type.upper().replace(' ', '_')
+            if norm_type in ['MINOR_1', 'MINOR1']:
+                filtered_regs = filtered_regs.filter(course_basket_item__paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR'])
+            elif norm_type in ['MINOR_2', 'MINOR2']:
+                filtered_regs = filtered_regs.filter(course_basket_item__paper_type__in=['MINOR 2', 'MINOR_2'])
+            elif norm_type == 'MDC':
+                filtered_regs = filtered_regs.filter(course_basket_item__paper_type='MDC')
+
+        req_home_dept = request.query_params.get('home_dept')
+        if req_home_dept and req_home_dept.upper() != 'ALL':
+            if str(req_home_dept).isdigit():
+                filtered_regs = filtered_regs.filter(
+                    Q(student_academic_enrollment__student__department_id=int(req_home_dept)) |
+                    Q(student_academic_enrollment__academic_class__course__department_id=int(req_home_dept))
+                )
+            else:
+                filtered_regs = filtered_regs.filter(
+                    Q(student_academic_enrollment__student__department__code__iexact=req_home_dept) |
+                    Q(student_academic_enrollment__academic_class__course__department__code__iexact=req_home_dept)
+                )
+
+        search_query = request.query_params.get('search')
+        if search_query and search_query.strip():
+            sq = search_query.strip()
+            filtered_regs = filtered_regs.filter(
+                Q(student_academic_enrollment__student__user__first_name__icontains=sq) |
+                Q(student_academic_enrollment__student__user__last_name__icontains=sq) |
+                Q(student_academic_enrollment__student__user__username__icontains=sq) |
+                Q(student_academic_enrollment__student__admission_number__icontains=sq) |
+                Q(student_academic_enrollment__student__register_number__icontains=sq) |
+                Q(student_academic_enrollment__roll_number__icontains=sq) |
+                Q(course_basket_item__subject__name__icontains=sq) |
+                Q(course_basket_item__subject__code__icontains=sq)
+            )
+
+        ordered_regs = list(filtered_regs.order_by(
+            'course_basket_item__paper_type',
+            'course_basket_item__subject__code',
+            'student_academic_enrollment__student__admission_number'
+        ))
+
+        enr_ids = [r.student_academic_enrollment_id for r in ordered_regs]
+        sub_ids = [r.course_basket_item.subject_id for r in ordered_regs if r.course_basket_item.subject_id]
+
+        att_map = {}
+        if enr_ids and sub_ids:
+            att_qs = AttendanceRecord.objects.filter(
+                enrollment_id__in=enr_ids,
+                session__assignment__subject_id__in=sub_ids
+            ).values('enrollment_id', 'session__assignment__subject_id').annotate(
+                total=Count('id'),
+                attended=Count('id', filter=Q(status__in=['PRESENT', 'LATE']))
+            )
+            for row in att_qs:
+                att_map[(row['enrollment_id'], row['session__assignment__subject_id'])] = row
+
+        marks_map = {}
+        detailed_marks_map = {}
+        MarkModel = get_grading_mark_model()
+        if MarkModel and enr_ids and sub_ids:
+            try:
+                m_qs = MarkModel.objects.filter(
+                    enrollment_id__in=enr_ids,
+                    assessment__assignment__subject_id__in=sub_ids,
+                    marks_obtained__isnull=False
+                ).values('enrollment_id', 'assessment__assignment__subject_id').annotate(
+                    tot_obtained=Sum('marks_obtained'),
+                    tot_max=Sum('assessment__max_marks')
+                )
+                for row in m_qs:
+                    marks_map[(row['enrollment_id'], row['assessment__assignment__subject_id'])] = row
+
+                all_marks = MarkModel.objects.filter(
+                    enrollment_id__in=enr_ids,
+                    assessment__assignment__subject_id__in=sub_ids
+                ).select_related('assessment')
+                for sm in all_marks:
+                    a = sm.assessment
+                    sub_id_val = a.assignment.subject_id if (a and a.assignment) else None
+                    if not sub_id_val:
+                        continue
+                    key = (sm.enrollment_id, sub_id_val)
+                    if key not in detailed_marks_map:
+                        detailed_marks_map[key] = []
+                    detailed_marks_map[key].append({
+                        "assessment_id": a.id,
+                        "title": a.title,
+                        "assessment_type": a.assessment_type,
+                        "marks_obtained": float(sm.marks_obtained) if sm.marks_obtained is not None else None,
+                        "max_marks": float(a.max_marks) if a.max_marks else None,
+                        "pass_marks": float(a.pass_marks) if a.pass_marks else None,
+                        "is_absent": getattr(sm, 'is_absent', False),
+                        "remarks": getattr(sm, 'remarks', '') or ''
+                    })
+            except Exception:
+                marks_map = {}
+                detailed_marks_map = {}
+
+        student_records = []
+        for reg in ordered_regs:
+            enr = reg.student_academic_enrollment
+            st = enr.student
+            user_obj = st.user if st else None
+            sub = reg.course_basket_item.subject
+            item = reg.course_basket_item
+            basket = item.course_basket
+
+            att_info = att_map.get((enr.id, sub.id)) if sub else None
+            att_pct = None
+            att_display = "Not recorded yet"
+            total_sessions = 0
+            attended_sessions = 0
+            if att_info and att_info['total'] > 0:
+                total_sessions = att_info['total']
+                attended_sessions = att_info['attended']
+                att_pct = round((attended_sessions / total_sessions) * 100, 1)
+                att_display = f"{att_pct}% ({attended_sessions}/{total_sessions} sessions)"
+
+            mark_info = marks_map.get((enr.id, sub.id)) if sub else None
+            student_breakdown = detailed_marks_map.get((enr.id, sub.id), []) if sub else []
+            internal_marks = None
+            marks_display = "Not entered yet"
+            if mark_info and mark_info.get('tot_max') and float(mark_info['tot_max']) > 0 and mark_info.get('tot_obtained') is not None:
+                tot_obt = float(mark_info['tot_obtained'] or 0)
+                tot_mx = float(mark_info['tot_max'] or 0)
+                m_pct = round((tot_obt / tot_mx) * 100, 1)
+                internal_marks = {
+                    "obtained": tot_obt,
+                    "max": tot_mx,
+                    "percentage": m_pct,
+                    "breakdown": student_breakdown
+                }
+                marks_display = f"{tot_obt:g}/{tot_mx:g} ({m_pct}%)"
+            elif student_breakdown:
+                internal_marks = {
+                    "obtained": None,
+                    "max": None,
+                    "percentage": None,
+                    "breakdown": student_breakdown
+                }
+                marks_display = "Not entered yet"
+
+            full_name = user_obj.get_full_name() or user_obj.username if user_obj else 'Student'
+            p_type = item.paper_type
+            p_type_upper = str(p_type).upper()
+            if 'MDC' in p_type_upper:
+                stream_label = 'MDC'
+                stream_id = 'MDC'
+            elif '2' in p_type_upper:
+                stream_label = 'Minor 2'
+                stream_id = 'MINOR_2'
+            else:
+                stream_label = 'Minor 1'
+                stream_id = 'MINOR_1'
+
+            home_dept_obj = (
+                st.department if st else (
+                    enr.academic_class.course.department if enr.academic_class and enr.academic_class.course else None
+                )
+            )
+            batch_name = enr.academic_class.academic_year.name if enr.academic_class and enr.academic_class.academic_year else ''
+            sem_num = basket.semester_number if basket else (getattr(enr.academic_class, 'current_semester', None) or 1)
+
+            home_dept_code = home_dept_obj.code if home_dept_obj else ''
+            home_dept_name = home_dept_obj.name if home_dept_obj else ''
+            batch_sem_disp = format_batch_sem(batch_name, sem_num)
+            stream_course_disp = f"{stream_label}: {sub.name if sub else 'Course'}"
+
+            att_status = 'none'
+            if att_pct is not None:
+                if att_pct >= 75.0:
+                    att_status = 'good'
+                elif att_pct >= 65.0:
+                    att_status = 'warning'
+                else:
+                    att_status = 'critical'
+
+            student_records.append({
+                "registration_id": reg.id,
+                "student_id": str(st.id) if st else None,
+                "enrollment_id": enr.id,
+                "student_name": full_name,
+                "admission_number": st.admission_number if st else '',
+                "register_number": st.register_number if st else (st.admission_number if st else ''),
+                "roll_number": enr.roll_number or '',
+                "apaar_id": getattr(st, 'apaar_id', None),
+                "gender": getattr(st, 'gender', 'Male'),
+                "email": user_obj.email if user_obj else '',
+                "phone": getattr(user_obj, 'phone_number', '') or getattr(st, 'emergency_contact', '') or '',
+                "home_department": {
+                    "id": home_dept_obj.id if home_dept_obj else None,
+                    "code": home_dept_code,
+                    "name": home_dept_name
+                },
+                "home_dept_code": home_dept_code,
+                "home_dept_name": home_dept_name,
+                "admission_batch": batch_name,
+                "class_name": str(enr.academic_class) if enr.academic_class else '',
+                "semester": sem_num,
+                "batch_sem_display": batch_sem_disp,
+                "basket_item_id": item.id,
+                "subject_id": sub.id if sub else None,
+                "course_code": sub.code if sub else '',
+                "course_name": sub.name if sub else '',
+                "paper_type": p_type,
+                "stream": stream_label,
+                "course_type": stream_id,
+                "stream_course_display": stream_course_disp,
+                "credits": getattr(sub, 'credits', 3) or 3,
+                "faculty_name": ta_map.get(sub.id, "Faculty Assigned") if sub else "Faculty Assigned",
+                "attendance_percentage": att_pct,
+                "attendance_display": att_display,
+                "attendance_status": att_status,
+                "total_sessions": total_sessions,
+                "attended_sessions": attended_sessions,
+                "internal_marks": internal_marks,
+                "marks_display": marks_display,
+                "registered_at": reg.registered_at,
+                "status": reg.status
+            })
+
+        unique_outside_students_count = len(set(s['student_id'] for s in student_records if s['student_id']))
+
+        return Response({
+            "department": {
+                "id": dept.id,
+                "code": dept.code,
+                "name": dept.name
+            },
+            "selected_batch": selected_batch,
+            "selected_semester": selected_semester,
+            "filter_options": {
+                "batches": available_batches,
+                "semesters": available_semesters,
+                "course_types": course_types_options,
+                "home_departments": registered_home_depts
+            },
+            "course_summaries": course_cards,
+            "metrics": {
+                "total_outside_students": unique_outside_students_count,
+                "total_enrollments": len(student_records),
+                "total_courses_offered": len(course_cards)
+            },
+            "students": student_records
+        }, status=status.HTTP_200_OK)

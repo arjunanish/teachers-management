@@ -1,6 +1,6 @@
 from django.urls import path, include
 from config.routers import NoSuffixRouter
-from .views import (
+from .old_views import (
     StudentMasterViewSet,
     StudentAcademicEnrollmentViewSet,
     StudentSubjectEnrollmentViewSet,

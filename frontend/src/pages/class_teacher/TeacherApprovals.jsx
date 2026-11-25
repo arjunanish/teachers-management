@@ -15,7 +15,7 @@ import {
   Eye,
   X,
 } from 'lucide-react';
-import apiClient from '../../api/client';
+import { teacherService } from '../../api/teacherService';
 
 export default function TeacherApprovals() {
   const [searchParams] = useSearchParams();
@@ -58,13 +58,13 @@ export default function TeacherApprovals() {
   const [studentToDelete, setStudentToDelete] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // Load live data from backend API
+  // Load live data via teacherService
   const loadApprovalsData = async () => {
     try {
       setLoading(true);
-      const res = await apiClient.get('/faculty/approvals/');
-      if (res.data) {
-        setData(res.data);
+      const approvalsData = await teacherService.getPendingApprovals();
+      if (approvalsData) {
+        setData(approvalsData);
       }
     } catch (err) {
       console.error('Failed to load approvals data:', err);
@@ -77,11 +77,11 @@ export default function TeacherApprovals() {
     loadApprovalsData();
   }, []);
 
-  // Handle Instant 1-Click Approve or Deny Action
+  // Handle Instant 1-Click Approve or Deny Action via teacherService
   const handleAction = async (id, actionType, category, extraData = {}) => {
     try {
       setActionLoadingId(id);
-      await apiClient.post(`/faculty/approvals/${id}/action/`, {
+      await teacherService.actionApprovalRequest(id, {
         action: actionType, // 'APPROVE' | 'DENY'
         category: category, // 'APPROVAL' | 'LEAVE' | 'STUDENT'
         ...extraData,
@@ -131,7 +131,7 @@ export default function TeacherApprovals() {
     }
   };
 
-  // Bulk 1-Click Approve All Pending Students
+  // Bulk 1-Click Approve All Pending Students via teacherService
   const handleApproveAllStudents = async () => {
     const pendingList = data.registered_students || [];
     if (pendingList.length === 0) return;
@@ -139,7 +139,7 @@ export default function TeacherApprovals() {
     try {
       setBulkApproving(true);
       for (const req of pendingList) {
-        await apiClient.post(`/faculty/approvals/${req.id}/action/`, {
+        await teacherService.actionApprovalRequest(req.id, {
           action: 'APPROVE',
           category: 'STUDENT',
         });
@@ -156,12 +156,16 @@ export default function TeacherApprovals() {
     }
   };
 
+  // Permanent Student Deletion via teacherService
   const handlePermanentDelete = async () => {
     if (!studentToDelete) return;
     try {
       setIsDeleting(true);
       const targetId = studentToDelete.student_id || studentToDelete.id;
-      await apiClient.delete(`/faculty/students/${targetId}/delete/`);
+      const enrollmentId = studentToDelete.enrollment_id || null;
+
+      await teacherService.deleteStudentPermanently(targetId, enrollmentId);
+
       setData((prev) => {
         const next = { ...prev };
         next.registered_students = (next.registered_students || []).filter(

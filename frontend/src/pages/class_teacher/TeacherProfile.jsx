@@ -3,17 +3,16 @@ import {
   Camera,
   Mail,
   Phone,
-  Building2,
-  GraduationCap,
   MapPin,
   Save,
   Trash2,
   RefreshCw,
   Loader2,
   CheckCircle2,
-  AlertCircle
+  AlertCircle,
+  BookOpen,
 } from 'lucide-react';
-import apiClient from '../../api/client';
+import { teacherService } from '../../api/teacherService';
 
 export default function TeacherProfile() {
   const [profile, setProfile] = useState(null);
@@ -25,36 +24,35 @@ export default function TeacherProfile() {
 
   const fileInputRef = useRef(null);
 
-  // Live Form State
+  // Live Form State (Zero hardcoded defaults)
   const [fullName, setFullName] = useState('');
-  const [designation, setDesignation] = useState('Assistant Professor');
+  const [designation, setDesignation] = useState('');
   const [email, setEmail] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
-  const [department, setDepartment] = useState('BCA');
+  const [department, setDepartment] = useState('');
   const [qualification, setQualification] = useState('');
-  const [officeLocation, setOfficeLocation] = useState('Faculty Room - Computer Applications Block');
+  const [officeLocation, setOfficeLocation] = useState('');
 
   const loadProfile = async () => {
     try {
       setLoading(true);
-      const res = await apiClient.get('/faculty/teachers/me/');
-      const d = res.data;
-      setProfile(d);
-      setFullName(d.full_name || `${d.first_name || ''} ${d.last_name || ''}`.trim());
-      setDesignation(d.designation || 'Assistant Professor');
-      setEmail(d.email || '');
-      setPhoneNumber(d.phone_number || '');
-      setDepartment(d.department_name || 'BCA');
-      setQualification(d.qualification || 'B.ED');
-      
-      const existingPhoto = d.profile_picture || d.avatar || d.photo;
-      if (existingPhoto) {
-        setPhotoPreview(existingPhoto);
-      } else {
-        setPhotoPreview(null);
+      const d = await teacherService.getMyProfile();
+      if (d) {
+        setProfile(d);
+        setFullName(d.full_name || `${d.first_name || ''} ${d.last_name || ''}`.trim());
+        setDesignation(d.designation || '');
+        setEmail(d.email || '');
+        setPhoneNumber(d.phone_number || '');
+        setDepartment(d.department_name || '');
+        setQualification(d.qualification || '');
+        setOfficeLocation(d.office_location || '');
+
+        const existingPhoto = d.profile_picture || d.avatar || d.photo;
+        setPhotoPreview(existingPhoto || null);
       }
     } catch (err) {
       console.error('Failed to load profile:', err);
+      setStatusMessage({ type: 'error', text: 'Failed to load profile details. Please refresh.' });
     } finally {
       setLoading(false);
     }
@@ -64,7 +62,7 @@ export default function TeacherProfile() {
     loadProfile();
   }, []);
 
-  // 1. ഫോട്ടോ മാറ്റാനും പുതിയത് അപ്‌ലോഡ് ചെയ്യാനും
+  // 1. Upload / Change Photo
   const handlePhotoSelect = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -79,7 +77,6 @@ export default function TeacherProfile() {
       return;
     }
 
-    // ലോക്കൽ പ്രിവ്യൂ ഉടനടി കാണിക്കുന്നു
     const localPreviewUrl = URL.createObjectURL(file);
     setPhotoPreview(localPreviewUrl);
 
@@ -91,37 +88,30 @@ export default function TeacherProfile() {
       formData.append('profile_picture', file);
       formData.append('avatar', file);
 
-      // സർവറിലേക്ക് അപ്‌ലോഡ് ചെയ്യുന്നു (ഇത് വഴി HOD പാനലിലും ഈ ഫോട്ടോ ലഭിക്കും)
-      const res = await apiClient.patch('/faculty/teachers/me/', formData, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
-      });
-
-      if (res.data) {
-        setProfile(res.data);
-        const serverPhoto = res.data.profile_picture || res.data.avatar || res.data.photo;
+      const updatedData = await teacherService.updateMyProfile(formData, true);
+      if (updatedData) {
+        setProfile(updatedData);
+        const serverPhoto = updatedData.profile_picture || updatedData.avatar || updatedData.photo;
         if (serverPhoto) setPhotoPreview(serverPhoto);
       }
 
-      setStatusMessage({ type: 'success', text: 'Profile photo updated and synchronized across faculty portal!' });
+      setStatusMessage({ type: 'success', text: 'Profile photo updated and synchronized across portal!' });
       setTimeout(() => setStatusMessage({ type: '', text: '' }), 3500);
     } catch (err) {
       console.error('Failed to upload photo:', err);
       setStatusMessage({
         type: 'error',
-        text: 'Failed to upload photo to server. Please try again.'
+        text: 'Failed to upload photo to server. Please try again.',
       });
     } finally {
       setUploadingPhoto(false);
-      // ഇൻപുട്ട് റീസെറ്റ് ചെയ്യുന്നു
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
-  // 2. നിലവിലുള്ള ഫോട്ടോ പൂർണ്ണമായി ഡിലീറ്റ് ചെയ്യാൻ
+  // 2. Remove Photo
   const handleDeletePhoto = async () => {
-    if (!window.confirm('Are you sure you want to remove your profile photo? It will revert to your name initials.')) {
+    if (!window.confirm('Are you sure you want to remove your profile photo?')) {
       return;
     }
 
@@ -129,10 +119,9 @@ export default function TeacherProfile() {
       setUploadingPhoto(true);
       setStatusMessage({ type: '', text: '' });
 
-      // ബാക്കെൻഡിൽ ഫോട്ടോ null ആക്കി മാറ്റുന്നു
-      await apiClient.patch('/faculty/teachers/me/', {
+      await teacherService.updateMyProfile({
         profile_picture: null,
-        avatar: null
+        avatar: null,
       });
 
       setPhotoPreview(null);
@@ -140,27 +129,26 @@ export default function TeacherProfile() {
         ...prev,
         profile_picture: null,
         avatar: null,
-        photo: null
+        photo: null,
       }));
 
       setStatusMessage({ type: 'success', text: 'Profile photo removed successfully!' });
       setTimeout(() => setStatusMessage({ type: '', text: '' }), 3500);
     } catch (err) {
-      // ബാക്കെൻഡ് JSON null സ്വീകരിച്ചില്ലെങ്കിൽ FormData വഴി ശൂന്യമാക്കി അയക്കുന്നു
       try {
         const formData = new FormData();
         formData.append('profile_picture', '');
-        await apiClient.patch('/faculty/teachers/me/', formData);
+        await teacherService.updateMyProfile(formData, true);
         setPhotoPreview(null);
         setProfile((prev) => ({
           ...prev,
           profile_picture: null,
           avatar: null,
-          photo: null
+          photo: null,
         }));
         setStatusMessage({ type: 'success', text: 'Profile photo removed successfully!' });
       } catch (e) {
-        console.error('Failed to delete photo:', err);
+        console.error('Failed to delete photo:', e);
         setStatusMessage({ type: 'error', text: 'Failed to delete photo. Please try again.' });
       }
     } finally {
@@ -168,7 +156,7 @@ export default function TeacherProfile() {
     }
   };
 
-  // 3. പ്രൊഫൈൽ വിവരങ്ങൾ സേവ് ചെയ്യുമ്പോൾ (HOD സൈഡിലും ഈ വിവരങ്ങൾ തന്നെയാണ് അപ്ഡേറ്റ് ആകുന്നത്)
+  // 3. Save Profile Changes
   const handleSaveChanges = async () => {
     try {
       setSaving(true);
@@ -180,17 +168,19 @@ export default function TeacherProfile() {
 
       const payload = {
         qualification,
+        designation,
+        office_location: officeLocation,
         user: {
           first_name: firstName,
           last_name: lastName,
-          phone_number: phoneNumber
-        }
+          phone_number: phoneNumber,
+        },
       };
 
-      await apiClient.patch('/faculty/teachers/me/', payload);
+      await teacherService.updateMyProfile(payload);
       setStatusMessage({ type: 'success', text: 'Profile updated! All changes are now live for HOD & Admin.' });
       setTimeout(() => setStatusMessage({ type: '', text: '' }), 3000);
-      loadProfile();
+      await loadProfile();
     } catch (err) {
       console.error('Failed to save profile:', err);
       setStatusMessage({ type: 'error', text: 'Failed to update profile. Please verify your details.' });
@@ -209,6 +199,21 @@ export default function TeacherProfile() {
   }
 
   const currentPhoto = photoPreview || profile?.profile_picture || profile?.avatar || profile?.photo;
+  const isClassTeacher = Boolean(profile?.is_class_teacher);
+  const ctClasses = profile?.class_teacher_classes || [];
+  const primaryCtClass = ctClasses[0] || null;
+  const assignedSubjects = profile?.assigned_subjects || [];
+
+  const getInitials = (name) => {
+    if (!name) return 'FA';
+    return name
+      .split(' ')
+      .filter(Boolean)
+      .map((n) => n[0])
+      .join('')
+      .substring(0, 2)
+      .toUpperCase();
+  };
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-16 font-sans">
@@ -217,14 +222,15 @@ export default function TeacherProfile() {
         <div>
           <h1 className="text-2xl font-black text-slate-900 tracking-tight">Profile</h1>
           <p className="text-xs text-slate-500 mt-1">
-            Your identity, contact information and teaching assignments · Academic year 2026–27
+            Your identity, contact information and teaching assignments
+            {profile?.academic_year ? ` · Academic year ${profile.academic_year}` : ''}
           </p>
         </div>
 
         <button
           onClick={handleSaveChanges}
           disabled={saving || uploadingPhoto}
-          className="px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-2 self-start sm:self-auto cursor-pointer"
+          className="px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-2 self-start sm:self-auto cursor-pointer disabled:opacity-50"
         >
           {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
           <span>Save changes</span>
@@ -239,28 +245,26 @@ export default function TeacherProfile() {
               : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
           }`}
         >
-          {statusMessage.type === 'error' ? <AlertCircle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
+          {statusMessage.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          )}
           <span>{statusMessage.text}</span>
         </div>
       )}
 
       {/* Main Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Avatar & Actions */}
+        {/* Left Column: Avatar & Role Identity */}
         <div className="lg:col-span-4 space-y-5">
           <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center shadow-sm space-y-4">
             {/* Avatar Circle */}
             <div className="relative w-28 h-28 mx-auto rounded-full bg-teal-50 border-2 border-teal-200 overflow-hidden flex items-center justify-center text-teal-900 text-3xl font-black shadow-inner">
               {currentPhoto ? (
-                <img
-                  src={currentPhoto}
-                  alt={fullName}
-                  className="w-full h-full object-cover"
-                />
+                <img src={currentPhoto} alt={fullName} className="w-full h-full object-cover" />
               ) : (
-                <span>
-                  {fullName ? fullName.split(' ').map((n) => n[0]).join('').substring(0, 2).toUpperCase() : 'DJ'}
-                </span>
+                <span>{getInitials(fullName)}</span>
               )}
 
               {uploadingPhoto && (
@@ -271,16 +275,32 @@ export default function TeacherProfile() {
             </div>
 
             <div>
-              <h2 className="text-base font-black text-slate-900">{fullName || 'Prof. Daniya Jijo'}</h2>
-              <p className="text-xs text-slate-500 mt-0.5">{designation}</p>
-              <div className="mt-2.5">
-                <span className="inline-block px-3 py-1 rounded-full text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
-                  Class teacher - {department} S5
-                </span>
+              <h2 className="text-base font-black text-slate-900">{fullName || 'Faculty Member'}</h2>
+              {designation && <p className="text-xs text-slate-500 mt-0.5">{designation}</p>}
+
+              {/* Dynamic Role Badge: Class Teacher vs Subject Faculty */}
+              <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+                {isClassTeacher ? (
+                  ctClasses.map((c) => (
+                    <span
+                      key={c.id}
+                      className="inline-block px-3 py-1 rounded-full text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200"
+                    >
+                      Class Teacher · {c.name}
+                    </span>
+                  ))
+                ) : (
+                  <span className="inline-block px-3 py-1 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                    Subject Faculty{profile?.department_code ? ` · ${profile.department_code}` : ''}
+                  </span>
+                )}
               </div>
-              <p className="text-[11px] text-slate-400 mt-2 font-medium">
-                CHMM College for Advanced Studies<br />Department of Computer Applications
-              </p>
+
+              {department && (
+                <p className="text-[11px] text-slate-400 mt-2.5 font-medium">
+                  Department of {department}
+                </p>
+              )}
             </div>
 
             {/* Hidden File Input */}
@@ -292,7 +312,7 @@ export default function TeacherProfile() {
               className="hidden"
             />
 
-            {/* Photo Action Buttons: Change/Edit & Delete */}
+            {/* Photo Action Buttons */}
             <div className="flex items-center justify-center gap-2 pt-1">
               <button
                 type="button"
@@ -300,7 +320,11 @@ export default function TeacherProfile() {
                 onClick={() => fileInputRef.current?.click()}
                 className="px-3.5 py-1.5 border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
               >
-                {currentPhoto ? <RefreshCw className="w-3.5 h-3.5 text-slate-500" /> : <Camera className="w-3.5 h-3.5 text-slate-500" />}
+                {currentPhoto ? (
+                  <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
+                ) : (
+                  <Camera className="w-3.5 h-3.5 text-slate-500" />
+                )}
                 <span>{currentPhoto ? 'Edit photo' : 'Upload photo'}</span>
               </button>
 
@@ -325,21 +349,24 @@ export default function TeacherProfile() {
             <div className="space-y-2 text-xs">
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-400 font-medium">Employee ID</span>
-                <span className="font-mono font-bold text-slate-800">{profile?.employee_id || 'CHMM-FAC-042'}</span>
+                <span className="font-mono font-bold text-slate-800">{profile?.employee_id || '—'}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-400 font-medium">Joined date</span>
-                <span className="font-bold text-slate-800">{profile?.joining_date || '01 June 2021'}</span>
+                <span className="font-bold text-slate-800">{profile?.joining_date || '—'}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-400 font-medium">Account status</span>
                 <span className="font-bold text-emerald-700 flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" /> Active
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                  {profile?.is_active === false ? 'Inactive' : 'Active'}
                 </span>
               </div>
               <div className="flex justify-between py-1">
                 <span className="text-slate-400 font-medium">Primary role</span>
-                <span className="font-bold text-slate-800">Faculty / Class Teacher</span>
+                <span className="font-bold text-slate-800">
+                  {isClassTeacher ? 'Class Teacher & Faculty' : 'Subject Faculty'}
+                </span>
               </div>
             </div>
           </div>
@@ -350,7 +377,9 @@ export default function TeacherProfile() {
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
             <div>
               <h2 className="text-sm font-black text-slate-900">Personal & contact information</h2>
-              <p className="text-[11px] text-slate-400 mt-0.5">Keep your official records and contact details accurate</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Keep your official records and contact details accurate
+              </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
@@ -370,6 +399,7 @@ export default function TeacherProfile() {
                   type="text"
                   value={designation}
                   onChange={(e) => setDesignation(e.target.value)}
+                  placeholder="e.g., Assistant Professor"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                 />
               </div>
@@ -394,6 +424,7 @@ export default function TeacherProfile() {
                     type="text"
                     value={phoneNumber}
                     onChange={(e) => setPhoneNumber(e.target.value)}
+                    placeholder="Enter mobile number"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium pr-8"
                   />
                   <Phone className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
@@ -405,7 +436,7 @@ export default function TeacherProfile() {
                 <input
                   type="text"
                   disabled
-                  value={department}
+                  value={department || '—'}
                   className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-xl font-medium text-slate-600 cursor-not-allowed"
                 />
               </div>
@@ -416,17 +447,19 @@ export default function TeacherProfile() {
                   type="text"
                   value={qualification}
                   onChange={(e) => setQualification(e.target.value)}
+                  placeholder="e.g., MCA, NET, PhD"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                 />
               </div>
 
               <div className="sm:col-span-2">
-                <label className="font-bold text-slate-700 block mb-1">Office location</label>
+                <label className="font-bold text-slate-700 block mb-1">Office / Staff Room Location</label>
                 <div className="relative">
                   <input
                     type="text"
                     value={officeLocation}
                     onChange={(e) => setOfficeLocation(e.target.value)}
+                    placeholder="Enter staff room or block location"
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium pr-8"
                   />
                   <MapPin className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
@@ -435,39 +468,50 @@ export default function TeacherProfile() {
             </div>
           </div>
 
-          {/* Assignments */}
+          {/* Teaching Assignments */}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-black text-slate-900">Teaching assignment</h2>
-                <p className="text-[11px] text-slate-400 mt-0.5">Assigned by Head of Department · Active semester</p>
+                <h2 className="text-sm font-black text-slate-900">Teaching assignments</h2>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Assigned by Head of Department · Active semester
+                </p>
               </div>
-              <span className="text-xs font-bold text-teal-800 bg-teal-50 px-3 py-1 rounded-xl border border-teal-200 self-start sm:self-auto">
-                BCA S5 3rd Year (2024–2027)
-              </span>
+
+              {isClassTeacher && primaryCtClass ? (
+                <span className="text-xs font-bold text-teal-800 bg-teal-50 px-3 py-1 rounded-xl border border-teal-200 self-start sm:self-auto">
+                  Class Teacher: {primaryCtClass.name}
+                  {primaryCtClass.academic_year ? ` (${primaryCtClass.academic_year})` : ''}
+                </span>
+              ) : (
+                <span className="text-xs font-bold text-slate-700 bg-slate-100 px-3 py-1 rounded-xl border border-slate-200 self-start sm:self-auto inline-flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5 text-teal-700" />
+                  <span>{assignedSubjects.length} Assigned Course{assignedSubjects.length === 1 ? '' : 's'}</span>
+                </span>
+              )}
             </div>
 
-            <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
-              <table className="w-full text-left">
+            <div className="border border-slate-200 rounded-xl overflow-x-auto text-xs">
+              <table className="w-full text-left min-w-[540px]">
                 <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                   <tr>
                     <th className="py-2.5 px-3">Subject</th>
                     <th className="py-2.5 px-3">Course code</th>
                     <th className="py-2.5 px-3">Type</th>
                     <th className="py-2.5 px-3">Target class</th>
-                    <th className="py-2.5 px-3">Weekly periods</th>
+                    <th className="py-2.5 px-3">Credits / Periods</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {(profile?.assigned_subjects || []).length === 0 ? (
+                  {assignedSubjects.length === 0 ? (
                     <tr>
-                      <td colSpan="5" className="py-4 text-center text-slate-400 font-medium">
+                      <td colSpan="5" className="py-6 text-center text-slate-400 font-medium">
                         No active subject assignments found.
                       </td>
                     </tr>
                   ) : (
-                    profile.assigned_subjects.map((sub, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50/50">
+                    assignedSubjects.map((sub, idx) => (
+                      <tr key={sub.id || idx} className="hover:bg-slate-50/50">
                         <td className="py-2.5 px-3 font-bold text-slate-800">{sub.name}</td>
                         <td className="py-2.5 px-3 font-mono text-teal-900 font-semibold">{sub.code}</td>
                         <td className="py-2.5 px-3">
@@ -475,8 +519,8 @@ export default function TeacherProfile() {
                             {sub.paper_type || 'Core'}
                           </span>
                         </td>
-                        <td className="py-2.5 px-3 text-slate-600">{sub.class_name || 'BCA S5'}</td>
-                        <td className="py-2.5 px-3 font-bold text-slate-700">{sub.periods || 4} periods</td>
+                        <td className="py-2.5 px-3 text-slate-600">{sub.class_name || '—'}</td>
+                        <td className="py-2.5 px-3 font-bold text-slate-700">{sub.periods} periods</td>
                       </tr>
                     ))
                   )}
