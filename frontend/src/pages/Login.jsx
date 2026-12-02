@@ -12,6 +12,7 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { subjectTeacherService } from '../api/subjectTeacher';
 
 export default function Login() {
   const navigate = useNavigate();
@@ -34,15 +35,52 @@ export default function Login() {
       setErrorMsg(null);
       setAccountStatusError(null);
 
+      // Reset prior session role confirmation and mode on every fresh login
+      sessionStorage.removeItem('role_choice_confirmed');
+      localStorage.removeItem('teacher_active_mode');
+      localStorage.removeItem('hod_active_mode');
+
       const user = await login(username.trim(), password);
 
       switch (user.role) {
-        case 'HOD':       navigate('/hod/dashboard',       { replace: true }); break;
-        case 'TEACHER':   navigate('/teacher/dashboard',   { replace: true }); break;
-        case 'STUDENT':   navigate('/student/dashboard',   { replace: true }); break;
-        case 'ADMIN':     navigate('/admin/portal',        { replace: true }); break;
-        case 'PRINCIPAL': navigate('/principal/dashboard', { replace: true }); break;
-        default:          navigate('/login',               { replace: true });
+        case 'HOD': {
+          const hasFlag =
+            Boolean(user.is_subject_teacher) ||
+            Boolean(user.has_assigned_subjects) ||
+            (Array.isArray(user.assigned_subjects) && user.assigned_subjects.length > 0);
+
+          if (hasFlag) {
+            navigate('/hod/role-chooser', { replace: true });
+            break;
+          }
+
+          try {
+            const opts = await subjectTeacherService.getSubjectOptions();
+            const subs = Array.isArray(opts?.subjects) ? opts.subjects : [];
+            if (subs.length > 0) {
+              navigate('/hod/role-chooser', { replace: true });
+            } else {
+              navigate('/hod/dashboard', { replace: true });
+            }
+          } catch {
+            navigate('/hod/dashboard', { replace: true });
+          }
+          break;
+        }
+        case 'TEACHER':
+          navigate('/teacher/role-chooser', { replace: true });
+          break;
+        case 'STUDENT':
+          navigate('/student/dashboard', { replace: true });
+          break;
+        case 'ADMIN':
+          navigate('/admin/portal', { replace: true });
+          break;
+        case 'PRINCIPAL':
+          navigate('/principal/dashboard', { replace: true });
+          break;
+        default:
+          navigate('/login', { replace: true });
       }
     } catch (err) {
       console.error('Login error:', err);
@@ -53,14 +91,32 @@ export default function Login() {
       }
 
       const detail = err.response?.data?.detail;
-      const code   = err.response?.data?.code;
+      const code = err.response?.data?.code;
 
       if (code === 'account_pending' || detail?.toLowerCase().includes('pending')) {
-        setAccountStatusError({ title: 'Account Pending Approval', message: detail || 'Your registration is awaiting Class Teacher approval.', type: 'pending' });
-      } else if (code === 'account_rejected' || detail?.toLowerCase().includes('rejected') || detail?.toLowerCase().includes('declined')) {
-        setAccountStatusError({ title: 'Registration Declined',    message: detail || 'Your account application was declined. Contact the administrator.', type: 'rejected' });
+        setAccountStatusError({
+          title: 'Account Pending Approval',
+          message: detail || 'Your registration is awaiting Class Teacher approval.',
+          type: 'pending',
+        });
+      } else if (
+        code === 'account_rejected' ||
+        detail?.toLowerCase().includes('rejected') ||
+        detail?.toLowerCase().includes('declined')
+      ) {
+        setAccountStatusError({
+          title: 'Registration Declined',
+          message:
+            detail || 'Your account application was declined. Contact the administrator.',
+          type: 'rejected',
+        });
       } else if (code === 'account_suspended' || detail?.toLowerCase().includes('suspended')) {
-        setAccountStatusError({ title: 'Account Suspended',        message: detail || 'Your account has been suspended. Contact the college administration.', type: 'suspended' });
+        setAccountStatusError({
+          title: 'Account Suspended',
+          message:
+            detail || 'Your account has been suspended. Contact the college administration.',
+          type: 'suspended',
+        });
       } else {
         setErrorMsg(detail || 'Invalid username or password. Please verify your credentials.');
       }
@@ -72,12 +128,12 @@ export default function Login() {
   return (
     /* Outer: exact viewport, no scroll on desktop; stack on mobile */
     <div className="flex flex-col lg:flex-row lg:h-screen lg:overflow-hidden min-h-screen bg-[#F8FAF9] selection:bg-[#0D5C46] selection:text-white">
-
       {/* ── LEFT PANEL: Campus photo with subtle gradient overlay ── */}
-      <div className="relative lg:w-1/2 lg:h-full overflow-hidden
+      <div
+        className="relative lg:w-1/2 lg:h-full overflow-hidden
                       /* Mobile: compact banner */
-                      h-36 sm:h-44 lg:h-auto flex-shrink-0">
-
+                      h-36 sm:h-44 lg:h-auto flex-shrink-0"
+      >
         {/* Campus photo — always crisp & visible */}
         <img
           src="/chmm_campus.jpg"
@@ -90,7 +146,6 @@ export default function Login() {
 
         {/* Panel content — hidden on the mobile banner strip (too small) */}
         <div className="hidden lg:flex relative z-10 h-full flex-col justify-between p-10 xl:p-14 text-white">
-
           {/* Top: Logo badge */}
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-md border border-white/25 flex items-center justify-center shadow-lg">
@@ -98,7 +153,9 @@ export default function Login() {
             </div>
             <div>
               <h2 className="text-lg font-bold tracking-tight leading-none">CHMM College</h2>
-              <p className="text-[11px] text-emerald-200/90 font-medium mt-0.5">Academic administration</p>
+              <p className="text-[11px] text-emerald-200/90 font-medium mt-0.5">
+                Academic administration
+              </p>
             </div>
           </div>
 
@@ -108,13 +165,17 @@ export default function Login() {
               ACADEMIC PORTAL
             </span>
             <h1 className="text-3xl xl:text-4xl font-black leading-[1.15] tracking-tight">
-              Together, for<br />a brighter future.
+              Together, for
+              <br />a brighter future.
             </h1>
             <p className="text-xs text-emerald-100/80 leading-relaxed max-w-xs">
-              A closer connection to academic excellence — follow progress, celebrate milestones, and stay aligned with mentorship.
+              A closer connection to academic excellence — follow progress, celebrate milestones, and
+              stay aligned with mentorship.
             </p>
             <div className="pt-4 border-t border-white/20">
-              <p className="text-[11px] text-emerald-200/70 font-medium">Connected families. Confident learners.</p>
+              <p className="text-[11px] text-emerald-200/70 font-medium">
+                Connected families. Confident learners.
+              </p>
             </div>
           </div>
         </div>
@@ -133,27 +194,36 @@ export default function Login() {
         {/* Vertically centered form wrapper */}
         <div className="flex-1 flex flex-col justify-center px-6 sm:px-10 lg:px-14 xl:px-20 py-8 lg:py-6">
           <div className="w-full max-w-sm mx-auto space-y-5">
-
             {/* Heading */}
             <div>
-              <span className="text-[10px] font-bold text-[#0D5C46] tracking-widest uppercase">WELCOME TO CHMM</span>
+              <span className="text-[10px] font-bold text-[#0D5C46] tracking-widest uppercase">
+                WELCOME TO CHMM
+              </span>
               <h2 className="text-2xl font-extrabold text-slate-900 tracking-tight mt-1 leading-tight">
-                Your child's journey.<br />All in one place.
+                Your child&apos;s journey.
+                <br />
+                All in one place.
               </h2>
-              <p className="text-xs text-slate-500 mt-1">Sign in to your account to stay connected.</p>
+              <p className="text-xs text-slate-500 mt-1">
+                Sign in to your account to stay connected.
+              </p>
             </div>
 
             {/* Status / error banners */}
             {accountStatusError ? (
-              <div className={`p-3 rounded-xl border text-xs space-y-1 ${
-                accountStatusError.type === 'pending'
-                  ? 'bg-amber-50 border-amber-200 text-amber-900'
-                  : 'bg-rose-50 border-rose-200 text-rose-900'
-              }`}>
+              <div
+                className={`p-3 rounded-xl border text-xs space-y-1 ${
+                  accountStatusError.type === 'pending'
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
                 <div className="flex items-center gap-2 font-bold">
-                  {accountStatusError.type === 'pending'
-                    ? <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                    : <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />}
+                  {accountStatusError.type === 'pending' ? (
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                  ) : (
+                    <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0" />
+                  )}
                   <span>{accountStatusError.title}</span>
                 </div>
                 <p className="text-[11px] leading-relaxed pl-6">{accountStatusError.message}</p>
@@ -167,10 +237,11 @@ export default function Login() {
 
             {/* Form */}
             <form onSubmit={handleSubmit} className="space-y-3">
-
               {/* Email / username */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Email or username</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Email or username
+                </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                   <input
@@ -190,7 +261,9 @@ export default function Login() {
 
               {/* Password */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Password
+                </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                   <input
@@ -208,7 +281,11 @@ export default function Login() {
                     className="absolute right-3 top-2 text-slate-400 hover:text-slate-600 transition"
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {showPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
                   </button>
                 </div>
               </div>
@@ -224,7 +301,10 @@ export default function Login() {
                   />
                   <span>Remember me</span>
                 </label>
-                <Link to="/forgot-password" className="font-semibold text-[#0D5C46] hover:underline">
+                <Link
+                  to="/forgot-password"
+                  className="font-semibold text-[#0D5C46] hover:underline"
+                >
                   Forgot password?
                 </Link>
               </div>
@@ -235,9 +315,13 @@ export default function Login() {
                 disabled={loading}
                 className="w-full py-2.5 px-4 bg-[#0D5C46] hover:bg-[#0A4A38] text-white rounded-xl text-sm font-bold shadow-md shadow-[#0D5C46]/20 flex items-center justify-center gap-2 transition disabled:opacity-50"
               >
-                {loading
-                  ? <Loader2 className="w-4 h-4 animate-spin" />
-                  : <> Login <ArrowRight className="w-4 h-4" /> </>}
+                {loading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <>
+                    Login <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
               </button>
             </form>
 
@@ -245,11 +329,18 @@ export default function Login() {
             <div className="space-y-1.5 text-center text-xs">
               <p className="text-slate-500">
                 Having trouble signing in?{' '}
-                <a href="mailto:support@chmm.edu" className="font-semibold text-[#0D5C46] hover:underline">Contact support</a>
+                <a
+                  href="mailto:support@chmm.edu"
+                  className="font-semibold text-[#0D5C46] hover:underline"
+                >
+                  Contact support
+                </a>
               </p>
               <p className="text-slate-600">
-                Don't have an account?{' '}
-                <Link to="/register" className="font-bold text-[#0D5C46] hover:underline">Register here</Link>
+                Don&apos;t have an account?{' '}
+                <Link to="/register" className="font-bold text-[#0D5C46] hover:underline">
+                  Register here
+                </Link>
               </p>
             </div>
 
@@ -265,8 +356,12 @@ export default function Login() {
         <div className="px-6 sm:px-10 lg:px-14 xl:px-20 py-4 border-t border-slate-200/60 flex flex-col sm:flex-row items-center justify-between text-[11px] text-slate-400 gap-1 flex-shrink-0">
           <span>© 2026 CHMM College. All rights reserved.</span>
           <div className="flex items-center gap-4">
-            <Link to="#" className="hover:underline">Privacy policy</Link>
-            <Link to="#" className="hover:underline">Terms of service</Link>
+            <Link to="#" className="hover:underline">
+              Privacy policy
+            </Link>
+            <Link to="#" className="hover:underline">
+              Terms of service
+            </Link>
           </div>
         </div>
       </div>

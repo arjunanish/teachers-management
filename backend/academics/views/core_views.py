@@ -1,0 +1,152 @@
+from django.db.models.deletion import ProtectedError
+from rest_framework import viewsets, status
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
+from rest_framework.filters import SearchFilter
+from django_filters.rest_framework import DjangoFilterBackend
+
+from accounts.models import CustomUser
+from ..models import (
+    Department,
+    Course,
+    AcademicYear,
+    Semester,
+    Subject,
+    AcademicClass,
+)
+from ..serializers import (
+    DepartmentSerializer,
+    CourseSerializer,
+    AcademicYearSerializer,
+    SemesterSerializer,
+    SubjectSerializer,
+    AcademicClassSerializer,
+)
+from .utils import (
+    get_safe_hod_department,
+    IsAdminOrPrincipalReadOnly,
+    IsAdminOrHODOrReadOnly,
+)
+
+
+class DepartmentViewSet(viewsets.ModelViewSet):
+    queryset = Department.objects.all().order_by('name')
+    serializer_class = DepartmentSerializer
+    permission_classes = [IsAdminOrPrincipalReadOnly]
+    filterset_fields = ['is_active']
+    search_fields = ['name', 'code']
+
+    def perform_create(self, serializer):
+        serializer.save(is_active=True)
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {"error": "Cannot delete department: active courses are linked to it."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+
+class CourseViewSet(viewsets.ModelViewSet):
+    queryset = Course.objects.select_related('department').all()
+    serializer_class = CourseSerializer
+    permission_classes = [IsAdminOrPrincipalReadOnly]
+    filterset_fields = ['department', 'is_active']
+    search_fields = ['name', 'code']
+
+
+class AcademicYearViewSet(viewsets.ModelViewSet):
+    queryset = AcademicYear.objects.all().order_by('-start_date')
+    serializer_class = AcademicYearSerializer
+    permission_classes = [IsAdminOrHODOrReadOnly]
+    filterset_fields = ['is_current']
+    search_fields = ['name']
+
+    def get_queryset(self):
+        qs = AcademicYear.objects.all().order_by('-start_date')
+        user = self.request.user
+        if user and user.is_authenticated and hasattr(AcademicYear, 'is_archived'):
+            if getattr(user, 'role', '') != 'ADMIN' and not user.is_superuser:
+                qs = qs.filter(is_archived=False)
+        return qs
+
+
+class SemesterViewSet(viewsets.ModelViewSet):
+    queryset = Semester.objects.select_related('course').all()
+    serializer_class = SemesterSerializer
+    permission_classes = [IsAdminOrPrincipalReadOnly]
+    filterset_fields = ['course', 'semester_number', 'is_active']
+
+
+class SubjectViewSet(viewsets.ModelViewSet):
+    queryset = Subject.objects.select_related('course', 'course__department').all()
+    serializer_class = SubjectSerializer
+    permission_classes = [IsAdminOrPrincipalReadOnly]
+    filter_backends = [DjangoFilterBackend, SearchFilter]
+    filterset_fields = ['course', 'semester_number', 'subject_type', 'is_active']
+    search_fields = ['name', 'code']
+
+
+class AcademicClassViewSet(viewsets.ModelViewSet):
+    serializer_class = AcademicClassSerializer
+    permission_classes = [IsAdminOrHODOrReadOnly]
+    filter_backends = [DjangoFilterBackend, SearchFilter]
+    filterset_fields = ['academic_year', 'course', 'year_number', 'is_active']
+    search_fields = ['course__name', 'course__code']
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return AcademicClass.objects.none()
+        qs = AcademicClass.objects.select_related('course', 'academic_year')
+        user_role = getattr(user, 'role', '')
+        if user_role != 'ADMIN' and not user.is_superuser and hasattr(AcademicYear, 'is_archived'):
+            qs = qs.filter(academic_year__is_archived=False)
+
+        if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
+            dept = get_safe_hod_department(user)
+            if dept:
+                if hasattr(AcademicClass, 'department'):
+                    return qs.filter(department=dept, is_active=True)
+                return qs.filter(course__department=dept, is_active=True)
+        if user_role in ['ADMIN', 'PRINCIPAL'] or user.is_superuser:
+            dept_id = self.request.query_params.get('department')
+            if dept_id:
+                if hasattr(AcademicClass, 'department'):
+                    qs = qs.filter(department_id=dept_id)
+                else:
+                    qs = qs.filter(course__department_id=dept_id)
+            return qs
+        if user_role == getattr(getattr(CustomUser, 'Role', None), 'TEACHER', 'TEACHER') or user_role == 'TEACHER':
+            teacher_profile = getattr(user, 'teacher_profile', None)
+            if not teacher_profile:
+                return AcademicClass.objects.none()
+            taught_ids = teacher_profile.subject_assignments.filter(
+                is_active=True
+            ).values_list('academic_class_id', flat=True)
+            primary_ids = teacher_profile.primary_classes.values_list('id', flat=True)
+            return qs.filter(id__in=set(taught_ids) | set(primary_ids), is_active=True).distinct()
+        if user_role == getattr(getattr(CustomUser, 'Role', None), 'STUDENT', 'STUDENT') or user_role == 'STUDENT':
+            return qs.filter(
+                enrollments__student__user=user,
+                enrollments__status='ENROLLED',
+                is_active=True
+            ).distinct()
+        return AcademicClass.objects.none()
+
+    def perform_create(self, serializer):
+        user = self.request.user
+        user_role = getattr(user, 'role', '')
+        if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
+            dept = get_safe_hod_department(user)
+            course = serializer.validated_data.get('course')
+            if dept and course and hasattr(course, 'department') and course.department != dept:
+                raise PermissionDenied(
+                    "You cannot create classes for courses outside your assigned department."
+                )
+            if dept and hasattr(AcademicClass, 'department'):
+                serializer.save(department=dept)
+                return
+        serializer.save()

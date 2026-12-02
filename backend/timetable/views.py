@@ -5,7 +5,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from accounts.models import CustomUser
-from academics.views import get_active_hod_department
+from common.utils import get_active_hod_department
 from academics.models import AcademicClass, Course, CourseBasket, Department
 
 from faculty.models import TeacherProfile, TeacherAssignment

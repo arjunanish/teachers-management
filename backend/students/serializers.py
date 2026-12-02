@@ -70,7 +70,7 @@ class StudentMasterSerializer(serializers.ModelSerializer):
             'admission_number', 'register_number', 'apaar_id',
             'department', 'department_code', 'course',
             'date_of_birth', 'gender', 'age', 'emergency_contact',
-            'government_id', 'father_name', 'mother_name',
+             'father_name', 'mother_name',
             'guardian_email', 'guardian_phone', 'address', 'photo', 'is_approved',
             'academic_status', 'admission_date',
             'current_class_name', 'current_semester', 'roll_number', 'historical_marks',

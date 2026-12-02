@@ -540,6 +540,16 @@ export const hodService = {
     const res = await apiClient.post(`/faculty/approvals/${assignmentId}/action-cross-department/`, { action });
     return res.data;
   },
+  // Admin-Enabled Batches & Semesters for HOD Governance
+  // Admin-Enabled Batches & Semesters for HOD Governance
+  getHodEnabledGovernance: async () => {
+    try {
+      const res = await apiClient.get('/academics/course-baskets/hod-enabled-governance/');
+      return Array.isArray(res.data?.batches) ? res.data.batches : [];
+    } catch {
+      return [];
+    }
+  },
 };
 
 export default hodService;

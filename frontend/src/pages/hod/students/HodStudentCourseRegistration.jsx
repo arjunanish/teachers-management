@@ -1,28 +1,22 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
-import { 
-  ArrowLeft, 
-  Search, 
-  Download, 
-  ArrowUpRight, 
-  Check, 
-  AlertCircle, 
-  Loader2, 
+import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeft,
+  Search,
+  Download,
+  ArrowUpRight,
+  Check,
+  AlertCircle,
+  Loader2,
   Calendar,
-  Layers,
-  BookOpen,
-  Filter,
   ArrowUpDown,
-  History,
-  GraduationCap
 } from 'lucide-react';
-import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
 
 export default function HodStudentCourseRegistration() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const SUB_NAV_TABS = [
     { label: 'Attendance', path: '/hod/students/attendance' },
@@ -31,146 +25,172 @@ export default function HodStudentCourseRegistration() {
     { label: 'Results', path: '/hod/students/results' },
     { label: 'Notes', path: '/hod/students/notes' },
     { label: 'Course Registration', path: '/hod/students/course-registration', active: true },
-    { label: 'Disciplinary', path: '/hod/students/disciplinary' }
+    { label: 'Disciplinary', path: '/hod/students/disciplinary' },
   ];
 
-  // Master Academic Datasets from Backend API
-  const [classes, setClasses] = useState([]);
-  const [baskets, setBaskets] = useState([]);
-  const [batchesList, setBatchesList] = useState([]);
-
-  // Selected Cohort Filters
+  const [cohorts, setCohorts] = useState([]);
   const [selectedBatch, setSelectedBatch] = useState(
-    location.state?.batch || 
-    location.state?.student?.batch_name || 
-    location.state?.student?.academic_year_name || 
-    ''
+    searchParams.get('batch') || location.state?.batch || ''
   );
-  const [selectedYear, setSelectedYear] = useState(() => {
-    const sem = location.state?.semester || location.state?.student?.current_semester || location.state?.student?.semester;
-    if (sem) {
-      const yr = Math.ceil(Number(sem) / 2);
-      return String(yr || 1);
-    }
-    return '1';
-  });
-  const [selectedSemester, setSelectedSemester] = useState(() => {
-    const sem = location.state?.semester || location.state?.student?.current_semester || location.state?.student?.semester;
-    return sem ? String(sem) : '1';
-  });
+  const [selectedSemester, setSelectedSemester] = useState(
+    searchParams.get('semester') || (location.state?.semester ? String(location.state.semester) : '')
+  );
 
-  // Student State & Live Data
   const [students, setStudents] = useState([]);
   const [selectedStudent, setSelectedStudent] = useState(location.state?.student || null);
   const [registrationConfigData, setRegistrationConfigData] = useState(null);
   const [papersLoading, setPapersLoading] = useState(false);
 
-  // UI State: Search, Filter, Sort & Pagination
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
-  const [sortBy, setSortBy] = useState('ROLL_ASC'); // 'ROLL_ASC' | 'NAME_ASC' | 'STATUS'
+  const [sortBy, setSortBy] = useState('ROLL_ASC');
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 10;
 
-  const deptCode = user?.department_code || user?.department?.code || 'BCA';
-
-  // 1. Fetch Academic Batches, Classes & College Baskets dynamically from API
   useEffect(() => {
     let isMounted = true;
-    const fetchContext = async () => {
+    const fetchAdminCohorts = async () => {
       try {
         setLoading(true);
-        const [basketRes, classRes, structureRes] = await Promise.all([
-          hodService.getCourseBaskets().catch(() => []),
+        const [govRes, basketRes, classRes] = await Promise.all([
+          hodService.getHodEnabledGovernance().catch(() => []),
+          hodService.getCourseBaskets({ is_active: true }).catch(() => []),
           hodService.getClasses().catch(() => []),
-          typeof hodService.getSavedStructure === 'function' 
-            ? hodService.getSavedStructure().catch(() => null) 
-            : Promise.resolve(null)
         ]);
 
-        const rawClasses = Array.isArray(classRes) ? classRes : classRes?.results || [];
+        if (!isMounted) return;
+
+        const govList = Array.isArray(govRes) ? govRes : [];
         const rawBaskets = Array.isArray(basketRes) ? basketRes : basketRes?.results || [];
+        const rawClasses = Array.isArray(classRes) ? classRes : classRes?.results || [];
 
-        if (isMounted) {
-          setBaskets(rawBaskets);
-          setClasses(rawClasses);
+        const allowedPairs = new Set();
+        govList.forEach((g) => {
+          (g.enabled_semesters || []).forEach((s) => {
+            allowedPairs.add(`${g.name}::${Number(s)}`);
+          });
+        });
 
-          // Extract unique admission batches from savedStructure or class datasets
-          const structBatches = structureRes?.admission_batches || [];
-          const classBatches = rawClasses.map(c => c.academic_year_name || c.academic_year?.name).filter(Boolean);
-          const allBatches = Array.from(new Set([...structBatches, ...classBatches]));
-
-          const finalBatches = allBatches.length > 0 ? allBatches : ['2024-2027', '2025-2028', '2026-2029'];
-          setBatchesList(finalBatches);
-
-          if (!selectedBatch && finalBatches.length > 0) {
-            setSelectedBatch(finalBatches[0]);
+        const filteredBaskets = rawBaskets.filter((b) => {
+          const bName = b.admission_batch || b.academic_year_name;
+          if (!bName || bName === 'College Level') return false;
+          if (allowedPairs.size > 0) {
+            return allowedPairs.has(`${bName}::${Number(b.semester_number)}`);
           }
+          return true;
+        });
+
+        const formatted = filteredBaskets.map((b) => {
+          const clsId = String(b.academic_class || b.academic_class_id || b.id);
+          const matchedClass = rawClasses.find((c) => String(c.id) === clsId);
+          return {
+            class_id: clsId,
+            batch_name: b.admission_batch || b.academic_year_name || '',
+            sem_number: Number(b.semester_number),
+            year_number: matchedClass?.year_number || Math.ceil(Number(b.semester_number) / 2),
+          };
+        });
+
+        setCohorts(formatted);
+
+        if (formatted.length > 0) {
+          const validBatch =
+            selectedBatch && formatted.some((c) => c.batch_name === selectedBatch)
+              ? selectedBatch
+              : formatted[0].batch_name;
+          setSelectedBatch(validBatch);
+
+          const semsForBatch = formatted
+            .filter((c) => c.batch_name === validBatch)
+            .map((c) => String(c.sem_number));
+
+          if (!selectedSemester || !semsForBatch.includes(String(selectedSemester))) {
+            setSelectedSemester(semsForBatch[0] || '');
+          }
+        } else {
+          setSelectedBatch('');
+          setSelectedSemester('');
+          setLoading(false);
         }
       } catch (err) {
-        console.error('Failed to load academic batches and context:', err);
-      } finally {
+        console.error('Failed to load Admin-enabled cohorts:', err);
         if (isMounted) setLoading(false);
       }
     };
-
-    fetchContext();
-    return () => { isMounted = false; };
+    fetchAdminCohorts();
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
-  // Filter Academic Classes matching the selected batch
-  const matchingClassesForBatch = useMemo(() => {
-    if (!selectedBatch) return classes;
-    return classes.filter(c => {
-      const bName = c.academic_year_name || c.academic_year?.name;
-      return !bName || bName === selectedBatch;
-    });
-  }, [classes, selectedBatch]);
+  const availableBatches = useMemo(() => {
+    return Array.from(new Set(cohorts.map((c) => c.batch_name)));
+  }, [cohorts]);
 
-  // Find the exact AcademicClass matching Batch & Year
-  const currentAcademicClass = useMemo(() => {
-    const yrNum = parseInt(selectedYear, 10);
-    return matchingClassesForBatch.find(c => c.year_number === yrNum) || matchingClassesForBatch[0] || classes[0];
-  }, [matchingClassesForBatch, selectedYear, classes]);
-
-  // Dynamically compute semesters configured in College Basket for this cohort
-  const dynamicAvailableSemesters = useMemo(() => {
-    const yrNum = parseInt(selectedYear, 10) || 1;
-    const defaultSems = [(yrNum * 2) - 1, yrNum * 2];
-
-    if (!currentAcademicClass?.id) return defaultSems;
-
-    const classBaskets = baskets.filter(b => 
-      String(b.academic_class || b.academic_class_id) === String(currentAcademicClass.id)
-    );
-
-    const semsFromBaskets = Array.from(new Set(classBaskets.map(b => Number(b.semester_number))))
-      .filter(Boolean)
+  const availableSemesters = useMemo(() => {
+    if (!selectedBatch) return [];
+    return cohorts
+      .filter((c) => c.batch_name === selectedBatch)
+      .map((c) => c.sem_number)
       .sort((a, b) => a - b);
+  }, [cohorts, selectedBatch]);
 
-    return semsFromBaskets.length > 0 ? semsFromBaskets : defaultSems;
-  }, [baskets, currentAcademicClass, selectedYear]);
-
-  // Keep selected semester in sync whenever Year or Batch changes
   useEffect(() => {
-    if (dynamicAvailableSemesters.length > 0 && !dynamicAvailableSemesters.includes(parseInt(selectedSemester, 10))) {
-      setSelectedSemester(String(dynamicAvailableSemesters[0]));
+    if (availableSemesters.length > 0) {
+      if (!selectedSemester || !availableSemesters.includes(Number(selectedSemester))) {
+        setSelectedSemester(String(availableSemesters[0]));
+      }
+    } else {
+      setSelectedSemester('');
     }
-  }, [dynamicAvailableSemesters, selectedSemester]);
+  }, [availableSemesters, selectedSemester]);
 
-  // 2. Fetch Live Students for the resolved Academic Class
+  const currentCohort = useMemo(() => {
+    return (
+      cohorts.find(
+        (c) => c.batch_name === selectedBatch && String(c.sem_number) === String(selectedSemester)
+      ) || null
+    );
+  }, [cohorts, selectedBatch, selectedSemester]);
+
+  useEffect(() => {
+    if (currentCohort) {
+      setSearchParams(
+        {
+          batch: currentCohort.batch_name,
+          semester: String(currentCohort.sem_number),
+          classId: String(currentCohort.class_id),
+        },
+        { replace: true }
+      );
+    }
+  }, [currentCohort, setSearchParams]);
+
   const fetchStudents = useCallback(async () => {
-    if (!currentAcademicClass?.id) return;
+    if (!currentCohort?.class_id) {
+      setStudents([]);
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
-      const res = await hodService.getStudentsByClass(currentAcademicClass.id);
+      const res = await hodService.getStudentsByClass(currentCohort.class_id);
       const list = Array.isArray(res) ? res : res?.results || res?.students || [];
 
       const mapped = list.map((s, index) => {
-        const roll = s.roll_number || s.admission_number || s.studentId || String(index + 1).padStart(2, '0');
-        const fullName = s.full_name || s.name || (s.first_name ? `${s.first_name} ${s.last_name || ''}`.trim() : `Student ${index + 1}`);
-        const isRegistered = s.course_registration_status === 'REGISTERED' || (Array.isArray(s.registered_package) && s.registered_package.length > 0);
+        const roll =
+          s.roll_number ||
+          s.admission_number ||
+          s.studentId ||
+          String(index + 1).padStart(2, '0');
+        const fullName =
+          s.full_name ||
+          s.name ||
+          (s.first_name ? `${s.first_name} ${s.last_name || ''}`.trim() : `Student ${index + 1}`);
+        const isRegistered =
+          s.course_registration_status === 'REGISTERED' ||
+          (Array.isArray(s.registered_package) && s.registered_package.length > 0);
 
         return {
           ...s,
@@ -182,17 +202,20 @@ export default function HodStudentCourseRegistration() {
           name: fullName,
           status: isRegistered ? 'Registered' : 'Pending',
           is_registered: isRegistered,
-          registered_papers_count: s.registered_papers_count || 0
+          registered_papers_count: s.registered_papers_count || 0,
         };
       });
 
       setStudents(mapped);
       setCurrentPage(1);
 
-      setSelectedStudent(prev => {
+      setSelectedStudent((prev) => {
         if (!prev) return null;
-        const matched = mapped.find(st => String(st.id) === String(prev.id) || st.studentId === prev.studentId);
-        return matched || prev;
+        return (
+          mapped.find(
+            (st) => String(st.id) === String(prev.id) || st.studentId === prev.studentId
+          ) || null
+        );
       });
     } catch (err) {
       console.error('Failed to load students:', err);
@@ -200,19 +223,19 @@ export default function HodStudentCourseRegistration() {
     } finally {
       setLoading(false);
     }
-  }, [currentAcademicClass?.id]);
+  }, [currentCohort?.class_id]);
 
   useEffect(() => {
     fetchStudents();
   }, [fetchStudents]);
 
-  // 3. Fetch Registered Papers for Selected Student from Backend API
-  const selectedStudentId = selectedStudent?.student_id || selectedStudent?.id || selectedStudent?.studentId;
+  const selectedStudentId =
+    selectedStudent?.student_id || selectedStudent?.id || selectedStudent?.studentId;
   const selectedEnrollmentId = selectedStudent?.enrollment_id;
   const selectedStudentIsRegistered = selectedStudent?.is_registered;
 
   const fetchStudentRegistrationDetails = useCallback(async () => {
-    if (!selectedStudentId) {
+    if (!selectedStudentId || !currentCohort?.class_id) {
       setRegistrationConfigData(null);
       return;
     }
@@ -226,14 +249,14 @@ export default function HodStudentCourseRegistration() {
           student_id: selectedStudentId,
           enrollment_id: selectedEnrollmentId,
           semester: selectedSemester,
-          academic_class_id: currentAcademicClass?.id
+          academic_class_id: currentCohort.class_id,
         });
       }
 
       if (!data || !data.available_papers) {
         const basketData = await hodService.getCourseBasketByContext({
-          academic_class_id: currentAcademicClass?.id,
-          semester: selectedSemester
+          academic_class_id: currentCohort.class_id,
+          semester: selectedSemester,
         });
 
         const subjects = basketData?.subjects || [];
@@ -245,10 +268,13 @@ export default function HodStudentCourseRegistration() {
             name: sub.name || sub.subject_name,
             credits: Number(sub.credits) || 4,
             paper_type: sub.paper_type || 'CORE',
-            faculty_name: sub.teacher_name || sub.assigned_teacher_name || 'Faculty Assigned'
+            faculty_name:
+              sub.teacher_name || sub.assigned_teacher_name || 'Not assigned yet',
           })),
-          already_registered_ids: selectedStudentIsRegistered ? subjects.map((s, idx) => String(s.basket_item_id || s.id || idx)) : [],
-          required_count: subjects.length || 6
+          already_registered_ids: selectedStudentIsRegistered
+            ? subjects.map((s, idx) => String(s.basket_item_id || s.id || idx))
+            : [],
+          required_count: subjects.length || 0,
         };
       }
 
@@ -259,13 +285,18 @@ export default function HodStudentCourseRegistration() {
     } finally {
       setPapersLoading(false);
     }
-  }, [selectedStudentId, selectedEnrollmentId, selectedStudentIsRegistered, selectedSemester, currentAcademicClass?.id]);
+  }, [
+    selectedStudentId,
+    selectedEnrollmentId,
+    selectedStudentIsRegistered,
+    selectedSemester,
+    currentCohort?.class_id,
+  ]);
 
   useEffect(() => {
     fetchStudentRegistrationDetails();
   }, [fetchStudentRegistrationDetails]);
 
-  // 4. Compute Real Display Papers (Strict status mapping)
   const registeredCoursesList = useMemo(() => {
     if (!registrationConfigData?.available_papers) return [];
 
@@ -273,7 +304,6 @@ export default function HodStudentCourseRegistration() {
 
     return registrationConfigData.available_papers.map((p) => {
       const isRegistered = regIds.has(String(p.item_id));
-
       return {
         item_id: p.item_id,
         category: p.paper_type || 'Core',
@@ -282,47 +312,48 @@ export default function HodStudentCourseRegistration() {
         credits: p.credits || 4,
         status: isRegistered ? 'Registered' : 'Pending',
         is_registered: isRegistered,
-        faculty: p.faculty_name || 'Faculty Assigned'
+        faculty: p.faculty_name || 'Not assigned yet',
       };
     });
   }, [registrationConfigData]);
 
-  // Derived Stats
   const stats = useMemo(() => {
     const totalPossibleCredits = registeredCoursesList.reduce((sum, p) => sum + p.credits, 0);
-    const registeredOnly = registeredCoursesList.filter(p => p.is_registered);
+    const registeredOnly = registeredCoursesList.filter((p) => p.is_registered);
     const registeredCredits = registeredOnly.reduce((sum, p) => sum + p.credits, 0);
     const registeredCount = registeredOnly.length;
-    const requiredCount = registrationConfigData?.required_count || registeredCoursesList.length || 6;
+    const requiredCount =
+      registrationConfigData?.required_count || registeredCoursesList.length || 0;
     const isComplete = registeredCount >= requiredCount && requiredCount > 0;
 
     return {
       registeredCount,
       requiredCount,
       registeredCredits,
-      totalPossibleCredits: totalPossibleCredits || 24,
-      isComplete
+      totalPossibleCredits,
+      isComplete,
     };
   }, [registeredCoursesList, registrationConfigData]);
 
-  // 5. Search, Filter and Multi-Attribute Sorting
   const filteredStudents = useMemo(() => {
-    let result = students.filter(s => {
+    const result = students.filter((s) => {
       const q = searchQuery.toLowerCase().trim();
-      const matchSearch = 
-        !q || 
-        s.name?.toLowerCase().includes(q) || 
-        s.studentId?.toLowerCase().includes(q) || 
+      const matchSearch =
+        !q ||
+        s.name?.toLowerCase().includes(q) ||
+        s.studentId?.toLowerCase().includes(q) ||
         s.roll_number?.toLowerCase().includes(q);
 
-      const matchStatus = statusFilter === 'ALL' || s.status.toUpperCase() === statusFilter.toUpperCase();
+      const matchStatus =
+        statusFilter === 'ALL' || s.status.toUpperCase() === statusFilter.toUpperCase();
       return matchSearch && matchStatus;
     });
 
-    // Sorting logic
     result.sort((a, b) => {
       if (sortBy === 'ROLL_ASC') {
-        return String(a.roll_number).localeCompare(String(b.roll_number), undefined, { numeric: true });
+        return String(a.roll_number).localeCompare(String(b.roll_number), undefined, {
+          numeric: true,
+        });
       }
       if (sortBy === 'NAME_ASC') {
         return (a.name || '').localeCompare(b.name || '');
@@ -342,21 +373,35 @@ export default function HodStudentCourseRegistration() {
     return filteredStudents.slice(start, start + pageSize);
   }, [filteredStudents, currentPage, pageSize]);
 
+  const navigateWithContext = (targetPath) => {
+    const params = new URLSearchParams();
+    if (selectedBatch) params.set('batch', selectedBatch);
+    if (selectedSemester) params.set('semester', String(selectedSemester));
+    if (currentCohort?.class_id) params.set('classId', String(currentCohort.class_id));
+    const qs = params.toString();
+    navigate(qs ? `${targetPath}?${qs}` : targetPath, {
+      state: {
+        classId: currentCohort?.class_id,
+        batch: selectedBatch,
+        semester: selectedSemester,
+        student: selectedStudent,
+      },
+    });
+  };
+
   return (
-    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col gap-4 pb-12 font-sans text-slate-800">
-      
-      {/* 1. Header Navigation */}
+    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col gap-4 pb-12 px-3 sm:px-0 font-sans text-slate-800">
       <div className="flex items-center justify-between">
         {selectedStudent ? (
-          <button 
-            onClick={() => setSelectedStudent(null)} 
+          <button
+            onClick={() => setSelectedStudent(null)}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" /> Back to Students Roster
           </button>
         ) : (
-          <button 
-            onClick={() => navigate('/hod/students')} 
+          <button
+            onClick={() => navigate('/hod/students')}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" /> Back to Students Directory
@@ -364,32 +409,29 @@ export default function HodStudentCourseRegistration() {
         )}
       </div>
 
-      {/* 2. Top Title Bar & Slip Export */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
-            ACADEMIC AUDIT & VERIFICATION
+            ACADEMIC AUDIT &amp; VERIFICATION
           </p>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
             Student Course Registrations
           </h1>
           <p className="text-xs text-slate-400 font-medium">
-            Audit course enrollments, minor streams, and MDC choices across all admission batches.
+            Audit course enrollments, minor streams, and MDC choices across Admin-enabled batches.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button 
-            type="button"
-            onClick={() => window.print()}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5 text-slate-500" /> Download Registration Slip
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer self-start sm:self-auto"
+        >
+          <Download className="w-3.5 h-3.5 text-slate-500" /> Download Registration Slip
+        </button>
       </div>
 
-      {/* 3. Sub-Navigation Tabs */}
+      {/* Sub-Navigation Tabs */}
       <div className="border-b border-slate-200/80 pt-1">
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
           {SUB_NAV_TABS.map((tab) => {
@@ -398,7 +440,7 @@ export default function HodStudentCourseRegistration() {
               <button
                 key={tab.label}
                 onClick={() => {
-                  if (tab.label !== 'Course Registration') navigate(tab.path);
+                  if (tab.label !== 'Course Registration') navigateWithContext(tab.path);
                 }}
                 className={`px-4 py-2 text-xs font-bold transition-all whitespace-nowrap cursor-pointer rounded-t-xl ${
                   isActive
@@ -413,14 +455,9 @@ export default function HodStudentCourseRegistration() {
         </div>
       </div>
 
-      {/* ========================================================================= */}
-      {/* 4. DETAIL REGISTRATION VIEW (HOD VIEW-ONLY)                               */}
-      {/* ========================================================================= */}
       {selectedStudent ? (
         <div className="space-y-4 animate-fadeIn">
-          
-          {/* Student Profile Card with Batch & Semester Selectors */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               <div className="w-12 h-12 rounded-full bg-teal-100 text-teal-900 font-black text-sm flex items-center justify-center shrink-0 border border-teal-200">
                 {selectedStudent.name.slice(0, 2).toUpperCase()}
@@ -431,21 +468,25 @@ export default function HodStudentCourseRegistration() {
                   {selectedStudent.name}
                 </h2>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Admission No: <strong className="text-slate-700">{selectedStudent.studentId}</strong> · Roll: <strong className="text-slate-700">{selectedStudent.roll_number}</strong> · Batch: <strong className="text-slate-700">{selectedBatch}</strong> · Semester {selectedSemester}
+                  Admission No: <strong className="text-slate-700">{selectedStudent.studentId}</strong>{' '}
+                  · Roll: <strong className="text-slate-700">{selectedStudent.roll_number}</strong> ·
+                  Batch: <strong className="text-slate-700">{selectedBatch}</strong> · Semester{' '}
+                  {selectedSemester}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-3 self-end sm:self-auto">
-              <span className={`px-3 py-1 rounded-full text-xs font-bold border ${
-                stats.isComplete 
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200' 
-                  : 'bg-amber-50 text-amber-800 border-amber-200'
-              }`}>
+            <div className="flex items-center gap-3 self-start sm:self-auto">
+              <span
+                className={`px-3 py-1 rounded-full text-xs font-bold border ${
+                  stats.isComplete
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                }`}
+              >
                 {stats.isComplete ? 'Registration Confirmed' : 'Registration Pending'}
               </span>
 
-              {/* Dynamic Semester Selector */}
               <div className="flex items-center gap-1.5 bg-slate-50 p-1 rounded-xl border border-teal-300">
                 <span className="text-[10px] font-bold text-teal-800 px-1">Sem:</span>
                 <select
@@ -453,7 +494,7 @@ export default function HodStudentCourseRegistration() {
                   onChange={(e) => setSelectedSemester(e.target.value)}
                   className="bg-transparent text-xs font-bold text-[#0f766e] outline-none cursor-pointer pr-1"
                 >
-                  {dynamicAvailableSemesters.map(sNum => (
+                  {availableSemesters.map((sNum) => (
                     <option key={sNum} value={sNum}>
                       S{sNum}
                     </option>
@@ -463,10 +504,11 @@ export default function HodStudentCourseRegistration() {
             </div>
           </div>
 
-          {/* 4 Summary Metric Cards */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
             <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-              <span className="text-[11px] font-medium text-slate-400 block">Registered courses</span>
+              <span className="text-[11px] font-medium text-slate-400 block">
+                Registered courses
+              </span>
               <h3 className="text-3xl font-black text-slate-900 leading-none">
                 {stats.registeredCount} / {stats.requiredCount}
               </h3>
@@ -488,29 +530,37 @@ export default function HodStudentCourseRegistration() {
               <h3 className="text-2xl font-black text-slate-800 leading-none truncate">
                 {selectedBatch}
               </h3>
-              <p className="text-[10px] text-slate-400">{selectedYear === '1' ? '1st Year' : selectedYear === '2' ? '2nd Year' : '3rd Year'} Cohort</p>
+              <p className="text-[10px] text-slate-400">
+                Year {Math.ceil(Number(selectedSemester) / 2) || 1} Cohort
+              </p>
             </div>
 
             <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-              <span className="text-[11px] font-medium text-slate-400 block">Curriculum Scheme</span>
+              <span className="text-[11px] font-medium text-slate-400 block">
+                Curriculum Scheme
+              </span>
               <h3 className="text-2xl font-black text-slate-700 leading-none">FYUGP</h3>
-              <p className="text-[10px] text-slate-400">UGC Regulations</p>
+              <p className="text-[10px] text-slate-400">Admin-governed active term</p>
             </div>
           </div>
 
-          {/* Registered Courses Table */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3">
-            <div className="flex items-center justify-between">
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-2xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Enrolled Course Package</h3>
                 <p className="text-[11px] text-slate-400">
-                  Semester {selectedSemester} · Verified curriculum subjects for {selectedStudent.name}
+                  Semester {selectedSemester} · Verified curriculum subjects for{' '}
+                  {selectedStudent.name}
                 </p>
               </div>
 
-              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                stats.isComplete ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'
-              }`}>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border self-start sm:self-auto ${
+                  stats.isComplete
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-amber-50 text-amber-700 border-amber-200'
+                }`}
+              >
                 {stats.registeredCount} of {stats.requiredCount} courses active
               </span>
             </div>
@@ -537,7 +587,7 @@ export default function HodStudentCourseRegistration() {
                   ) : registeredCoursesList.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-8 text-center text-slate-400">
-                        No courses registered for Semester {selectedSemester}.
+                        No courses configured or registered for Semester {selectedSemester}.
                       </td>
                     </tr>
                   ) : (
@@ -550,65 +600,51 @@ export default function HodStudentCourseRegistration() {
                         </td>
                         <td className="py-3 px-3">
                           <p className="font-bold text-slate-800">{paper.name}</p>
-                          <p className="font-mono text-[10.5px] text-slate-400 font-bold">{paper.code}</p>
+                          <p className="font-mono text-[10.5px] text-slate-400 font-bold">
+                            {paper.code}
+                          </p>
                         </td>
-                        <td className="py-3 px-3 text-slate-700 font-semibold">
-                          {paper.credits}
-                        </td>
+                        <td className="py-3 px-3 text-slate-700 font-semibold">{paper.credits}</td>
                         <td className="py-3 px-3">
-                          <span className={`text-[11px] font-bold ${
-                            paper.is_registered ? 'text-emerald-600' : 'text-amber-600'
-                          }`}>
+                          <span
+                            className={`text-[11px] font-bold ${
+                              paper.is_registered ? 'text-emerald-600' : 'text-amber-600'
+                            }`}
+                          >
                             {paper.status}
                           </span>
                         </td>
-                        <td className="py-3 px-3 text-slate-600">
-                          {paper.faculty}
-                        </td>
+                        <td className="py-3 px-3 text-slate-600">{paper.faculty}</td>
                       </tr>
                     ))
                   )}
                 </tbody>
               </table>
             </div>
-
-            <div className="pt-3 border-t border-slate-200/80 flex flex-col sm:flex-row items-start sm:items-center justify-between text-xs font-bold text-slate-700 gap-2">
-              <span>
-                Total credits: <strong className="text-slate-900">{stats.registeredCredits} / {stats.totalPossibleCredits}</strong>
-              </span>
-              <span className={`text-[11px] ${stats.isComplete ? 'text-teal-800' : 'text-amber-700'}`}>
-                {stats.isComplete ? 'Academic requirements fulfilled' : 'Registration pending with Class Teacher'}
-              </span>
-            </div>
           </div>
-
         </div>
       ) : (
-
-        /* ========================================================================= */
-        /* 5. STUDENTS ROSTER LIST VIEW (BATCH, YEAR & SEMESTER DRILL-DOWN)          */
-        /* ========================================================================= */
         <div className="space-y-4">
-          
-          {/* Filter Bar with Batch, Year, Dynamic Semester and Sort */}
           <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-center">
-              
-              {/* Search across Student Name, Admission No, or Roll No */}
-              <div className="relative lg:col-span-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
+              <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
                   placeholder="Search name, admission no."
                   value={searchQuery}
-                  onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setCurrentPage(1);
+                  }}
                   className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:border-teal-700 font-medium"
                 />
               </div>
 
-              {/* Admission Batch Selector (Dynamic from API) */}
               <div>
-                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">Admission Batch</label>
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">
+                  Admission Batch
+                </label>
                 <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1">
                   <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   <select
@@ -619,33 +655,23 @@ export default function HodStudentCourseRegistration() {
                     }}
                     className="w-full bg-transparent text-xs font-bold text-slate-800 outline-none cursor-pointer"
                   >
-                    {batchesList.map(b => (
-                      <option key={b} value={b}>{b}</option>
-                    ))}
+                    {availableBatches.length === 0 ? (
+                      <option value="">No Active Batches</option>
+                    ) : (
+                      availableBatches.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
               </div>
 
-              {/* Year Selector */}
               <div>
-                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">Year of Study</label>
-                <select
-                  value={selectedYear}
-                  onChange={(e) => {
-                    setSelectedYear(e.target.value);
-                    setCurrentPage(1);
-                  }}
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none cursor-pointer"
-                >
-                  <option value="1">1st Year</option>
-                  <option value="2">2nd Year</option>
-                  <option value="3">3rd Year</option>
-                </select>
-              </div>
-
-              {/* Dynamic Semester Selector (Filters based on College Basket) */}
-              <div>
-                <label className="text-[10px] font-bold text-teal-700 uppercase tracking-wider block mb-0.5">Basket Semester</label>
+                <label className="text-[10px] font-bold text-teal-700 uppercase tracking-wider block mb-0.5">
+                  Enabled Semester
+                </label>
                 <select
                   value={selectedSemester}
                   onChange={(e) => {
@@ -654,20 +680,25 @@ export default function HodStudentCourseRegistration() {
                   }}
                   className="w-full px-3 py-1.5 bg-teal-50/60 border border-teal-300 rounded-xl text-xs font-bold text-teal-800 outline-none cursor-pointer"
                 >
-                  {dynamicAvailableSemesters.map(sNum => (
-                    <option key={sNum} value={sNum}>
-                      Semester {sNum}
-                    </option>
-                  ))}
+                  {availableSemesters.length === 0 ? (
+                    <option value="">No Semesters Enabled</option>
+                  ) : (
+                    availableSemesters.map((sNum) => (
+                      <option key={sNum} value={sNum}>
+                        Semester {sNum}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
 
-              {/* Sort By Filter */}
               <div>
-                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">Sort Records</label>
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">
+                  Sort Records
+                </label>
                 <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1">
                   <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <select 
+                  <select
                     value={sortBy}
                     onChange={(e) => setSortBy(e.target.value)}
                     className="w-full bg-transparent text-xs font-semibold text-slate-700 outline-none cursor-pointer"
@@ -678,16 +709,16 @@ export default function HodStudentCourseRegistration() {
                   </select>
                 </div>
               </div>
-
             </div>
 
-            {/* Quick Context Summary Bar */}
             <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between text-xs text-slate-500 gap-2">
               <span className="font-semibold text-slate-700 flex items-center gap-2">
-                <span className="px-2 py-0.5 bg-slate-100 rounded text-[10px] font-mono text-slate-700">Batch: {selectedBatch}</span>
-                <span>{selectedYear === '1' ? '1st Year' : selectedYear === '2' ? '2nd Year' : '3rd Year'}</span>
-                <span>·</span>
-                <span className="text-teal-800 font-bold">Semester {selectedSemester}</span>
+                <span className="px-2 py-0.5 bg-slate-100 rounded text-[10px] font-mono text-slate-700">
+                  Batch: {selectedBatch || '—'}
+                </span>
+                <span className="text-teal-800 font-bold">
+                  Semester {selectedSemester || '—'}
+                </span>
               </span>
               <span>
                 Matching Students: <strong>{filteredStudents.length}</strong>
@@ -695,8 +726,7 @@ export default function HodStudentCourseRegistration() {
             </div>
           </div>
 
-          {/* Students List Table */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-4">
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-2xs space-y-4">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs table-auto">
                 <thead>
@@ -720,42 +750,48 @@ export default function HodStudentCourseRegistration() {
                   ) : paginatedStudents.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-12 text-center text-slate-400">
-                        No students found for Batch {selectedBatch} ({selectedYear === '1' ? '1st Year' : selectedYear === '2' ? '2nd Year' : '3rd Year'}).
+                        No students enrolled in Batch {selectedBatch || '—'} Semester{' '}
+                        {selectedSemester || '—'} yet.
                       </td>
                     </tr>
                   ) : (
                     paginatedStudents.map((s) => (
-                      <tr 
-                        key={s.studentId} 
-                        onClick={() => setSelectedStudent(s)} 
+                      <tr
+                        key={s.studentId}
+                        onClick={() => setSelectedStudent(s)}
                         className="hover:bg-slate-50/60 cursor-pointer transition"
                       >
                         <td className="py-3 px-3 font-mono text-[11px] font-bold text-slate-700">
                           {s.roll_number}
                         </td>
-                        <td className="py-3 px-3 font-bold text-slate-900">
-                          {s.name}
-                        </td>
+                        <td className="py-3 px-3 font-bold text-slate-900">{s.name}</td>
                         <td className="py-3 px-3 font-mono text-slate-500 font-semibold">
                           {s.studentId}
                         </td>
-                        <td className="py-3 px-3 text-slate-600 font-medium">
-                          {selectedBatch}
-                        </td>
+                        <td className="py-3 px-3 text-slate-600 font-medium">{selectedBatch}</td>
                         <td className="py-3 px-3">
-                          <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            s.is_registered 
-                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' 
-                              : 'bg-amber-50 text-amber-800 border border-amber-200'
-                          }`}>
-                            {s.is_registered ? <Check className="w-3 h-3 text-emerald-600" /> : <AlertCircle className="w-3 h-3 text-amber-600" />}
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              s.is_registered
+                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200'
+                            }`}
+                          >
+                            {s.is_registered ? (
+                              <Check className="w-3 h-3 text-emerald-600" />
+                            ) : (
+                              <AlertCircle className="w-3 h-3 text-amber-600" />
+                            )}
                             {s.is_registered ? 'Registered' : 'Pending'}
                           </span>
                         </td>
                         <td className="py-3 px-3 text-right pr-3">
                           <button
                             type="button"
-                            onClick={(e) => { e.stopPropagation(); setSelectedStudent(s); }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedStudent(s);
+                            }}
                             className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700 hover:underline cursor-pointer"
                           >
                             View course package <ArrowUpRight className="w-3 h-3" />
@@ -768,17 +804,17 @@ export default function HodStudentCourseRegistration() {
               </table>
             </div>
 
-            {/* Pagination Controls */}
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-100 text-xs text-slate-500">
               <span>
                 Showing {filteredStudents.length > 0 ? (currentPage - 1) * pageSize + 1 : 0}–
-                {Math.min(currentPage * pageSize, filteredStudents.length)} of {filteredStudents.length} records
+                {Math.min(currentPage * pageSize, filteredStudents.length)} of{' '}
+                {filteredStudents.length} records
               </span>
 
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
+                  onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
                   disabled={currentPage === 1}
                   className="px-3 py-1.5 border border-slate-200 rounded-lg font-semibold hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
@@ -804,7 +840,7 @@ export default function HodStudentCourseRegistration() {
 
                 <button
                   type="button"
-                  onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
+                  onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
                   disabled={currentPage === totalPages}
                   className="px-3 py-1.5 border border-slate-200 rounded-lg font-semibold hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
@@ -812,16 +848,9 @@ export default function HodStudentCourseRegistration() {
                 </button>
               </div>
             </div>
-
-            {/* Audit Notice */}
-            <div className="pt-2 text-[11px] text-slate-400 flex items-center gap-1.5">
-              <span className="w-3.5 h-3.5 rounded-full border border-slate-300 text-slate-400 flex items-center justify-center text-[9px] font-bold">i</span>
-              <span>Course registrations are recorded by Class Teachers. HOD view serves as an audit and academic record verification tool.</span>
-            </div>
           </div>
         </div>
       )}
-
     </div>
   );
 }

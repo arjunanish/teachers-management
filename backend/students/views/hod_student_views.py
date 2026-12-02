@@ -10,7 +10,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import CustomUser
 from academics.models import CourseBasket, CourseBasketItem, Department
-from academics.views import get_active_hod_department
+from  common.utils import get_active_hod_department
 from common.permissions import IsActiveHODUser
 from attendance.models import AttendanceRecord
 from faculty.models import TeacherAssignment, SubjectNote

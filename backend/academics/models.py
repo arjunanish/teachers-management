@@ -107,10 +107,14 @@ class Course(models.Model):
 
 
 class AcademicYear(models.Model):
-    name = models.CharField(max_length=20, unique=True, help_text="e.g., 2026-2027")
+    name = models.CharField(max_length=20, unique=True, help_text="e.g., 2024-2028")
     start_date = models.DateField()
     end_date = models.DateField()
     is_current = models.BooleanField(default=False)
+    is_archived = models.BooleanField(
+        default=False,
+        help_text="If True, hidden from HOD/Principal/Faculty/Student portals until Admin unlocks."
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -311,11 +315,24 @@ class AcademicClass(models.Model):
     active_semester = models.PositiveSmallIntegerField(
         null=True,
         blank=True,
-        help_text="Current active semester number for this cohort (e.g. 5, 6)"
+        help_text="Primary active semester number for this cohort (e.g. 6)"
+    )
+    active_semesters = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="List of concurrently active semester numbers (e.g., [5, 6] during Nov-Dec exams)"
+    )
+    university_start_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text="Scheduled start date set by Admin for the active semester"
+    )
+    portal_sync_config = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Per-portal visibility toggles: {'hod': True, 'principal': True, 'faculty': True, 'student': True, 'parent': True}"
     )
     is_active = models.BooleanField(default=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ['academic_year', 'course', 'year_number']

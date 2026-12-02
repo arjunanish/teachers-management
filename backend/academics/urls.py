@@ -11,6 +11,7 @@ from .views import (
     CourseBasketViewSet,
     CourseBasketItemViewSet,
     DepartmentPapersView,
+    AdminBatchSemesterControlViewSet,
 )
 
 router = NoSuffixRouter()
@@ -23,6 +24,7 @@ router.register(r'classes', AcademicClassViewSet, basename='academic-class')
 router.register(r'course-baskets', CourseBasketViewSet, basename='course-basket')
 router.register(r'course-basket-items', CourseBasketItemViewSet, basename='course-basket-item')
 router.register(r'subject-allocations', SubjectAllocationViewSet, basename='subject-allocation')
+router.register(r'admin-batches', AdminBatchSemesterControlViewSet, basename='admin-batches')
 
 urlpatterns = [
     path('department-papers/', DepartmentPapersView.as_view(), name='department-papers'),

@@ -24,7 +24,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 
 from accounts.models import CustomUser
 from academics.models import AcademicClass, CourseBasket, CourseBasketItem, Department, Subject
-from academics.views import get_active_hod_department
+from backend.academics.oldviews import get_active_hod_department
 from common.permissions import IsHODUserRole, IsActiveHODUser
 from attendance.models import AttendanceRecord, AttendanceSession
 from faculty.models import TeacherAssignment, TeacherProfile

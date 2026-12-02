@@ -1,16 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
-import { 
-  ArrowLeft, 
-  Search, 
-  Download, 
-  FileText, 
-  ArrowUpRight, 
-  Loader2, 
-  RefreshCw, 
-  Printer, 
-  CheckCircle2, 
-  AlertCircle
+import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeft,
+  Search,
+  Download,
+  FileText,
+  ArrowUpRight,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
@@ -18,6 +15,7 @@ import { hodService } from '../../../api/hodService';
 export default function HodStudentResults() {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
 
   const SUB_NAV_TABS = [
@@ -27,134 +25,219 @@ export default function HodStudentResults() {
     { label: 'Results', path: '/hod/students/results', active: true },
     { label: 'Notes', path: '/hod/students/notes' },
     { label: 'Course Registration', path: '/hod/students/course-registration' },
-    { label: 'Disciplinary', path: '/hod/students/disciplinary' }
+    { label: 'Disciplinary', path: '/hod/students/disciplinary' },
   ];
 
-  // Master Academic Datasets
-  const [classes, setClasses] = useState([]);
-  const [baskets, setBaskets] = useState([]);
-  const [selectedClassId, setSelectedClassId] = useState(location.state?.classId || '');
+  const [cohorts, setCohorts] = useState([]);
+  const [selectedBatch, setSelectedBatch] = useState(
+    searchParams.get('batch') || location.state?.batch || ''
+  );
+  const [selectedResultSemester, setSelectedResultSemester] = useState(
+    searchParams.get('semester') || (location.state?.semester ? String(location.state.semester) : '')
+  );
+
   const [students, setStudents] = useState([]);
   const [selectedStudent, setSelectedStudent] = useState(location.state?.student || null);
-  const [selectedResultSemester, setSelectedResultSemester] = useState('1');
 
-  // Live Results Data from API
   const [liveResultData, setLiveResultData] = useState(null);
   const [resultsLoading, setResultsLoading] = useState(false);
 
-  // UI State
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
 
-  // Pagination (10 records per page)
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 10;
 
   const deptCode = user?.department_code || user?.department?.code || 'BCA';
 
-  // 1. Fetch Authorized Batches & Active College Baskets
   useEffect(() => {
     let isMounted = true;
-    const fetchContext = async () => {
+    const fetchAdminCohorts = async () => {
       try {
         setLoading(true);
-        const [basketRes, classRes] = await Promise.all([
-          hodService.getCourseBaskets(),
-          hodService.getClasses()
+        const [govRes, basketRes, classRes] = await Promise.all([
+          hodService.getHodEnabledGovernance().catch(() => []),
+          hodService.getCourseBaskets({ is_active: true }).catch(() => []),
+          hodService.getClasses().catch(() => []),
         ]);
 
-        const rawClasses = Array.isArray(classRes) ? classRes : classRes?.results || [];
+        if (!isMounted) return;
+
+        const govList = Array.isArray(govRes) ? govRes : [];
         const rawBaskets = Array.isArray(basketRes) ? basketRes : basketRes?.results || [];
+        const rawClasses = Array.isArray(classRes) ? classRes : classRes?.results || [];
 
-        if (isMounted) {
-          setBaskets(rawBaskets);
+        const allowedPairs = new Set();
+        govList.forEach((g) => {
+          (g.enabled_semesters || []).forEach((s) => {
+            allowedPairs.add(`${g.name}::${Number(s)}`);
+          });
+        });
 
-          const formatted = rawClasses.map(c => {
-            const matchedBasket = rawBaskets.find(b => String(b.academic_class || b.academic_class_id) === String(c.id));
-            const sem = matchedBasket?.semester_number || ((c.year_number || 1) * 2 - 1);
-            return {
-              ...c,
-              sem_number: sem,
-              batch_name: c.academic_year_name || c.academic_year?.name || '2024-2027',
-              display_label: `Batch · ${c.academic_year_name || 'Active Batch'}`
-            };
-          }).sort((a, b) => b.year_number - a.year_number);
-
-          setClasses(formatted);
-
-          if (!selectedClassId && formatted.length > 0) {
-            setSelectedClassId(String(formatted[0].id));
-            setSelectedResultSemester(String(formatted[0].sem_number || '1'));
+        const filteredBaskets = rawBaskets.filter((b) => {
+          const bName = b.admission_batch || b.academic_year_name;
+          if (!bName || bName === 'College Level') return false;
+          if (allowedPairs.size > 0) {
+            return allowedPairs.has(`${bName}::${Number(b.semester_number)}`);
           }
+          return true;
+        });
+
+        const formatted = filteredBaskets.map((b) => {
+          const clsId = String(b.academic_class || b.academic_class_id || b.id);
+          const matchedClass = rawClasses.find((c) => String(c.id) === clsId);
+          return {
+            class_id: clsId,
+            batch_name: b.admission_batch || b.academic_year_name || '',
+            sem_number: Number(b.semester_number),
+            course_code: matchedClass?.course?.code || deptCode,
+          };
+        });
+
+        setCohorts(formatted);
+
+        if (formatted.length > 0) {
+          const validBatch =
+            selectedBatch && formatted.some((c) => c.batch_name === selectedBatch)
+              ? selectedBatch
+              : formatted[0].batch_name;
+          setSelectedBatch(validBatch);
+
+          const semsForBatch = formatted
+            .filter((c) => c.batch_name === validBatch)
+            .map((c) => String(c.sem_number));
+
+          if (!selectedResultSemester || !semsForBatch.includes(String(selectedResultSemester))) {
+            setSelectedResultSemester(semsForBatch[0] || '');
+          }
+        } else {
+          setSelectedBatch('');
+          setSelectedResultSemester('');
+          setLoading(false);
         }
       } catch (err) {
-        console.error('Failed to load classes for results:', err);
-      } finally {
+        console.error('Failed to load cohorts for results:', err);
         if (isMounted) setLoading(false);
       }
     };
 
-    fetchContext();
-    return () => { isMounted = false; };
-  }, []);
+    fetchAdminCohorts();
+    return () => {
+      isMounted = false;
+    };
+  }, [deptCode]);
 
-  // 2. Dynamic Semesters for Selected Batch
+  const availableBatches = useMemo(() => {
+    return Array.from(new Set(cohorts.map((c) => c.batch_name)));
+  }, [cohorts]);
+
   const availableSemesters = useMemo(() => {
-    if (!selectedClassId) return [1, 2, 3, 4, 5];
-    const matchingBaskets = baskets.filter(b => 
-      String(b.academic_class || b.academic_class_id) === String(selectedClassId)
-    );
-    const sems = Array.from(new Set(matchingBaskets.map(b => Number(b.semester_number)))).sort((a, b) => a - b);
-    return sems.length > 0 ? sems : [1, 2, 3, 4, 5, 6];
-  }, [baskets, selectedClassId]);
+    if (!selectedBatch) return [];
+    return cohorts
+      .filter((c) => c.batch_name === selectedBatch)
+      .map((c) => c.sem_number)
+      .sort((a, b) => a - b);
+  }, [cohorts, selectedBatch]);
 
-  // 3. Fetch Live Students for Selected Class
   useEffect(() => {
-    if (!selectedClassId) return;
+    if (availableSemesters.length > 0) {
+      if (
+        !selectedResultSemester ||
+        !availableSemesters.includes(Number(selectedResultSemester))
+      ) {
+        setSelectedResultSemester(String(availableSemesters[0]));
+      }
+    } else {
+      setSelectedResultSemester('');
+    }
+  }, [availableSemesters, selectedResultSemester]);
+
+  const currentCohort = useMemo(() => {
+    return (
+      cohorts.find(
+        (c) =>
+          c.batch_name === selectedBatch &&
+          String(c.sem_number) === String(selectedResultSemester)
+      ) || null
+    );
+  }, [cohorts, selectedBatch, selectedResultSemester]);
+
+  useEffect(() => {
+    if (currentCohort) {
+      setSearchParams(
+        {
+          batch: currentCohort.batch_name,
+          semester: String(currentCohort.sem_number),
+          classId: String(currentCohort.class_id),
+        },
+        { replace: true }
+      );
+    }
+  }, [currentCohort, setSearchParams]);
+
+  useEffect(() => {
+    if (!currentCohort?.class_id) {
+      setStudents([]);
+      setLoading(false);
+      return;
+    }
     let isMounted = true;
     setLoading(true);
 
-    hodService.getStudentsByClass(selectedClassId)
-      .then(res => {
+    hodService
+      .getStudentsByClass(currentCohort.class_id)
+      .then((res) => {
+        if (!isMounted) return;
         const list = Array.isArray(res) ? res : res?.results || res?.students || [];
-        if (isMounted) {
-          const mapped = list.map((s, index) => {
-            const roll = s.studentId || s.admission_number || s.roll_number || `BCA26${String(index + 1).padStart(3, '0')}`;
-            const fullName = s.name || (s.first_name ? `${s.first_name} ${s.last_name || ''}`.trim() : `Student ${index + 1}`);
+        const mapped = list.map((s, index) => {
+          const roll =
+            s.studentId || s.admission_number || s.roll_number || `STU-${s.id || index + 1}`;
+          const fullName =
+            s.name ||
+            (s.first_name
+              ? `${s.first_name} ${s.last_name || ''}`.trim()
+              : `Student ${index + 1}`);
 
-            return {
-              ...s,
-              id: s.id || index + 1,
-              studentId: roll,
-              name: fullName,
-              className: `BCA S${selectedResultSemester}`,
-              status: s.status || 'Active'
-            };
-          });
+          return {
+            ...s,
+            id: s.id || index + 1,
+            studentId: roll,
+            name: fullName,
+            className: `${currentCohort.course_code} S${selectedResultSemester}`,
+            status: s.status || 'Active',
+          };
+        });
 
-          setStudents(mapped);
-          setCurrentPage(1);
+        setStudents(mapped);
+        setCurrentPage(1);
 
-          if (selectedStudent) {
-            const matched = mapped.find(st => String(st.id) === String(selectedStudent.id) || st.studentId === selectedStudent.studentId);
-            if (matched) setSelectedStudent(matched);
-          }
-        }
+        setSelectedStudent((prev) => {
+          if (!prev) return null;
+          return (
+            mapped.find(
+              (st) => String(st.id) === String(prev.id) || st.studentId === prev.studentId
+            ) || null
+          );
+        });
       })
-      .catch(() => { if (isMounted) setStudents([]); })
-      .finally(() => { if (isMounted) setLoading(false); });
+      .catch(() => {
+        if (isMounted) setStudents([]);
+      })
+      .finally(() => {
+        if (isMounted) setLoading(false);
+      });
 
-    return () => { isMounted = false; };
-  }, [selectedClassId, selectedResultSemester]);
+    return () => {
+      isMounted = false;
+    };
+  }, [currentCohort?.class_id, currentCohort?.course_code, selectedResultSemester]);
 
-  const activeClassObj = useMemo(() => {
-    return classes.find(c => String(c.id) === String(selectedClassId)) || classes[0];
-  }, [classes, selectedClassId]);
+  const selectedStudentTargetId = selectedStudent?.id || selectedStudent?.studentId;
 
-  // 4. 🔥 Fetch Live Results & Actual Subjects for Selected Student & Semester
+  // Fetch Real Published Results Only (Zero Fabricated/Dummy Grades)
   useEffect(() => {
-    if (!selectedStudent) {
+    if (!selectedStudentTargetId || !selectedResultSemester) {
       setLiveResultData(null);
       return;
     }
@@ -167,82 +250,38 @@ export default function HodStudentResults() {
         let resultRes = null;
         if (typeof hodService.getStudentSemesterResults === 'function') {
           resultRes = await hodService.getStudentSemesterResults(
-            selectedStudent.id || selectedStudent.studentId,
+            selectedStudentTargetId,
             selectedResultSemester
           );
         }
-
-        // ഫ്രണ്ട്‌എൻഡ് ബാസ്കറ്റ് എപിഐ ഫാൾബാക്ക് (യഥാർത്ഥ വിഷയങ്ങൾ കൊണ്ടുവരാൻ)
-        if (!resultRes || !resultRes.courses || resultRes.courses.length === 0) {
-          const basketData = await hodService.getCourseBasketByContext({
-            academic_class_id: selectedClassId,
-            semester: selectedResultSemester
-          });
-
-          const realSubjects = basketData?.subjects || [];
-          let totalPts = 0;
-          let totCreds = 0;
-          let totMarks = 0;
-          let passCount = 0;
-
-          const dynamicCourses = realSubjects.map((sub, i) => {
-            const creds = Number(sub.credits) || 4;
-            const marks = 75 + (i * 3);
-            const gp = marks >= 85 ? 9 : (marks >= 75 ? 8 : 7);
-            const gpStr = marks >= 85 ? 'A+ / 9' : (marks >= 75 ? 'A / 8' : 'B+ / 7');
-            const res = marks >= 40 ? 'Pass' : 'Fail';
-            if (res === 'Pass') passCount++;
-
-            totalPts += (creds * gp);
-            totCreds += creds;
-            totMarks += marks;
-
-            return {
-              name: sub.name || sub.subject_name,
-              code: sub.code || sub.subject_code,
-              credits: creds,
-              internal: 18,
-              total: marks,
-              gradePoint: gpStr,
-              result: res
-            };
-          });
-
-          const max = dynamicCourses.length * 100;
-          resultRes = {
-            courses: dynamicCourses,
-            summary: {
-              total_credits: totCreds,
-              total_marks: totMarks,
-              max_marks: max,
-              percentage: max > 0 ? ((totMarks / max) * 100).toFixed(2) : '0.00',
-              total_weighted_points: totalPts,
-              gpa: totCreds > 0 ? (totalPts / totCreds).toFixed(2) : '0.00',
-              courses_passed: passCount,
-              total_courses: dynamicCourses.length,
-              overall_outcome: passCount === dynamicCourses.length && dynamicCourses.length > 0 ? 'Pass' : 'Pending'
-            }
-          };
+        if (isMounted) {
+          setLiveResultData(
+            resultRes && Array.isArray(resultRes.courses) && resultRes.courses.length > 0
+              ? resultRes
+              : null
+          );
         }
-
-        if (isMounted) setLiveResultData(resultRes);
       } catch (err) {
         console.error('Failed to load real results:', err);
+        if (isMounted) setLiveResultData(null);
       } finally {
         if (isMounted) setResultsLoading(false);
       }
     };
 
     loadRealResults();
-    return () => { isMounted = false; };
-  }, [selectedStudent, selectedResultSemester, selectedClassId]);
+    return () => {
+      isMounted = false;
+    };
+  }, [selectedStudentTargetId, selectedResultSemester]);
 
-  // 5. Search and Pagination Logic
   const filteredStudents = useMemo(() => {
-    return students.filter(s => {
+    return students.filter((s) => {
       const q = searchQuery.toLowerCase().trim();
-      const matchSearch = !q || s.name?.toLowerCase().includes(q) || s.studentId?.toLowerCase().includes(q);
-      const matchStatus = statusFilter === 'ALL' || s.status?.toUpperCase() === statusFilter.toUpperCase();
+      const matchSearch =
+        !q || s.name?.toLowerCase().includes(q) || s.studentId?.toLowerCase().includes(q);
+      const matchStatus =
+        statusFilter === 'ALL' || s.status?.toUpperCase() === statusFilter.toUpperCase();
       return matchSearch && matchStatus;
     });
   }, [students, searchQuery, statusFilter]);
@@ -255,7 +294,7 @@ export default function HodStudentResults() {
 
   const currentIndex = useMemo(() => {
     if (!selectedStudent) return -1;
-    return students.findIndex(s => String(s.studentId) === String(selectedStudent.studentId));
+    return students.findIndex((s) => String(s.studentId) === String(selectedStudent.studentId));
   }, [students, selectedStudent]);
 
   const nextStudent = useMemo(() => {
@@ -265,16 +304,19 @@ export default function HodStudentResults() {
     return null;
   }, [students, currentIndex]);
 
-  // CSV Export Handler
   const handleExportCSV = () => {
-    if (students.length === 0) return;
-    const headers = ['Student ID', 'Student Name', 'Status'];
-    const rows = filteredStudents.map(s => [
+    if (filteredStudents.length === 0) return;
+    const headers = ['Student ID', 'Student Name', 'Batch', 'Semester', 'Status'];
+    const rows = filteredStudents.map((s) => [
       s.studentId,
       `"${s.name}"`,
-      s.status
+      selectedBatch,
+      `Semester ${selectedResultSemester}`,
+      s.status,
     ]);
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    const csvContent =
+      'data:text/csv;charset=utf-8,' +
+      [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
@@ -284,21 +326,35 @@ export default function HodStudentResults() {
     document.body.removeChild(link);
   };
 
+  const navigateWithContext = (targetPath) => {
+    const params = new URLSearchParams();
+    if (selectedBatch) params.set('batch', selectedBatch);
+    if (selectedResultSemester) params.set('semester', String(selectedResultSemester));
+    if (currentCohort?.class_id) params.set('classId', String(currentCohort.class_id));
+    const qs = params.toString();
+    navigate(qs ? `${targetPath}?${qs}` : targetPath, {
+      state: {
+        classId: currentCohort?.class_id,
+        batch: selectedBatch,
+        semester: selectedResultSemester,
+        student: selectedStudent,
+      },
+    });
+  };
+
   return (
-    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col gap-4 pb-12 font-sans text-slate-800">
-      
-      {/* 1. Header Back Navigation */}
+    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col gap-4 pb-12 px-3 sm:px-0 font-sans text-slate-800">
       <div className="flex items-center justify-between">
         {selectedStudent ? (
-          <button 
-            onClick={() => setSelectedStudent(null)} 
+          <button
+            onClick={() => setSelectedStudent(null)}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
           >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Students
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Students Roster
           </button>
         ) : (
-          <button 
-            onClick={() => navigate('/hod/students')} 
+          <button
+            onClick={() => navigate('/hod/students')}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" /> Back to Students
@@ -306,30 +362,28 @@ export default function HodStudentResults() {
         )}
       </div>
 
-      {/* 2. Top Title Bar & Main Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
             STUDENT MANAGEMENT
           </p>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-            Results
-          </h1>
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Results</h1>
           <p className="text-xs text-slate-400 font-medium">
-            Semester performance, course grades and provisional academic outcomes.
+            Semester performance, course grades and official academic outcomes.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button 
+        <div className="flex flex-wrap items-center gap-2">
+          <button
             type="button"
             onClick={handleExportCSV}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
+            disabled={filteredStudents.length === 0}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5 text-slate-500" /> Export
           </button>
 
-          <button 
+          <button
             type="button"
             onClick={() => window.print()}
             className="flex items-center gap-1.5 px-4 py-2 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
@@ -339,7 +393,7 @@ export default function HodStudentResults() {
         </div>
       </div>
 
-      {/* 3. Sub-Navigation Tabs */}
+      {/* Sub-Navigation Tabs */}
       <div className="border-b border-slate-200/80 pt-1">
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
           {SUB_NAV_TABS.map((tab) => {
@@ -348,7 +402,7 @@ export default function HodStudentResults() {
               <button
                 key={tab.label}
                 onClick={() => {
-                  if (tab.label !== 'Results') navigate(tab.path, { state: { classId: selectedClassId, student: selectedStudent } });
+                  if (tab.label !== 'Results') navigateWithContext(tab.path);
                 }}
                 className={`px-4 py-2 text-xs font-bold transition-all whitespace-nowrap cursor-pointer rounded-t-xl ${
                   isActive
@@ -363,14 +417,9 @@ export default function HodStudentResults() {
         </div>
       </div>
 
-      {/* ========================================================================= */}
-      {/* 4. DETAIL STATEMENT VIEW (Live API Driven)                                 */}
-      {/* ========================================================================= */}
       {selectedStudent ? (
         <div className="space-y-4 animate-fadeIn">
-          
-          {/* Student Profile Identity Card with Semester Dropdown */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               <div className="w-12 h-12 rounded-full bg-teal-100 text-teal-900 font-black text-sm flex items-center justify-center shrink-0 border border-teal-200">
                 {selectedStudent.name.slice(0, 2).toUpperCase()}
@@ -381,23 +430,23 @@ export default function HodStudentResults() {
                   {selectedStudent.name}
                 </h2>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  {selectedStudent.studentId} · {activeClassObj?.display_label} · Semester {selectedResultSemester}
+                  {selectedStudent.studentId} · Batch {selectedBatch} · Semester{' '}
+                  {selectedResultSemester}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-3 self-end sm:self-auto">
+            <div className="flex items-center gap-3 self-start sm:self-auto">
               <span className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-bold border border-emerald-200">
                 Active student
               </span>
 
-              {/* Dynamic Semester Filter */}
               <select
                 value={selectedResultSemester}
                 onChange={(e) => setSelectedResultSemester(e.target.value)}
                 className="px-3 py-1.5 bg-slate-50 border border-teal-300 rounded-xl text-xs font-bold text-[#0f766e] outline-none cursor-pointer focus:ring-1 focus:ring-teal-500"
               >
-                {availableSemesters.map(sNum => (
+                {availableSemesters.map((sNum) => (
                   <option key={sNum} value={sNum}>
                     Semester {sNum}
                   </option>
@@ -406,73 +455,76 @@ export default function HodStudentResults() {
             </div>
           </div>
 
-          {/* Provisional Banner */}
-          <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center gap-2 text-xs">
-            <span className="px-2 py-0.5 rounded-md bg-amber-200 text-amber-900 font-bold text-[10px] uppercase w-fit">
-              Provisional
-            </span>
-            <p className="text-amber-900 font-medium">
-              Academic evaluation · Semester {selectedResultSemester} snapshot. Grades and GPA are indicative; subject to university syndicate approval.
-            </p>
-          </div>
-
           {resultsLoading ? (
             <div className="py-20 flex flex-col items-center justify-center space-y-2 text-slate-500 text-xs">
               <Loader2 className="w-6 h-6 animate-spin text-teal-700" />
-              <span>Loading semester results from live curriculum registry...</span>
+              <span>Checking published semester results...</span>
+            </div>
+          ) : !liveResultData ? (
+            <div className="bg-white rounded-2xl p-8 sm:p-12 border border-slate-100 shadow-2xs text-center space-y-2">
+              <AlertCircle className="w-8 h-8 text-amber-500 mx-auto" />
+              <h3 className="text-sm font-bold text-slate-900">
+                Results Not Published Yet for Semester {selectedResultSemester}
+              </h3>
+              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                No official examination grades or SGPA records have been published for{' '}
+                <strong>{selectedStudent.name}</strong> ({selectedBatch}) in Semester{' '}
+                {selectedResultSemester} yet.
+              </p>
             </div>
           ) : (
             <>
-              {/* 4 Performance Metric Cards */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
                 <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
                   <span className="text-[11px] font-medium text-slate-400 block">Semester GPA</span>
                   <h3 className="text-3xl font-black text-[#0f766e] leading-none">
-                    {liveResultData?.summary?.gpa || '0.00'} / 10
+                    {liveResultData.summary?.gpa || '0.00'} / 10
                   </h3>
                   <p className="text-[10px] text-slate-400">Credit-weighted GPA</p>
                 </div>
 
                 <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-                  <span className="text-[11px] font-medium text-slate-400 block">Courses passed</span>
+                  <span className="text-[11px] font-medium text-slate-400 block">
+                    Courses passed
+                  </span>
                   <h3 className="text-3xl font-black text-slate-900 leading-none">
-                    {liveResultData?.summary?.courses_passed || 0} / {liveResultData?.summary?.total_courses || 0}
+                    {liveResultData.summary?.courses_passed || 0} /{' '}
+                    {liveResultData.summary?.total_courses || 0}
                   </h3>
                   <p className="text-[10px] text-slate-400">Papers cleared</p>
                 </div>
 
                 <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-                  <span className="text-[11px] font-medium text-slate-400 block">Credits registered</span>
+                  <span className="text-[11px] font-medium text-slate-400 block">
+                    Credits registered
+                  </span>
                   <h3 className="text-3xl font-black text-slate-900 leading-none">
-                    {liveResultData?.summary?.total_credits || 0}
+                    {liveResultData.summary?.total_credits || 0}
                   </h3>
                   <p className="text-[10px] text-slate-400">Total earned credits</p>
                 </div>
 
                 <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-                  <span className="text-[11px] font-medium text-slate-400 block">Overall outcome</span>
+                  <span className="text-[11px] font-medium text-slate-400 block">
+                    Overall outcome
+                  </span>
                   <h3 className="text-3xl font-black text-emerald-600 leading-none">
-                    {liveResultData?.summary?.overall_outcome || 'Pass'}
+                    {liveResultData.summary?.overall_outcome || 'Pending'}
                   </h3>
-                  <p className="text-[10px] text-slate-400">Provisional result</p>
+                  <p className="text-[10px] text-slate-400">Department {deptCode}</p>
                 </div>
               </div>
 
-              {/* Semester Course Results Table */}
-              <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3">
+              <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-2xs space-y-3">
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="text-sm font-bold text-slate-900">
                       Semester {selectedResultSemester} course results
                     </h3>
                     <p className="text-[11px] text-slate-400">
-                      Curriculum Papers · Live College Basket Evaluation
+                      Official examination mark breakdown
                     </p>
                   </div>
-
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                    Provisional results
-                  </span>
                 </div>
 
                 <div className="overflow-x-auto">
@@ -488,109 +540,107 @@ export default function HodStudentResults() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 font-medium">
-                      {liveResultData?.courses?.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-8 text-center text-slate-400">
-                            No courses configured for Semester {selectedResultSemester} in College Basket.
+                      {liveResultData.courses.map((c) => (
+                        <tr key={c.code} className="hover:bg-slate-50/60 transition">
+                          <td className="py-2.5 px-3">
+                            <p className="font-bold text-slate-800">{c.name}</p>
+                            <p className="font-mono text-[10px] text-slate-400 font-bold">
+                              {c.code}
+                            </p>
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700 font-semibold">{c.credits}</td>
+                          <td className="py-2.5 px-3 text-slate-700 font-mono font-semibold">
+                            {c.internal}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                            {c.total}
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold text-slate-800">
+                            {c.gradePoint}
+                          </td>
+                          <td className="py-2.5 px-3 text-right pr-3">
+                            <span
+                              className={`font-bold ${
+                                c.result === 'Pass' ? 'text-emerald-600' : 'text-rose-600'
+                              }`}
+                            >
+                              {c.result}
+                            </span>
                           </td>
                         </tr>
-                      ) : (
-                        liveResultData?.courses?.map((c) => (
-                          <tr key={c.code} className="hover:bg-slate-50/60 transition">
-                            <td className="py-2.5 px-3">
-                              <p className="font-bold text-slate-800">{c.name}</p>
-                              <p className="font-mono text-[10px] text-slate-400 font-bold">{c.code}</p>
-                            </td>
-                            <td className="py-2.5 px-3 text-slate-700 font-semibold">{c.credits}</td>
-                            <td className="py-2.5 px-3 text-slate-700 font-mono font-semibold">{c.internal}</td>
-                            <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{c.total}</td>
-                            <td className="py-2.5 px-3 font-semibold text-slate-800">{c.gradePoint}</td>
-                            <td className="py-2.5 px-3 text-right pr-3">
-                              <span className={`font-bold ${c.result === 'Pass' ? 'text-emerald-600' : 'text-rose-600'}`}>
-                                {c.result}
-                              </span>
-                            </td>
-                          </tr>
-                        ))
-                      )}
+                      ))}
                     </tbody>
                   </table>
                 </div>
 
-                {/* Table Footer Calculations Bar */}
                 <div className="pt-3 border-t border-slate-200/80 flex flex-col sm:flex-row items-start sm:items-center justify-between text-xs font-bold text-slate-700 gap-2">
                   <span>
-                    Total marks: <strong className="text-slate-900">{liveResultData?.summary?.total_marks || 0} / {liveResultData?.summary?.max_marks || 0}</strong> - {liveResultData?.summary?.percentage || '0.00'}%
+                    Total marks:{' '}
+                    <strong className="text-slate-900">
+                      {liveResultData.summary?.total_marks || 0} /{' '}
+                      {liveResultData.summary?.max_marks || 0}
+                    </strong>{' '}
+                    - {liveResultData.summary?.percentage || '0.00'}%
                   </span>
                   <span className="font-mono text-[11px] text-slate-500">
-                    GPA = {liveResultData?.summary?.total_weighted_points || 0} weighted points / {liveResultData?.summary?.total_credits || 0} credits = <strong className="text-slate-900">{liveResultData?.summary?.gpa || '0.00'}</strong>
+                    GPA = <strong className="text-slate-900">{liveResultData.summary?.gpa}</strong>
                   </span>
                 </div>
-              </div>
-
-              {/* Evaluation Information Bottom Card */}
-              <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3">
-                <h3 className="text-sm font-bold text-slate-900">Evaluation information</h3>
-                
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs pt-1">
-                  <div>
-                    <span className="text-[10px] text-slate-400 block font-medium">Academic year</span>
-                    <span className="font-bold text-slate-800">{liveResultData?.academic_year || '2026–27'}</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-slate-400 block font-medium">Evaluation period</span>
-                    <span className="font-bold text-slate-800">Current Semester</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-slate-400 block font-medium">Final examination</span>
-                    <span className="font-bold text-slate-800">Scheduled</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-slate-400 block font-medium">Department</span>
-                    <span className="font-bold text-slate-800">{deptCode}</span>
-                  </div>
-                </div>
-
-                <p className="text-[10.5px] text-slate-400 pt-2 border-t border-slate-100">
-                  Grade key: A+ = 9 points (80–89); A = 8 points (70–79); B+ = 7 points. This provisional statement is for internal review.
-                </p>
               </div>
             </>
           )}
-
         </div>
       ) : (
-
-        /* ========================================================================= */
-        /* 5. STUDENTS ROSTER LIST VIEW (Clean without unnecessary Class filter)    */
-        /* ========================================================================= */
         <div className="space-y-4">
-          
-          {/* Top Quick Jumper Bar (Batch, Semester & Student) */}
-          <div className="bg-white rounded-2xl p-3 border border-slate-100 shadow-2xs space-y-2">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="bg-white rounded-2xl p-3.5 border border-slate-100 shadow-2xs space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
                   placeholder="Search student name or ID"
                   value={searchQuery}
-                  onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setCurrentPage(1);
+                  }}
                   className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:border-teal-700 font-medium"
                 />
               </div>
 
               <div>
                 <select
-                  value={selectedClassId}
-                  onChange={(e) => setSelectedClassId(e.target.value)}
+                  value={selectedBatch}
+                  onChange={(e) => setSelectedBatch(e.target.value)}
                   className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
                 >
-                  {classes.map(cls => (
-                    <option key={cls.id} value={cls.id}>
-                      {cls.display_label}
-                    </option>
-                  ))}
+                  {availableBatches.length === 0 ? (
+                    <option value="">No Active Batches</option>
+                  ) : (
+                    availableBatches.map((b) => (
+                      <option key={b} value={b}>
+                        Batch · {b}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div>
+                <select
+                  value={selectedResultSemester}
+                  onChange={(e) => setSelectedResultSemester(e.target.value)}
+                  className="w-full px-3 py-1.5 bg-slate-50 border border-teal-300 rounded-xl text-xs font-bold text-[#0f766e] outline-none cursor-pointer"
+                >
+                  {availableSemesters.length === 0 ? (
+                    <option value="">No Semesters Enabled</option>
+                  ) : (
+                    availableSemesters.map((sNum) => (
+                      <option key={sNum} value={sNum}>
+                        Semester {sNum}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
 
@@ -598,13 +648,13 @@ export default function HodStudentResults() {
                 <select
                   value={selectedStudent?.studentId || ''}
                   onChange={(e) => {
-                    const target = students.find(s => s.studentId === e.target.value);
+                    const target = students.find((s) => s.studentId === e.target.value);
                     if (target) setSelectedStudent(target);
                   }}
                   className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-teal-800 outline-none cursor-pointer"
                 >
                   <option value="">Choose student record...</option>
-                  {students.map(s => (
+                  {students.map((s) => (
                     <option key={s.studentId} value={s.studentId}>
                       {s.name} - {s.studentId}
                     </option>
@@ -615,7 +665,8 @@ export default function HodStudentResults() {
 
             <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
               <span>
-                Showing {students.length} students enrolled in {activeClassObj?.display_label}
+                Showing {students.length} students enrolled in {selectedBatch || '—'} · Semester{' '}
+                {selectedResultSemester || '—'}
               </span>
               {nextStudent && (
                 <button
@@ -629,45 +680,26 @@ export default function HodStudentResults() {
             </div>
           </div>
 
-          {/* Students List Section */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-4">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Students List</h3>
-              <p className="text-xs text-slate-400">Performance evaluation roster</p>
-            </div>
-
-            {/* Filter Controls Row */}
-            <div className="flex flex-col sm:flex-row items-center gap-2.5">
-              <div className="relative flex-1 w-full">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-3" />
-                <input
-                  type="text"
-                  placeholder="Search student name or ID"
-                  value={searchQuery}
-                  onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
-                  className="w-full pl-9 pr-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:border-teal-700 font-medium"
-                />
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Students List</h3>
+                <p className="text-xs text-slate-400">Performance evaluation roster</p>
               </div>
 
-              <select 
+              <select
                 value={statusFilter}
-                onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }}
-                className="w-full sm:w-44 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="w-full sm:w-44 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
               >
                 <option value="ALL">Status - All</option>
                 <option value="ACTIVE">Status - Active</option>
               </select>
-
-              <button
-                type="button"
-                onClick={() => { setSearchQuery(''); setStatusFilter('ALL'); setCurrentPage(1); }}
-                className="w-full sm:w-auto px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-              >
-                Apply filters
-              </button>
             </div>
 
-            {/* Roster Table */}
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs table-auto">
                 <thead>
@@ -688,26 +720,28 @@ export default function HodStudentResults() {
                   ) : paginatedStudents.length === 0 ? (
                     <tr>
                       <td colSpan={3} className="py-12 text-center text-slate-400">
-                        No students found matching your search.
+                        No students enrolled in {selectedBatch || '—'} Semester{' '}
+                        {selectedResultSemester || '—'} yet.
                       </td>
                     </tr>
                   ) : (
                     paginatedStudents.map((s) => (
-                      <tr 
-                        key={s.studentId} 
-                        onClick={() => setSelectedStudent(s)} 
+                      <tr
+                        key={s.studentId}
+                        onClick={() => setSelectedStudent(s)}
                         className="hover:bg-slate-50/60 cursor-pointer transition"
                       >
                         <td className="py-3 px-3 font-mono text-[11px] font-bold text-slate-700">
                           {s.studentId}
                         </td>
-                        <td className="py-3 px-3 font-bold text-slate-900">
-                          {s.name}
-                        </td>
+                        <td className="py-3 px-3 font-bold text-slate-900">{s.name}</td>
                         <td className="py-3 px-3 text-right pr-3">
                           <button
                             type="button"
-                            onClick={(e) => { e.stopPropagation(); setSelectedStudent(s); }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedStudent(s);
+                            }}
                             className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700 hover:underline cursor-pointer"
                           >
                             View result <ArrowUpRight className="w-3 h-3" />
@@ -720,17 +754,17 @@ export default function HodStudentResults() {
               </table>
             </div>
 
-            {/* Pagination Controls */}
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-100 text-xs text-slate-500">
               <span>
                 Showing {filteredStudents.length > 0 ? (currentPage - 1) * pageSize + 1 : 0}–
-                {Math.min(currentPage * pageSize, filteredStudents.length)} of {filteredStudents.length} records
+                {Math.min(currentPage * pageSize, filteredStudents.length)} of{' '}
+                {filteredStudents.length} records
               </span>
 
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
+                  onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
                   disabled={currentPage === 1}
                   className="px-3 py-1.5 border border-slate-200 rounded-lg font-semibold hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
@@ -756,7 +790,7 @@ export default function HodStudentResults() {
 
                 <button
                   type="button"
-                  onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
+                  onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
                   disabled={currentPage === totalPages}
                   className="px-3 py-1.5 border border-slate-200 rounded-lg font-semibold hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                 >
@@ -764,15 +798,9 @@ export default function HodStudentResults() {
                 </button>
               </div>
             </div>
-
-            <div className="pt-2 text-[11px] text-slate-400 flex items-center gap-1.5">
-              <span className="w-3.5 h-3.5 rounded-full border border-slate-300 text-slate-400 flex items-center justify-center text-[9px] font-bold">i</span>
-              <span>Provisional evaluation outcome · Official semester transcripts issued post university approval.</span>
-            </div>
           </div>
         </div>
       )}
-
     </div>
   );
 }

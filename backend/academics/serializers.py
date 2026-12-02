@@ -562,7 +562,8 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
             raise serializers.ValidationError({"department": "Could not identify an authorized department for this user."})
 
         sem_int = parse_semester_number(self.validated_data['semester'])
-        year_int = parse_year_of_study(self.validated_data['year_of_study'])
+        # Always derive canonical year_number from semester so Sem 1-2 -> Year 1, Sem 3-4 -> Year 2, Sem 5-6 -> Year 3
+        year_int = max(1, min(4, (sem_int - 1) // 2 + 1))
         batch_str = self.validated_data['admission_batch'].strip()
         scheme_str = self.validated_data.get('curriculum_scheme', '2025 scheme').strip()
 
@@ -604,9 +605,22 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
                 course.save(update_fields=updated_course_fields)
 
         clean_batch = batch_str.replace('–', '-').replace('—', '-').strip()
-        batch_obj = AcademicYear.objects.filter(
-            Q(name__iexact=batch_str) | Q(name__iexact=clean_batch)
-        ).first()
+        parts = clean_batch.split('-')
+        variants = {batch_str, clean_batch}
+        if len(parts) == 2:
+            y1, y2 = parts[0].strip(), parts[1].strip()
+            if len(y2) == 4 and y2.startswith(y1[:2]):
+                variants.add(f"{y1}-{y2[2:]}")
+                variants.add(f"{y1}–{y2[2:]}")
+            elif len(y2) == 2 and len(y1) == 4:
+                variants.add(f"{y1}-{y1[:2]}{y2}")
+                variants.add(f"{y1}–{y1[:2]}{y2}")
+
+        q_batch = Q()
+        for v in variants:
+            q_batch |= Q(name__iexact=v)
+
+        batch_obj = AcademicYear.objects.filter(q_batch).first()
 
         if not batch_obj:
             digits = re.findall(r'\d{4}', clean_batch)
@@ -642,7 +656,8 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
 
         basket_name = f"Semester {sem_int} basket - {scheme_str}"
         basket = CourseBasket.objects.filter(
-            academic_class=academic_class,
+            academic_class__course=course,
+            academic_class__academic_year=batch_obj,
             semester_number=sem_int
         ).first()
 
@@ -652,6 +667,7 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
                 'academic_class': academic_class,
                 'semester_number': sem_int,
                 'name': basket_name,
+                'required_courses_count': 6 if sem_int >= 4 else 4,
                 'is_active': True
             }
             if 'curriculum_scheme' in basket_fields:
@@ -666,6 +682,9 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
             basket = CourseBasket.objects.create(**basket_kwargs)
         else:
             basket_updates = []
+            if basket.academic_class_id != academic_class.id:
+                basket.academic_class = academic_class
+                basket_updates.append('academic_class')
             if 'curriculum_scheme' in basket_fields and getattr(basket, 'curriculum_scheme', '') != scheme_str:
                 basket.curriculum_scheme = scheme_str
                 basket_updates.append('curriculum_scheme')
@@ -727,19 +746,20 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
 
             if basket_item:
                 basket_item.paper_type = paper_type
-                basket_item.is_active = True
-                basket_item.save()
+                # Preserve existing selection state (do not force-overwrite HOD's Department Basket package)
+                basket_item.save(update_fields=['paper_type', 'updated_at'])
             else:
+                # Newly entered syllabus items start in the College Basket pool (`is_active=False`)
+                # until HOD explicitly selects & saves them into the Department Offer Package.
                 basket_item = CourseBasketItem.objects.create(
                     course_basket=basket,
                     subject=subject,
                     paper_type=paper_type,
-                    is_active=True
+                    is_active=False
                 )
             saved_basket_items.append(basket_item)
 
         return saved_basket_items[0] if len(saved_basket_items) == 1 and not self.validated_data.get('items') else basket
-
 
 class SubjectAllocationItemSerializer(serializers.Serializer):
     """

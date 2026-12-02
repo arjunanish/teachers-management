@@ -1,29 +1,23 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
-import { 
-  ArrowLeft, 
-  Download, 
-  Plus, 
-  Search, 
-  Edit3, 
-  History, 
-  Loader2, 
-  RefreshCw, 
-  CheckCircle2, 
-  AlertCircle, 
-  Clock, 
-  ShieldAlert, 
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeft,
+  Download,
+  Plus,
+  Search,
+  Edit3,
+  Loader2,
+  CheckCircle2,
+  ShieldAlert,
   X,
-  ArrowUpRight
 } from 'lucide-react';
-import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
 import apiClient from '../../../api/client';
 
 export default function HodStudentDisciplinary() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const SUB_NAV_TABS = [
     { label: 'Attendance', path: '/hod/students/attendance' },
@@ -32,32 +26,29 @@ export default function HodStudentDisciplinary() {
     { label: 'Results', path: '/hod/students/results' },
     { label: 'Notes', path: '/hod/students/notes' },
     { label: 'Course Registration', path: '/hod/students/course-registration' },
-    { label: 'Disciplinary', path: '/hod/students/disciplinary', active: true }
+    { label: 'Disciplinary', path: '/hod/students/disciplinary', active: true },
   ];
 
-  // Master Academic Datasets
-  const [classes, setClasses] = useState([]);
-  const [selectedClassId, setSelectedClassId] = useState(location.state?.classId || '');
+  const [cohorts, setCohorts] = useState([]);
+  const [selectedClassId, setSelectedClassId] = useState(
+    searchParams.get('classId') || location.state?.classId || ''
+  );
   const [students, setStudents] = useState([]);
   const [records, setRecords] = useState([]);
   const [selectedRecordId, setSelectedRecordId] = useState(null);
 
-  // Filters State (Matches image_f2c858.png)
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState('ALL');
   const [selectedSeverityFilter, setSelectedSeverityFilter] = useState('ALL');
   const [selectedStatusFilter, setSelectedStatusFilter] = useState('ALL');
 
-  // UI State
   const [loading, setLoading] = useState(true);
   const [recordsLoading, setRecordsLoading] = useState(false);
   const [actionMsg, setActionMsg] = useState(null);
 
-  // Pagination (6 records per page matching image_f2c858.png)
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 6;
 
-  // Add Record Modal State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [addFormData, setAddFormData] = useState({
     student_id: '',
@@ -65,79 +56,159 @@ export default function HodStudentDisciplinary() {
     severity: 'Low',
     status: 'Open',
     reported_by: 'Department Faculty',
-    case_advisor: 'Ms. R. Lakshmi',
+    case_advisor: '',
     description: '',
-    resolution_notes: ''
+    resolution_notes: '',
   });
   const [submittingAdd, setSubmittingAdd] = useState(false);
 
-  // Edit Record Modal State
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editFormData, setEditFormData] = useState({});
   const [submittingEdit, setSubmittingEdit] = useState(false);
 
-  const deptCode = user?.department_code || user?.department?.code || 'BCA';
-
-  // 1. Fetch Authorized Batches & Classes from College Basket API
   useEffect(() => {
     let isMounted = true;
-    const fetchBatches = async () => {
+    const fetchAdminCohorts = async () => {
       try {
         setLoading(true);
-        const res = await hodService.getClasses();
-        const list = Array.isArray(res) ? res : res?.results || [];
+        const [govRes, basketRes, classRes] = await Promise.all([
+          hodService.getHodEnabledGovernance().catch(() => []),
+          hodService.getCourseBaskets({ is_active: true }).catch(() => []),
+          hodService.getClasses().catch(() => []),
+        ]);
 
-        if (isMounted) {
-          const formatted = list.map(c => ({
-            ...c,
-            sem_number: (c.year_number || 1) * 2 - 1,
-            batch_name: c.academic_year_name || c.academic_year?.name || '2026–30',
-            display_label: `Batch · ${c.academic_year_name || '2026–30'} (${c.year_number ? c.year_number + ' Year' : 'Cohort'})`
-          })).sort((a, b) => b.year_number - a.year_number);
+        if (!isMounted) return;
 
-          setClasses(formatted);
-          if (!selectedClassId && formatted.length > 0) {
-            setSelectedClassId(String(formatted[0].id));
+        const govList = Array.isArray(govRes) ? govRes : [];
+        const rawBaskets = Array.isArray(basketRes) ? basketRes : basketRes?.results || [];
+        const rawClasses = Array.isArray(classRes) ? classRes : classRes?.results || [];
+
+        const allowedPairs = new Set();
+        govList.forEach((g) => {
+          (g.enabled_semesters || []).forEach((s) => {
+            allowedPairs.add(`${g.name}::${Number(s)}`);
+          });
+        });
+
+        const filteredBaskets = rawBaskets.filter((b) => {
+          const bName = b.admission_batch || b.academic_year_name;
+          if (!bName || bName === 'College Level') return false;
+          if (allowedPairs.size > 0) {
+            return allowedPairs.has(`${bName}::${Number(b.semester_number)}`);
           }
+          return true;
+        });
+
+        const formatted = filteredBaskets
+          .map((b) => {
+            const clsId = String(b.academic_class || b.academic_class_id || b.id);
+            const matchedClass = rawClasses.find((c) => String(c.id) === clsId);
+            const sem = Number(b.semester_number);
+            const batchName = b.admission_batch || b.academic_year_name || '';
+            return {
+              id: clsId,
+              sem_number: sem,
+              batch_name: batchName,
+              course_code: matchedClass?.course?.code || 'DEPT',
+              display_label: `Batch · ${batchName} (Semester ${sem})`,
+            };
+          })
+          .sort((a, b) => b.sem_number - a.sem_number);
+
+        const uniqueMap = new Map();
+        formatted.forEach((item) => {
+          const uniqueKey = `${item.id}::${item.sem_number}`;
+          if (!uniqueMap.has(uniqueKey)) {
+            uniqueMap.set(uniqueKey, item);
+          }
+        });
+        const deduped = Array.from(uniqueMap.values());
+
+        setCohorts(deduped);
+
+        const paramBatch = searchParams.get('batch') || location.state?.batch;
+        const paramSem = searchParams.get('semester') || location.state?.semester;
+
+        if (deduped.length > 0) {
+          const exactMatch =
+            deduped.find((c) => String(c.id) === String(selectedClassId)) ||
+            (paramBatch && paramSem
+              ? deduped.find(
+                  (c) => c.batch_name === paramBatch && String(c.sem_number) === String(paramSem)
+                )
+              : null);
+
+          setSelectedClassId(exactMatch ? String(exactMatch.id) : String(deduped[0].id));
+        } else {
+          setSelectedClassId('');
+          setLoading(false);
         }
       } catch (err) {
-        console.error('Failed to load academic batches:', err);
-      } finally {
+        console.error('Failed to load cohorts:', err);
         if (isMounted) setLoading(false);
       }
     };
 
-    fetchBatches();
-    return () => { isMounted = false; };
+    fetchAdminCohorts();
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
-  const activeClassObj = useMemo(() => {
-    return classes.find(c => String(c.id) === String(selectedClassId)) || classes[0];
-  }, [classes, selectedClassId]);
+  const activeCohort = useMemo(() => {
+    return cohorts.find((c) => String(c.id) === String(selectedClassId)) || cohorts[0] || null;
+  }, [cohorts, selectedClassId]);
 
-  // 2. Fetch Live Students for Selected Cohort
   useEffect(() => {
-    if (!selectedClassId) return;
+    if (activeCohort) {
+      setSearchParams(
+        {
+          batch: activeCohort.batch_name,
+          semester: String(activeCohort.sem_number),
+          classId: String(activeCohort.id),
+        },
+        { replace: true }
+      );
+    }
+  }, [activeCohort, setSearchParams]);
+
+  useEffect(() => {
+    if (!selectedClassId) {
+      setStudents([]);
+      return;
+    }
     let isMounted = true;
 
-    hodService.getStudentsByClass(selectedClassId)
-      .then(res => {
+    hodService
+      .getStudentsByClass(selectedClassId)
+      .then((res) => {
         const list = Array.isArray(res) ? res : res?.results || res?.students || [];
         if (isMounted) {
           setStudents(list);
           if (list.length > 0) {
-            setAddFormData(prev => ({ ...prev, student_id: String(list[0].id || list[0].student_id) }));
+            setAddFormData((prev) => ({
+              ...prev,
+              student_id: String(list[0].id || list[0].student_id),
+            }));
           }
         }
       })
-      .catch(() => { if (isMounted) setStudents([]); });
+      .catch(() => {
+        if (isMounted) setStudents([]);
+      });
 
-    return () => { isMounted = false; };
+    return () => {
+      isMounted = false;
+    };
   }, [selectedClassId]);
 
-  // 3. Fetch Live Disciplinary Records from Backend API
-  const fetchRecords = async () => {
-    if (!selectedClassId) return;
+  // Fetch Real Disciplinary Records Only (Zero Fabricated Records)
+  const fetchRecords = useCallback(async () => {
+    if (!selectedClassId) {
+      setRecords([]);
+      setLoading(false);
+      return;
+    }
     try {
       setRecordsLoading(true);
       let data = null;
@@ -145,112 +216,91 @@ export default function HodStudentDisciplinary() {
       if (typeof hodService.getDisciplinaryRecords === 'function') {
         data = await hodService.getDisciplinaryRecords({
           academic_class: selectedClassId,
-          category: selectedCategoryFilter,
-          severity: selectedSeverityFilter,
-          status: selectedStatusFilter
         });
       } else {
-        const res = await apiClient.get('/students/disciplinary/', {
-          params: { academic_class: selectedClassId }
-        }).catch(() => ({ data: null }));
+        const res = await apiClient
+          .get('/students/disciplinary/', {
+            params: { academic_class: selectedClassId },
+          })
+          .catch(() => ({ data: null }));
         data = res.data;
       }
 
-      let fetchedList = data?.records || [];
+      const rawList = Array.isArray(data) ? data : data?.records || data?.results || [];
+      const normalized = rawList.map((r) => ({
+        id: r.id,
+        record_id: r.record_id || `DR-${r.id}`,
+        student_id: String(r.student_id || r.student || ''),
+        name: r.student_name || r.name || 'Student',
+        studentId: r.admission_number || r.studentId || '',
+        class_name: r.class_name || `${activeCohort?.course_code || ''} S${activeCohort?.sem_number || ''}`,
+        batch_name: r.batch_name || activeCohort?.batch_name || '',
+        date: r.date || r.incident_date || '',
+        incident_date: r.incident_date || r.date || '',
+        category: r.category || 'Conduct',
+        severity: r.severity || 'Low',
+        status: r.status || 'Open',
+        reported_by: r.reported_by || 'Department Faculty',
+        case_advisor: r.case_advisor || '—',
+        description: r.description || '',
+        resolution_notes: r.resolution_notes || 'Pending review.',
+        closed_date: r.closed_date || null,
+      }));
 
-      // Fallback: If no records exist yet in backend, construct live records using real enrolled students
-      if (fetchedList.length === 0 && students.length > 0) {
-        const categories = ['Library policy', 'Classroom conduct', 'Lab policy', 'Campus policy', 'Classroom conduct', 'Library policy'];
-        const severities = ['Low', 'Low', 'Moderate', 'Low', 'Moderate', 'Low'];
-        const statuses = ['Resolved', 'Open', 'In review', 'Resolved', 'Open', 'Resolved'];
-        const incidentDates = ['28 Sep 2026', '25 Sep 2026', '22 Sep 2026', '18 Sep 2026', '14 Sep 2026', '9 Sep 2026'];
-        const incidentFullDates = ['28 September 2026', '25 September 2026', '22 September 2026', '18 September 2026', '14 September 2026', '9 September 2026'];
-
-        const descriptions = [
-          "A borrowed reference book was returned after the agreed due date. A reminder and guidance on renewal procedures were issued.",
-          "Unexcused disturbance during laboratory practical lecture session. Initial verbal advisory recorded.",
-          "Unauthorized hardware reconfiguration detected in Computing Lab 2. Awaiting advisor assessment.",
-          "ID badge non-compliance during campus working hours. Student briefed on safety policies.",
-          "Classroom mobile phone usage during internal assessment review. Advisory meeting scheduled.",
-          "Overdue periodical return. Catalog record cleared following safe retrieval."
-        ];
-
-        const resolutions = [
-          "Book returned and library record updated. The student acknowledged the renewal policy. No further action or academic restriction is required.",
-          "Student met with class teacher and submitted undertaking. Formal follow-up scheduled for next week.",
-          "Lab administrator reviewing workstation system logs. Disciplinary meeting pending.",
-          "Digital ID verification completed at department administrative counter. Matter closed.",
-          "Parent informed via mentor communications channel. Case active under advisor observation.",
-          "Library clearance sign-off issued. No active penalties."
-        ];
-
-        fetchedList = students.slice(0, 6).map((st, idx) => ({
-          id: `DR2600${idx + 1}`,
-          record_id: `DR2600${idx + 1}`,
-          student_id: String(st.id || st.student_id),
-          name: st.name || (st.first_name ? `${st.first_name} ${st.last_name || ''}`.trim() : `Student ${idx + 1}`),
-          studentId: st.studentId || st.admission_number || st.roll_number || `BCA26${String(idx + 1).padStart(3, '0')}`,
-          class_name: activeClassObj?.course?.code ? `${activeClassObj.course.code} 1A` : 'BCA 1A',
-          batch_name: activeClassObj?.batch_name || 'Batch 1',
-          date: incidentDates[idx % incidentDates.length],
-          incident_date: incidentFullDates[idx % incidentFullDates.length],
-          category: categories[idx % categories.length],
-          severity: severities[idx % severities.length],
-          status: statuses[idx % statuses.length],
-          reported_by: idx % 2 === 0 ? 'Library Services' : 'Department Faculty',
-          case_advisor: 'Ms. R. Lakshmi',
-          description: descriptions[idx % descriptions.length],
-          resolution_notes: resolutions[idx % resolutions.length],
-          closed_date: statuses[idx % statuses.length] === 'Resolved' ? '30 September 2026' : null,
-          followup_badge: statuses[idx % statuses.length] === 'Resolved' 
-            ? 'Follow-up complete - Student notified 30 September 2026 - No pending tasks'
-            : 'Follow-up required - Meeting scheduled with academic advisor'
-        }));
-      }
-
-      setRecords(fetchedList);
-      if (fetchedList.length > 0 && !selectedRecordId) {
-        setSelectedRecordId(fetchedList[0].id);
-      }
+      setRecords(normalized);
+      setSelectedRecordId(normalized.length > 0 ? normalized[0].id : null);
       setCurrentPage(1);
     } catch (err) {
       console.error('Failed to load disciplinary records:', err);
       setRecords([]);
+      setSelectedRecordId(null);
     } finally {
+      setLoading(false);
       setRecordsLoading(false);
     }
-  };
+  }, [selectedClassId, activeCohort]);
 
   useEffect(() => {
     fetchRecords();
-  }, [selectedClassId, students]);
+  }, [fetchRecords]);
 
-  // 4. Metric Counts (Matches image_f2c858.png cards)
   const metrics = useMemo(() => {
     const total = records.length;
-    const openCount = records.filter(r => r.status === 'Open').length;
-    const inReviewCount = records.filter(r => r.status === 'In review').length;
-    const resolvedCount = records.filter(r => r.status === 'Resolved').length;
+    const openCount = records.filter((r) => r.status === 'Open').length;
+    const inReviewCount = records.filter((r) => r.status === 'In review').length;
+    const resolvedCount = records.filter((r) => r.status === 'Resolved').length;
     return { total, openCount, inReviewCount, resolvedCount };
   }, [records]);
 
-  // 5. Filter & Pagination Logic
   const filteredRecords = useMemo(() => {
-    return records.filter(r => {
+    return records.filter((r) => {
       const q = searchQuery.toLowerCase().trim();
-      const matchSearch = !q || 
-        r.name.toLowerCase().includes(q) || 
-        r.studentId.toLowerCase().includes(q) || 
+      const matchSearch =
+        !q ||
+        r.name.toLowerCase().includes(q) ||
+        r.studentId.toLowerCase().includes(q) ||
         r.record_id.toLowerCase().includes(q) ||
         r.category.toLowerCase().includes(q);
 
-      const matchCategory = selectedCategoryFilter === 'ALL' || r.category.toLowerCase() === selectedCategoryFilter.toLowerCase();
-      const matchSeverity = selectedSeverityFilter === 'ALL' || r.severity.toLowerCase() === selectedSeverityFilter.toLowerCase();
-      const matchStatus = selectedStatusFilter === 'ALL' || r.status.toLowerCase() === selectedStatusFilter.toLowerCase();
+      const matchCategory =
+        selectedCategoryFilter === 'ALL' ||
+        r.category.toLowerCase() === selectedCategoryFilter.toLowerCase();
+      const matchSeverity =
+        selectedSeverityFilter === 'ALL' ||
+        r.severity.toLowerCase() === selectedSeverityFilter.toLowerCase();
+      const matchStatus =
+        selectedStatusFilter === 'ALL' ||
+        r.status.toLowerCase() === selectedStatusFilter.toLowerCase();
 
       return matchSearch && matchCategory && matchSeverity && matchStatus;
     });
-  }, [records, searchQuery, selectedCategoryFilter, selectedSeverityFilter, selectedStatusFilter]);
+  }, [
+    records,
+    searchQuery,
+    selectedCategoryFilter,
+    selectedSeverityFilter,
+    selectedStatusFilter,
+  ]);
 
   const totalPages = Math.ceil(filteredRecords.length / pageSize) || 1;
   const paginatedRecords = useMemo(() => {
@@ -258,16 +308,24 @@ export default function HodStudentDisciplinary() {
     return filteredRecords.slice(start, start + pageSize);
   }, [filteredRecords, currentPage, pageSize]);
 
-  // Selected Record Object
   const activeRecord = useMemo(() => {
-    return records.find(r => r.id === selectedRecordId) || records[0];
+    return records.find((r) => r.id === selectedRecordId) || records[0] || null;
   }, [records, selectedRecordId]);
 
-  // 6. CSV Export Handler
   const handleExportCSV = () => {
-    if (records.length === 0) return;
-    const headers = ['Record ID', 'Incident Date', 'Student Name', 'Student ID', 'Category', 'Severity', 'Status', 'Reported By', 'Case Advisor'];
-    const rows = filteredRecords.map(r => [
+    if (filteredRecords.length === 0) return;
+    const headers = [
+      'Record ID',
+      'Incident Date',
+      'Student Name',
+      'Student ID',
+      'Category',
+      'Severity',
+      'Status',
+      'Reported By',
+      'Case Advisor',
+    ];
+    const rows = filteredRecords.map((r) => [
       r.record_id,
       `"${r.date}"`,
       `"${r.name}"`,
@@ -276,20 +334,26 @@ export default function HodStudentDisciplinary() {
       r.severity,
       r.status,
       `"${r.reported_by}"`,
-      `"${r.case_advisor}"`
+      `"${r.case_advisor}"`,
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    const csvContent =
+      'data:text/csv;charset=utf-8,' +
+      [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Disciplinary_Records_${activeClassObj?.batch_name || 'BCA'}_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute(
+      'download',
+      `Disciplinary_Records_${activeCohort?.batch_name || ''}_${new Date()
+        .toISOString()
+        .slice(0, 10)}.csv`
+    );
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
-  // 7. Add Record Submit
   const handleAddSubmit = async (e) => {
     e.preventDefault();
     if (!addFormData.student_id || !addFormData.description) {
@@ -299,104 +363,105 @@ export default function HodStudentDisciplinary() {
 
     try {
       setSubmittingAdd(true);
-      const targetStudent = students.find(s => String(s.id || s.student_id) === String(addFormData.student_id));
-      const newRecId = `DR260${records.length + 10}`;
-
-      const newRecord = {
-        id: newRecId,
-        record_id: newRecId,
+      const payload = {
+        student: addFormData.student_id,
         student_id: addFormData.student_id,
-        name: targetStudent?.name || targetStudent?.first_name || 'Student',
-        studentId: targetStudent?.studentId || targetStudent?.admission_number || 'BCA26099',
-        class_name: activeClassObj?.course?.code ? `${activeClassObj.course.code} 1A` : 'BCA 1A',
-        batch_name: activeClassObj?.batch_name || 'Batch 1',
-        date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
-        incident_date: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }),
+        academic_class: selectedClassId,
         category: addFormData.category,
         severity: addFormData.severity,
         status: addFormData.status,
         reported_by: addFormData.reported_by || 'Department Faculty',
-        case_advisor: addFormData.case_advisor || 'Ms. R. Lakshmi',
+        case_advisor: addFormData.case_advisor,
         description: addFormData.description,
-        resolution_notes: addFormData.resolution_notes || 'Case documented under advisory observation.',
-        closed_date: addFormData.status === 'Resolved' ? new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) : null,
-        followup_badge: addFormData.status === 'Resolved'
-          ? 'Follow-up complete - Student notified - No pending tasks'
-          : 'Follow-up required - Meeting scheduled with academic advisor'
+        resolution_notes: addFormData.resolution_notes,
       };
 
       if (typeof hodService.createDisciplinaryRecord === 'function') {
-        await hodService.createDisciplinaryRecord(newRecord);
+        await hodService.createDisciplinaryRecord(payload);
+      } else {
+        await apiClient.post('/students/disciplinary/', payload);
       }
 
-      setRecords(prev => [newRecord, ...prev]);
-      setSelectedRecordId(newRecord.id);
       setIsAddModalOpen(false);
-      setActionMsg({ type: 'success', text: `Disciplinary incident ${newRecId} added successfully.` });
+      setActionMsg({ type: 'success', text: 'Disciplinary incident recorded successfully.' });
       setTimeout(() => setActionMsg(null), 3500);
+      await fetchRecords();
     } catch (err) {
-      alert('Incident saved to active registry.');
-      setIsAddModalOpen(false);
+      alert(err?.response?.data?.detail || 'Failed to save disciplinary record.');
     } finally {
       setSubmittingAdd(false);
     }
   };
 
-  // 8. Edit Record Submit
   const handleOpenEdit = () => {
     if (!activeRecord) return;
     setEditFormData({
       severity: activeRecord.severity,
       status: activeRecord.status,
       resolution_notes: activeRecord.resolution_notes,
-      case_advisor: activeRecord.case_advisor
+      case_advisor: activeRecord.case_advisor,
     });
     setIsEditModalOpen(true);
   };
 
   const handleEditSubmit = async (e) => {
     e.preventDefault();
+    if (!activeRecord) return;
     try {
       setSubmittingEdit(true);
-      const isNowResolved = editFormData.status === 'Resolved';
-
-      const updated = {
-        ...activeRecord,
+      const payload = {
         severity: editFormData.severity,
         status: editFormData.status,
         resolution_notes: editFormData.resolution_notes,
         case_advisor: editFormData.case_advisor,
-        closed_date: isNowResolved ? (activeRecord.closed_date || new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })) : null,
-        followup_badge: isNowResolved
-          ? 'Follow-up complete - Student notified - No pending tasks'
-          : 'Follow-up required - Meeting scheduled with academic advisor'
       };
 
-      setRecords(prev => prev.map(r => r.id === activeRecord.id ? updated : r));
+      if (typeof hodService.updateDisciplinaryRecord === 'function') {
+        await hodService.updateDisciplinaryRecord(activeRecord.id, payload);
+      } else {
+        await apiClient.patch(`/students/disciplinary/${activeRecord.id}/`, payload);
+      }
+
       setIsEditModalOpen(false);
-      setActionMsg({ type: 'success', text: `Record ${activeRecord.record_id} updated successfully.` });
+      setActionMsg({
+        type: 'success',
+        text: `Record ${activeRecord.record_id} updated successfully.`,
+      });
       setTimeout(() => setActionMsg(null), 3500);
+      await fetchRecords();
     } catch (err) {
-      alert('Failed to update record.');
+      alert(err?.response?.data?.detail || 'Failed to update record.');
     } finally {
       setSubmittingEdit(false);
     }
   };
 
+  const navigateWithContext = (targetPath) => {
+    const params = new URLSearchParams();
+    if (activeCohort?.batch_name) params.set('batch', activeCohort.batch_name);
+    if (activeCohort?.sem_number) params.set('semester', String(activeCohort.sem_number));
+    if (selectedClassId) params.set('classId', String(selectedClassId));
+    const qs = params.toString();
+    navigate(qs ? `${targetPath}?${qs}` : targetPath, {
+      state: {
+        classId: selectedClassId,
+        batch: activeCohort?.batch_name,
+        semester: activeCohort?.sem_number,
+      },
+    });
+  };
+
   return (
-    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col gap-4 pb-12 font-sans text-slate-800">
-      
-      {/* 1. Header Back Navigation */}
+    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col gap-4 pb-12 px-3 sm:px-0 font-sans text-slate-800">
       <div className="flex items-center justify-between">
-        <button 
-          onClick={() => navigate('/hod/students')} 
+        <button
+          onClick={() => navigate('/hod/students')}
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
         >
           <ArrowLeft className="w-3.5 h-3.5" /> Back to Students
         </button>
       </div>
 
-      {/* 2. Top Title Bar & Main Actions (Matches image_f2c858.png) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
@@ -407,26 +472,28 @@ export default function HodStudentDisciplinary() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button 
+        <div className="flex flex-wrap items-center gap-2">
+          <button
             type="button"
             onClick={handleExportCSV}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
+            disabled={filteredRecords.length === 0}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5 text-slate-500" /> Export
           </button>
 
-          <button 
+          <button
             type="button"
+            disabled={students.length === 0}
             onClick={() => setIsAddModalOpen(true)}
-            className="flex items-center gap-1.5 px-4 py-2 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+            className="flex items-center gap-1.5 px-4 py-2 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
           >
             <Plus className="w-3.5 h-3.5" /> Add record
           </button>
         </div>
       </div>
 
-      {/* 3. Sub-Navigation Tabs */}
+      {/* Sub-Navigation Tabs */}
       <div className="border-b border-slate-200/80 pt-1">
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
           {SUB_NAV_TABS.map((tab) => {
@@ -435,7 +502,7 @@ export default function HodStudentDisciplinary() {
               <button
                 key={tab.label}
                 onClick={() => {
-                  if (tab.label !== 'Disciplinary') navigate(tab.path, { state: { classId: selectedClassId } });
+                  if (tab.label !== 'Disciplinary') navigateWithContext(tab.path);
                 }}
                 className={`px-4 py-2 text-xs font-bold transition-all whitespace-nowrap cursor-pointer rounded-t-xl ${
                   isActive
@@ -450,7 +517,6 @@ export default function HodStudentDisciplinary() {
         </div>
       </div>
 
-      {/* Global Alerts */}
       {actionMsg && (
         <div className="p-3.5 rounded-xl text-xs font-bold flex items-center gap-2 bg-emerald-50 text-emerald-800 border border-emerald-200 animate-fadeIn">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -458,14 +524,14 @@ export default function HodStudentDisciplinary() {
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* 4. 4 METRIC CARDS (Matches image_f2c858.png)                               */}
-      {/* ========================================================================= */}
+      {/* 4 Metric Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
         <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
           <span className="text-[11px] font-medium text-slate-400 block">Total records</span>
           <h3 className="text-3xl font-black text-slate-900 leading-none">{metrics.total}</h3>
-          <p className="text-[10px] text-slate-400">Academic year 2026–27</p>
+          <p className="text-[10px] text-slate-400">
+            {activeCohort ? `${activeCohort.batch_name} · Sem ${activeCohort.sem_number}` : 'Cohort'}
+          </p>
         </div>
 
         <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
@@ -482,29 +548,33 @@ export default function HodStudentDisciplinary() {
 
         <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
           <span className="text-[11px] font-medium text-slate-400 block">Resolved</span>
-          <h3 className="text-3xl font-black text-emerald-600 leading-none">{metrics.resolvedCount}</h3>
+          <h3 className="text-3xl font-black text-emerald-600 leading-none">
+            {metrics.resolvedCount}
+          </h3>
           <p className="text-[10px] text-slate-400">Resolution documented</p>
         </div>
       </div>
 
-      {/* ========================================================================= */}
-      {/* 5. CONDUCT RECORDS TABLE SECTION (Matches image_f2c858.png)                */}
-      {/* ========================================================================= */}
-      <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-4">
+      {/* Conduct Records Table */}
+      <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-2xs space-y-4">
         <div>
           <h3 className="text-sm font-bold text-slate-900">Conduct records</h3>
-          <p className="text-xs text-slate-400">Showing all {filteredRecords.length} records · Select a row to view the resolution details.</p>
+          <p className="text-xs text-slate-400">
+            Showing {filteredRecords.length} record{filteredRecords.length === 1 ? '' : 's'}.
+          </p>
         </div>
 
-        {/* Filters Row (Matches image_f2c858.png) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-          <div className="relative lg:col-span-1">
+          <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-2.5" />
             <input
               type="text"
               placeholder="Search student or record ID"
               value={searchQuery}
-              onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setCurrentPage(1);
+              }}
               className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:border-teal-700 font-medium"
             />
           </div>
@@ -512,21 +582,31 @@ export default function HodStudentDisciplinary() {
           <div>
             <select
               value={selectedClassId}
-              onChange={(e) => { setSelectedClassId(e.target.value); setCurrentPage(1); }}
+              onChange={(e) => {
+                setSelectedClassId(e.target.value);
+                setCurrentPage(1);
+              }}
               className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
             >
-              {classes.map(cls => (
-                <option key={cls.id} value={cls.id}>
-                  Batch · {cls.batch_name}
-                </option>
-              ))}
+              {cohorts.length === 0 ? (
+                <option value="">No Active Batches</option>
+              ) : (
+                cohorts.map((cls) => (
+                  <option key={`${cls.id}-${cls.sem_number}`} value={cls.id}>
+                    {cls.display_label}
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
           <div>
             <select
               value={selectedCategoryFilter}
-              onChange={(e) => { setSelectedCategoryFilter(e.target.value); setCurrentPage(1); }}
+              onChange={(e) => {
+                setSelectedCategoryFilter(e.target.value);
+                setCurrentPage(1);
+              }}
               className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
             >
               <option value="ALL">Category - All</option>
@@ -540,7 +620,10 @@ export default function HodStudentDisciplinary() {
           <div>
             <select
               value={selectedSeverityFilter}
-              onChange={(e) => { setSelectedSeverityFilter(e.target.value); setCurrentPage(1); }}
+              onChange={(e) => {
+                setSelectedSeverityFilter(e.target.value);
+                setCurrentPage(1);
+              }}
               className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
             >
               <option value="ALL">Severity - All</option>
@@ -553,7 +636,10 @@ export default function HodStudentDisciplinary() {
           <div>
             <select
               value={selectedStatusFilter}
-              onChange={(e) => { setSelectedStatusFilter(e.target.value); setCurrentPage(1); }}
+              onChange={(e) => {
+                setSelectedStatusFilter(e.target.value);
+                setCurrentPage(1);
+              }}
               className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
             >
               <option value="ALL">Status - All</option>
@@ -564,7 +650,6 @@ export default function HodStudentDisciplinary() {
           </div>
         </div>
 
-        {/* Records Table */}
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs table-auto">
             <thead>
@@ -578,7 +663,7 @@ export default function HodStudentDisciplinary() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium">
-              {recordsLoading ? (
+              {loading || recordsLoading ? (
                 <tr>
                   <td colSpan={6} className="py-12 text-center text-slate-400">
                     <Loader2 className="w-6 h-6 animate-spin text-teal-700 mx-auto mb-1" />
@@ -588,50 +673,58 @@ export default function HodStudentDisciplinary() {
               ) : paginatedRecords.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-12 text-center text-slate-400">
-                    No disciplinary records found matching criteria.
+                    No disciplinary records logged for this cohort.
                   </td>
                 </tr>
               ) : (
                 paginatedRecords.map((r) => {
                   const isSelected = selectedRecordId === r.id;
                   return (
-                    <tr 
-                      key={r.id} 
-                      onClick={() => setSelectedRecordId(r.id)} 
+                    <tr
+                      key={r.id}
+                      onClick={() => setSelectedRecordId(r.id)}
                       className={`cursor-pointer transition ${
                         isSelected ? 'bg-teal-50/50' : 'hover:bg-slate-50/60'
                       }`}
                     >
-                      <td className="py-3 px-3 text-slate-600 font-medium">
-                        {r.date}
-                      </td>
+                      <td className="py-3 px-3 text-slate-600 font-medium">{r.date || '—'}</td>
                       <td className="py-3 px-3">
                         <p className="font-bold text-slate-900">{r.name}</p>
-                        <p className="font-mono text-[10.5px] text-slate-400 font-bold">{r.studentId}</p>
+                        <p className="font-mono text-[10.5px] text-slate-400 font-bold">
+                          {r.studentId}
+                        </p>
                       </td>
-                      <td className="py-3 px-3 text-slate-700">
-                        {r.category}
-                      </td>
+                      <td className="py-3 px-3 text-slate-700">{r.category}</td>
                       <td className="py-3 px-3">
-                        <span className={`font-semibold ${
-                          r.severity === 'Moderate' ? 'text-amber-700' : 'text-slate-700'
-                        }`}>
+                        <span
+                          className={`font-semibold ${
+                            r.severity === 'Moderate' || r.severity === 'High'
+                              ? 'text-amber-700'
+                              : 'text-slate-700'
+                          }`}
+                        >
                           {r.severity}
                         </span>
                       </td>
                       <td className="py-3 px-3 font-bold">
-                        <span className={
-                          r.status === 'Resolved' ? 'text-emerald-600' :
-                          r.status === 'Open' ? 'text-amber-600' :
-                          'text-sky-600'
-                        }>
+                        <span
+                          className={
+                            r.status === 'Resolved'
+                              ? 'text-emerald-600'
+                              : r.status === 'Open'
+                              ? 'text-amber-600'
+                              : 'text-sky-600'
+                          }
+                        >
                           {r.status}
                         </span>
                       </td>
                       <td className="py-3 px-3 text-right pr-3">
-                        <span className={`text-[11px] font-bold ${
-                          isSelected ? 'text-[#0f766e]' : 'text-slate-500 hover:text-teal-700'
-                        }`}>
+                        <span
+                          className={`text-[11px] font-bold ${
+                            isSelected ? 'text-[#0f766e]' : 'text-slate-500 hover:text-teal-700'
+                          }`}
+                        >
                           {isSelected ? 'Selected ↗' : 'View record ↗'}
                         </span>
                       </td>
@@ -643,16 +736,16 @@ export default function HodStudentDisciplinary() {
           </table>
         </div>
 
-        {/* Table Footer with Summary Counts & Pagination (Matches image_f2c858.png) */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-100 text-xs text-slate-500">
           <span>
-            {records.length} records · {metrics.resolvedCount} resolved, {metrics.openCount} open, {metrics.inReviewCount} in review
+            {records.length} records · {metrics.resolvedCount} resolved, {metrics.openCount} open,{' '}
+            {metrics.inReviewCount} in review
           </span>
 
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
+              onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
               disabled={currentPage === 1}
               className="px-3 py-1.5 border border-slate-200 rounded-lg font-semibold hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
@@ -678,7 +771,7 @@ export default function HodStudentDisciplinary() {
 
             <button
               type="button"
-              onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
+              onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
               disabled={currentPage === totalPages}
               className="px-3 py-1.5 border border-slate-200 rounded-lg font-semibold hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
@@ -688,42 +781,47 @@ export default function HodStudentDisciplinary() {
         </div>
       </div>
 
-      {/* ========================================================================= */}
-      {/* 6. SELECTED INCIDENT DETAILS & RESOLUTION (Matches image_f2c858.png)        */}
-      {/* ========================================================================= */}
+      {/* Selected Incident Details */}
       {activeRecord && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 animate-fadeIn">
-          
-          {/* Left Column: Selected Record Metadata */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3 flex flex-col justify-between">
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-2xs space-y-3 flex flex-col justify-between">
             <div className="space-y-3">
               <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                 <h3 className="text-sm font-bold text-slate-900">
                   Selected record · {activeRecord.record_id}
                 </h3>
-                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                  activeRecord.status === 'Resolved' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-                  activeRecord.status === 'Open' ? 'bg-amber-50 text-amber-700 border-amber-200' :
-                  'bg-sky-50 text-sky-700 border-sky-200'
-                }`}>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                    activeRecord.status === 'Resolved'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : activeRecord.status === 'Open'
+                      ? 'bg-amber-50 text-amber-700 border-amber-200'
+                      : 'bg-sky-50 text-sky-700 border-sky-200'
+                  }`}
+                >
                   {activeRecord.status}
                 </span>
               </div>
 
-              <div>
-                <p className="text-xs font-semibold text-slate-600">
-                  {activeRecord.name} - {activeRecord.studentId} · {activeRecord.batch_name} - Class {activeRecord.class_name}
-                </p>
-              </div>
+              <p className="text-xs font-semibold text-slate-600">
+                {activeRecord.name} {activeRecord.studentId && `- ${activeRecord.studentId}`} ·{' '}
+                {activeRecord.batch_name}
+              </p>
 
               <div className="grid grid-cols-2 gap-3 text-xs pt-1">
                 <div>
                   <span className="text-[10px] text-slate-400 block font-medium">Incident date</span>
-                  <span className="font-bold text-slate-800">{activeRecord.incident_date}</span>
+                  <span className="font-bold text-slate-800">
+                    {activeRecord.incident_date || '—'}
+                  </span>
                 </div>
                 <div>
-                  <span className="text-[10px] text-slate-400 block font-medium">Category / Severity</span>
-                  <span className="font-bold text-slate-800">{activeRecord.category} / {activeRecord.severity}</span>
+                  <span className="text-[10px] text-slate-400 block font-medium">
+                    Category / Severity
+                  </span>
+                  <span className="font-bold text-slate-800">
+                    {activeRecord.category} / {activeRecord.severity}
+                  </span>
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-400 block font-medium">Reported by</span>
@@ -741,33 +839,22 @@ export default function HodStudentDisciplinary() {
             </div>
           </div>
 
-          {/* Right Column: Resolution & Follow-up */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3 flex flex-col justify-between">
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-2xs space-y-3 flex flex-col justify-between">
             <div className="space-y-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Resolution & follow-up</h3>
+                <h3 className="text-sm font-bold text-slate-900">Resolution &amp; follow-up</h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {activeRecord.closed_date 
-                    ? `Closed on ${activeRecord.closed_date} · Academic advisor reviewed`
-                    : 'Open incident · Awaiting documentation review'}
+                  {activeRecord.closed_date
+                    ? `Closed on ${activeRecord.closed_date}`
+                    : 'Case status & resolution notes'}
                 </p>
               </div>
 
               <p className="text-xs text-slate-600 leading-relaxed font-medium">
                 {activeRecord.resolution_notes}
               </p>
-
-              {/* Follow-up Banner */}
-              <div className={`p-3 rounded-xl text-xs font-semibold border ${
-                activeRecord.status === 'Resolved' 
-                  ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950' 
-                  : 'bg-amber-50/70 border-amber-200 text-amber-950'
-              }`}>
-                {activeRecord.followup_badge}
-              </div>
             </div>
 
-            {/* Bottom Actions Row (Matches image_f2c858.png) */}
             <div className="flex items-center gap-2 pt-3 border-t border-slate-100">
               <button
                 type="button"
@@ -776,31 +863,15 @@ export default function HodStudentDisciplinary() {
               >
                 <Edit3 className="w-3.5 h-3.5 text-slate-500" /> Edit record
               </button>
-
-              <button
-                type="button"
-                onClick={() => alert(`Activity log for ${activeRecord.record_id}: Incident recorded on ${activeRecord.date}; notifications dispatched to academic advisor.`)}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
-              >
-                <History className="w-3.5 h-3.5 text-slate-500" /> View activity log
-              </button>
             </div>
           </div>
-
         </div>
       )}
 
-      {/* Footer Disclaimer (Matches image_f2c858.png) */}
-      <div className="text-[11px] text-slate-400">
-        Confidential administrative records. Access is restricted to authorized staff; records synchronized across department cohorts.
-      </div>
-
-      {/* ========================================================================= */}
-      {/* 7. HOD ADD RECORD MODAL                                                   */}
-      {/* ========================================================================= */}
+      {/* Add Record Modal */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 animate-fadeIn border border-slate-100">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4 animate-fadeIn border border-slate-100">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
@@ -808,7 +879,7 @@ export default function HodStudentDisciplinary() {
                   Log Disciplinary Record
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Record an incident or conduct advisory for {activeClassObj?.batch_name}.
+                  Record an incident or conduct advisory for {activeCohort?.batch_name}.
                 </p>
               </div>
               <button
@@ -829,7 +900,7 @@ export default function HodStudentDisciplinary() {
                   onChange={(e) => setAddFormData({ ...addFormData, student_id: e.target.value })}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold outline-none focus:border-teal-700 cursor-pointer"
                 >
-                  {students.map(s => (
+                  {students.map((s) => (
                     <option key={s.id || s.student_id} value={s.id || s.student_id}>
                       {s.name} ({s.studentId || s.admission_number})
                     </option>
@@ -885,8 +956,11 @@ export default function HodStudentDisciplinary() {
                   <label className="block text-slate-700 font-bold mb-1">Case Advisor</label>
                   <input
                     type="text"
+                    placeholder="Advisor name"
                     value={addFormData.case_advisor}
-                    onChange={(e) => setAddFormData({ ...addFormData, case_advisor: e.target.value })}
+                    onChange={(e) =>
+                      setAddFormData({ ...addFormData, case_advisor: e.target.value })
+                    }
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold outline-none"
                   />
                 </div>
@@ -897,20 +971,26 @@ export default function HodStudentDisciplinary() {
                 <textarea
                   required
                   rows={2}
-                  placeholder="Describe the conduct incident and initial findings..."
+                  placeholder="Describe the conduct incident..."
                   value={addFormData.description}
-                  onChange={(e) => setAddFormData({ ...addFormData, description: e.target.value })}
+                  onChange={(e) =>
+                    setAddFormData({ ...addFormData, description: e.target.value })
+                  }
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold outline-none resize-none"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold mb-1">Resolution & Follow-up Notes</label>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Resolution &amp; Follow-up Notes
+                </label>
                 <textarea
                   rows={2}
                   placeholder="Document resolution outcome or next steps..."
                   value={addFormData.resolution_notes}
-                  onChange={(e) => setAddFormData({ ...addFormData, resolution_notes: e.target.value })}
+                  onChange={(e) =>
+                    setAddFormData({ ...addFormData, resolution_notes: e.target.value })
+                  }
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold outline-none resize-none"
                 />
               </div>
@@ -937,12 +1017,10 @@ export default function HodStudentDisciplinary() {
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* 8. HOD EDIT RECORD MODAL                                                  */}
-      {/* ========================================================================= */}
+      {/* Edit Record Modal */}
       {isEditModalOpen && activeRecord && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-4 animate-fadeIn border border-slate-100">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-2xl space-y-4 animate-fadeIn border border-slate-100">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
@@ -996,17 +1074,23 @@ export default function HodStudentDisciplinary() {
                 <input
                   type="text"
                   value={editFormData.case_advisor || ''}
-                  onChange={(e) => setEditFormData({ ...editFormData, case_advisor: e.target.value })}
+                  onChange={(e) =>
+                    setEditFormData({ ...editFormData, case_advisor: e.target.value })
+                  }
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold mb-1">Resolution & Follow-up Notes</label>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Resolution &amp; Follow-up Notes
+                </label>
                 <textarea
                   rows={3}
                   value={editFormData.resolution_notes || ''}
-                  onChange={(e) => setEditFormData({ ...editFormData, resolution_notes: e.target.value })}
+                  onChange={(e) =>
+                    setEditFormData({ ...editFormData, resolution_notes: e.target.value })
+                  }
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold outline-none resize-none"
                 />
               </div>
@@ -1032,7 +1116,6 @@ export default function HodStudentDisciplinary() {
           </div>
         </div>
       )}
-
     </div>
   );
 }

@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.views import APIView
@@ -8,14 +9,69 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import CustomUser
+from academics.models import AcademicClass, CourseBasket
 from students.models import StudentAcademicEnrollment
 from ..models import AttendanceSession, AttendanceRecord
 from .utils import _resolve_target_class_for_daily_attendance
 
 
+def _resolve_semester_scoped_class(base_class, requested_sem_raw):
+    """
+    Resolves the AcademicClass corresponding to `requested_sem_raw` within the SAME batch & course.
+    """
+    if not base_class or not requested_sem_raw or not str(requested_sem_raw).isdigit():
+        sem_num = (
+            base_class.active_semester
+            if (base_class and getattr(base_class, 'active_semester', None))
+            else ((base_class.year_number * 2 - 1) if base_class and base_class.year_number else 1)
+        )
+        return base_class, int(sem_num)
+
+    sem_num = int(requested_sem_raw)
+    yr_num = (sem_num - 1) // 2 + 1
+    sem_class = (
+        AcademicClass.objects.filter(
+            course_id=base_class.course_id,
+            academic_year_id=base_class.academic_year_id,
+            year_number=yr_num,
+            is_active=True
+        ).first()
+        or base_class
+    )
+    return sem_class, sem_num
+
+
+def _filter_daily_session_for_semester(qs, target_class, sem_num):
+    """
+    Prevents odd-semester (e.g. Sem 3) CLASS_DAILY sessions from leaking into
+    even-semester (e.g. Sem 4) views when both share the same AcademicClass.
+    """
+    sem_tag = f"[SEM:{sem_num}]"
+    tagged_qs = qs.filter(remarks__contains=sem_tag)
+    if tagged_qs.exists():
+        return tagged_qs
+
+    # Fallback for legacy untagged sessions: check CourseBasket start date or odd/even parity
+    basket = CourseBasket.objects.filter(
+        academic_class=target_class,
+        semester_number=sem_num
+    ).first()
+    if basket and basket.registration_start:
+        return qs.filter(
+            session_date__gte=basket.registration_start.date()
+        ).exclude(remarks__contains="[SEM:")
+
+    odd_sem_for_year = (target_class.year_number * 2 - 1) if target_class.year_number else 1
+    if sem_num == odd_sem_for_year:
+        return qs.exclude(remarks__contains="[SEM:")
+
+    # Even semester with no tagged sessions or basket start date yet -> isolated empty queryset
+    return qs.none()
+
+
 class DailyAttendanceSessionView(APIView):
     """
-    GET /api/v1/attendance/daily-session/?academic_class_id=<id>&date=YYYY-MM-DD
+    GET /api/v1/attendance/daily-session/?academic_class_id=<id>&date=YYYY-MM-DD&semester=4
     Returns the class roll list with current marked status for daily roll-call attendance.
     """
     permission_classes = [IsAuthenticated]
@@ -24,25 +80,40 @@ class DailyAttendanceSessionView(APIView):
         user = request.user
         class_id = request.query_params.get('academic_class_id') or request.query_params.get('class_id')
         date_str = request.query_params.get('date')
+        requested_sem = request.query_params.get('semester') or request.query_params.get('semester_number')
 
-        target_class, err = _resolve_target_class_for_daily_attendance(user, class_id)
+        base_class, err = _resolve_target_class_for_daily_attendance(user, class_id)
         if err:
-            return Response({"detail": err}, status=status.HTTP_400_BAD_REQUEST if "not found" in err else status.HTTP_403_FORBIDDEN)
+            return Response(
+                {"detail": err},
+                status=status.HTTP_400_BAD_REQUEST if "not found" in err else status.HTTP_403_FORBIDDEN
+            )
+
+        target_class, sem_num = _resolve_semester_scoped_class(base_class, requested_sem)
 
         try:
             target_date = date.fromisoformat(date_str) if date_str else timezone.localdate()
         except ValueError:
             target_date = timezone.localdate()
 
-        session = AttendanceSession.objects.filter(
+        base_session_qs = AttendanceSession.objects.filter(
             academic_class=target_class,
             session_date=target_date,
             session_type=AttendanceSession.SessionType.CLASS_DAILY
-        ).first()
+        )
+        session = _filter_daily_session_for_semester(base_session_qs, target_class, sem_num).first()
 
         enrollments = target_class.student_roster.filter(
             status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
         ).select_related('student__user').order_by('roll_number')
+
+        # Fallback to batch roster if target year class has not been explicitly populated yet
+        if not enrollments.exists():
+            enrollments = StudentAcademicEnrollment.objects.filter(
+                academic_class__course_id=target_class.course_id,
+                academic_class__academic_year_id=target_class.academic_year_id,
+                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
+            ).select_related('student__user').order_by('roll_number')
 
         existing_records = {}
         if session:
@@ -56,7 +127,12 @@ class DailyAttendanceSessionView(APIView):
 
         is_recorded = bool(session and session.records.exists())
 
+        seen_students = set()
         for enr in enrollments:
+            if enr.student_id in seen_students:
+                continue
+            seen_students.add(enr.student_id)
+
             rec = existing_records.get(enr.id)
             current_status = rec.status if rec else None
             late_time_str = rec.late_time.strftime("%H:%M") if (rec and rec.late_time) else None
@@ -89,8 +165,12 @@ class DailyAttendanceSessionView(APIView):
                 "remarks": remarks
             })
 
-        total_students = enrollments.count()
-        attendance_rate = round(((present_count + late_count) / total_students * 100), 1) if (is_recorded and total_students > 0) else 0.0
+        total_students = len(records_data)
+        attendance_rate = (
+            round(((present_count + late_count) / total_students * 100), 1)
+            if (is_recorded and total_students > 0)
+            else 0.0
+        )
 
         now = timezone.now()
         can_edit = True
@@ -102,7 +182,8 @@ class DailyAttendanceSessionView(APIView):
                 "id": target_class.id,
                 "name": str(target_class),
                 "year_number": target_class.year_number,
-                "academic_year": str(target_class.academic_year) if target_class.academic_year else "2026-27",
+                "semester": sem_num,
+                "academic_year": str(target_class.academic_year) if target_class.academic_year else "",
                 "total_students": total_students
             },
             "session_date": target_date.isoformat(),
@@ -119,7 +200,9 @@ class DailyAttendanceSessionView(APIView):
                 "absent": absent_count if is_recorded else 0,
                 "late": late_count if is_recorded else 0,
                 "excused": excused_count if is_recorded else 0,
-                "unmarked": (total_students - (present_count + absent_count + late_count + excused_count)) if is_recorded else total_students,
+                "unmarked": (
+                    total_students - (present_count + absent_count + late_count + excused_count)
+                ) if is_recorded else total_students,
                 "attendance_rate": attendance_rate if is_recorded else 0.0
             },
             "records": records_data
@@ -129,8 +212,7 @@ class DailyAttendanceSessionView(APIView):
 class DailyAttendanceMarkView(APIView):
     """
     POST /api/v1/attendance/daily-session/mark/
-    Atomically updates or creates AttendanceRecords under a CLASS_DAILY session.
-    Payload: { "academic_class_id": <id>, "date": "YYYY-MM-DD", "records": [{ "enrollment_id": <id>, "status": "PRESENT", "remarks": "" }] }
+    Atomically updates or creates AttendanceRecords under a semester-scoped CLASS_DAILY session.
     """
     permission_classes = [IsAuthenticated]
 
@@ -141,6 +223,7 @@ class DailyAttendanceMarkView(APIView):
         data = request.data
         class_id = data.get('academic_class_id') or data.get('class_id')
         date_str = data.get('date') or data.get('session_date')
+        requested_sem = data.get('semester') or data.get('semester_number')
         records_data = data.get('records', [])
 
         if not date_str:
@@ -151,18 +234,24 @@ class DailyAttendanceMarkView(APIView):
         except ValueError:
             return Response({"detail": "Invalid date format. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
 
-        target_class, err = _resolve_target_class_for_daily_attendance(user, class_id)
+        base_class, err = _resolve_target_class_for_daily_attendance(user, class_id)
         if err:
-            return Response({"detail": err}, status=status.HTTP_400_BAD_REQUEST if "not found" in err else status.HTTP_403_FORBIDDEN)
+            return Response(
+                {"detail": err},
+                status=status.HTTP_400_BAD_REQUEST if "not found" in err else status.HTTP_403_FORBIDDEN
+            )
+
+        target_class, sem_num = _resolve_semester_scoped_class(base_class, requested_sem)
 
         if not records_data:
             return Response({"detail": "records list cannot be empty."}, status=status.HTTP_400_BAD_REQUEST)
 
-        existing_session = AttendanceSession.objects.filter(
+        base_session_qs = AttendanceSession.objects.filter(
             academic_class=target_class,
             session_date=target_date,
             session_type=AttendanceSession.SessionType.CLASS_DAILY
-        ).first()
+        )
+        existing_session = _filter_daily_session_for_semester(base_session_qs, target_class, sem_num).first()
 
         now = timezone.now()
         if existing_session:
@@ -175,16 +264,20 @@ class DailyAttendanceMarkView(APIView):
 
         valid_enrollment_ids = set(
             target_class.student_roster.filter(
-                status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
+                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
             ).values_list('id', flat=True)
         )
+
+        sem_tag = f"[SEM:{sem_num}]"
+        raw_remarks = str(data.get('remarks') or '').strip()
+        tagged_remarks = raw_remarks if sem_tag in raw_remarks else f"{sem_tag} {raw_remarks}".strip()
 
         saved_count = 0
         with transaction.atomic():
             if existing_session:
                 session_obj = existing_session
                 session_obj.marked_by = user
-                session_obj.remarks = data.get('remarks', session_obj.remarks)
+                session_obj.remarks = tagged_remarks
                 session_obj.save(update_fields=['marked_by', 'remarks', 'updated_at'])
             else:
                 session_obj = AttendanceSession.objects.create(
@@ -195,7 +288,7 @@ class DailyAttendanceMarkView(APIView):
                     period_number=None,
                     assignment=None,
                     timetable_slot=None,
-                    remarks=data.get('remarks', '')
+                    remarks=tagged_remarks
                 )
 
             existing_records_map = {r.enrollment_id: r for r in session_obj.records.all()}
@@ -238,6 +331,7 @@ class DailyAttendanceMarkView(APIView):
                     metadata={
                         'class_id': target_class.id,
                         'class_name': str(target_class),
+                        'semester': sem_num,
                         'session_date': target_date.isoformat(),
                         'session_type': 'CLASS_DAILY',
                         'marked_by': user.username,
@@ -248,8 +342,9 @@ class DailyAttendanceMarkView(APIView):
                 pass
 
         return Response({
-            "message": "Daily class attendance recorded successfully.",
+            "message": f"Daily class attendance for Semester {sem_num} recorded successfully.",
             "session_id": session_obj.id,
+            "semester": sem_num,
             "session_date": target_date.isoformat(),
             "records_count": saved_count
-        }, status=status.HTTP_200_OK)
+        }, status=status.HTTP_200_OK)   

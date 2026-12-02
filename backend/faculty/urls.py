@@ -1,13 +1,15 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from .old_views import (
-    TeacherPendingApprovalsView,
+from .views.faculty_views import (
     TeacherProfileViewSet,
     TeacherAssignmentViewSet,
+    TeacherDashboardSummaryView,
+)
+from .views import (
+    TeacherPendingApprovalsView,
     PendingTeacherApprovalViewSet,
     HODFacultyManagementViewSet,
     HODDashboardSummaryView,
-    TeacherDashboardSummaryView,
     HODDepartmentCodeUpdateView,
     TeacherFineViewSet,
     TeacherNotesViewSet,

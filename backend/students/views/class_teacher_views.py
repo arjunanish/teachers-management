@@ -12,7 +12,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import CustomUser
 from academics.models import AcademicClass, CourseBasket, CourseBasketItem
-from academics.views import get_active_hod_department
+from common.utils import get_active_hod_department
 from attendance.models import AttendanceRecord
 from faculty.models import TeacherAssignment, TeacherProfile, ClassTeacherAssignment
 
@@ -26,9 +26,77 @@ from ..models import (
 from .utils import get_grading_mark_model
 
 
+def get_batch_enabled_semesters(academic_class):
+    """
+    Returns sorted list of Admin-enabled semester numbers for the entire batch
+    (across all year_number AcademicClass records of the same course & academic_year).
+    """
+    if not academic_class:
+        return []
+    batch_classes = AcademicClass.objects.filter(
+        course_id=academic_class.course_id,
+        academic_year_id=academic_class.academic_year_id,
+        is_active=True
+    )
+    sems = set()
+    for cls in batch_classes:
+        if isinstance(cls.active_semesters, list) and len(cls.active_semesters) > 0:
+            for s in cls.active_semesters:
+                if str(s).isdigit():
+                    sems.add(int(s))
+        elif cls.active_semester:
+            sems.add(int(cls.active_semester))
+    if not sems and academic_class.active_semester:
+        sems.add(int(academic_class.active_semester))
+    if not sems and academic_class.year_number:
+        sems.add(academic_class.year_number * 2 - 1)
+    return sorted(sems)
+
+
+def get_populated_semesters_for_batch(academic_class):
+    """
+    Checks real DB evidence (enrollments, course baskets/registrations, or portal_sync_config)
+    to identify which semesters already have students imported/populated.
+    """
+    if not academic_class:
+        return set()
+    batch_classes = AcademicClass.objects.filter(
+        course_id=academic_class.course_id,
+        academic_year_id=academic_class.academic_year_id,
+        is_active=True
+    )
+    populated = set()
+    for cls in batch_classes:
+        cfg = cls.portal_sync_config if isinstance(cls.portal_sync_config, dict) else {}
+        for s in cfg.get('imported_semesters', []):
+            if str(s).isdigit():
+                populated.add(int(s))
+
+        has_students = StudentAcademicEnrollment.objects.filter(
+            academic_class=cls,
+            status__in=['ENROLLED', 'ACTIVE']
+        ).exists()
+        if has_students:
+            odd_sem = (cls.year_number * 2) - 1 if cls.year_number else 1
+            populated.add(odd_sem)
+            if cls.active_semester and not cfg.get('imported_semesters'):
+                if cls.active_semester == odd_sem:
+                    populated.add(int(cls.active_semester))
+
+    reg_sems = StudentSubjectEnrollment.objects.filter(
+        student_academic_enrollment__academic_class__in=batch_classes,
+        status='REGISTERED'
+    ).values_list('course_basket_item__course_basket__semester_number', flat=True).distinct()
+    for s in reg_sems:
+        if s:
+            populated.add(int(s))
+
+    return populated
+
+
 class ClassTeacherRosterView(APIView):
     """
-    GET /api/v1/students/class-roster/
+    GET /api/v1/students/class-roster/?semester=4
     """
     permission_classes = [IsAuthenticated]
 
@@ -45,6 +113,9 @@ class ClassTeacherRosterView(APIView):
 
         profile = getattr(user, 'teacher_profile', None)
         requested_class_id = request.query_params.get('class_id') or request.query_params.get('academic_class_id')
+        requested_sem_raw = request.query_params.get('semester') or request.query_params.get('semester_number')
+        requested_sem = int(requested_sem_raw) if (requested_sem_raw and str(requested_sem_raw).isdigit()) else None
+
         active_class = None
 
         if user.role == CustomUser.Role.HOD:
@@ -124,25 +195,93 @@ class ClassTeacherRosterView(APIView):
                 "message": "No active class cohort found for this query.",
                 "total_students": 0,
                 "count": 0,
+                "enabled_semesters": [],
+                "pending_import_semesters": [],
+                "has_pending_imports": False,
                 "students": [],
                 "results": []
             }, status=status.HTTP_200_OK)
 
+        enabled_sems = get_batch_enabled_semesters(active_class)
+        populated_sems = get_populated_semesters_for_batch(active_class)
+
+        if requested_sem:
+            effective_sem = requested_sem
+        elif active_class.active_semester:
+            effective_sem = int(active_class.active_semester)
+        elif enabled_sems:
+            effective_sem = enabled_sems[-1]
+        else:
+            effective_sem = (active_class.year_number * 2 - 1) if active_class.year_number else 1
+
+        target_year_for_sem = (effective_sem - 1) // 2 + 1
+        sem_academic_class = (
+            AcademicClass.objects.filter(
+                course_id=active_class.course_id,
+                academic_year_id=active_class.academic_year_id,
+                year_number=target_year_for_sem,
+                is_active=True
+            ).select_related('course', 'academic_year').first()
+            or active_class
+        )
+
         enrollments = StudentAcademicEnrollment.objects.filter(
-            academic_class=active_class,
+            academic_class=sem_academic_class,
             status__in=['ENROLLED', 'ACTIVE']
         ).select_related('student__user', 'student__department').order_by('roll_number', 'student__admission_number')
 
-        enrollment_ids = [e.id for e in enrollments]
+        is_sem_populated = effective_sem in populated_sems
+        if not enrollments.exists():
+            enrollments = StudentAcademicEnrollment.objects.filter(
+                academic_class__course_id=active_class.course_id,
+                academic_class__academic_year_id=active_class.academic_year_id,
+                status__in=['ENROLLED', 'ACTIVE']
+            ).select_related('student__user', 'student__department').order_by('roll_number', 'student__admission_number')
+
+        unique_enrollments = []
+        seen_student_ids = set()
+        for enr in enrollments:
+            if enr.student_id not in seen_student_ids:
+                seen_student_ids.add(enr.student_id)
+                unique_enrollments.append(enr)
+
+        enrollment_ids = [e.id for e in unique_enrollments]
+
+        att_qs = AttendanceRecord.objects.filter(
+            enrollment_id__in=enrollment_ids
+        ).filter(
+            Q(session__academic_class=sem_academic_class) |
+            Q(session__assignment__academic_class=sem_academic_class)
+        )
+
+        sem_filter = (
+            Q(session__assignment__subject__semester_number=effective_sem) |
+            Q(session__assignment__course_basket_item__course_basket__semester_number=effective_sem)
+        )
+        sem_basket = CourseBasket.objects.filter(
+            academic_class=sem_academic_class,
+            semester_number=effective_sem
+        ).first()
+        if sem_basket and sem_basket.registration_start:
+            sem_filter |= Q(
+                session__assignment__isnull=True,
+                session__session_date__gte=sem_basket.registration_start.date()
+            )
+        elif effective_sem % 2 == 0:
+            has_even_sessions = att_qs.filter(
+                Q(session__assignment__subject__semester_number=effective_sem) |
+                Q(session__assignment__course_basket_item__course_basket__semester_number=effective_sem)
+            ).exists()
+            if not has_even_sessions:
+                att_qs = att_qs.none()
+
+        if att_qs.exists():
+            filtered_att = att_qs.filter(sem_filter)
+            if filtered_att.exists() or effective_sem % 2 == 0:
+                att_qs = filtered_att
 
         attendance_stats = (
-            AttendanceRecord.objects.filter(
-                enrollment_id__in=enrollment_ids
-            ).filter(
-                Q(session__academic_class=active_class) |
-                Q(session__assignment__academic_class=active_class)
-            )
-            .values('enrollment_id')
+            att_qs.values('enrollment_id')
             .annotate(
                 total=Count('id'),
                 attended=Count('id', filter=Q(status__in=['PRESENT', 'LATE']))
@@ -153,16 +292,14 @@ class ClassTeacherRosterView(APIView):
         today = timezone.localdate()
         today_records = {
             r.enrollment_id: r
-            for r in AttendanceRecord.objects.filter(
-                enrollment_id__in=enrollment_ids,
-                session__session_date=today
-            ).filter(
-                Q(session__academic_class=active_class) |
-                Q(session__assignment__academic_class=active_class)
-            ).select_related('session')
+            for r in att_qs.filter(session__session_date=today).select_related('session')
         }
 
-        basket = CourseBasket.objects.filter(academic_class=active_class, is_active=True).first()
+        basket = CourseBasket.objects.filter(
+            academic_class=sem_academic_class,
+            semester_number=effective_sem,
+            is_active=True
+        ).first()
         total_basket_papers = (
             CourseBasketItem.objects.filter(course_basket=basket, is_active=True).count()
             if basket else 6
@@ -171,6 +308,7 @@ class ClassTeacherRosterView(APIView):
         reg_stats = (
             StudentSubjectEnrollment.objects.filter(
                 student_academic_enrollment_id__in=enrollment_ids,
+                course_basket_item__course_basket__semester_number=effective_sem,
                 status='REGISTERED'
             )
             .values('student_academic_enrollment_id')
@@ -185,6 +323,7 @@ class ClassTeacherRosterView(APIView):
                 marks_stats = (
                     MarkModel.objects.filter(
                         enrollment_id__in=enrollment_ids,
+                        assessment__assignment__subject__semester_number=effective_sem,
                         marks_obtained__isnull=False
                     )
                     .values('enrollment_id')
@@ -198,7 +337,7 @@ class ClassTeacherRosterView(APIView):
                 marks_map = {}
 
         roster = []
-        for e in enrollments:
+        for e in unique_enrollments:
             student = e.student
             student_user = student.user if student else None
             full_name = student_user.get_full_name() or getattr(student_user, 'username', 'Student') if student_user else 'Student'
@@ -216,6 +355,18 @@ class ClassTeacherRosterView(APIView):
             cgpa_val = None
             if m_stat and m_stat.get('tot_max') and float(m_stat['tot_max']) > 0:
                 cgpa_val = round((float(m_stat['tot_obtained']) / float(m_stat['tot_max'])) * 10, 2)
+
+            has_academic_activity = (total_sessions > 0) or (cgpa_val is not None)
+            has_shortage = total_sessions >= 5 and att_percentage < 75.0
+            if not has_academic_activity:
+                standing_code = "PENDING"
+                standing_label = "No records yet"
+            elif has_shortage:
+                standing_code = "AT_RISK"
+                standing_label = "At risk"
+            else:
+                standing_code = "GOOD"
+                standing_label = "Good standing"
 
             paper_count = reg_map.get(e.id, 0)
             is_registered = paper_count > 0
@@ -274,15 +425,15 @@ class ClassTeacherRosterView(APIView):
                 "academic_status": getattr(student, 'academic_status', 'Active') or 'Active',
                 "date_of_birth": str(student.date_of_birth) if (student and student.date_of_birth) else None,
                 "gender": getattr(student, 'gender', None) or 'Male',
-                "className": str(active_class),
-                "course_code": active_class.course.code if active_class and active_class.course else "BCA",
-                "course_name": active_class.course.name if active_class and active_class.course else "",
-                "year_of_study": f"Year {active_class.year_number}" if active_class and hasattr(active_class, 'year_number') else "Year 1",
-                "admission_batch": active_class.academic_year.name if active_class and active_class.academic_year else "",
-                "semester_number": getattr(active_class, 'current_semester', None) or (active_class.year_number * 2 - 1 if hasattr(active_class, 'year_number') else 1),
-                "semester": f"Sem {getattr(active_class, 'current_semester', None) or (active_class.year_number * 2 - 1 if hasattr(active_class, 'year_number') else 1)}",
-                "cohort_display": f"{active_class.course.code if active_class and active_class.course else 'BCA'} · Year {active_class.year_number if hasattr(active_class, 'year_number') else 1} · Sem {getattr(active_class, 'current_semester', None) or (active_class.year_number * 2 - 1 if hasattr(active_class, 'year_number') else 1)}",
-                "academic_class_id": active_class.id if active_class else None,
+                "className": str(sem_academic_class),
+                "course_code": sem_academic_class.course.code if sem_academic_class.course else "BCA",
+                "course_name": sem_academic_class.course.name if sem_academic_class.course else "",
+                "year_of_study": f"Year {sem_academic_class.year_number}",
+                "admission_batch": sem_academic_class.academic_year.name if sem_academic_class.academic_year else "",
+                "semester_number": effective_sem,
+                "semester": f"Sem {effective_sem}",
+                "cohort_display": f"{sem_academic_class.course.code} · Year {sem_academic_class.year_number} · Sem {effective_sem}",
+                "academic_class_id": sem_academic_class.id,
                 "status": today_status,
                 "today_status": today_status,
                 "time": time_str,
@@ -290,7 +441,10 @@ class ClassTeacherRosterView(APIView):
                 "total_sessions": total_sessions,
                 "attended_sessions": attended_sessions,
                 "attendance_percentage": att_percentage,
-                "has_shortage": total_sessions >= 5 and att_percentage < 75.0,
+                "has_shortage": has_shortage,
+                "has_academic_activity": has_academic_activity,
+                "standing_code": standing_code,
+                "standing_label": standing_label,
                 "cgpa": cgpa_val,
                 "course_registration_status": "REGISTERED" if is_registered else "PENDING",
                 "registered_papers_count": paper_count,
@@ -313,14 +467,29 @@ class ClassTeacherRosterView(APIView):
                 }
             })
 
-        is_current_class_teacher = bool(profile and active_class.class_teacher == profile)
+        pending_import_sems = [
+            s for s in enabled_sems
+            if s not in populated_sems and len(populated_sems) > 0
+        ]
+
+        is_current_class_teacher = bool(
+            (profile and sem_academic_class.class_teacher == profile) or
+            ClassTeacherAssignment.objects.filter(academic_class=sem_academic_class, faculty=user).exists()
+        )
 
         return Response({
             "is_class_teacher": is_current_class_teacher,
-            "class_id": active_class.id,
-            "class_name": str(active_class),
-            "course_name": active_class.course.name if active_class.course else "Bachelor of Computer Applications",
-            "year_number": active_class.year_number,
+            "class_id": sem_academic_class.id,
+            "class_name": str(sem_academic_class),
+            "course_name": sem_academic_class.course.name if sem_academic_class.course else "",
+            "academic_year": sem_academic_class.academic_year.name if sem_academic_class.academic_year else "",
+            "year_number": sem_academic_class.year_number,
+            "active_semester": effective_sem,
+            "enabled_semesters": enabled_sems,
+            "populated_semesters": sorted(list(populated_sems)),
+            "pending_import_semesters": pending_import_sems,
+            "has_pending_imports": len(pending_import_sems) > 0,
+            "is_semester_populated": is_sem_populated,
             "total_students": len(roster),
             "count": len(roster),
             "total_basket_papers": total_basket_papers,

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Users,
   Globe,
@@ -24,12 +24,16 @@ import { hodService } from '../../api/hodService';
 
 export default function HodSubjectAllocation() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+
+  const initialBatchParam = searchParams.get('batch') || '';
+  const initialSemParam = searchParams.get('semester') ? Number(searchParams.get('semester')) : '';
+  const initialSchemeParam = searchParams.get('scheme') || '';
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Real-software Floating Toast Alert State
-  const [toast, setToast] = useState(null); // { type: 'success' | 'warning' | 'error', title: string, message: string }
+  const [toast, setToast] = useState(null);
 
   const showToast = useCallback((type, title, message) => {
     setToast({ type, title, message });
@@ -41,8 +45,8 @@ export default function HodSubjectAllocation() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  // Department, Structure & College Baskets Context (No dummy defaults)
   const [departmentInfo, setDepartmentInfo] = useState({ name: '', code: '', id: null });
+  const [adminGovernanceBatches, setAdminGovernanceBatches] = useState([]);
   const [allCollegeBaskets, setAllCollegeBaskets] = useState([]);
   const [savedStructure, setSavedStructure] = useState({
     admission_batches: [],
@@ -52,16 +56,16 @@ export default function HodSubjectAllocation() {
     active_academic_year: '',
   });
 
-  // Cohort Selectors
-  const [selectedBatch, setSelectedBatch] = useState('');
-  const [selectedSemester, setSelectedSemester] = useState('');
-  const [selectedScheme, setSelectedScheme] = useState('');
+  // Cohort Selectors (initialized from URL params when navigating from Department Basket)
+  const [selectedBatch, setSelectedBatch] = useState(initialBatchParam);
+  const [selectedSemester, setSelectedSemester] = useState(initialSemParam);
+  const [selectedScheme, setSelectedScheme] = useState(initialSchemeParam);
 
-  // Loaded Active Cohort Basket Items & Snapshot for Duplicate Check
+  // Loaded Active Cohort Basket Items & Snapshot
   const [activeBasket, setActiveBasket] = useState(null);
   const [activeCourses, setActiveCourses] = useState([]);
   const [facultyAssignments, setFacultyAssignments] = useState({});
-  const [savedSnapshot, setSavedSnapshot] = useState({}); // Tracks already saved state
+  const [savedSnapshot, setSavedSnapshot] = useState({});
 
   // Faculty Directory & Dropdown State
   const [facultyList, setFacultyList] = useState([]);
@@ -73,13 +77,12 @@ export default function HodSubjectAllocation() {
   const [facultySearchQuery, setFacultySearchQuery] = useState('');
   const dropdownRef = useRef(null);
 
-  // View Toggle & Compact Success Modal
-  const [viewMode, setViewMode] = useState('WORKSPACE'); // 'WORKSPACE' | 'ALL_ALLOCATIONS'
+  // View Toggle & Confirmation Modal
+  const [viewMode, setViewMode] = useState('WORKSPACE');
   const [successModalData, setSuccessModalData] = useState(null);
   const [allAllocationsList, setAllAllocationsList] = useState([]);
   const [allocationFilterSem, setAllocationFilterSem] = useState('ALL');
 
-  // Close custom dropdown on outside click
   useEffect(() => {
     function handleClickOutside(event) {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
@@ -147,43 +150,63 @@ export default function HodSubjectAllocation() {
     );
   }, []);
 
-  // 1. Load Academic Structure, Configured Baskets & Department Faculty List
+  // 1. Load Academic Structure, Admin Governance, Configured Baskets & Faculty Directory
   const loadInitialData = useCallback(async () => {
     try {
       setLoading(true);
-      const [structureRes, basketsList, teachersRes, crossTeachersRes, deptsRes] =
+      const [structureRes, govBatches, basketsList, teachersRes, crossTeachersRes, deptsRes] =
         await Promise.all([
-          hodService.getSavedStructure(),
-          hodService.getCourseBaskets().catch(() => []),
+          hodService.getSavedStructure().catch(() => null),
+          hodService.getHodEnabledGovernance().catch(() => []),
+          hodService.getCourseBaskets({ is_active: true }).catch(() => []),
           hodService.getFacultyProfiles(),
           hodService.getCrossDepartmentFaculty().catch(() => []),
           hodService.getDepartmentsList().catch(() => []),
         ]);
 
-      setAllCollegeBaskets(Array.isArray(basketsList) ? basketsList : []);
+      const normalizedGov = Array.isArray(govBatches) ? govBatches : [];
+      const normalizedBaskets = Array.isArray(basketsList) ? basketsList : [];
+
+      setAdminGovernanceBatches(normalizedGov);
+      setAllCollegeBaskets(normalizedBaskets);
 
       if (structureRes?.department) {
         setDepartmentInfo(structureRes.department);
-        const batches = structureRes.admission_batches || [];
-        const schemes = structureRes.curriculum_schemes || [];
+      }
 
-        setSavedStructure({
-          admission_batches: batches,
-          years_of_study: structureRes.years_of_study || [],
-          semesters: structureRes.semesters || [],
-          curriculum_schemes: schemes,
-          active_academic_year:
-            structureRes.active_academic_year ||
-            structureRes.academic_year ||
-            (batches.length > 0 ? batches[0] : ''),
-        });
+      const batchSet = new Set();
+      normalizedGov.forEach((g) => {
+        if (g?.name) batchSet.add(g.name);
+      });
+      (structureRes?.admission_batches || []).forEach((b) => {
+        if (b) batchSet.add(b);
+      });
+      normalizedBaskets.forEach((b) => {
+        const bName = b.admission_batch || b.academic_year_name;
+        if (bName && bName !== 'College Level') batchSet.add(bName);
+      });
 
-        if (batches.length > 0) {
-          setSelectedBatch((prev) => (prev && batches.includes(prev) ? prev : batches[0]));
-        }
-        if (schemes.length > 0) {
-          setSelectedScheme((prev) => (prev && schemes.includes(prev) ? prev : schemes[0]));
-        }
+      const batches = Array.from(batchSet);
+      const schemes = structureRes?.curriculum_schemes?.length
+        ? structureRes.curriculum_schemes
+        : ['2024 scheme', '2025 scheme'];
+
+      setSavedStructure({
+        admission_batches: batches,
+        years_of_study: structureRes?.years_of_study || [],
+        semesters: structureRes?.semesters || [],
+        curriculum_schemes: schemes,
+        active_academic_year:
+          structureRes?.active_academic_year ||
+          structureRes?.academic_year ||
+          (batches.length > 0 ? batches[0] : ''),
+      });
+
+      if (batches.length > 0) {
+        setSelectedBatch((prev) => (prev && batches.includes(prev) ? prev : batches[0]));
+      }
+      if (schemes.length > 0) {
+        setSelectedScheme((prev) => (prev && schemes.includes(prev) ? prev : schemes[0]));
       }
 
       const rawTeachers = Array.isArray(teachersRes) ? teachersRes : teachersRes?.results || [];
@@ -259,17 +282,25 @@ export default function HodSubjectAllocation() {
     loadInitialData();
   }, [loadInitialData]);
 
+  // Combine Admin Governance semesters + active CourseBaskets semesters
   const availableSemestersForBatch = useMemo(() => {
-    if (!selectedBatch || allCollegeBaskets.length === 0) return [];
+    if (!selectedBatch) return [];
+
     const semSet = new Set();
+    const govEntry = adminGovernanceBatches.find((g) => g.name === selectedBatch);
+    if (govEntry && Array.isArray(govEntry.enabled_semesters)) {
+      govEntry.enabled_semesters.forEach((s) => semSet.add(Number(s)));
+    }
+
     allCollegeBaskets.forEach((b) => {
       const bBatch = b.admission_batch || b.academic_year_name;
       if (bBatch === selectedBatch && b.semester_number) {
         semSet.add(Number(b.semester_number));
       }
     });
+
     return Array.from(semSet).sort((a, b) => a - b);
-  }, [selectedBatch, allCollegeBaskets]);
+  }, [selectedBatch, adminGovernanceBatches, allCollegeBaskets]);
 
   useEffect(() => {
     if (availableSemestersForBatch.length > 0) {
@@ -285,7 +316,7 @@ export default function HodSubjectAllocation() {
     return [...facultyList, ...crossFacultyList];
   }, [facultyList, crossFacultyList]);
 
-  // 2. Fetch Active Cohort Basket Courses
+  // 2. Fetch Active Department Basket Courses (ONLY the subjects HOD selected & saved in Department Basket!)
   const fetchActiveCohortCourses = useCallback(async () => {
     if (!selectedBatch || !selectedSemester) {
       setActiveBasket(null);
@@ -307,27 +338,28 @@ export default function HodSubjectAllocation() {
         scheme: selectedScheme,
       });
 
-      if (res && res.id && (res.subjects || res.items)?.length > 0) {
-        setActiveBasket(res);
-        const rawItems = res.subjects || res.items || [];
+      const rawItems = Array.isArray(res?.allocated_subjects)
+        ? res.allocated_subjects
+        : (res?.subjects || res?.items || []).filter((it) => Boolean(it.is_active));
 
-        const activeItems = rawItems
-          .filter((it) => Boolean(it.is_active))
-          .map((it) => ({
-            basket_item_id: it.basket_item_id || it.id,
-            subject_id: it.subject_id || it.id,
-            code: it.code || it.subject_code,
-            name: it.name || it.subject_name,
-            paper_type: String(it.paper_type || it.subject_type || 'CORE').toUpperCase(),
-            credits: parseInt(it.credits, 10) || 4,
-            hours_per_week: it.hours_per_week || it.credits || 4,
-            is_allocated: Boolean(it.is_allocated),
-            assigned_teacher_id: it.assigned_teacher_id || null,
-            assigned_teacher_name: it.assigned_teacher_name || null,
-            approval_status: it.approval_status || (it.assigned_teacher_id ? 'APPROVED' : null),
-            is_cross_department: Boolean(it.is_cross_department),
-            teacher_department: it.teacher_department || null,
-          }));
+      if (res && res.id && rawItems.length > 0) {
+        setActiveBasket(res);
+
+        const activeItems = rawItems.map((it) => ({
+          basket_item_id: it.basket_item_id || it.id,
+          subject_id: it.subject_id || it.id,
+          code: it.code || it.subject_code,
+          name: it.name || it.subject_name,
+          paper_type: String(it.paper_type || it.subject_type || 'CORE').toUpperCase(),
+          credits: parseInt(it.credits, 10) || 4,
+          hours_per_week: it.hours_per_week || it.credits || 4,
+          is_allocated: Boolean(it.is_allocated),
+          assigned_teacher_id: it.assigned_teacher_id || null,
+          assigned_teacher_name: it.assigned_teacher_name || null,
+          approval_status: it.approval_status || (it.assigned_teacher_id ? 'APPROVED' : null),
+          is_cross_department: Boolean(it.is_cross_department),
+          teacher_department: it.teacher_department || null,
+        }));
 
         setActiveCourses(activeItems);
 
@@ -338,9 +370,9 @@ export default function HodSubjectAllocation() {
           }
         });
         setFacultyAssignments(currentAllocations);
-        setSavedSnapshot(currentAllocations); // Save baseline snapshot for duplicate detection
+        setSavedSnapshot(currentAllocations);
       } else {
-        setActiveBasket(null);
+        setActiveBasket(res?.id ? res : null);
         setActiveCourses([]);
       }
     } catch (err) {
@@ -366,7 +398,6 @@ export default function HodSubjectAllocation() {
 
   const isAllAssigned = assignableCourses.length > 0 && assignedCount === assignableCourses.length;
 
-  // Check whether current selections differ from already saved allocations
   const hasUnsavedChanges = useMemo(() => {
     if (assignableCourses.length === 0) return false;
     return assignableCourses.some((course) => {
@@ -385,7 +416,6 @@ export default function HodSubjectAllocation() {
     setFacultySearchQuery('');
   };
 
-  // 3. Save Allocations with Duplicate Check & No-Scroll Compact Confirmation Modal
   const handleSaveAllocations = async () => {
     if (!activeBasket?.academic_class_id) {
       showToast('error', 'Missing Class Context', 'Please re-select the semester context.');
@@ -401,7 +431,6 @@ export default function HodSubjectAllocation() {
       return;
     }
 
-    // Prevent re-saving identical allocations
     if (!hasUnsavedChanges) {
       showToast(
         'warning',
@@ -471,10 +500,8 @@ export default function HodSubjectAllocation() {
         (p) => p.is_cross_department && p.approval_status === 'PENDING'
       );
 
-      // Update baseline snapshot so clicking Save again triggers duplicate alert
       setSavedSnapshot({ ...facultyAssignments });
 
-      // Trigger Real-Software Toast Notification
       showToast(
         'success',
         'Saved Successfully',
@@ -483,7 +510,6 @@ export default function HodSubjectAllocation() {
           : `Faculty allocations saved for ${departmentInfo.code || departmentInfo.name} · Semester ${selectedSemester}.`
       );
 
-      // Open Compact Single-Viewport Confirmation Modal (Zero page scrolling)
       setSuccessModalData({
         department_code: departmentInfo.code || departmentInfo.name,
         semester_number: selectedSemester,
@@ -524,6 +550,15 @@ export default function HodSubjectAllocation() {
     }
   };
 
+  const handleBackToDepartmentBasket = () => {
+    const params = new URLSearchParams();
+    if (selectedBatch) params.set('batch', selectedBatch);
+    if (selectedSemester) params.set('semester', String(selectedSemester));
+    if (selectedScheme) params.set('scheme', selectedScheme);
+    const qs = params.toString();
+    navigate(qs ? `/hod/course-basket?${qs}` : '/hod/course-basket');
+  };
+
   const uniqueBatches = useMemo(() => {
     const list = savedStructure.admission_batches?.length > 0 ? savedStructure.admission_batches : [];
     return Array.from(new Set(list));
@@ -545,9 +580,7 @@ export default function HodSubjectAllocation() {
 
   return (
     <div className="w-full max-w-[1450px] mx-auto space-y-4 pb-8 animate-fadeIn font-sans text-slate-800 relative">
-      {/* =================================================================== */}
-      {/* FLOATING REAL-SOFTWARE TOAST ALERT (TOP-RIGHT)                      */}
-      {/* =================================================================== */}
+      {/* Floating Toast Alert */}
       {toast && (
         <div
           className={`fixed top-5 right-5 z-[60] max-w-sm w-full rounded-2xl shadow-2xl border p-4 flex items-start gap-3 animate-slideInRight backdrop-blur-md ${
@@ -587,13 +620,10 @@ export default function HodSubjectAllocation() {
         </div>
       )}
 
-      {/* =================================================================== */}
-      {/* COMPACT ZERO-SCROLL CONFIRMATION MODAL                              */}
-      {/* =================================================================== */}
+      {/* Confirmation Modal */}
       {successModalData && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-2xl rounded-3xl shadow-2xl border border-slate-200 p-5 sm:p-6 space-y-4 animate-scaleUp">
-            {/* Compact Header Row */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-[#e8f6f4] border border-[#bde6df] flex items-center justify-center text-[#107b70] shrink-0">
@@ -631,7 +661,6 @@ export default function HodSubjectAllocation() {
               </div>
             )}
 
-            {/* Compact 2-Column Grid (Fits all 6-8 subjects without page scrolling) */}
             <div className="rounded-2xl border border-slate-200/90 overflow-hidden bg-slate-50/40">
               <div className="px-4 py-2 bg-slate-100/80 border-b border-slate-200/80 flex items-center justify-between">
                 <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
@@ -685,7 +714,6 @@ export default function HodSubjectAllocation() {
               </div>
             </div>
 
-            {/* Footer Action Buttons */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
               <button
                 type="button"
@@ -716,16 +744,14 @@ export default function HodSubjectAllocation() {
         </div>
       )}
 
-      {/* =================================================================== */}
-      {/* COMPACT TOP HEADER                                                  */}
-      {/* =================================================================== */}
+      {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={() => navigate('/hod/course-basket')}
+            onClick={handleBackToDepartmentBasket}
             className="p-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-slate-600 hover:text-slate-900 transition shadow-2xs cursor-pointer shrink-0"
-            title="Back to Course Basket"
+            title="Back to Department Basket"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
@@ -775,9 +801,7 @@ export default function HodSubjectAllocation() {
         </div>
       </div>
 
-      {/* =================================================================== */}
-      {/* COMPACT COHORT CONTEXT BAR                                          */}
-      {/* =================================================================== */}
+      {/* Cohort Context Bar */}
       <div className="bg-white rounded-2xl p-4 sm:px-5 sm:py-4 border border-slate-200/80 shadow-2xs space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
           <div className="space-y-1">
@@ -878,9 +902,7 @@ export default function HodSubjectAllocation() {
         )}
       </div>
 
-      {/* =================================================================== */}
-      {/* COMPACT MAIN WORKSPACE TABLE (FITS SINGLE SCREEN)                   */}
-      {/* =================================================================== */}
+      {/* Main Workspace Table */}
       {viewMode === 'WORKSPACE' && (
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-2xs space-y-3.5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pb-3 border-b border-slate-100">
@@ -890,7 +912,7 @@ export default function HodSubjectAllocation() {
               </h3>
               <button
                 type="button"
-                onClick={() => navigate('/hod/course-basket')}
+                onClick={handleBackToDepartmentBasket}
                 className="text-[11px] font-bold text-teal-700 hover:underline cursor-pointer"
               >
                 Edit Basket &rarr;
@@ -963,13 +985,18 @@ export default function HodSubjectAllocation() {
           ) : activeCourses.length === 0 ? (
             <div className="py-10 text-center text-slate-400 space-y-2.5 border border-dashed border-slate-200 rounded-2xl px-4">
               <Layers className="w-8 h-8 text-slate-300 mx-auto" />
-              <p className="text-xs font-bold text-slate-700">No Active Course Package Found</p>
+              <p className="text-xs font-bold text-slate-700">
+                No Active Department Basket Package Found for Semester {selectedSemester}
+              </p>
+              <p className="text-[11px] text-slate-500 max-w-md mx-auto">
+                Select and save your offered subjects in Department Basket first, then assign faculty members here.
+              </p>
               <button
                 type="button"
-                onClick={() => navigate('/hod/course-basket')}
+                onClick={handleBackToDepartmentBasket}
                 className="px-4 py-2 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5"
               >
-                Go to Course Basket &rarr;
+                Go to Department Basket &rarr;
               </button>
             </div>
           ) : (
@@ -1277,9 +1304,7 @@ export default function HodSubjectAllocation() {
         </div>
       )}
 
-      {/* =================================================================== */}
-      {/* SUMMARY OF ALL DEPARTMENT ALLOCATIONS                               */}
-      {/* =================================================================== */}
+      {/* Summary of All Allocations */}
       {viewMode === 'ALL_ALLOCATIONS' && (
         <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs space-y-4 animate-fadeIn">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-slate-100">

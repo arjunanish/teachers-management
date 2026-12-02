@@ -1,18 +1,17 @@
-// frontend/src/pages/hod/HodStudents.jsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  Calendar, 
-  User, 
-  ClipboardList, 
-  GraduationCap, 
-  BookOpen, 
-  BookMarked, 
-  ShieldAlert, 
+import {
+  Calendar,
+  User,
+  ClipboardList,
+  GraduationCap,
+  BookOpen,
+  BookMarked,
+  ShieldAlert,
   ArrowUpRight,
-  Search,
   Loader2,
-  ArrowLeftRight
+  Layers,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
@@ -21,102 +20,200 @@ export default function HodStudents() {
   const navigate = useNavigate();
   const { user } = useAuth();
 
-  const [classes, setClasses] = useState([]);
-  const [selectedClassId, setSelectedClassId] = useState('');
+  const [governanceBatches, setGovernanceBatches] = useState([]);
+  const [courseBaskets, setCourseBaskets] = useState([]);
+  const [selectedBatch, setSelectedBatch] = useState('');
+  const [selectedSemester, setSelectedSemester] = useState('');
   const [loading, setLoading] = useState(true);
 
   const deptCode = user?.department_code || user?.department?.code || 'BCA';
 
-
-  // കോളേജ് ബാസ്കറ്റ് എപിഐ മാത്രം ഫെച്ച് ചെയ്യുന്നു
   useEffect(() => {
     let isMounted = true;
-    const fetchCohorts = async () => {
+    const fetchData = async () => {
       try {
         setLoading(true);
-        // /academics/classes/ മാറ്റി /academics/course-baskets/ വിളിക്കുന്നു
-        const res = await hodService.getCourseBaskets();
-        const list = Array.isArray(res) ? res : res?.results || [];
-        
-        if (isMounted) {
-          const baskets = list.map(b => ({
-            id: b.academic_class || b.academic_class_id || b.id,
-            basket_id: b.id,
-            sem_number: b.semester_number,
-            batch: b.admission_batch || b.academic_year_name || '2024-2027',
-            sem_display: `Semester ${b.semester_number} (${b.year_of_study === 3 ? '3rd' : b.year_of_study === 2 ? '2nd' : '1st'} Year) · ${b.admission_batch || b.academic_year_name || ''}`
-          }));
+        const [govRes, basketsRes] = await Promise.all([
+          hodService.getHodEnabledGovernance().catch(() => []),
+          hodService.getCourseBaskets({ is_active: true }).catch(() => []),
+        ]);
 
-          setClasses(baskets);
-          if (baskets.length > 0) {
-            setSelectedClassId(String(baskets[0].id));
+        if (!isMounted) return;
+
+        const govList = Array.isArray(govRes) ? govRes : [];
+        const basketList = Array.isArray(basketsRes)
+          ? basketsRes
+          : Array.isArray(basketsRes?.results)
+          ? basketsRes.results
+          : [];
+
+        setGovernanceBatches(govList);
+        setCourseBaskets(basketList);
+
+        if (govList.length > 0) {
+          setSelectedBatch(govList[0].name);
+          const sems = govList[0].enabled_semesters || [];
+          if (sems.length > 0) {
+            setSelectedSemester(String(sems[0]));
+          }
+        } else {
+          const validBaskets = basketList.filter((b) => {
+            const bName = b.admission_batch || b.academic_year_name;
+            return bName && bName !== 'College Level';
+          });
+          if (validBaskets.length > 0) {
+            const firstBatch = validBaskets[0].admission_batch || validBaskets[0].academic_year_name;
+            setSelectedBatch(firstBatch);
+            setSelectedSemester(String(validBaskets[0].semester_number || ''));
+          } else {
+            setSelectedBatch('');
+            setSelectedSemester('');
           }
         }
       } catch (err) {
-        console.error('Failed to load active baskets:', err);
+        console.error('Failed to load Admin-enabled governance:', err);
       } finally {
         if (isMounted) setLoading(false);
       }
     };
-    fetchCohorts();
-    return () => { isMounted = false; };
+    fetchData();
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
-  const studentCards = [
-    { 
-      id: 'attendance', 
-      title: 'Attendance', 
-      description: 'View daily attendance and shortage flags across cohorts.', 
-      icon: Calendar,
-      path: '/hod/students/attendance'
-    },
-    { 
-      id: 'profile', 
-      title: 'Profile', 
-      description: 'Personal details, guardian contacts, and academic enrollment.', 
-      icon: User,
-      path: '/hod/students/profile'
-    },
-    { 
-      id: 'course-registration', 
-      title: 'Course Registration', 
-      description: 'Check Minor, MDC and Core basket paper allocation status.', 
-      icon: BookMarked,
-      path: '/hod/students/course-registration'
-    },
-    
-    { 
-      id: 'notes', 
-      title: 'Notes & Materials', 
-      description: 'Study materials and PDFs uploaded by teachers for curriculum papers.', 
-      icon: BookOpen,
-      path: '/hod/students/notes'
-    },
-    { 
-      id: 'internals', 
-      title: 'Internals', 
-      description: 'Internal assessment component marks and publication status.', 
-      icon: ClipboardList,
-      path: '/hod/students/internals'
-    },
-    { 
-      id: 'results', 
-      title: 'Results', 
-      description: 'Semester GPA, provisional marks, and overall pass/fail status.', 
-      icon: GraduationCap,
-      path: '/hod/students/results'
-    },
-    { 
-      id: 'disciplinary', 
-      title: 'Disciplinary', 
-      description: 'Documented student conduct records and resolutions.', 
-      icon: ShieldAlert,
-      path: '/hod/students/disciplinary'
+  // Available Admin-enabled Batches (with active CourseBasket fallback)
+  const availableBatches = useMemo(() => {
+    const batchSet = new Set();
+    governanceBatches.forEach((b) => {
+      if (b?.name) batchSet.add(b.name);
+    });
+    courseBaskets.forEach((b) => {
+      const name = b.admission_batch || b.academic_year_name;
+      if (name && name !== 'College Level') batchSet.add(name);
+    });
+    return Array.from(batchSet);
+  }, [governanceBatches, courseBaskets]);
+
+  // Available Enabled Semesters for the chosen Batch
+  const availableSemesters = useMemo(() => {
+    if (!selectedBatch) return [];
+
+    const gov = governanceBatches.find((b) => b.name === selectedBatch);
+    if (gov && Array.isArray(gov.enabled_semesters) && gov.enabled_semesters.length > 0) {
+      return [...gov.enabled_semesters].map(Number).sort((a, b) => a - b);
     }
+
+    const semSet = new Set();
+    courseBaskets.forEach((b) => {
+      const name = b.admission_batch || b.academic_year_name;
+      if (name === selectedBatch && b.semester_number) {
+        semSet.add(Number(b.semester_number));
+      }
+    });
+    return Array.from(semSet).sort((a, b) => a - b);
+  }, [selectedBatch, governanceBatches, courseBaskets]);
+
+  // Keep selectedSemester valid whenever selectedBatch changes
+  useEffect(() => {
+    if (availableSemesters.length > 0) {
+      if (!selectedSemester || !availableSemesters.includes(Number(selectedSemester))) {
+        setSelectedSemester(String(availableSemesters[0]));
+      }
+    } else {
+      setSelectedSemester('');
+    }
+  }, [availableSemesters, selectedSemester]);
+
+  // Resolve matching academic_class ID for the chosen Batch + Semester
+  const activeClassId = useMemo(() => {
+    if (!selectedBatch || !selectedSemester) return '';
+    const match = courseBaskets.find((b) => {
+      const bBatch = b.admission_batch || b.academic_year_name;
+      return bBatch === selectedBatch && String(b.semester_number) === String(selectedSemester);
+    });
+    return match ? String(match.academic_class || match.academic_class_id || match.id) : '';
+  }, [selectedBatch, selectedSemester, courseBaskets]);
+
+  const resolveStudyYearLabel = (sem) => {
+    const n = Number(sem);
+    if (!n) return '';
+    if (n <= 2) return '1st Year';
+    if (n <= 4) return '2nd Year';
+    if (n <= 6) return '3rd Year';
+    return '4th Year';
+  };
+
+  const handleOpenModule = (cardPath) => {
+    const params = new URLSearchParams();
+    if (selectedBatch) params.set('batch', selectedBatch);
+    if (selectedSemester) params.set('semester', String(selectedSemester));
+    if (activeClassId) params.set('classId', activeClassId);
+    const qs = params.toString();
+
+    navigate(qs ? `${cardPath}?${qs}` : cardPath, {
+      state: {
+        classId: activeClassId,
+        batch: selectedBatch,
+        semester: selectedSemester,
+      },
+    });
+  };
+
+  const studentCards = [
+    {
+      id: 'attendance',
+      title: 'Attendance',
+      description: 'View daily attendance and shortage flags across cohorts.',
+      icon: Calendar,
+      path: '/hod/students/attendance',
+    },
+    {
+      id: 'profile',
+      title: 'Profile',
+      description: 'Personal details, guardian contacts, and academic enrollment.',
+      icon: User,
+      path: '/hod/students/profile',
+    },
+    {
+      id: 'course-registration',
+      title: 'Course Registration',
+      description: 'Check Minor, MDC and Core basket paper allocation status.',
+      icon: BookMarked,
+      path: '/hod/students/course-registration',
+    },
+    {
+      id: 'notes',
+      title: 'Notes & Materials',
+      description: 'Study materials and PDFs uploaded by teachers for curriculum papers.',
+      icon: BookOpen,
+      path: '/hod/students/notes',
+    },
+    {
+      id: 'internals',
+      title: 'Internals',
+      description: 'Internal assessment component marks and publication status.',
+      icon: ClipboardList,
+      path: '/hod/students/internals',
+    },
+    {
+      id: 'results',
+      title: 'Results',
+      description: 'Semester GPA, provisional marks, and overall pass/fail status.',
+      icon: GraduationCap,
+      path: '/hod/students/results',
+    },
+    {
+      id: 'disciplinary',
+      title: 'Disciplinary',
+      description: 'Documented student conduct records and resolutions.',
+      icon: ShieldAlert,
+      path: '/hod/students/disciplinary',
+    },
   ];
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col justify-start gap-4 pb-12 font-sans">
+    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col justify-start gap-4 pb-12 font-sans px-3 sm:px-0">
       <div className="space-y-0.5 shrink-0">
         <p className="text-[10.5px] font-bold text-teal-700 uppercase tracking-wider">
           ACADEMIC MANAGEMENT · DEPARTMENT OF {deptCode}
@@ -125,30 +222,74 @@ export default function HodStudents() {
           Students Hub
         </h1>
         <p className="text-xs text-slate-500 font-normal">
-          Select a category to inspect student records, attendance, and learning materials.
+          Select an Admin-enabled Batch and Semester to inspect student records, attendance, and learning materials.
         </p>
       </div>
 
-      {/* Top Filter Bar */}
-      <div className="bg-white rounded-2xl p-3 border border-slate-100 shadow-2xs shrink-0 flex flex-col sm:flex-row items-center justify-between gap-3">
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <label className="text-xs font-bold text-slate-600">Active class:</label>
-          <select 
-            value={selectedClassId} 
-            onChange={(e) => setSelectedClassId(e.target.value)} 
-            className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
-          >
-            {classes.map(c => (
-              <option key={c.id} value={c.id}>
-                {c.sem_display} {c.academic_year_name ? `· ${c.academic_year_name}` : ''}
-              </option>
-            ))}
-          </select>
+      {/* Top Two-Dropdown Filter Bar (Batch -> Enabled Semesters) */}
+      <div className="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200/80 shadow-2xs shrink-0 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap items-center gap-3 w-full lg:w-auto">
+          {/* 1. Admission Batch Dropdown */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+            <label className="text-xs font-bold text-slate-600 whitespace-nowrap flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-teal-700" />
+              <span>Admission Batch:</span>
+            </label>
+            <select
+              value={selectedBatch}
+              onChange={(e) => setSelectedBatch(e.target.value)}
+              disabled={loading || availableBatches.length === 0}
+              className="w-full sm:w-44 px-3 py-2 sm:py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-teal-700 cursor-pointer disabled:opacity-60"
+            >
+              {availableBatches.length === 0 ? (
+                <option value="">No Active Batches</option>
+              ) : (
+                availableBatches.map((batchName) => (
+                  <option key={batchName} value={batchName}>
+                    {batchName} Batch
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          {/* 2. Admin-Enabled Semester Dropdown */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+            <label className="text-xs font-bold text-slate-600 whitespace-nowrap flex items-center gap-1.5">
+              <BookOpen className="w-3.5 h-3.5 text-teal-700" />
+              <span>Enabled Semester:</span>
+            </label>
+            <select
+              value={selectedSemester}
+              onChange={(e) => setSelectedSemester(e.target.value)}
+              disabled={loading || availableSemesters.length === 0}
+              className="w-full sm:w-52 px-3 py-2 sm:py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-teal-700 cursor-pointer disabled:opacity-60"
+            >
+              {availableSemesters.length === 0 ? (
+                <option value="">No Semesters Enabled</option>
+              ) : (
+                availableSemesters.map((sem) => (
+                  <option key={sem} value={sem}>
+                    Semester {sem} ({resolveStudyYearLabel(sem)})
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
         </div>
 
-        <span className="text-xs text-slate-400 font-medium">
-          Total Running Batches: <strong className="text-slate-700">{classes.length}</strong>
-        </span>
+        <div className="flex items-center justify-between lg:justify-end gap-3 text-xs text-slate-500">
+          {loading ? (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-teal-700">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" /> Syncing governance...
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              {availableSemesters.length} Active Semester{availableSemesters.length === 1 ? '' : 's'}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* 7 Interactive Student Module Cards */}
@@ -158,7 +299,7 @@ export default function HodStudents() {
           return (
             <div
               key={card.id}
-              onClick={() => navigate(card.path, { state: { classId: selectedClassId } })}
+              onClick={() => handleOpenModule(card.path)}
               className="bg-white rounded-2xl p-5 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] hover:shadow-md hover:border-teal-300 transition-all cursor-pointer flex flex-col justify-between group min-h-[135px]"
             >
               <div className="flex items-start justify-between">

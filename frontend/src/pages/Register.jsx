@@ -312,7 +312,7 @@ export default function Register() {
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Phone Number</label>
                   <div className="relative">
                     <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                    <input type="tel" name="phone" required placeholder="9876543210" value={formData.phone} onChange={handleChange} className={inputCls} />
+                    <input type="tel" name="phone" required placeholder="phone number" value={formData.phone} onChange={handleChange} className={inputCls} />
                   </div>
                 </div>
               </div>

@@ -53,9 +53,13 @@ class IsActiveHODOfTargetDepartment(permissions.BasePermission):
             return obj.teacher_profile.department_id == dept.id
         return False
 class IsAdminUserRole(BasePermission):
-    """Allows access only to Institution Admins."""
     def has_permission(self, request, view):
-        return bool(request.user and request.user.is_authenticated and request.user.role == CustomUser.Role.ADMIN)
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and (getattr(user, 'role', None) == 'ADMIN' or getattr(user, 'is_superuser', False))
+        )
 
 class IsHODUserRole(permissions.BasePermission):
     """

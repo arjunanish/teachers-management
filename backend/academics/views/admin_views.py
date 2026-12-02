@@ -1,0 +1,501 @@
+from datetime import date, timedelta
+from django.db import transaction
+from django.utils import timezone
+from rest_framework import viewsets, status
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.permissions import IsAuthenticated
+
+from common.permissions import IsAdminUserRole
+from accounts.models import CustomUser
+from notifications.models import Notification
+from ..models import (
+    Course,
+    AcademicYear,
+    AcademicClass,
+    CourseBasket,
+    CourseBasketItem,
+)
+
+ALL_PORTAL_ROLES = [
+    'HOD',
+    'CLASS_TEACHER',
+    'SUBJECT_TEACHER',
+    'PRINCIPAL',
+    'STUDENT',
+    'PARENT',
+]
+
+
+class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
+    """
+    Master Admin Portal API for Batch & Semester Lifecycle Management.
+    """
+    permission_classes = [IsAuthenticated, IsAdminUserRole]
+
+    def list(self, request):
+        years_qs = AcademicYear.objects.all().order_by('-start_date', '-id')
+        batches_data = []
+
+        for ay in years_qs:
+            classes = AcademicClass.objects.filter(academic_year=ay).select_related('course__department')
+            active_sems = set()
+            start_dates_map = {}
+            sem_roles_map = {}
+
+            for cls in classes:
+                if isinstance(cls.active_semesters, list):
+                    active_sems.update(cls.active_semesters)
+
+                if cls.university_start_date and cls.active_semester:
+                    start_dates_map[str(cls.active_semester)] = cls.university_start_date.isoformat()
+
+                if cls.portal_sync_config:
+                    saved_sem_roles = cls.portal_sync_config.get('semester_roles', {})
+                    if isinstance(saved_sem_roles, dict):
+                        sem_roles_map.update(saved_sem_roles)
+
+            active_basket_sems = set(
+                CourseBasket.objects.filter(
+                    academic_class__academic_year=ay,
+                    is_active=True
+                ).values_list('semester_number', flat=True)
+            )
+            active_sems.update(active_basket_sems)
+
+            active_sems_sorted = sorted(list(active_sems))
+            semesters_list = []
+            for s in range(1, 9):
+                is_enabled = s in active_sems
+                roles_for_sem = sem_roles_map.get(str(s), ALL_PORTAL_ROLES if is_enabled else [])
+                semesters_list.append({
+                    "semester_number": s,
+                    "enabled": is_enabled,
+                    "roles": roles_for_sem if is_enabled else [],
+                    "start_date": start_dates_map.get(str(s), ""),
+                })
+
+            batches_data.append({
+                "id": ay.id,
+                "name": ay.name,
+                "label": f"{ay.name} Batch",
+                "start_date": ay.start_date.isoformat() if ay.start_date else "",
+                "end_date": ay.end_date.isoformat() if ay.end_date else "",
+                "is_current": ay.is_current,
+                "is_archived": ay.is_archived,
+                "active_semesters": active_sems_sorted,
+                "semesters": semesters_list,
+                "departments_count": classes.values('course__department_id').distinct().count(),
+            })
+
+        return Response({
+            "batches": batches_data,
+            "available_roles": ALL_PORTAL_ROLES,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='create-batch')
+    def create_batch(self, request):
+        batch_name = str(request.data.get('name') or '').strip().replace('–', '-')
+        start_date_str = request.data.get('start_date')
+        end_date_str = request.data.get('end_date')
+        initial_sem = int(request.data.get('initial_semester') or 1)
+        roles = request.data.get('roles')
+        if not isinstance(roles, list) or not roles:
+            roles = ['HOD', 'CLASS_TEACHER']
+
+        if not batch_name:
+            return Response({"detail": "Batch name (e.g., 2024-2027) is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if AcademicYear.objects.filter(name__iexact=batch_name).exists():
+            return Response({"detail": f"Batch '{batch_name}' already exists."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            s_date = date.fromisoformat(start_date_str) if start_date_str else timezone.localdate()
+            e_date = date.fromisoformat(end_date_str) if end_date_str else date(s_date.year + 4, 5, 31)
+        except ValueError:
+            return Response({"detail": "Invalid date format. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            ay = AcademicYear.objects.create(
+                name=batch_name,
+                start_date=s_date,
+                end_date=e_date,
+                is_current=bool(request.data.get('is_current', True)),
+                is_archived=False
+            )
+
+            year_num = max(1, min(4, (initial_sem - 1) // 2 + 1))
+            now = timezone.now()
+            created_classes = 0
+
+            sync_cfg = {
+                'hod': 'HOD' in roles,
+                'principal': 'PRINCIPAL' in roles,
+                'faculty': ('CLASS_TEACHER' in roles or 'SUBJECT_TEACHER' in roles),
+                'student': 'STUDENT' in roles,
+                'parent': 'PARENT' in roles,
+                'semester_roles': {str(initial_sem): roles},
+            }
+
+            for course in Course.objects.filter(is_active=True):
+                ac, created = AcademicClass.objects.get_or_create(
+                    academic_year=ay,
+                    course=course,
+                    year_number=year_num,
+                    defaults={
+                        'active_semester': initial_sem,
+                        'active_semesters': [initial_sem],
+                        'university_start_date': s_date,
+                        'portal_sync_config': sync_cfg,
+                        'is_active': True,
+                    }
+                )
+                if created:
+                    created_classes += 1
+
+                CourseBasket.objects.get_or_create(
+                    academic_class=ac,
+                    semester_number=initial_sem,
+                    name=f"{course.code} Semester {initial_sem} Basket",
+                    defaults={
+                        'registration_start': now,
+                        'registration_end': now + timedelta(days=45),
+                        'required_courses_count': 4 if initial_sem <= 3 else 6,
+                        'is_active': True,
+                    }
+                )
+
+            self._notify_targeted_roles(
+                sender=request.user,
+                roles=roles,
+                title=f"New Academic Batch Activated: {batch_name}",
+                message=f"System Admin initialized {batch_name} (Semester {initial_sem}). Portal access is now open."
+            )
+
+        return Response({
+            "status": "success",
+            "message": f"Batch '{batch_name}' created with Semester {initial_sem} enabled across {created_classes} cohorts.",
+            "batch_id": ay.id
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post', 'patch'], url_path='edit-batch')
+    def edit_batch(self, request, pk=None):
+        ay = AcademicYear.objects.filter(pk=pk).first()
+        if not ay:
+            return Response({"detail": "Batch not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        name = str(request.data.get('name') or '').strip().replace('–', '-')
+        start_date_str = request.data.get('start_date')
+        end_date_str = request.data.get('end_date')
+
+        if not name:
+            return Response({"detail": "Batch name is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if AcademicYear.objects.filter(name__iexact=name).exclude(pk=ay.pk).exists():
+            return Response({"detail": f"Another batch named '{name}' already exists."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            if start_date_str:
+                ay.start_date = date.fromisoformat(str(start_date_str))
+            if end_date_str:
+                ay.end_date = date.fromisoformat(str(end_date_str))
+        except ValueError:
+            return Response({"detail": "Invalid date format. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
+
+        ay.name = name
+        ay.save()
+
+        return Response({
+            "status": "success",
+            "message": f"Batch '{ay.name}' updated successfully."
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='toggle-semester')
+    def toggle_semester(self, request, pk=None):
+        ay = AcademicYear.objects.filter(pk=pk).first()
+        if not ay:
+            return Response({"detail": "Batch not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        sem_num = int(request.data.get('semester_number') or 0)
+        if not (1 <= sem_num <= 8):
+            return Response({"detail": "Semester number must be between 1 and 8."}, status=status.HTTP_400_BAD_REQUEST)
+
+        enabled = bool(request.data.get('enabled'))
+        roles = request.data.get('roles')
+        if not isinstance(roles, list):
+            roles = ALL_PORTAL_ROLES if enabled else []
+
+        start_date_str = request.data.get('start_date')
+        try:
+            u_start_date = date.fromisoformat(start_date_str) if start_date_str else timezone.localdate()
+        except ValueError:
+            u_start_date = timezone.localdate()
+
+        target_year_num = max(1, min(4, (sem_num - 1) // 2 + 1))
+        now = timezone.now()
+
+        basket_field_names = {f.name for f in CourseBasket._meta.get_fields()}
+        class_field_names = {f.name for f in AcademicClass._meta.get_fields()}
+
+        try:
+            with transaction.atomic():
+                if enabled:
+                    was_already_active = CourseBasket.objects.filter(
+                        academic_class__academic_year=ay,
+                        semester_number=sem_num,
+                        is_active=True
+                    ).exists()
+
+                    for course in Course.objects.filter(is_active=True):
+                        if hasattr(course, 'total_semesters') and (course.total_semesters or 8) < sem_num:
+                            course.total_semesters = max(sem_num, 8)
+                            course.save(update_fields=['total_semesters'])
+
+                        # Match exact study year so CourseBasket.clean() passes
+                        ac = AcademicClass.objects.filter(
+                            academic_year=ay,
+                            course=course,
+                            year_number=target_year_num,
+                        ).first()
+                        if not ac:
+                            ac_kwargs = {
+                                'academic_year': ay,
+                                'course': course,
+                                'year_number': target_year_num,
+                                'is_active': True,
+                            }
+                            if 'active_semester' in class_field_names:
+                                ac_kwargs['active_semester'] = sem_num
+                            if 'active_semesters' in class_field_names:
+                                ac_kwargs['active_semesters'] = [sem_num]
+                            if 'university_start_date' in class_field_names:
+                                ac_kwargs['university_start_date'] = u_start_date
+                            ac = AcademicClass.objects.create(**ac_kwargs)
+
+                        existing_baskets = CourseBasket.objects.filter(
+                            academic_class=ac,
+                            semester_number=sem_num,
+                        )
+                        if existing_baskets.exists():
+                            existing_baskets.update(is_active=True)
+                        else:
+                            cb_kwargs = {
+                                'academic_class': ac,
+                                'semester_number': sem_num,
+                                'name': f"{course.code} Semester {sem_num} Basket",
+                                'is_active': True,
+                            }
+                            if 'registration_start' in basket_field_names:
+                                cb_kwargs['registration_start'] = now
+                            if 'registration_end' in basket_field_names:
+                                cb_kwargs['registration_end'] = now + timedelta(days=45)
+                            if 'required_courses_count' in basket_field_names:
+                                cb_kwargs['required_courses_count'] = 4 if sem_num <= 3 else 6
+                            CourseBasket.objects.create(**cb_kwargs)
+
+                    all_batch_classes = AcademicClass.objects.filter(academic_year=ay)
+                    for ac in all_batch_classes:
+                        sems = set(ac.active_semesters or [])
+                        sems.add(sem_num)
+                        sorted_sems = sorted(list(sems))
+
+                        cfg = dict(ac.portal_sync_config or {'hod': True, 'principal': True, 'faculty': True, 'student': True, 'parent': True})
+                        sem_roles = dict(cfg.get('semester_roles', {}))
+                        sem_roles[str(sem_num)] = roles
+                        cfg['semester_roles'] = sem_roles
+                        cfg['hod'] = 'HOD' in roles
+                        cfg['principal'] = 'PRINCIPAL' in roles
+                        cfg['faculty'] = ('CLASS_TEACHER' in roles or 'SUBJECT_TEACHER' in roles)
+                        cfg['student'] = 'STUDENT' in roles
+                        cfg['parent'] = 'PARENT' in roles
+
+                        update_fields = {'is_active': True}
+                        if 'active_semester' in class_field_names:
+                            update_fields['active_semester'] = sem_num
+                        if 'active_semesters' in class_field_names:
+                            update_fields['active_semesters'] = sorted_sems
+                        if 'university_start_date' in class_field_names:
+                            update_fields['university_start_date'] = u_start_date
+                        if 'portal_sync_config' in class_field_names:
+                            update_fields['portal_sync_config'] = cfg
+
+                        AcademicClass.objects.filter(pk=ac.pk).update(**update_fields)
+
+                    if not was_already_active and roles:
+                        role_names = ', '.join(r.replace('_', ' ').title() for r in roles)
+                        self._notify_targeted_roles(
+                            sender=request.user,
+                            roles=roles,
+                            title=f"Semester {sem_num} Enabled ({ay.name})",
+                            message=f"Admin enabled Semester {sem_num} for {ay.name} Batch (Open for: {role_names})."
+                        )
+                else:
+                    CourseBasket.objects.filter(
+                        academic_class__academic_year=ay,
+                        semester_number=sem_num,
+                    ).update(is_active=False)
+
+                    all_batch_classes = AcademicClass.objects.filter(academic_year=ay)
+                    for ac in all_batch_classes:
+                        sems = set(ac.active_semesters or [])
+                        sems.discard(sem_num)
+                        sorted_sems = sorted(list(sems))
+
+                        cfg = dict(ac.portal_sync_config or {})
+                        sem_roles = dict(cfg.get('semester_roles', {}))
+                        sem_roles.pop(str(sem_num), None)
+                        cfg['semester_roles'] = sem_roles
+
+                        update_kwargs = {}
+                        if 'active_semesters' in class_field_names:
+                            update_kwargs['active_semesters'] = sorted_sems
+                        if 'portal_sync_config' in class_field_names:
+                            update_kwargs['portal_sync_config'] = cfg
+                        if sorted_sems and 'active_semester' in class_field_names:
+                            update_kwargs['active_semester'] = max(sorted_sems)
+                        elif not sorted_sems:
+                            update_kwargs['is_active'] = False
+
+                        if update_kwargs:
+                            AcademicClass.objects.filter(pk=ac.pk).update(**update_kwargs)
+
+            state_text = "ON (Active)" if enabled else "OFF (Disabled)"
+            return Response({
+                "status": "success",
+                "message": f"Semester {sem_num} for {ay.name} is now {state_text}."
+            }, status=status.HTTP_200_OK)
+
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            return Response(
+                {"detail": f"Toggle semester failed: {str(exc)}"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+    @action(detail=True, methods=['get'], url_path='delete-impact')
+    def delete_impact(self, request, pk=None):
+        ay = AcademicYear.objects.filter(pk=pk).first()
+        if not ay:
+            return Response({"detail": "Batch not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        from students.models import StudentAcademicEnrollment
+        classes_count = AcademicClass.objects.filter(academic_year=ay).count()
+        baskets_count = CourseBasket.objects.filter(academic_class__academic_year=ay).count()
+        students_count = (
+            StudentAcademicEnrollment.objects.filter(academic_class__academic_year=ay)
+            .values('student_id')
+            .distinct()
+            .count()
+        )
+
+        return Response({
+            "batch_id": ay.id,
+            "batch_name": ay.name,
+            "classes_count": classes_count,
+            "baskets_count": baskets_count,
+            "students_count": students_count,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post', 'delete'], url_path='delete-batch')
+    def delete_batch(self, request, pk=None):
+        ay = AcademicYear.objects.filter(pk=pk).first()
+        if not ay:
+            return Response({"detail": "Batch not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        batch_name = ay.name
+        from django.apps import apps
+        from students.models import (
+            StudentAcademicEnrollment,
+            StudentSubjectEnrollment,
+            StudentFine,
+        )
+        from attendance.models import AttendanceRecord, AttendanceSession
+        from faculty.models import TeacherAssignment, ClassTeacherAssignment
+
+        def purge_reverse_relations(qs_or_ids, target_model):
+            for model in apps.get_models():
+                for field in model._meta.get_fields():
+                    if getattr(field, 'is_relation', False) and not field.auto_created:
+                        if getattr(field, 'related_model', None) == target_model:
+                            sub_qs = model.objects.filter(**{f"{field.name}__in": qs_or_ids})
+                            if sub_qs.exists():
+                                purge_reverse_relations(sub_qs, model)
+                                sub_qs.delete()
+
+        try:
+            with transaction.atomic():
+                classes = AcademicClass.objects.filter(academic_year=ay)
+                enrollments = StudentAcademicEnrollment.objects.filter(academic_class__in=classes)
+
+                purge_reverse_relations(enrollments, StudentAcademicEnrollment)
+                StudentSubjectEnrollment.objects.filter(student_academic_enrollment__in=enrollments).delete()
+                StudentFine.objects.filter(enrollment__in=enrollments).delete()
+                AttendanceRecord.objects.filter(enrollment__in=enrollments).delete()
+                enrollments.delete()
+
+                sessions = AttendanceSession.objects.filter(academic_class__in=classes)
+                purge_reverse_relations(sessions, AttendanceSession)
+                sessions.delete()
+
+                assignments = TeacherAssignment.objects.filter(academic_class__in=classes)
+                purge_reverse_relations(assignments, TeacherAssignment)
+                assignments.delete()
+
+                ClassTeacherAssignment.objects.filter(academic_class__in=classes).delete()
+
+                baskets = CourseBasket.objects.filter(academic_class__in=classes)
+                basket_items = CourseBasketItem.objects.filter(course_basket__in=baskets)
+                purge_reverse_relations(basket_items, CourseBasketItem)
+                basket_items.delete()
+                purge_reverse_relations(baskets, CourseBasket)
+                baskets.delete()
+
+                purge_reverse_relations(classes, AcademicClass)
+                classes.delete()
+
+                ay_qs = AcademicYear.objects.filter(pk=ay.pk)
+                purge_reverse_relations(ay_qs, AcademicYear)
+                ay.delete()
+
+            return Response({
+                "status": "success",
+                "message": f"Batch '{batch_name}' and all its linked records were permanently deleted."
+            }, status=status.HTTP_200_OK)
+
+        except Exception as exc:
+            return Response(
+                {"detail": f"Delete failed: {str(exc)}"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+    def _notify_targeted_roles(self, sender, roles, title, message):
+        target_user_roles = set()
+        if 'HOD' in roles:
+            target_user_roles.add(CustomUser.Role.HOD)
+        if 'PRINCIPAL' in roles:
+            target_user_roles.add(CustomUser.Role.PRINCIPAL)
+        if 'CLASS_TEACHER' in roles or 'SUBJECT_TEACHER' in roles:
+            target_user_roles.add(CustomUser.Role.TEACHER)
+        if 'STUDENT' in roles:
+            target_user_roles.add(CustomUser.Role.STUDENT)
+        if 'PARENT' in roles and hasattr(CustomUser.Role, 'PARENT'):
+            target_user_roles.add(CustomUser.Role.PARENT)
+
+        if not target_user_roles:
+            return
+
+        recipients = CustomUser.objects.filter(
+            role__in=list(target_user_roles),
+            is_active=True
+        ).exclude(id=sender.id)
+
+        for u in recipients:
+            Notification.objects.create(
+                recipient=u,
+                sender=sender,
+                title=title,
+                message=message,
+                notification_type=Notification.NotificationType.SYSTEM,
+                status='PUBLISHED'
+            )

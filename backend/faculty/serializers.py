@@ -103,8 +103,8 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
     def get_phone_number(self, obj):
         user = getattr(obj, 'user', None)
         if user:
-            return getattr(user, 'phone_number', None) or getattr(user, 'phone', None) or "+91 94470 11842"
-        return "+91 94470 11842"
+            return getattr(user, 'phone_number', None) or getattr(user, 'phone', None) or "phone not available"
+        return "phone not available"
 
     def get_designation(self, obj):
         user = getattr(obj, 'user', None)
@@ -340,8 +340,6 @@ class TeacherAssignmentSerializer(serializers.ModelSerializer):
                         })
 
         return attrs
-
-# 🔥 ശരിയാക്കിയ ഫാക്കൽറ്റി മെമ്പർ സീരിയലൈസർ (User + TeacherProfile സേഫ് കണക്ഷൻ)
 class FacultyMemberSerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField()
     designation = serializers.SerializerMethodField()
@@ -355,7 +353,7 @@ class FacultyMemberSerializer(serializers.ModelSerializer):
         return name or obj.username
 
     def get_designation(self, obj):
-        # TeacherProfile-ൽ നിന്നോ User-ൽ നിന്നോ സുരക്ഷിതമായി designation എടുക്കുന്നു
+      
         profile = getattr(obj, 'teacher_profile', None) or getattr(obj, 'teacherprofile', None)
         if profile and getattr(profile, 'designation', None):
             return profile.designation

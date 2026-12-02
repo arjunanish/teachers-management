@@ -1,0 +1,347 @@
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  Users,
+  TrendingUp,
+  FileEdit,
+  Award,
+  BookOpen,
+  Layers,
+  Loader2,
+} from 'lucide-react';
+import { subjectTeacherService } from '../../api/subjectTeacher';
+
+const HUB_CARDS = [
+  {
+    key: 'CLASS_LIST',
+    title: 'Class List & Overview',
+    subtitle: 'View all students in this class, their details, and overall class stats.',
+    icon: Users,
+    to: '/subject-teacher/students/class-list',
+    iconBg: 'bg-blue-50 text-blue-600 border-blue-100',
+    badgeBg: 'bg-blue-50 text-blue-700 border-blue-200',
+    badgeType: 'SEM',
+  },
+  {
+    key: 'INTERNAL_MARKS',
+    title: 'Internal Mark Entry & Reports',
+    subtitle: 'Manage and view internal assessments, test scores, and progress.',
+    icon: TrendingUp,
+    to: '/subject-teacher/students/internal-marks',
+    iconBg: 'bg-violet-50 text-violet-600 border-violet-100',
+    badgeBg: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    badgeLabel: 'Continuous',
+  },
+  {
+    key: 'ASSIGNMENTS',
+    title: 'Assignment Management',
+    subtitle: 'Create, collect, grade, and review student assignments.',
+    icon: FileEdit,
+    to: '/subject-teacher/students/assignments',
+    iconBg: 'bg-amber-50 text-amber-600 border-amber-100',
+    badgeBg: 'bg-amber-50 text-amber-800 border-amber-200',
+    badgeType: 'SEM',
+  },
+  {
+    key: 'TERM_RESULTS',
+    title: 'Term Exam Results',
+    subtitle: 'View and publish end-of-term examination marks.',
+    icon: Award,
+    to: '/subject-teacher/students/term-results',
+    iconBg: 'bg-emerald-50 text-emerald-700 border-emerald-100',
+    badgeBg: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    badgeLabel: 'Exam',
+  },
+  {
+    key: 'COURSE_NOTES',
+    title: 'Course Notes & Materials',
+    subtitle: 'Upload and share study resources, notes, and presentations.',
+    icon: BookOpen,
+    to: '/subject-teacher/students/course-notes',
+    iconBg: 'bg-teal-50 text-teal-700 border-teal-100',
+    badgeBg: 'bg-slate-100 text-slate-700 border-slate-200',
+    badgeLabel: 'Materials',
+  },
+];
+
+export default function SubjectTeacherClasses() {
+  const navigate = useNavigate();
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const [subjects, setSubjects] = useState([]);
+  const [years, setYears] = useState([]);
+  const [semesters, setSemesters] = useState([]);
+
+  const [selectedYear, setSelectedYear] = useState('');
+  const [selectedSemester, setSelectedSemester] = useState('');
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState('');
+
+  const loadOptions = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError('');
+      const data = await subjectTeacherService.getSubjectOptions();
+      const yrs = Array.isArray(data?.years) ? data.years : [];
+      const sems = Array.isArray(data?.semesters) ? data.semesters : [];
+      const subs = Array.isArray(data?.subjects) ? data.subjects : [];
+
+      setYears(yrs);
+      setSemesters(sems);
+      setSubjects(subs);
+
+      if (subs.length > 0) {
+        const first = subs[0];
+        const yrVal = String(first.year_number ?? '');
+        const semVal = String(first.semester_number ?? '');
+        setSelectedYear(yrVal);
+        setSelectedSemester(semVal);
+        setSelectedAssignmentId(String(first.assignment_id ?? ''));
+      }
+    } catch (err) {
+      console.error('Failed to load subject options:', err);
+      setError(
+        err?.response?.data?.detail || err?.message || 'Unable to load classes & subjects.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOptions();
+  }, [loadOptions]);
+
+  const availableSemesters = useMemo(() => {
+    if (!selectedYear) return semesters;
+    return semesters.filter((s) => String(s.year_number) === String(selectedYear));
+  }, [semesters, selectedYear]);
+
+  const availableSubjects = useMemo(() => {
+    return subjects.filter((s) => {
+      const yrOk = !selectedYear || String(s.year_number) === String(selectedYear);
+      const semOk = !selectedSemester || String(s.semester_number) === String(selectedSemester);
+      return yrOk && semOk;
+    });
+  }, [subjects, selectedYear, selectedSemester]);
+
+  const activeSubject = useMemo(
+    () =>
+      subjects.find((s) => String(s.assignment_id) === String(selectedAssignmentId)) || null,
+    [subjects, selectedAssignmentId]
+  );
+
+  const handleYearChange = (yr) => {
+    setSelectedYear(yr);
+    const matchingSems = semesters.filter((s) => String(s.year_number) === String(yr));
+    const nextSem = matchingSems[0] ? String(matchingSems[0].semester_number) : '';
+    setSelectedSemester(nextSem);
+
+    const matchingSubs = subjects.filter(
+      (sub) => String(sub.year_number) === String(yr) && String(sub.semester_number) === nextSem
+    );
+    setSelectedAssignmentId(matchingSubs[0] ? String(matchingSubs[0].assignment_id) : '');
+  };
+
+  const handleSemesterChange = (sem) => {
+    setSelectedSemester(sem);
+    const matchingSubs = subjects.filter((sub) => {
+      const yrOk = !selectedYear || String(sub.year_number) === String(selectedYear);
+      const semOk = !sem || String(sub.semester_number) === String(sem);
+      return yrOk && semOk;
+    });
+    setSelectedAssignmentId(matchingSubs[0] ? String(matchingSubs[0].assignment_id) : '');
+  };
+
+  const handleCardNavigate = (card) => {
+    if (!activeSubject) return;
+    navigate(card.to, {
+      state: {
+        section: card.key,
+        yearNumber: selectedYear,
+        semesterNumber: selectedSemester,
+        assignmentId: activeSubject.assignment_id,
+        subject: activeSubject,
+      },
+    });
+  };
+
+  if (loading) {
+    return (
+      <div className="py-20 flex flex-col items-center justify-center gap-2 text-slate-600">
+        <Loader2 className="w-6 h-6 animate-spin text-[#085447]" />
+        <span className="text-xs font-semibold">Loading My Classes...</span>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="bg-white rounded-2xl border border-rose-200 p-6 text-center space-y-3 max-w-md mx-auto my-8">
+        <p className="text-xs font-bold text-rose-700">{error}</p>
+        <button
+          type="button"
+          onClick={loadOptions}
+          className="px-4 py-2 rounded-xl bg-[#085447] text-white text-xs font-semibold cursor-pointer"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  const semBadgeText = activeSubject?.semester_number
+    ? `Sem ${activeSubject.semester_number}`
+    : selectedSemester
+    ? `Sem ${selectedSemester}`
+    : '';
+
+  return (
+    <div className="space-y-5 text-slate-800">
+      {/* Header & Cascading Year -> Semester -> Subject Dropdowns */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900">My Classes</h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {activeSubject
+                ? `${activeSubject.subject_name} (${activeSubject.subject_code}) · ${activeSubject.class_name}`
+                : 'Select Year, Semester, and Subject allocated to you'}
+            </p>
+          </div>
+
+          {activeSubject && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 border border-slate-200/80 text-[11px] font-bold text-slate-700 self-start sm:self-auto">
+              <Layers className="w-3.5 h-3.5 text-[#085447]" />
+              <span>
+                Year {activeSubject.year_number} · Sem {activeSubject.semester_number}
+              </span>
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 pt-3 border-t border-slate-100">
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1.5">
+              Year
+            </label>
+            <select
+              value={selectedYear}
+              onChange={(e) => handleYearChange(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
+            >
+              <option value="">Select Year</option>
+              {years.map((y) => (
+                <option key={y.year_number} value={String(y.year_number)}>
+                  {y.label || `Year ${y.year_number}`}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1.5">
+              Semester
+            </label>
+            <select
+              value={selectedSemester}
+              disabled={!selectedYear}
+              onChange={(e) => handleSemesterChange(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:border-[#085447]"
+            >
+              <option value="">Select Semester</option>
+              {availableSemesters.map((sem) => (
+                <option key={sem.semester_number} value={String(sem.semester_number)}>
+                  {sem.label || `Semester ${sem.semester_number}`}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1.5">
+              Subject
+            </label>
+            <select
+              value={selectedAssignmentId}
+              disabled={!selectedSemester}
+              onChange={(e) => setSelectedAssignmentId(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:border-[#085447]"
+            >
+              <option value="">Select Subject</option>
+              {availableSubjects.map((sub) => (
+                <option key={sub.assignment_id} value={String(sub.assignment_id)}>
+                  {sub.subject_name} ({sub.subject_code})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Hub Cards Grid (Matches reference card proportions, badges, spacing & View Details CTA) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        {HUB_CARDS.map((card, idx) => {
+          const Icon = card.icon;
+          const badgeText =
+            card.badgeType === 'SEM' && semBadgeText ? semBadgeText : card.badgeLabel || '';
+          const isPrimaryHighlight = idx === 0 && Boolean(activeSubject);
+
+          return (
+            <div
+              key={card.key}
+              onClick={() => activeSubject && handleCardNavigate(card)}
+              className={`bg-white rounded-2xl p-5 flex flex-col justify-between min-h-[188px] transition ${
+                isPrimaryHighlight
+                  ? 'border-2 border-[#085447]/70 shadow-sm'
+                  : 'border border-slate-200/85 shadow-2xs hover:border-slate-300 hover:shadow-xs'
+              } ${activeSubject ? 'cursor-pointer' : 'opacity-60'}`}
+            >
+              <div className="space-y-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div
+                    className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${card.iconBg}`}
+                  >
+                    <Icon className="w-5 h-5" />
+                  </div>
+
+                  {badgeText && (
+                    <span
+                      className={`px-2.5 py-0.5 rounded-md border text-[11px] font-bold shrink-0 ${card.badgeBg}`}
+                    >
+                      {badgeText}
+                    </span>
+                  )}
+                </div>
+
+                <div>
+                  <h2 className="text-[15px] font-bold text-slate-900 leading-snug">
+                    {card.title}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                    {card.subtitle}
+                  </p>
+                </div>
+              </div>
+
+              <div className="pt-4">
+                <button
+                  type="button"
+                  disabled={!activeSubject}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleCardNavigate(card);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 transition disabled:opacity-50 cursor-pointer"
+                >
+                  View Details
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

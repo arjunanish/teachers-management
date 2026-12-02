@@ -1,10 +1,9 @@
-// frontend/src/pages/class_teacher/student/TeacherAttendance.jsx
-import React, { useState, useEffect, useMemo } from 'react';
-import { 
-  Users, CheckCircle2, XCircle, AlertTriangle, Calendar, 
-  Save, RefreshCw, BarChart2, ChevronLeft, ChevronRight,
-  Check, X, Ban, Download, FileText, Clock, Info,
-  BookOpen, CheckSquare, Search, Award
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  Users, CheckCircle2, XCircle, AlertTriangle, Calendar,
+  Save, BarChart2, ChevronLeft, ChevronRight,
+  Check, X, Ban, Clock, Info,
+  BookOpen, CheckSquare, Search, Layers
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
@@ -28,6 +27,11 @@ export default function TeacherAttendance() {
   };
 
   const [selectedDate, setSelectedDate] = useState(getTodayISO());
+
+  // Admin-Enabled Governance Semesters
+  const [enabledSemesters, setEnabledSemesters] = useState([]);
+  const [activeCurrentSemester, setActiveCurrentSemester] = useState(null);
+  const [selectedSemester, setSelectedSemester] = useState('');
 
   // -------------------------------------------------------------
   // PART 1: DAILY CLASS ATTENDANCE STATE
@@ -65,32 +69,64 @@ export default function TeacherAttendance() {
   const [lectureSearch, setLectureSearch] = useState('');
   const [lectureLoading, setLectureLoading] = useState(false);
 
+  // Whether the user is viewing a previous semester (read-only historical mode)
+  const isViewingPreviousSemester = useMemo(() => {
+    if (!selectedSemester || !activeCurrentSemester) return false;
+    return Number(selectedSemester) < Number(activeCurrentSemester);
+  }, [selectedSemester, activeCurrentSemester]);
+
   // -------------------------------------------------------------
-  // DATA FETCHING: DAILY ATTENDANCE
+  // DATA FETCHING: GOVERNANCE SEMESTERS + DAILY ATTENDANCE
   // -------------------------------------------------------------
-  const fetchDailyAttendance = async (dateStr) => {
+  const fetchDailyAttendance = useCallback(async (dateStr, semOverride = null) => {
     try {
       setLoading(true);
       setError(null);
 
-      // Fetch both daily session details and register analytics in parallel
-      const [dailyRes, regRes] = await Promise.all([
-        teacherService.getDailyAttendanceSession({ date: dateStr }).catch(err => {
+      const queryParams = { date: dateStr };
+      if (semOverride) {
+        queryParams.semester = semOverride;
+      }
+
+      const rosterParams = semOverride ? { semester: semOverride } : {};
+
+      const [rosterRes, dailyRes, regRes] = await Promise.all([
+        apiClient.get('/students/class-roster/', { params: rosterParams }).catch(() => null),
+        teacherService.getDailyAttendanceSession(queryParams).catch((err) => {
           console.warn('Daily session error:', err);
           return null;
         }),
-        teacherService.getClassAttendanceRegister({ date: dateStr }).catch(err => {
+        teacherService.getClassAttendanceRegister(queryParams).catch((err) => {
           console.warn('Register error:', err);
           return null;
         })
       ]);
 
+      let resolvedSem = semOverride;
+      if (rosterRes?.data) {
+        const rData = rosterRes.data;
+        const sems = Array.isArray(rData.enabled_semesters)
+          ? rData.enabled_semesters.map(Number).sort((a, b) => a - b)
+          : rData.active_semester
+          ? [Number(rData.active_semester)]
+          : [];
+        setEnabledSemesters(sems);
+
+        const latestSem = sems.length > 0 ? sems[sems.length - 1] : Number(rData.active_semester || 1);
+        setActiveCurrentSemester(latestSem);
+
+        if (!resolvedSem) {
+          resolvedSem = String(rData.active_semester || latestSem);
+          setSelectedSemester(resolvedSem);
+        }
+      }
+
       if (dailyRes) {
         setDailySessionData(dailyRes);
-        setDailyClassInfo(dailyRes.class_info || null);
+        setDailyClassInfo(dailyRes.class_info || rosterRes?.data || null);
 
         const initialMap = {};
-        (dailyRes.records || []).forEach(r => {
+        (dailyRes.records || []).forEach((r) => {
           initialMap[r.enrollment_id] = {
             status: r.status !== undefined ? r.status : null,
             late_time: r.late_time || '',
@@ -98,6 +134,22 @@ export default function TeacherAttendance() {
           };
         });
         setDailyRecords(initialMap);
+      } else if (rosterRes?.data?.students) {
+        setDailySessionData(null);
+        setDailyClassInfo({
+          id: rosterRes.data.class_id,
+          name: rosterRes.data.class_name,
+          total_students: rosterRes.data.total_students
+        });
+        const fallbackMap = {};
+        rosterRes.data.students.forEach((st) => {
+          fallbackMap[st.enrollment_id] = {
+            status: st.today_status && st.today_status !== 'NOT_MARKED' ? st.today_status : null,
+            late_time: st.late_time || '',
+            remarks: ''
+          };
+        });
+        setDailyRecords(fallbackMap);
       }
 
       if (regRes) {
@@ -105,10 +157,19 @@ export default function TeacherAttendance() {
         if (!dailyRes && regRes.class_info) {
           setDailyClassInfo(regRes.class_info);
         }
+      } else if (rosterRes?.data?.students) {
+        setRegisterData((prev) => ({
+          ...prev,
+          class_info: {
+            id: rosterRes.data.class_id,
+            name: rosterRes.data.class_name,
+            total_students: rosterRes.data.total_students
+          },
+          students: rosterRes.data.students
+        }));
       }
 
-      if (!dailyRes && !regRes) {
-        // Teacher may not be a class teacher, default to lecture mode
+      if (!dailyRes && !regRes && !rosterRes?.data?.is_class_teacher) {
         setAttendanceType('lecture');
       }
     } catch (err) {
@@ -116,7 +177,7 @@ export default function TeacherAttendance() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   // -------------------------------------------------------------
   // DATA FETCHING: SUBJECT LECTURE ASSIGNMENTS & ROSTER
@@ -135,24 +196,25 @@ export default function TeacherAttendance() {
     }
   };
 
-  const fetchLectureRoster = async (assignmentId) => {
+  const fetchLectureRoster = async (assignmentId, semOverride = null) => {
     if (!assignmentId) return;
     try {
       setLectureLoading(true);
-      const assignment = myAssignments.find(a => String(a.id) === String(assignmentId));
+      const assignment = myAssignments.find((a) => String(a.id) === String(assignmentId));
       const classId = assignment?.academic_class || assignment?.academic_class_id || assignment?.class_id;
 
       if (!classId) return;
 
-      const res = await apiClient.get('/students/class-roster/', {
-        params: { class_id: classId }
-      });
+      const params = { class_id: classId };
+      if (semOverride) params.semester = semOverride;
+
+      const res = await apiClient.get('/students/class-roster/', { params });
 
       const students = res.data?.students || [];
       setLectureStudents(students);
 
       const initLectureMap = {};
-      students.forEach(st => {
+      students.forEach((st) => {
         initLectureMap[st.enrollment_id || st.id] = {
           status: null,
           late_time: '',
@@ -168,15 +230,24 @@ export default function TeacherAttendance() {
   };
 
   useEffect(() => {
-    fetchDailyAttendance(selectedDate);
+    fetchDailyAttendance(selectedDate, selectedSemester || null);
     fetchLectureAssignments();
-  }, [selectedDate]);
+  }, [selectedDate, fetchDailyAttendance]);
 
   useEffect(() => {
     if (selectedAssignmentId && myAssignments.length > 0) {
-      fetchLectureRoster(selectedAssignmentId);
+      fetchLectureRoster(selectedAssignmentId, selectedSemester || null);
     }
-  }, [selectedAssignmentId, myAssignments]);
+  }, [selectedAssignmentId, myAssignments, selectedSemester]);
+
+  const handleSemesterChange = (newSem) => {
+    setSelectedSemester(newSem);
+    setCurrentPage(1);
+    if (activeCurrentSemester && Number(newSem) < Number(activeCurrentSemester)) {
+      setViewMode('register');
+    }
+    fetchDailyAttendance(selectedDate, newSem);
+  };
 
   // Helpers
   const changeDateBy = (days) => {
@@ -202,7 +273,7 @@ export default function TeacherAttendance() {
       .split(/\s+/)
       .filter(Boolean)
       .slice(0, 2)
-      .map(n => n[0])
+      .map((n) => n[0])
       .join('')
       .toUpperCase() || 'ST';
   };
@@ -212,9 +283,9 @@ export default function TeacherAttendance() {
   // -------------------------------------------------------------
   const handleDailyMarkAll = (status) => {
     const nowStr = new Date().toTimeString().slice(0, 5);
-    setDailyRecords(prev => {
+    setDailyRecords((prev) => {
       const updated = { ...prev };
-      Object.keys(updated).forEach(id => {
+      Object.keys(updated).forEach((id) => {
         updated[id] = {
           ...updated[id],
           status,
@@ -226,9 +297,9 @@ export default function TeacherAttendance() {
   };
 
   const handleDailyClearAll = () => {
-    setDailyRecords(prev => {
+    setDailyRecords((prev) => {
       const updated = { ...prev };
-      Object.keys(updated).forEach(id => {
+      Object.keys(updated).forEach((id) => {
         updated[id] = { ...updated[id], status: null, late_time: '', remarks: '' };
       });
       return updated;
@@ -237,7 +308,7 @@ export default function TeacherAttendance() {
 
   const handleDailyStatus = (enrollmentId, status) => {
     const nowStr = new Date().toTimeString().slice(0, 5);
-    setDailyRecords(prev => ({
+    setDailyRecords((prev) => ({
       ...prev,
       [enrollmentId]: {
         ...prev[enrollmentId],
@@ -248,7 +319,7 @@ export default function TeacherAttendance() {
   };
 
   const handleDailyLateTime = (enrollmentId, late_time) => {
-    setDailyRecords(prev => ({
+    setDailyRecords((prev) => ({
       ...prev,
       [enrollmentId]: {
         ...prev[enrollmentId],
@@ -258,7 +329,7 @@ export default function TeacherAttendance() {
   };
 
   const handleDailyRemark = (enrollmentId, remarks) => {
-    setDailyRecords(prev => ({
+    setDailyRecords((prev) => ({
       ...prev,
       [enrollmentId]: {
         ...prev[enrollmentId],
@@ -277,16 +348,14 @@ export default function TeacherAttendance() {
         throw new Error('Target academic class not identified.');
       }
 
-      // 1. Strict Validation: Ensure every student has an explicit marked status
       const unmarkedStudents = Object.entries(dailyRecords).filter(([_, rec]) => !rec.status);
       if (unmarkedStudents.length > 0) {
         throw new Error(`Please complete marking for all students before saving. ${unmarkedStudents.length} student(s) remain unmarked.`);
       }
 
-      // 2. Strict Validation: Ensure every late student has arrival time
       const missingLate = Object.entries(dailyRecords).filter(([_, rec]) => rec.status === 'LATE' && !rec.late_time);
       if (missingLate.length > 0) {
-        throw new Error(`Please enter the arrival time for all students marked Late.`);
+        throw new Error('Please enter the arrival time for all students marked Late.');
       }
 
       const recordsPayload = Object.entries(dailyRecords).map(([enrId, rec]) => ({
@@ -298,13 +367,14 @@ export default function TeacherAttendance() {
 
       await teacherService.markDailyAttendanceSession({
         academic_class_id: targetClassId,
+        semester: selectedSemester ? parseInt(selectedSemester, 10) : undefined,
         date: selectedDate,
         records: recordsPayload
       });
 
       setSuccessMsg('Daily class attendance saved successfully to database!');
       setTimeout(() => setSuccessMsg(null), 4000);
-      await fetchDailyAttendance(selectedDate);
+      await fetchDailyAttendance(selectedDate, selectedSemester || null);
     } catch (err) {
       setError(err?.response?.data?.detail || err.message || 'Failed to save daily attendance. 24-hour edit window may be expired.');
     } finally {
@@ -317,9 +387,9 @@ export default function TeacherAttendance() {
   // -------------------------------------------------------------
   const handleLectureMarkAll = (status) => {
     const nowStr = new Date().toTimeString().slice(0, 5);
-    setLectureRecords(prev => {
+    setLectureRecords((prev) => {
       const updated = { ...prev };
-      Object.keys(updated).forEach(id => {
+      Object.keys(updated).forEach((id) => {
         updated[id] = {
           ...updated[id],
           status,
@@ -332,7 +402,7 @@ export default function TeacherAttendance() {
 
   const handleLectureSingleStatus = (enrollmentId, status) => {
     const nowStr = new Date().toTimeString().slice(0, 5);
-    setLectureRecords(prev => ({
+    setLectureRecords((prev) => ({
       ...prev,
       [enrollmentId]: {
         ...prev[enrollmentId],
@@ -343,7 +413,7 @@ export default function TeacherAttendance() {
   };
 
   const handleLectureLateTime = (enrollmentId, late_time) => {
-    setLectureRecords(prev => ({
+    setLectureRecords((prev) => ({
       ...prev,
       [enrollmentId]: {
         ...prev[enrollmentId],
@@ -353,7 +423,7 @@ export default function TeacherAttendance() {
   };
 
   const handleLectureSingleRemark = (enrollmentId, remarks) => {
-    setLectureRecords(prev => ({
+    setLectureRecords((prev) => ({
       ...prev,
       [enrollmentId]: {
         ...prev[enrollmentId],
@@ -371,16 +441,14 @@ export default function TeacherAttendance() {
         throw new Error('Please select a subject assignment.');
       }
 
-      // 1. Strict Validation: Ensure all students marked
       const unmarkedStudents = Object.entries(lectureRecords).filter(([_, rec]) => !rec.status);
       if (unmarkedStudents.length > 0) {
         throw new Error(`Please complete marking for all students before submitting. ${unmarkedStudents.length} student(s) remain unmarked.`);
       }
 
-      // 2. Strict Validation: Ensure every late student has arrival time
       const missingLate = Object.entries(lectureRecords).filter(([_, rec]) => rec.status === 'LATE' && !rec.late_time);
       if (missingLate.length > 0) {
-        throw new Error(`Please enter the arrival time for all students marked Late.`);
+        throw new Error('Please enter the arrival time for all students marked Late.');
       }
 
       const recordsPayload = Object.entries(lectureRecords).map(([enrId, rec]) => ({
@@ -416,11 +484,12 @@ export default function TeacherAttendance() {
 
     if (!searchTerm.trim()) return list;
     const q = searchTerm.toLowerCase();
-    return list.filter(s => 
-      (s.name && s.name.toLowerCase().includes(q)) || 
-      (s.username && s.username.toLowerCase().includes(q)) || 
-      (s.email && s.email.toLowerCase().includes(q)) || 
-      String(s.roll_number || '').includes(q) || 
+    return list.filter((s) =>
+      (s.name && s.name.toLowerCase().includes(q)) ||
+      (s.full_name && s.full_name.toLowerCase().includes(q)) ||
+      (s.username && s.username.toLowerCase().includes(q)) ||
+      (s.email && s.email.toLowerCase().includes(q)) ||
+      String(s.roll_number || '').includes(q) ||
       (s.student_id && String(s.student_id).toLowerCase().includes(q))
     );
   }, [dailySessionData, registerData.students, searchTerm]);
@@ -435,13 +504,12 @@ export default function TeacherAttendance() {
   // Daily Marking Live Summary
   const dailyMarkingSummary = useMemo(() => {
     const values = Object.values(dailyRecords);
-    const rawPresent = values.filter(v => v.status === 'PRESENT').length;
-    const absent = values.filter(v => v.status === 'ABSENT').length;
-    const late = values.filter(v => v.status === 'LATE').length;
-    const excused = values.filter(v => v.status === 'EXCUSED').length;
-    const unmarked = values.filter(v => !v.status).length;
+    const rawPresent = values.filter((v) => v.status === 'PRESENT').length;
+    const absent = values.filter((v) => v.status === 'ABSENT').length;
+    const late = values.filter((v) => v.status === 'LATE').length;
+    const excused = values.filter((v) => v.status === 'EXCUSED').length;
+    const unmarked = values.filter((v) => !v.status).length;
     const total = values.length;
-    // Business rule: latecomers are present! present count MUST equal PRESENT + LATE
     const present = rawPresent + late;
     const markedTotal = rawPresent + absent + late + excused;
     const rate = total > 0 && markedTotal > 0 ? ((present / total) * 100).toFixed(1) : '0.0';
@@ -451,13 +519,12 @@ export default function TeacherAttendance() {
   // Lecture Marking Live Summary
   const lectureMarkingSummary = useMemo(() => {
     const values = Object.values(lectureRecords);
-    const rawPresent = values.filter(v => v.status === 'PRESENT').length;
-    const absent = values.filter(v => v.status === 'ABSENT').length;
-    const late = values.filter(v => v.status === 'LATE').length;
-    const excused = values.filter(v => v.status === 'EXCUSED').length;
-    const unmarked = values.filter(v => !v.status).length;
+    const rawPresent = values.filter((v) => v.status === 'PRESENT').length;
+    const absent = values.filter((v) => v.status === 'ABSENT').length;
+    const late = values.filter((v) => v.status === 'LATE').length;
+    const excused = values.filter((v) => v.status === 'EXCUSED').length;
+    const unmarked = values.filter((v) => !v.status).length;
     const total = values.length;
-    // Business rule: latecomers are present! present count MUST equal PRESENT + LATE
     const present = rawPresent + late;
     const markedTotal = rawPresent + absent + late + excused;
     const rate = total > 0 && markedTotal > 0 ? ((present / total) * 100).toFixed(1) : '0.0';
@@ -467,17 +534,17 @@ export default function TeacherAttendance() {
   const filteredLectureStudents = useMemo(() => {
     if (!lectureSearch.trim()) return lectureStudents;
     const q = lectureSearch.toLowerCase();
-    return lectureStudents.filter(s => 
-      (s.name && s.name.toLowerCase().includes(q)) || 
-      (s.full_name && s.full_name.toLowerCase().includes(q)) || 
-      String(s.roll_number || '').includes(q) || 
+    return lectureStudents.filter((s) =>
+      (s.name && s.name.toLowerCase().includes(q)) ||
+      (s.full_name && s.full_name.toLowerCase().includes(q)) ||
+      String(s.roll_number || '').includes(q) ||
       String(s.admission_number || '').toLowerCase().includes(q)
     );
   }, [lectureStudents, lectureSearch]);
 
   const kpi = registerData.kpi || {};
   const currentClassInfo = dailyClassInfo || registerData.class_info || {};
-  const canEditDaily = dailySessionData?.can_edit !== false;
+  const canEditDaily = dailySessionData?.can_edit !== false && !isViewingPreviousSemester;
   const isDailyRecorded = Boolean(dailySessionData?.is_recorded);
 
   return (
@@ -549,21 +616,49 @@ export default function TeacherAttendance() {
       {/* ============================================================== */}
       {attendanceType === 'daily' && (
         <div className="space-y-4 sm:space-y-6">
-          {/* Header Row & View Mode Toggle */}
+          {/* Header Row & Semester + View Mode Toggle */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs">
             <div className="min-w-0">
-              <div className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-teal-50 text-teal-700 border border-teal-200 uppercase tracking-wider mb-1">
-                Class Teacher Daily Session
+              <div className="flex flex-wrap items-center gap-2 mb-1">
+                <span className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-teal-50 text-teal-700 border border-teal-200 uppercase tracking-wider">
+                  Class Teacher Daily Session
+                </span>
+                {isViewingPreviousSemester && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                    Previous Semester Archive (Read-Only)
+                  </span>
+                )}
               </div>
               <h2 className="text-lg sm:text-xl font-bold text-slate-900 truncate">
-                {currentClassInfo.name || 'Assigned Class Cohort'}
+                {currentClassInfo.name || 'Assigned Class Cohort'} {selectedSemester ? `· Semester ${selectedSemester}` : ''}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {formatDateDisplay(selectedDate)} &bull; {currentClassInfo.total_students ?? dailyStudentsList.length} Enrolled Students
               </p>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3">
+            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3">
+              {/* Admin-Enabled Semester Selector */}
+              {enabledSemesters.length > 0 && (
+                <div className="flex items-center justify-between sm:justify-start gap-2 bg-teal-50/70 border border-teal-200 rounded-xl px-3 py-2 sm:py-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                    <span className="text-[11px] font-bold text-teal-800">Semester:</span>
+                  </div>
+                  <select
+                    value={selectedSemester}
+                    onChange={(e) => handleSemesterChange(e.target.value)}
+                    className="bg-transparent text-xs font-extrabold text-teal-950 outline-none cursor-pointer"
+                  >
+                    {enabledSemesters.map((sem) => (
+                      <option key={sem} value={sem}>
+                        Semester {sem} {Number(sem) === Number(activeCurrentSemester) ? '(Current)' : '(Previous)'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {/* Date Selector with < and > */}
               <div className="flex items-center justify-between sm:justify-start bg-slate-50 border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
                 <button
@@ -589,24 +684,26 @@ export default function TeacherAttendance() {
               </div>
 
               {/* View Switch Button */}
-              {viewMode === 'marking' ? (
-                <button
-                  type="button"
-                  onClick={() => setViewMode('register')}
-                  className="flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
-                >
-                  <BarChart2 className="w-4 h-4 text-teal-700 shrink-0" />
-                  <span>View Register &amp; Analytics</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setViewMode('marking')}
-                  className="flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-                >
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Mark Today&apos;s Attendance</span>
-                </button>
+              {!isViewingPreviousSemester && (
+                viewMode === 'marking' ? (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('register')}
+                    className="flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition cursor-pointer"
+                  >
+                    <BarChart2 className="w-4 h-4 text-teal-700 shrink-0" />
+                    <span>View Register &amp; Analytics</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('marking')}
+                    className="flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>Mark Today&apos;s Attendance</span>
+                  </button>
+                )
               )}
             </div>
           </div>
@@ -645,11 +742,13 @@ export default function TeacherAttendance() {
                 </div>
 
                 <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs min-w-0">
-                  <p className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">Monthly Average</p>
+                  <p className="text-[11px] sm:text-xs font-medium text-slate-400 truncate">Semester Average</p>
                   <div className="text-2xl sm:text-3xl font-black text-indigo-700 mt-1">
                     {kpi.monthly_percentage ?? 0.0}%
                   </div>
-                  <p className="text-[11px] sm:text-xs text-slate-400 mt-1 truncate">Current academic month</p>
+                  <p className="text-[11px] sm:text-xs text-slate-400 mt-1 truncate">
+                    {selectedSemester ? `Semester ${selectedSemester}` : 'Current academic month'}
+                  </p>
                 </div>
               </div>
 
@@ -663,8 +762,8 @@ export default function TeacherAttendance() {
                       <button
                         onClick={() => setActiveTab('student-wise')}
                         className={`pb-3 transition relative cursor-pointer ${
-                          activeTab === 'student-wise' 
-                            ? 'text-teal-700 font-extrabold border-b-2 border-teal-700' 
+                          activeTab === 'student-wise'
+                            ? 'text-teal-700 font-extrabold border-b-2 border-teal-700'
                             : 'text-slate-400 hover:text-slate-700'
                         }`}
                       >
@@ -673,8 +772,8 @@ export default function TeacherAttendance() {
                       <button
                         onClick={() => setActiveTab('date-wise')}
                         className={`pb-3 transition relative cursor-pointer ${
-                          activeTab === 'date-wise' 
-                            ? 'text-teal-700 font-extrabold border-b-2 border-teal-700' 
+                          activeTab === 'date-wise'
+                            ? 'text-teal-700 font-extrabold border-b-2 border-teal-700'
                             : 'text-slate-400 hover:text-slate-700'
                         }`}
                       >
@@ -683,8 +782,8 @@ export default function TeacherAttendance() {
                       <button
                         onClick={() => setActiveTab('history')}
                         className={`pb-3 transition relative cursor-pointer ${
-                          activeTab === 'history' 
-                            ? 'text-teal-700 font-extrabold border-b-2 border-teal-700' 
+                          activeTab === 'history'
+                            ? 'text-teal-700 font-extrabold border-b-2 border-teal-700'
                             : 'text-slate-400 hover:text-slate-700'
                         }`}
                       >
@@ -707,7 +806,7 @@ export default function TeacherAttendance() {
 
                       <div className="flex items-center justify-between sm:justify-start gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 sm:py-1.5">
                         <Calendar className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                        <input 
+                        <input
                           type="date"
                           value={selectedDate}
                           onChange={(e) => setSelectedDate(e.target.value)}
@@ -726,24 +825,26 @@ export default function TeacherAttendance() {
                               No student records found matching search.
                             </div>
                           ) : (
-                            paginatedDailyStudents.map(student => {
+                            paginatedDailyStudents.map((student) => {
+                              const studentName = student.name || student.full_name;
                               const stStatus = dailyRecords[student.enrollment_id]?.status || student.today_status || 'NOT_RECORDED';
+                              const totalSess = student.total_sessions ?? 0;
                               const pct = student.attendance_percentage ?? 0;
-                              const hasShortage = pct > 0 && pct < 75;
+                              const hasShortage = totalSess >= 5 && pct < 75;
 
                               return (
                                 <div key={student.enrollment_id} className="p-3.5 space-y-2">
                                   <div className="flex items-center justify-between gap-2">
                                     <div className="flex items-center gap-2.5 min-w-0">
                                       {student.avatar ? (
-                                        <img src={student.avatar} alt={student.name} className="w-8 h-8 rounded-full object-cover shrink-0" />
+                                        <img src={student.avatar} alt={studentName} className="w-8 h-8 rounded-full object-cover shrink-0" />
                                       ) : (
                                         <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0">
-                                          {getInitials(student.name)}
+                                          {getInitials(studentName)}
                                         </div>
                                       )}
                                       <div className="min-w-0">
-                                        <div className="font-bold text-xs text-slate-900 truncate">{student.name}</div>
+                                        <div className="font-bold text-xs text-slate-900 truncate">{studentName}</div>
                                         <div className="text-[10px] text-slate-400 font-mono truncate">
                                           Roll: {student.roll_number} &bull; {student.student_id}
                                           {(student.username || student.email) && ` • ${student.username || student.email}`}
@@ -752,7 +853,7 @@ export default function TeacherAttendance() {
                                     </div>
                                     <div className="text-right shrink-0">
                                       <div className={`text-xs font-extrabold ${hasShortage ? 'text-rose-600' : 'text-slate-800'}`}>
-                                        {pct}%
+                                        {totalSess > 0 ? `${pct}%` : '—'}
                                       </div>
                                       <div className="text-[9px] text-slate-400">Overall</div>
                                     </div>
@@ -784,19 +885,23 @@ export default function TeacherAttendance() {
                                           Excused
                                         </span>
                                       )}
-                                      {(stStatus === 'NOT_RECORDED' || !stStatus || stStatus === 'UNMARKED') && (
+                                      {(stStatus === 'NOT_RECORDED' || !stStatus || stStatus === 'UNMARKED' || stStatus === 'NOT_MARKED') && (
                                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-500">
                                           Not marked
                                         </span>
                                       )}
                                     </div>
 
-                                    {hasShortage ? (
+                                    {totalSess === 0 ? (
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-500 border border-slate-200">
+                                        No sessions yet
+                                      </span>
+                                    ) : hasShortage ? (
                                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200">
                                         Shortage
                                       </span>
                                     ) : (
-                                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-50 text-slate-500 border border-slate-200">
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                         Regular
                                       </span>
                                     )}
@@ -814,9 +919,9 @@ export default function TeacherAttendance() {
                               <tr className="border-b border-slate-100 bg-slate-50/50 text-slate-400 font-semibold">
                                 <th className="py-3 px-6">Roll &amp; Student</th>
                                 <th className="py-3 px-4">Student ID</th>
-                                <th className="py-3 px-4">Today&apos;s Status</th>
-                                <th className="py-3 px-4">Overall %</th>
-                                <th className="py-3 px-6 text-right">Status</th>
+                                <th className="py-3 px-4">Session Status</th>
+                                <th className="py-3 px-4">Semester %</th>
+                                <th className="py-3 px-6 text-right">Standing</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-50">
@@ -827,24 +932,26 @@ export default function TeacherAttendance() {
                                   </td>
                                 </tr>
                               ) : (
-                                paginatedDailyStudents.map(student => {
+                                paginatedDailyStudents.map((student) => {
+                                  const studentName = student.name || student.full_name;
                                   const stStatus = dailyRecords[student.enrollment_id]?.status || student.today_status || 'NOT_RECORDED';
+                                  const totalSess = student.total_sessions ?? 0;
                                   const pct = student.attendance_percentage ?? 0;
-                                  const hasShortage = pct > 0 && pct < 75;
+                                  const hasShortage = totalSess >= 5 && pct < 75;
 
                                   return (
                                     <tr key={student.enrollment_id} className="hover:bg-slate-50/80 transition">
                                       <td className="py-3 px-6 font-semibold text-slate-900">
                                         <div className="flex items-center gap-3">
                                           {student.avatar ? (
-                                            <img src={student.avatar} alt={student.name} className="w-7 h-7 rounded-full object-cover shrink-0" />
+                                            <img src={student.avatar} alt={studentName} className="w-7 h-7 rounded-full object-cover shrink-0" />
                                           ) : (
                                             <div className="w-7 h-7 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[10px] flex items-center justify-center shrink-0">
-                                              {getInitials(student.name)}
+                                              {getInitials(studentName)}
                                             </div>
                                           )}
                                           <div>
-                                            <div className="font-bold text-slate-900">{student.name}</div>
+                                            <div className="font-bold text-slate-900">{studentName}</div>
                                             <div className="text-[10px] text-slate-400 font-mono">
                                               Roll: {student.roll_number}
                                               {(student.username || student.email) && ` • ${student.username || student.email}`}
@@ -853,7 +960,7 @@ export default function TeacherAttendance() {
                                         </div>
                                       </td>
                                       <td className="py-3 px-4 font-medium text-slate-500 font-mono">
-                                        {student.student_id}
+                                        {student.admission_number || student.student_id}
                                       </td>
                                       <td className="py-3 px-4">
                                         {stStatus === 'PRESENT' && (
@@ -880,7 +987,7 @@ export default function TeacherAttendance() {
                                             Excused
                                           </span>
                                         )}
-                                        {(stStatus === 'NOT_RECORDED' || !stStatus || stStatus === 'UNMARKED') && (
+                                        {(stStatus === 'NOT_RECORDED' || !stStatus || stStatus === 'UNMARKED' || stStatus === 'NOT_MARKED') && (
                                           <span className="px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-500">
                                             Not marked
                                           </span>
@@ -888,16 +995,20 @@ export default function TeacherAttendance() {
                                       </td>
                                       <td className="py-3 px-4 font-bold text-slate-700">
                                         <span className={hasShortage ? 'text-rose-600' : 'text-slate-800'}>
-                                          {pct}%
+                                          {totalSess > 0 ? `${pct}%` : '—'}
                                         </span>
                                       </td>
                                       <td className="py-3 px-6 text-right">
-                                        {hasShortage ? (
+                                        {totalSess === 0 ? (
+                                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-500 border border-slate-200">
+                                            No sessions yet
+                                          </span>
+                                        ) : hasShortage ? (
                                           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-600 border border-rose-200">
                                             Shortage
                                           </span>
                                         ) : (
-                                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-50 text-slate-500 border border-slate-200">
+                                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                             Regular
                                           </span>
                                         )}
@@ -929,11 +1040,11 @@ export default function TeacherAttendance() {
                             {(!registerData.date_wise_history || registerData.date_wise_history.length === 0) ? (
                               <tr>
                                 <td colSpan={5} className="py-8 text-center text-slate-400">
-                                  No previous daily sessions recorded yet for this month.
+                                  No daily sessions recorded yet for {selectedSemester ? `Semester ${selectedSemester}` : 'this period'}.
                                 </td>
                               </tr>
                             ) : (
-                              registerData.date_wise_history.map(sess => (
+                              registerData.date_wise_history.map((sess) => (
                                 <tr key={sess.session_id || sess.date} className="hover:bg-slate-50 transition">
                                   <td className="py-3 px-3 sm:px-4 font-bold text-slate-800 whitespace-nowrap">{sess.date}</td>
                                   <td className="py-3 px-3 sm:px-4 text-slate-600">
@@ -970,7 +1081,7 @@ export default function TeacherAttendance() {
                     <div className="flex items-center gap-1">
                       <button
                         disabled={currentPage === 1}
-                        onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                         className="px-3 py-1.5 sm:py-1 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
                         Prev
@@ -980,7 +1091,7 @@ export default function TeacherAttendance() {
                       </span>
                       <button
                         disabled={currentPage === totalDailyPages}
-                        onClick={() => setCurrentPage(p => Math.min(totalDailyPages, p + 1))}
+                        onClick={() => setCurrentPage((p) => Math.min(totalDailyPages, p + 1))}
                         className="px-3 py-1.5 sm:py-1 border border-slate-200 rounded-lg text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
                         Next
@@ -994,7 +1105,9 @@ export default function TeacherAttendance() {
                   {/* Monthly Summary */}
                   <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4 overflow-hidden">
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900">Monthly Attendance Summary</h3>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {selectedSemester ? `Semester ${selectedSemester} Summary` : 'Monthly Attendance Summary'}
+                      </h3>
                       <p className="text-xs text-slate-400">
                         {registerData.monthly_chart?.length || 0} recording days tracked
                       </p>
@@ -1009,20 +1122,20 @@ export default function TeacherAttendance() {
                       </span>
                     </div>
 
-                    {/* Vertical Bar Graph Visual with Horizontal Scroll */}
+                    {/* Vertical Bar Graph Visual */}
                     <div className="pt-2 border-b border-slate-100 pb-3">
                       {registerData.monthly_chart && registerData.monthly_chart.length > 0 ? (
                         <div className="overflow-x-auto pb-2 scrollbar-thin">
                           <div className="flex items-end gap-2.5 h-32 px-1 min-w-full justify-start">
                             {registerData.monthly_chart.map((bar, idx) => (
-                              <div 
-                                key={idx} 
+                              <div
+                                key={idx}
                                 className="flex-1 min-w-[36px] max-w-[48px] flex flex-col items-center gap-1.5 h-full justify-end shrink-0 group"
                               >
                                 <span className="text-[10px] font-bold text-slate-500 group-hover:text-teal-700 transition">
                                   {bar.percentage}%
                                 </span>
-                                <div 
+                                <div
                                   className="w-full max-w-[28px] bg-teal-700 group-hover:bg-teal-800 rounded-t-md transition-all duration-300"
                                   style={{ height: `${Math.max(12, Math.min(100, bar.percentage))}%` }}
                                   title={`${bar.day_label}: ${bar.percentage}%`}
@@ -1036,7 +1149,7 @@ export default function TeacherAttendance() {
                         </div>
                       ) : (
                         <div className="py-8 text-center text-xs text-slate-400">
-                          No monthly attendance recorded yet.
+                          No attendance recorded yet for {selectedSemester ? `Semester ${selectedSemester}` : 'this period'}.
                         </div>
                       )}
                     </div>
@@ -1092,11 +1205,11 @@ export default function TeacherAttendance() {
                       {registerData.shortage_alerts && registerData.shortage_alerts.length > 0 ? (
                         <span>
                           <strong className="font-bold text-rose-700">Attendance Shortage (&lt;75%):</strong>{' '}
-                          {registerData.shortage_alerts.map(s => `${s.name} (${s.percentage}%)`).join(', ')}. Action required.
+                          {registerData.shortage_alerts.map((s) => `${s.name} (${s.percentage}%)`).join(', ')}. Action required.
                         </span>
                       ) : (
                         <span>
-                          All students in this class currently maintain attendance at or above the required 75% threshold.
+                          No attendance shortage alerts recorded for {selectedSemester ? `Semester ${selectedSemester}` : 'this class'}.
                         </span>
                       )}
                     </div>
@@ -1109,12 +1222,11 @@ export default function TeacherAttendance() {
           {/* VIEW 1B: TODAY'S DAILY ATTENDANCE MARKING SHEET */}
           {viewMode === 'marking' && (
             <div className="space-y-4 sm:space-y-6">
-              {/* 24-Hour Edit Restriction Alert */}
               {!canEditDaily && (
                 <div className="p-3.5 sm:p-4 bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl flex items-start sm:items-center gap-3 shadow-xs">
                   <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
                   <div className="text-xs leading-relaxed">
-                    <span className="font-bold">Attendance Session Locked:</span> The 24-hour editing window for this date has expired, or the session was locked by academic administration. Contact HOD to make corrections.
+                    <span className="font-bold">Attendance Session Locked:</span> The 24-hour editing window for this date has expired, or you are viewing a previous semester archive.
                   </div>
                 </div>
               )}
@@ -1248,7 +1360,6 @@ export default function TeacherAttendance() {
 
               {/* Daily Marking Container (Mobile Cards + Desktop Table) */}
               <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-                
                 {/* Mobile Card Marking View (< md) */}
                 <div className="md:hidden divide-y divide-slate-100">
                   {dailyStudentsList.length === 0 ? (
@@ -1257,6 +1368,7 @@ export default function TeacherAttendance() {
                     </div>
                   ) : (
                     dailyStudentsList.map((student, idx) => {
+                      const studentName = student.name || student.full_name;
                       const currentRec = dailyRecords[student.enrollment_id] || { status: null, late_time: '', remarks: '' };
 
                       return (
@@ -1265,21 +1377,20 @@ export default function TeacherAttendance() {
                             <div className="flex items-center gap-2.5 min-w-0">
                               <span className="text-[11px] font-bold text-slate-400 w-5 shrink-0">{idx + 1}.</span>
                               {student.avatar ? (
-                                <img src={student.avatar} alt={student.name} className="w-8 h-8 rounded-full object-cover shrink-0" />
+                                <img src={student.avatar} alt={studentName} className="w-8 h-8 rounded-full object-cover shrink-0" />
                               ) : (
                                 <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">
-                                  {getInitials(student.name)}
+                                  {getInitials(studentName)}
                                 </div>
                               )}
                               <div className="min-w-0">
-                                <div className="font-bold text-xs text-slate-900 truncate">{student.name}</div>
+                                <div className="font-bold text-xs text-slate-900 truncate">{studentName}</div>
                                 <div className="text-[10px] text-slate-400 font-mono truncate">
-                                  Roll: {student.roll_number} &bull; ID: {student.student_id}
+                                  Roll: {student.roll_number} &bull; ID: {student.admission_number || student.student_id}
                                 </div>
                               </div>
                             </div>
 
-                            {/* Status Pill */}
                             <div className="shrink-0">
                               {!currentRec.status && (
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 border border-slate-200">
@@ -1311,59 +1422,28 @@ export default function TeacherAttendance() {
                             </div>
                           </div>
 
-                          {/* 4-Button Grid */}
                           <div className="grid grid-cols-4 p-1 bg-slate-100 rounded-xl gap-1">
-                            <button
-                              type="button"
-                              disabled={!canEditDaily}
-                              onClick={() => handleDailyStatus(student.enrollment_id, 'PRESENT')}
-                              className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
-                                currentRec.status === 'PRESENT'
-                                  ? 'bg-emerald-600 text-white shadow-2xs'
-                                  : 'text-slate-600 hover:bg-white hover:text-emerald-700'
-                              }`}
-                            >
-                              Present
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={!canEditDaily}
-                              onClick={() => handleDailyStatus(student.enrollment_id, 'ABSENT')}
-                              className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
-                                currentRec.status === 'ABSENT'
-                                  ? 'bg-rose-600 text-white shadow-2xs'
-                                  : 'text-slate-600 hover:bg-white hover:text-rose-700'
-                              }`}
-                            >
-                              Absent
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={!canEditDaily}
-                              onClick={() => handleDailyStatus(student.enrollment_id, 'LATE')}
-                              className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
-                                currentRec.status === 'LATE'
-                                  ? 'bg-amber-500 text-white shadow-2xs'
-                                  : 'text-slate-600 hover:bg-white hover:text-amber-700'
-                              }`}
-                            >
-                              Late
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={!canEditDaily}
-                              onClick={() => handleDailyStatus(student.enrollment_id, 'EXCUSED')}
-                              className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
-                                currentRec.status === 'EXCUSED'
-                                  ? 'bg-sky-600 text-white shadow-2xs'
-                                  : 'text-slate-600 hover:bg-white hover:text-sky-700'
-                              }`}
-                            >
-                              Excused
-                            </button>
+                            {['PRESENT', 'ABSENT', 'LATE', 'EXCUSED'].map((stKey) => (
+                              <button
+                                key={stKey}
+                                type="button"
+                                disabled={!canEditDaily}
+                                onClick={() => handleDailyStatus(student.enrollment_id, stKey)}
+                                className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
+                                  currentRec.status === stKey
+                                    ? stKey === 'PRESENT'
+                                      ? 'bg-emerald-600 text-white shadow-2xs'
+                                      : stKey === 'ABSENT'
+                                      ? 'bg-rose-600 text-white shadow-2xs'
+                                      : stKey === 'LATE'
+                                      ? 'bg-amber-500 text-white shadow-2xs'
+                                      : 'bg-sky-600 text-white shadow-2xs'
+                                    : 'text-slate-600 hover:bg-white'
+                                }`}
+                              >
+                                {stKey.charAt(0) + stKey.slice(1).toLowerCase()}
+                              </button>
+                            ))}
                           </div>
 
                           {currentRec.status === 'LATE' && (
@@ -1419,6 +1499,7 @@ export default function TeacherAttendance() {
                         </tr>
                       ) : (
                         dailyStudentsList.map((student, idx) => {
+                          const studentName = student.name || student.full_name;
                           const currentRec = dailyRecords[student.enrollment_id] || { status: null, late_time: '', remarks: '' };
 
                           return (
@@ -1432,15 +1513,15 @@ export default function TeacherAttendance() {
                               <td className="py-3 px-4">
                                 <div className="flex items-center gap-3">
                                   {student.avatar ? (
-                                    <img src={student.avatar} alt={student.name} className="w-8 h-8 rounded-full object-cover shrink-0" />
+                                    <img src={student.avatar} alt={studentName} className="w-8 h-8 rounded-full object-cover shrink-0" />
                                   ) : (
                                     <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">
-                                      {getInitials(student.name)}
+                                      {getInitials(studentName)}
                                     </div>
                                   )}
                                   <div>
-                                    <div className="font-bold text-slate-900">{student.name}</div>
-                                    <div className="text-[10px] text-slate-400 font-mono">ID: {student.student_id}</div>
+                                    <div className="font-bold text-slate-900">{studentName}</div>
+                                    <div className="text-[10px] text-slate-400 font-mono">ID: {student.admission_number || student.student_id}</div>
                                   </div>
                                 </div>
                               </td>
@@ -1589,8 +1670,8 @@ export default function TeacherAttendance() {
                       disabled={saving || !canEditDaily}
                       onClick={handleSaveDailyAttendance}
                       className={`flex-2 sm:flex-initial flex items-center justify-center gap-2 px-5 sm:px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-xs transition cursor-pointer ${
-                        !canEditDaily 
-                          ? 'bg-slate-400 cursor-not-allowed' 
+                        !canEditDaily
+                          ? 'bg-slate-400 cursor-not-allowed'
                           : 'bg-teal-700 hover:bg-teal-800'
                       }`}
                     >
@@ -1629,7 +1710,7 @@ export default function TeacherAttendance() {
                   {myAssignments.length === 0 ? (
                     <option value="">No subject assignments allocated</option>
                   ) : (
-                    myAssignments.map(a => (
+                    myAssignments.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.subject_code || a.subject?.code} - {a.subject_name || a.subject?.name} &bull; {a.class_name || a.academic_class_name || 'Class Cohort'}
                       </option>
@@ -1657,7 +1738,7 @@ export default function TeacherAttendance() {
                   onChange={(e) => setLecturePeriod(parseInt(e.target.value, 10))}
                   className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
                 >
-                  {[1, 2, 3, 4, 5, 6, 7, 8].map(p => (
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((p) => (
                     <option key={p} value={p}>Period {p}</option>
                   ))}
                 </select>
@@ -1713,7 +1794,6 @@ export default function TeacherAttendance() {
 
           {/* Lecture Student Marking Container (Mobile Cards + Desktop Table) */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            
             {/* Mobile Card Marking View (< md) */}
             <div className="md:hidden divide-y divide-slate-100">
               {lectureLoading ? (
@@ -1781,53 +1861,26 @@ export default function TeacherAttendance() {
                       </div>
 
                       <div className="grid grid-cols-4 p-1 bg-slate-100 rounded-xl gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleLectureSingleStatus(enrId, 'PRESENT')}
-                          className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
-                            currentRec.status === 'PRESENT'
-                              ? 'bg-emerald-600 text-white shadow-2xs'
-                              : 'text-slate-600 hover:bg-white hover:text-emerald-700'
-                          }`}
-                        >
-                          Present
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleLectureSingleStatus(enrId, 'ABSENT')}
-                          className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
-                            currentRec.status === 'ABSENT'
-                              ? 'bg-rose-600 text-white shadow-2xs'
-                              : 'text-slate-600 hover:bg-white hover:text-rose-700'
-                          }`}
-                        >
-                          Absent
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleLectureSingleStatus(enrId, 'LATE')}
-                          className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
-                            currentRec.status === 'LATE'
-                              ? 'bg-amber-500 text-white shadow-2xs'
-                              : 'text-slate-600 hover:bg-white hover:text-amber-700'
-                          }`}
-                        >
-                          Late
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleLectureSingleStatus(enrId, 'EXCUSED')}
-                          className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
-                            currentRec.status === 'EXCUSED'
-                              ? 'bg-sky-600 text-white shadow-2xs'
-                              : 'text-slate-600 hover:bg-white hover:text-sky-700'
-                          }`}
-                        >
-                          Excused
-                        </button>
+                        {['PRESENT', 'ABSENT', 'LATE', 'EXCUSED'].map((stKey) => (
+                          <button
+                            key={stKey}
+                            type="button"
+                            onClick={() => handleLectureSingleStatus(enrId, stKey)}
+                            className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
+                              currentRec.status === stKey
+                                ? stKey === 'PRESENT'
+                                  ? 'bg-emerald-600 text-white shadow-2xs'
+                                  : stKey === 'ABSENT'
+                                  ? 'bg-rose-600 text-white shadow-2xs'
+                                  : stKey === 'LATE'
+                                  ? 'bg-amber-500 text-white shadow-2xs'
+                                  : 'bg-sky-600 text-white shadow-2xs'
+                                : 'text-slate-600 hover:bg-white'
+                            }`}
+                          >
+                            {stKey.charAt(0) + stKey.slice(1).toLowerCase()}
+                          </button>
+                        ))}
                       </div>
 
                       {currentRec.status === 'LATE' && (

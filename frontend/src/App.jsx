@@ -9,9 +9,9 @@ import Register from './pages/Register';
 import ForgotPassword from './pages/ForgotPassword';
 import Unauthorized from './pages/Unauthorized';
 
-// Dashboards & Portals
-import AdminDashboard from './pages/AdminDashboard';
-import AdminPortal from './pages/admin/AdminPortal';
+// Admin Layout & Pages
+import AdminLayout from './layouts/AdminLayout';
+import SemesterBatchManagement from './pages/admin/SemesterBatchManagement';
 
 // Student Portal Layout & Modular Pages
 import StudentLayout from './layouts/StudentLayout';
@@ -19,16 +19,17 @@ import StudentDashboard from './pages/students/StudentDashboard';
 import StudentAttendance from './pages/students/StudentAttendance';
 import StudentMarks from './pages/students/StudentMarks';
 import StudentCourseRegistration from './pages/students/StudentCourseRegistration';
-import { 
-  StudentProfile, 
-  StudentProgressReport, 
-  StudentDisciplinary, 
-  StudentNotes 
+import {
+  StudentProfile,
+  StudentProgressReport,
+  StudentDisciplinary,
+  StudentNotes,
 } from './pages/students/StudentOtherPages';
 
 // HOD Layout & Main Hub
 import HodLayout from './layouts/HodLayout';
 import HodDashboard from './pages/hod/HodDashboard';
+import HodRoleChooser from './pages/hod/HodRoleChooser';
 import HodCollegeBasket from './pages/hod/HodCollegeBasket';
 import HodCourseBasket from './pages/hod/curriculum/HodCourseBasket';
 import HodPendingApprovals from './pages/hod/HodPendingApprovals';
@@ -76,8 +77,13 @@ import TeacherAttendance from './pages/class_teacher/student/TeacherAttendance';
 import TeacherMarks from './pages/class_teacher/student/TeacherMarks';
 import CourseRegistration from './pages/class_teacher/student/CourseRegistration';
 import TeacherNotes from './pages/class_teacher/student/TeacherNotes';
-import StudentDirectory from './pages/class_teacher/student/StudentDirectory';
-import StudentProfileDetail from './pages/class_teacher/student/StudentProfileDetail';
+
+// Subject Teacher Layout & Pages (src/layouts/ & src/pages/subject_teacher/)
+import SubjectTeacherLayout from './layouts/SubjectTeacherLayout';
+import SubjectTeacherDashboard from './pages/subject_teacher/SubjectTeacherDashboard';
+import SubjectTeacherAttendance from './pages/subject_teacher/SubjectTeacherAttendance';
+import SubjectTeacherClasses from './pages/subject_teacher/SubjectTeacherClasses';
+import TeacherRoleChooser from './pages/subject_teacher/TeacherRoleChooser';
 
 // Principal Portal Layout & Pages
 import PrincipalLayout from './layouts/PrincipalLayout';
@@ -88,10 +94,10 @@ function useIsLanguageHod() {
   const { user } = useAuth();
   return Boolean(
     user?.department?.is_language_department ||
-    user?.is_language_department ||
-    user?.department?.code?.toUpperCase() === 'LANG' ||
-    user?.department_code?.toUpperCase() === 'LANG' ||
-    (user?.department?.name && user.department.name.toLowerCase().includes('language'))
+      user?.is_language_department ||
+      user?.department?.code?.toUpperCase() === 'LANG' ||
+      user?.department_code?.toUpperCase() === 'LANG' ||
+      (user?.department?.name && user.department.name.toLowerCase().includes('language'))
   );
 }
 
@@ -100,7 +106,6 @@ function HodTimetableRouter() {
   return isLanguageDepartment ? <LanguageHodTimetable /> : <HodTimetable />;
 }
 
-// Automatically routes Language HOD to Cross Allocation, normal HOD to standard subject allocation
 function HodSubjectAllocationRouter() {
   const isLanguageDepartment = useIsLanguageHod();
   return isLanguageDepartment ? <LanguageCrossAllocation /> : <HodSubjectAllocation />;
@@ -119,21 +124,27 @@ export default function App() {
 
           {/* Institutional Admin Scope */}
           <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
-            <Route path="/admin/dashboard" element={<AdminDashboard />} />
-            <Route path="/admin/portal" element={<AdminPortal />} />
+            <Route path="/admin/portal" element={<Navigate to="/admin/semester-control" replace />} />
+            <Route path="/admin" element={<AdminLayout />}>
+              <Route index element={<Navigate to="/admin/semester-control" replace />} />
+              <Route path="dashboard" element={<Navigate to="/admin/semester-control" replace />} />
+              <Route path="semester-control" element={<SemesterBatchManagement />} />
+            </Route>
           </Route>
 
           {/* Department Head (HOD) Nested Scope */}
           <Route element={<ProtectedRoute allowedRoles={['HOD']} />}>
+            <Route path="/hod/role-chooser" element={<HodRoleChooser />} />
+
             <Route path="/hod" element={<HodLayout />}>
               <Route index element={<Navigate to="/hod/dashboard" replace />} />
               <Route path="dashboard" element={<HodDashboard />} />
               <Route path="college-basket" element={<HodCollegeBasket />} />
-              
+
               {/* Course Basket (Tier 2 Selection Route) */}
               <Route path="course-basket" element={<HodCourseBasket />} />
               <Route path="curriculum/course-basket" element={<Navigate to="/hod/course-basket" replace />} />
-              
+
               <Route path="faculty/class-teacher" element={<ClassTeacherAssignment />} />
 
               {/* Dedicated Language HOD Cross-Allocation Routes */}
@@ -168,8 +179,10 @@ export default function App() {
             </Route>
           </Route>
 
-          {/* Class Teacher Nested Scope */}
+          {/* Class Teacher Shared TEACHER Scope */}
           <Route element={<ProtectedRoute allowedRoles={['TEACHER']} />}>
+            <Route path="/teacher/role-chooser" element={<TeacherRoleChooser />} />
+
             <Route path="/teacher" element={<TeacherLayout />}>
               <Route index element={<Navigate to="/teacher/dashboard" replace />} />
               <Route path="dashboard" element={<TeacherDashboard />} />
@@ -187,6 +200,17 @@ export default function App() {
               <Route path="marks" element={<TeacherMarks />} />
               <Route path="course-registration" element={<CourseRegistration />} />
               <Route path="notes" element={<TeacherNotes />} />
+            </Route>
+          </Route>
+
+          {/* Subject Teacher Dedicated Layout & Pages (Accessible by TEACHER & HOD) */}
+          <Route element={<ProtectedRoute allowedRoles={['TEACHER', 'HOD']} />}>
+            <Route path="/subject-teacher" element={<SubjectTeacherLayout />}>
+              <Route index element={<Navigate to="/subject-teacher/dashboard" replace />} />
+              <Route path="dashboard" element={<SubjectTeacherDashboard />} />
+              <Route path="classes" element={<SubjectTeacherClasses />} />
+              <Route path="attendance" element={<SubjectTeacherAttendance />} />
+              <Route path="*" element={<Navigate to="/subject-teacher/dashboard" replace />} />
             </Route>
           </Route>
 

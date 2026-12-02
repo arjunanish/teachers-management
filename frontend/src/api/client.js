@@ -2,12 +2,14 @@ import axios from 'axios';
 
 const getCleanBaseUrl = () => {
   const envUrl = import.meta.env.VITE_API_URL?.trim();
-  const rawUrl = envUrl || (import.meta.env.DEV ? 'http://localhost:8000/api/v1' : 'https://students-management-backend-5sct.onrender.com/api/v1');
+  const rawUrl =
+    envUrl ||
+    (import.meta.env.DEV
+      ? 'http://localhost:8000/api/v1'
+      : 'https://students-management-backend-5sct.onrender.com/api/v1');
 
-  // Strip all trailing slashes
   let clean = rawUrl.replace(/\/+$/, '');
 
-  // Ensure /api/v1 is appended cleanly if not already present
   if (!clean.endsWith('/api/v1')) {
     if (clean.endsWith('/api')) {
       clean += '/v1';
@@ -20,45 +22,115 @@ const getCleanBaseUrl = () => {
 
 const BASE_URL = getCleanBaseUrl();
 
+// Track active write requests (POST/PUT/PATCH/DELETE) to block duplicate submissions
+const inFlightMutations = new Map();
+
+const getMutationKey = (config) => {
+  const method = (config.method || 'get').toLowerCase();
+  if (!['post', 'put', 'patch', 'delete'].includes(method)) return null;
+  const bodyStr =
+    typeof config.data === 'string'
+      ? config.data
+      : config.data instanceof FormData
+      ? 'form-data'
+      : JSON.stringify(config.data || {});
+  return `${method}:${config.url}:${bodyStr}`;
+};
+
 const apiClient = axios.create({
   baseURL: BASE_URL,
+  timeout: 15000, // 15s global timeout to prevent silent hangs on slow networks
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
-// Request interceptor: Read access token from sessionStorage
+// Request Interceptor: Offline Guard + Duplicate Mutation Lock + Tab-Scoped Token
 apiClient.interceptors.request.use(
   (config) => {
+    // 1. Immediate offline check before firing any network request
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const offlineError = new Error('OFFLINE_NETWORK_ERROR');
+      offlineError.isOffline = true;
+      offlineError.userMessage =
+        'No internet connection. Your changes were NOT saved. Reconnect and try again.';
+      return Promise.reject(offlineError);
+    }
+
+    // 2. Duplicate write-request lock (blocks double-clicks / retry storms)
+    const mutationKey = getMutationKey(config);
+    if (mutationKey && !config._allowDuplicate) {
+      if (inFlightMutations.has(mutationKey)) {
+        const dupError = new Error('DUPLICATE_REQUEST_BLOCKED');
+        dupError.isDuplicate = true;
+        dupError.userMessage =
+          'This save request is already in progress. Please wait for it to finish.';
+        return Promise.reject(dupError);
+      }
+      inFlightMutations.set(mutationKey, Date.now());
+      config._mutationKey = mutationKey;
+    }
+
+    // 3. Attach tab-scoped access token from sessionStorage
     const accessToken = sessionStorage.getItem('access_token');
     if (accessToken) {
       config.headers['Authorization'] = `Bearer ${accessToken}`;
     }
+
     return config;
   },
   (error) => Promise.reject(error)
 );
 
-// Response interceptor: Silent refresh using this tab's refresh_token
+// Response Interceptor: Release Lock + Normalize Network Errors + Silent Refresh
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (response.config?._mutationKey) {
+      inFlightMutations.delete(response.config._mutationKey);
+    }
+    return response;
+  },
   async (error) => {
-    const originalRequest = error.config;
+    const originalRequest = error.config || {};
 
+    // Always release mutation lock on failure
+    if (originalRequest._mutationKey) {
+      inFlightMutations.delete(originalRequest._mutationKey);
+    }
+
+    // Normalize network drop / timeout errors so UI never falsely reports success
+    if (
+      error.isOffline ||
+      error.code === 'ERR_NETWORK' ||
+      error.message === 'Network Error'
+    ) {
+      error.userMessage =
+        'Network connection lost. Changes were NOT saved to the server.';
+      return Promise.reject(error);
+    }
+
+    if (error.code === 'ECONNABORTED') {
+      error.userMessage =
+        'Server took too long to respond (Timeout). Refresh the page to check if your action completed before retrying.';
+      return Promise.reject(error);
+    }
+
+    // Silent JWT refresh using this tab's refresh_token
     if (error.response?.status === 401 && !originalRequest._retry) {
       originalRequest._retry = true;
       const refreshToken = sessionStorage.getItem('refresh_token');
 
       if (refreshToken) {
         try {
-          const res = await axios.post(`${BASE_URL}/auth/refresh/`, {
-            refresh: refreshToken,
-          });
+          const res = await axios.post(
+            `${BASE_URL}/auth/refresh/`,
+            { refresh: refreshToken },
+            { timeout: 10000 }
+          );
 
           const newAccessToken = res.data.access;
           sessionStorage.setItem('access_token', newAccessToken);
-          
-          // Rotate refresh token if provided
+
           if (res.data.refresh) {
             sessionStorage.setItem('refresh_token', res.data.refresh);
           }
@@ -66,7 +138,6 @@ apiClient.interceptors.response.use(
           originalRequest.headers['Authorization'] = `Bearer ${newAccessToken}`;
           return apiClient(originalRequest);
         } catch (refreshErr) {
-          // Token is dead or blacklisted: purge session for THIS tab only
           sessionStorage.removeItem('access_token');
           sessionStorage.removeItem('refresh_token');
           sessionStorage.removeItem('user');
@@ -80,6 +151,15 @@ apiClient.interceptors.response.use(
         window.location.href = '/login';
       }
     }
+
+    // Attach clean fallback message for UI components
+    if (!error.userMessage) {
+      error.userMessage =
+        error.response?.data?.detail ||
+        error.response?.data?.message ||
+        'An unexpected server error occurred.';
+    }
+
     return Promise.reject(error);
   }
 );

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { hodService } from '../api/hodService';
+import { subjectTeacherService } from '../api/subjectTeacher';
 
 export default function HodLayout() {
   const { user, logout } = useAuth();
@@ -29,6 +30,7 @@ export default function HodLayout() {
   const [selectedYear, setSelectedYear] = useState('2026-27');
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [hasTeachingSubjects, setHasTeachingSubjects] = useState(false);
   const [facultyMenuOpen, setFacultyMenuOpen] = useState(
     location.pathname.toLowerCase().includes('/hod/faculty')
   );
@@ -42,11 +44,19 @@ export default function HodLayout() {
   useEffect(() => {
     const loadLayoutData = async () => {
       try {
-        const [teachers, years, summary] = await Promise.all([
+        const [teachers, years, summary, subjectOpts] = await Promise.all([
           hodService.getPendingTeachers().catch(() => []),
           hodService.getAcademicYears().catch(() => []),
-          hodService.getDashboardSummary().catch(() => null)
+          hodService.getDashboardSummary().catch(() => null),
+          subjectTeacherService.getSubjectOptions().catch(() => null),
         ]);
+
+        const subs = Array.isArray(subjectOpts?.subjects) ? subjectOpts.subjects : [];
+        setHasTeachingSubjects(
+          subs.length > 0 ||
+            Boolean(user?.is_subject_teacher) ||
+            Boolean(user?.has_assigned_subjects)
+        );
 
         if (summary?.counts?.pending_approvals !== undefined) {
           setPendingCount(summary.counts.pending_approvals);
@@ -94,8 +104,17 @@ export default function HodLayout() {
   }, [location.pathname]);
 
   const handleLogout = () => {
+    sessionStorage.removeItem('role_choice_confirmed');
+    localStorage.removeItem('hod_active_mode');
+    localStorage.removeItem('teacher_active_mode');
     if (logout) logout();
     navigate('/login', { replace: true });
+  };
+
+  const handleSwitchToFaculty = () => {
+    sessionStorage.setItem('role_choice_confirmed', 'true');
+    localStorage.setItem('hod_active_mode', 'FACULTY');
+    navigate('/subject-teacher/dashboard');
   };
 
   const navItems = [
@@ -339,6 +358,17 @@ export default function HodLayout() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5">
+            {hasTeachingSubjects && (
+              <button
+                type="button"
+                onClick={handleSwitchToFaculty}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#093c37] border border-teal-200 text-[11px] font-semibold transition cursor-pointer shrink-0"
+              >
+                <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                <span>Faculty</span>
+              </button>
+            )}
+
             <div className="flex items-center gap-1 sm:gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 shadow-sm">
               <Calendar className="w-3 h-3 text-slate-400 shrink-0" />
               <select

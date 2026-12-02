@@ -14,6 +14,7 @@ import {
   Bell,
   Menu,
   X,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { teacherService } from '../api/teacherService';
@@ -64,7 +65,7 @@ export default function TeacherLayout() {
         ]);
 
         const rawAssignments = assignmentRes?.data?.results || assignmentRes?.data || [];
-        
+
         const targetIds = [
           user?.id,
           user?.user_id,
@@ -103,11 +104,11 @@ export default function TeacherLayout() {
         }
 
         const profile = summaryRes?.teacher_profile || {};
-        const realDepartment = profile.department_name || 
-                               profile.department?.name || 
-                               user?.department_name || 
-                               user?.department?.name || 
-                               (typeof user?.department === 'string' ? user.department : '') || 
+        const realDepartment = profile.department_name ||
+                               profile.department?.name ||
+                               user?.department_name ||
+                               user?.department?.name ||
+                               (typeof user?.department === 'string' ? user.department : '') ||
                                'Faculty';
 
         let isClassTeacher = false;
@@ -117,13 +118,13 @@ export default function TeacherLayout() {
 
         if (selectedAssignment) {
           isClassTeacher = true;
-          const course = selectedAssignment.course_code || 
-                         selectedAssignment.course_name || 
-                         selectedAssignment.course?.code || 
+          const course = selectedAssignment.course_code ||
+                         selectedAssignment.course_name ||
+                         selectedAssignment.course?.code ||
                          realDepartment;
-          
-          let semNum = selectedAssignment.semester || 
-                       selectedAssignment.semester_number || 
+
+          let semNum = selectedAssignment.semester ||
+                       selectedAssignment.semester_number ||
                        selectedAssignment.current_semester;
           if (!semNum) {
             const match = String(selectedAssignment.class_name || selectedAssignment.name || '').match(/S(\d+)/i);
@@ -136,11 +137,22 @@ export default function TeacherLayout() {
           resolvedClassName = `${course} ${semDisplay} ${batch ? `· ${batch}` : ''}`.trim();
           resolvedYear = selectedAssignment.academic_year || selectedAssignment.academic_year_name || '';
           resolvedStudentCount = summaryRes?.class_summary?.total_students ?? selectedAssignment.students_count ?? selectedAssignment.student_count ?? selectedAssignment.total_students ?? 0;
-        } else if (summaryRes?.class_summary?.class_name) {
+        } else if (summaryRes?.is_class_teacher || summaryRes?.class_summary?.class_name) {
           isClassTeacher = true;
-          resolvedClassName = summaryRes.class_summary.class_name;
-          resolvedYear = summaryRes.class_summary.academic_year || '';
-          resolvedStudentCount = summaryRes.class_summary.total_students || 0;
+          resolvedClassName = summaryRes.class_summary?.class_name || 'Assigned Class';
+          resolvedYear = summaryRes.class_summary?.academic_year || '';
+          resolvedStudentCount = summaryRes.class_summary?.total_students || 0;
+        }
+
+        // Route based on role capability & saved mode
+        const savedMode = localStorage.getItem('teacher_active_mode');
+        if (!isClassTeacher) {
+          localStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
+          navigate('/subject-teacher/dashboard', { replace: true });
+          return;
+        } else if (!savedMode && location.pathname === '/teacher/dashboard') {
+          navigate('/teacher/role-chooser', { replace: true });
+          return;
         }
 
         const fullName = profile.name ||
@@ -180,7 +192,7 @@ export default function TeacherLayout() {
     };
 
     loadLayoutData();
-  }, [user]);
+  }, [user, navigate, location.pathname]);
 
   // Listen for instant approval updates from TeacherApprovals page
   useEffect(() => {
@@ -194,7 +206,13 @@ export default function TeacherLayout() {
     refreshApprovalCounts();
   }, [location.pathname, refreshApprovalCounts]);
 
+  const handleSwitchToSubjectTeacher = () => {
+    localStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
+    navigate('/subject-teacher/dashboard');
+  };
+
   const handleLogout = () => {
+    localStorage.removeItem('teacher_active_mode');
     if (logout) logout();
     navigate('/login', { replace: true });
   };
@@ -202,9 +220,9 @@ export default function TeacherLayout() {
   const navItems = [
     { name: 'Dashboard', path: '/teacher/dashboard', icon: LayoutDashboard },
     { name: 'Attendance', path: '/teacher/attendance', icon: CheckSquare },
-    { 
-      name: 'Students', 
-      path: '/teacher/students', 
+    {
+      name: 'Students',
+      path: '/teacher/students',
       icon: Users,
       badge: meta.isClassTeacher && meta.totalStudents > 0 ? meta.totalStudents : null
     },
@@ -376,6 +394,16 @@ export default function TeacherLayout() {
           </div>
 
           <div className="flex items-center gap-3">
+            {/* Switch to Subject Teacher Button */}
+            <button
+              type="button"
+              onClick={handleSwitchToSubjectTeacher}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#085447] border border-teal-200 text-xs font-bold transition cursor-pointer"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+              <span>Switch to Subject Teacher</span>
+            </button>
+
             <span className="hidden sm:inline-block text-xs font-semibold text-slate-500 font-mono">
               {new Date().toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
             </span>

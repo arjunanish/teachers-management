@@ -10,6 +10,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import CustomUser
+from academics.models import AcademicClass, CourseBasket
+from faculty.models import TeacherAssignment
 from common.utils import get_active_hod_department
 from timetable.models import TimetableSlot
 from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
@@ -18,6 +20,59 @@ from ..serializers import (
     AttendanceSessionSerializer,
     BulkAttendanceCreateSerializer,
 )
+
+
+def _is_assignment_attendance_open(assignment):
+    if not assignment or not getattr(assignment, 'is_active', True):
+        return False
+
+    approval_status = getattr(assignment, 'approval_status', 'APPROVED')
+    if approval_status and str(approval_status).upper() not in ('APPROVED', 'ACTIVE'):
+        return False
+
+    ac = getattr(assignment, 'academic_class', None)
+    if ac:
+        if getattr(ac, 'is_active', True) is False:
+            return False
+        if getattr(ac, 'attendance_enabled', True) is False:
+            return False
+        course = getattr(ac, 'course', None)
+        if course:
+            if getattr(course, 'is_active', True) is False:
+                return False
+            dept = getattr(course, 'department', None)
+            if dept and getattr(dept, 'is_active', True) is False:
+                return False
+
+    basket_item = getattr(assignment, 'course_basket_item', None)
+    if basket_item:
+        if getattr(basket_item, 'is_active', True) is False:
+            return False
+        basket = getattr(basket_item, 'course_basket', None)
+        if basket and getattr(basket, 'is_active', True) is False:
+            return False
+
+    return True
+
+
+def _resolve_assignment_semester(assignment):
+    sub = getattr(assignment, 'subject', None)
+    ac = getattr(assignment, 'academic_class', None)
+    basket_item = getattr(assignment, 'course_basket_item', None)
+    sem = (
+        getattr(basket_item, 'semester_number', None)
+        or getattr(sub, 'semester_number', None)
+        or (getattr(ac, 'active_semester', None) if ac else None)
+        or ((ac.year_number * 2 - 1) if (ac and ac.year_number) else 1)
+    )
+    return int(sem or 1)
+
+
+def _resolve_assignment_year(assignment, sem_num):
+    ac = getattr(assignment, 'academic_class', None)
+    if ac and getattr(ac, 'year_number', None):
+        return int(ac.year_number)
+    return (sem_num - 1) // 2 + 1
 
 
 class AttendanceSessionViewSet(viewsets.ModelViewSet):
@@ -86,6 +141,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             is_sub = bool(slot and slot.substitute_teacher and slot.substitute_teacher.user == user)
             if not (is_assigned or is_sub) or not assignment.is_active:
                 raise PermissionDenied("You are not authorized to mark attendance for this assignment.")
+            if not _is_assignment_attendance_open(assignment):
+                raise PermissionDenied("Attendance is currently disabled for this subject or semester.")
         elif user.role not in [
             CustomUser.Role.ADMIN,
             CustomUser.Role.PRINCIPAL,
@@ -106,6 +163,9 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         is_privileged = user.role in [CustomUser.Role.ADMIN, CustomUser.Role.HOD, CustomUser.Role.PRINCIPAL]
 
         if not is_privileged:
+            if instance.assignment and not _is_assignment_attendance_open(instance.assignment):
+                raise PermissionDenied("Attendance editing is currently disabled for this subject or semester.")
+
             lock_deadline = instance.created_at + timedelta(hours=24)
             if timezone.now() > lock_deadline:
                 raise PermissionDenied(
@@ -321,10 +381,6 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='my-history', permission_classes=[IsAuthenticated])
     def my_history(self, request):
-        """
-        GET /api/v1/attendance/sessions/my-history/?assignment_id=X&date_from=Y&date_to=Z
-        """
-        user = request.user
         qs = self.get_queryset()
 
         assignment_id = request.query_params.get('assignment_id')
@@ -349,10 +405,9 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             late = records.filter(status='LATE').count()
             absent = records.filter(status='ABSENT').count()
 
-            can_edit = (
-                not s.is_locked and
-                (now <= s.created_at + timedelta(hours=24))
-            )
+            expired_24h = bool(s.created_at and (now > s.created_at + timedelta(hours=24)))
+            is_locked_effective = bool(s.is_locked or expired_24h)
+            can_edit = not is_locked_effective
 
             results.append({
                 "id": s.id,
@@ -361,7 +416,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 "subject_code": s.assignment.subject.code if s.assignment and s.assignment.subject else "—",
                 "subject_name": s.assignment.subject.name if s.assignment and s.assignment.subject else "—",
                 "class_name": str(s.assignment.academic_class) if s.assignment and s.assignment.academic_class else "—",
-                "is_locked": s.is_locked,
+                "is_locked": is_locked_effective,
+                "expired_24h": expired_24h,
                 "can_edit": can_edit,
                 "total_students": total,
                 "present_count": present,
@@ -375,11 +431,10 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='class-register', permission_classes=[IsAuthenticated])
     def class_register(self, request):
-        """
-        GET /api/v1/attendance/sessions/class-register/?date=YYYY-MM-DD&class_id=X
-        """
         user = request.user
         target_date_str = request.query_params.get('date')
+        requested_sem_raw = request.query_params.get('semester') or request.query_params.get('semester_number')
+
         if target_date_str:
             try:
                 target_date = date.fromisoformat(target_date_str)
@@ -388,59 +443,113 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         else:
             target_date = timezone.now().date()
 
-        from academics.models import AcademicClass
-        from faculty.models import TeacherAssignment
+        from faculty.models import ClassTeacherAssignment
 
-        class_id = request.query_params.get('class_id')
-        target_class = None
+        class_id = request.query_params.get('class_id') or request.query_params.get('academic_class_id')
+        base_class = None
         if class_id:
-            target_class = AcademicClass.objects.filter(id=class_id).select_related('course__department').first()
-            if not target_class:
+            base_class = AcademicClass.objects.filter(id=class_id).select_related('course__department', 'academic_year').first()
+            if not base_class:
                 return Response({'detail': 'Academic class not found.'}, status=status.HTTP_404_NOT_FOUND)
             if user.role == CustomUser.Role.STUDENT:
                 raise PermissionDenied("Students are not authorized to view the class register.")
             elif user.role == CustomUser.Role.TEACHER:
-                from faculty.models import ClassTeacherAssignment
                 is_ct = (
-                    (target_class.class_teacher and target_class.class_teacher.user == user) or
-                    ClassTeacherAssignment.objects.filter(academic_class=target_class, faculty=user).exists()
+                    (base_class.class_teacher and base_class.class_teacher.user == user) or
+                    ClassTeacherAssignment.objects.filter(academic_class=base_class, faculty=user).exists()
                 )
                 if not is_ct:
                     raise PermissionDenied("You are not the designated Class Teacher for this class.")
             elif user.role == CustomUser.Role.HOD:
                 dept = get_active_hod_department(user, raise_exception=True)
-                if target_class.course.department_id != dept.id:
+                if base_class.course.department_id != dept.id:
                     raise PermissionDenied("Class does not belong to your department.")
             elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
                 raise PermissionDenied("Unauthorized to view class register.")
         elif user.role == CustomUser.Role.TEACHER:
-            target_class = AcademicClass.objects.filter(class_teacher__user=user).first()
-            if not target_class:
-                ta = TeacherAssignment.objects.filter(teacher__user=user, is_active=True).first()
+            ct_assign = ClassTeacherAssignment.objects.filter(faculty=user, academic_class__is_active=True).select_related('academic_class__course__department', 'academic_class__academic_year').first()
+            base_class = ct_assign.academic_class if ct_assign else AcademicClass.objects.filter(class_teacher__user=user, is_active=True).select_related('course__department', 'academic_year').first()
+            if not base_class:
+                ta = TeacherAssignment.objects.filter(teacher__user=user, is_active=True).select_related('academic_class__course__department', 'academic_class__academic_year').first()
                 if ta:
-                    target_class = ta.academic_class
+                    base_class = ta.academic_class
         elif user.role == CustomUser.Role.HOD:
             dept = get_active_hod_department(user, raise_exception=True)
-            target_class = AcademicClass.objects.filter(course__department=dept, is_active=True).first()
+            base_class = AcademicClass.objects.filter(course__department=dept, is_active=True).select_related('course__department', 'academic_year').first()
         elif user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
-            target_class = AcademicClass.objects.first()
+            base_class = AcademicClass.objects.filter(is_active=True).select_related('course__department', 'academic_year').first()
         else:
             raise PermissionDenied("Unauthorized to view class register.")
 
-        if not target_class:
+        if not base_class:
             return Response({'detail': 'No class assigned to current user.'}, status=status.HTTP_404_NOT_FOUND)
 
-        enrollments = target_class.student_roster.filter(status='ACTIVE').select_related('student__user').order_by('roll_number')
+        if requested_sem_raw and str(requested_sem_raw).isdigit():
+            sem_num = int(requested_sem_raw)
+        elif getattr(base_class, 'active_semester', None):
+            sem_num = int(base_class.active_semester)
+        else:
+            sem_num = (base_class.year_number * 2 - 1) if base_class.year_number else 1
+
+        target_year_for_sem = (sem_num - 1) // 2 + 1
+        target_class = (
+            AcademicClass.objects.filter(
+                course_id=base_class.course_id,
+                academic_year_id=base_class.academic_year_id,
+                year_number=target_year_for_sem,
+                is_active=True
+            ).select_related('course__department', 'academic_year').first()
+            or base_class
+        )
+
+        enrollments = target_class.student_roster.filter(
+            status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
+        ).select_related('student__user').order_by('roll_number')
+
         if not enrollments.exists():
-            enrollments = target_class.student_roster.select_related('student__user').order_by('roll_number')
+            enrollments = StudentAcademicEnrollment.objects.filter(
+                academic_class__course_id=target_class.course_id,
+                academic_class__academic_year_id=target_class.academic_year_id,
+                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
+            ).select_related('student__user').order_by('roll_number')
 
-        total_students = enrollments.count()
+        unique_enrollments = []
+        seen_students = set()
+        for enr in enrollments:
+            if enr.student_id not in seen_students:
+                seen_students.add(enr.student_id)
+                unique_enrollments.append(enr)
 
-        class_sessions = AttendanceSession.objects.filter(
+        total_students = len(unique_enrollments)
+
+        raw_class_sessions = AttendanceSession.objects.filter(
             Q(academic_class=target_class) |
             Q(timetable_slot__academic_class=target_class) |
             Q(assignment__academic_class=target_class)
         ).distinct()
+
+        sem_tag = f"[SEM:{sem_num}]"
+        sem_basket = CourseBasket.objects.filter(
+            academic_class=target_class,
+            semester_number=sem_num
+        ).first()
+        odd_sem_for_year = (target_class.year_number * 2 - 1) if target_class.year_number else 1
+
+        lecture_sem_q = (
+            Q(assignment__subject__semester_number=sem_num) |
+            Q(assignment__course_basket_item__course_basket__semester_number=sem_num)
+        )
+        daily_sem_q = Q(assignment__isnull=True, remarks__contains=sem_tag)
+
+        if sem_basket and sem_basket.registration_start:
+            daily_sem_q |= Q(
+                assignment__isnull=True,
+                session_date__gte=sem_basket.registration_start.date()
+            ) & ~Q(remarks__contains="[SEM:")
+        elif sem_num == odd_sem_for_year:
+            daily_sem_q |= Q(assignment__isnull=True) & ~Q(remarks__contains="[SEM:")
+
+        class_sessions = raw_class_sessions.filter(lecture_sem_q | daily_sem_q).distinct()
 
         today_session = (
             class_sessions.filter(session_date=target_date, session_type=AttendanceSession.SessionType.CLASS_DAILY).first() or
@@ -472,7 +581,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         if today_session:
             can_edit = (not today_session.is_locked) and (now <= today_session.created_at + timedelta(hours=24))
 
-        for enr in enrollments:
+        for enr in unique_enrollments:
             student_obj = enr.student
             user_obj = student_obj.user
             adm_no = getattr(student_obj, 'admission_number', None) or f'BCA{enr.roll_number}'
@@ -487,19 +596,23 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             enr_present = enr_records.filter(status__in=['PRESENT', 'LATE']).count()
             enr_late = enr_records.filter(status='LATE').count()
             enr_absent = enr_records.filter(status='ABSENT').count()
-            enr_pct = round((enr_present / enr_total * 100), 1) if enr_total > 0 else (100.0 if today_status in ['PRESENT', 'LATE'] else 0.0)
+            enr_pct = round((enr_present / enr_total * 100), 1) if enr_total > 0 else 0.0
 
-            is_shortage = enr_pct < 75.0
+            is_shortage = enr_total >= 5 and enr_pct < 75.0
 
             item = {
                 'enrollment_id': enr.id,
                 'roll_number': enr.roll_number,
                 'student_id': adm_no,
+                'admission_number': adm_no,
                 'name': user_obj.get_full_name() or user_obj.username,
+                'username': user_obj.username,
+                'email': user_obj.email,
                 'today_status': today_status,
                 'today_late_time': today_late_time,
                 'remarks': today_remarks,
                 'attendance_percentage': enr_pct,
+                'total_sessions': enr_total,
                 'present_count': enr_present,
                 'late_count': enr_late,
                 'absent_count': enr_absent,
@@ -540,7 +653,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 'session_id': s.id,
                 'date': s.session_date.isoformat(),
                 'period': s.period_number,
-                'subject': s.assignment.subject.name if s.assignment and s.assignment.subject else 'Class Attendance',
+                'subject': s.assignment.subject.name if s.assignment and s.assignment.subject else f'Class Attendance (Sem {sem_num})',
                 'present': s_pres,
                 'late': s_late,
                 'absent': s_abs,
@@ -553,10 +666,11 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             'class_info': {
                 'id': target_class.id,
                 'name': str(target_class),
-                'course_code': target_class.course.code if target_class.course else 'BCA',
-                'course_name': target_class.course.name if target_class.course else 'Bachelor of Computer Applications',
+                'course_code': target_class.course.code if target_class.course else '',
+                'course_name': target_class.course.name if target_class.course else '',
                 'year_number': target_class.year_number,
-                'academic_year': target_class.academic_year.name if target_class.academic_year else '2026-27',
+                'semester': sem_num,
+                'academic_year': target_class.academic_year.name if target_class.academic_year else '',
                 'total_students': total_students
             },
             'kpi': {
@@ -566,6 +680,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 'total_students': total_students,
                 'today_percentage': today_pct,
                 'monthly_percentage': monthly_pct,
+                'shortage_count': len(shortage_list),
                 'is_recorded_today': bool(today_session and marked_today > 0)
             },
             'today_session': {
@@ -584,11 +699,6 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='class-mark', permission_classes=[IsAuthenticated])
     def class_mark(self, request):
-        """
-        POST /api/v1/attendance/sessions/class-mark/
-        Records or updates attendance for class teacher with atomic save,
-        24-hour edit restriction enforcement, and HOD audit logging.
-        """
         user = request.user
         if user.role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
             raise PermissionDenied("Only authorized faculty and administrators can mark class attendance.")
@@ -606,9 +716,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         if not records_data:
             return Response({'detail': 'records list cannot be empty.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        from academics.models import AcademicClass
-        from faculty.models import TeacherAssignment
-        from timetable.models import TimetableSlot
+        from faculty.models import ClassTeacherAssignment
 
         class_id = data.get('class_id')
         target_class = None
@@ -625,7 +733,6 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Target academic class not found.'}, status=status.HTTP_404_NOT_FOUND)
 
         if user.role == CustomUser.Role.TEACHER:
-            from faculty.models import ClassTeacherAssignment
             is_class_teacher = (
                 (target_class.class_teacher and target_class.class_teacher.user == user) or
                 ClassTeacherAssignment.objects.filter(academic_class=target_class, faculty=user).exists()
@@ -738,7 +845,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                             remarks=remarks_val
                         )
                         saved_count += 1
-                except ValidationError as ve:
+                except ValidationError:
                     continue
 
             try:
@@ -766,4 +873,286 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             'session_id': session_obj.id,
             'session_date': session_date.isoformat(),
             'records_count': saved_count
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='subject-options', permission_classes=[IsAuthenticated])
+    def subject_options(self, request):
+        user = request.user
+        assignments_qs = TeacherAssignment.objects.filter(
+            is_active=True
+        ).select_related(
+            'teacher__user',
+            'subject',
+            'academic_class__course__department',
+            'academic_class__academic_year',
+            'course_basket_item__course_basket'
+        )
+
+        if user.role == CustomUser.Role.TEACHER:
+            assignments_qs = assignments_qs.filter(teacher__user=user)
+        elif user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            assignments_qs = assignments_qs.filter(academic_class__course__department=dept)
+        elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Not authorized to view subject options.")
+
+        options = []
+        years_map = {}
+        semesters_by_year = {}
+
+        for a in assignments_qs:
+            if not a.subject or not a.academic_class:
+                continue
+            sem_num = _resolve_assignment_semester(a)
+            yr_num = _resolve_assignment_year(a, sem_num)
+            is_open = _is_assignment_attendance_open(a)
+            course_code = a.academic_class.course.code if a.academic_class.course else ""
+            batch_name = a.academic_class.academic_year.name if a.academic_class.academic_year else ""
+
+            item = {
+                "assignment_id": a.id,
+                "subject_id": a.subject.id,
+                "subject_code": a.subject.code,
+                "subject_name": a.subject.name,
+                "academic_class_id": a.academic_class.id,
+                "class_name": str(a.academic_class),
+                "course_code": course_code,
+                "academic_year": batch_name,
+                "year_number": yr_num,
+                "year_label": f"Year {yr_num}",
+                "semester_number": sem_num,
+                "semester_label": f"Semester {sem_num}",
+                "is_elective": bool(a.course_basket_item_id),
+                "paper_type": a.course_basket_item.paper_type if a.course_basket_item else "CORE",
+                "is_attendance_enabled": is_open,
+            }
+            options.append(item)
+
+            if yr_num not in years_map:
+                years_map[yr_num] = {
+                    "year_number": yr_num,
+                    "label": f"Year {yr_num}",
+                    "is_attendance_enabled": is_open,
+                }
+            elif is_open:
+                years_map[yr_num]["is_attendance_enabled"] = True
+
+            sem_key = (yr_num, sem_num)
+            if sem_key not in semesters_by_year:
+                semesters_by_year[sem_key] = {
+                    "year_number": yr_num,
+                    "semester_number": sem_num,
+                    "label": f"Semester {sem_num}",
+                    "is_attendance_enabled": is_open,
+                }
+            elif is_open:
+                semesters_by_year[sem_key]["is_attendance_enabled"] = True
+
+        return Response({
+            "years": sorted(years_map.values(), key=lambda x: x["year_number"]),
+            "semesters": sorted(semesters_by_year.values(), key=lambda x: (x["year_number"], x["semester_number"])),
+            "subjects": options,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='subject-roster', permission_classes=[IsAuthenticated])
+    def subject_roster(self, request):
+        assignment_id = request.query_params.get('assignment_id')
+        session_id = request.query_params.get('session_id')
+        date_str = request.query_params.get('date')
+
+        session_obj = None
+        if session_id:
+            session_obj = self.get_queryset().filter(id=session_id).first()
+            if not session_obj:
+                return Response({"detail": "Attendance session not found."}, status=status.HTTP_404_NOT_FOUND)
+            assignment = session_obj.assignment
+            target_date = session_obj.session_date
+        else:
+            if not assignment_id:
+                return Response({"detail": "assignment_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+            assignment = TeacherAssignment.objects.select_related(
+                'subject', 'academic_class__course', 'academic_class__academic_year',
+                'teacher__user', 'course_basket_item'
+            ).filter(id=assignment_id, is_active=True).first()
+            if not assignment:
+                return Response({"detail": "Teacher assignment not found."}, status=status.HTTP_404_NOT_FOUND)
+
+            user = request.user
+            if user.role == CustomUser.Role.TEACHER and assignment.teacher.user_id != user.id:
+                raise PermissionDenied("You are not assigned to this subject class.")
+
+            try:
+                target_date = date.fromisoformat(date_str) if date_str else timezone.localdate()
+            except ValueError:
+                target_date = timezone.localdate()
+
+            session_obj = AttendanceSession.objects.filter(
+                assignment=assignment,
+                session_date=target_date
+            ).order_by('-period_number', '-id').first()
+
+        if not assignment:
+            return Response({"detail": "Assignment missing for this session."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if assignment.course_basket_item_id:
+            enrollments = StudentAcademicEnrollment.objects.filter(
+                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
+                subject_registrations__course_basket_item=assignment.course_basket_item,
+                subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED
+            ).select_related('student__user', 'academic_class').distinct().order_by('roll_number')
+        else:
+            enrollments = StudentAcademicEnrollment.objects.filter(
+                academic_class=assignment.academic_class,
+                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
+            ).select_related('student__user', 'academic_class').order_by('roll_number')
+
+        existing_map = {}
+        if session_obj:
+            for r in session_obj.records.select_related('enrollment__student__user'):
+                existing_map[r.enrollment_id] = r
+
+        roster = []
+        seen_ids = set()
+        for enr in enrollments:
+            if enr.id in seen_ids:
+                continue
+            seen_ids.add(enr.id)
+            rec = existing_map.get(enr.id)
+            su = enr.student.user if enr.student else None
+            full_name = (su.get_full_name() or su.username) if su else "Student"
+            roster.append({
+                "enrollment_id": enr.id,
+                "student_id": getattr(enr.student, 'admission_number', '') or enr.roll_number,
+                "roll_number": enr.roll_number,
+                "name": full_name,
+                "email": getattr(su, 'email', '') if su else "",
+                "status": rec.status if rec else "PRESENT",
+                "late_time": rec.late_time.strftime("%H:%M") if (rec and rec.late_time) else None,
+                "remarks": rec.remarks if rec else "",
+            })
+
+        now = timezone.now()
+        is_open = _is_assignment_attendance_open(assignment)
+        expired_24h = bool(session_obj and (now > session_obj.created_at + timedelta(hours=24)))
+        is_locked = bool(session_obj and (session_obj.is_locked or expired_24h))
+        can_edit = bool(is_open and not is_locked)
+
+        sem_num = _resolve_assignment_semester(assignment)
+        yr_num = _resolve_assignment_year(assignment, sem_num)
+
+        return Response({
+            "session_id": session_obj.id if session_obj else None,
+            "session_date": target_date.isoformat(),
+            "period_number": session_obj.period_number if session_obj else 1,
+            "is_recorded": bool(session_obj and session_obj.records.exists()),
+            "is_locked": is_locked,
+            "expired_24h": expired_24h,
+            "can_edit": can_edit,
+            "is_attendance_enabled": is_open,
+            "assignment": {
+                "id": assignment.id,
+                "subject_id": assignment.subject.id,
+                "subject_code": assignment.subject.code,
+                "subject_name": assignment.subject.name,
+                "academic_class_id": assignment.academic_class.id,
+                "class_name": str(assignment.academic_class),
+                "year_number": yr_num,
+                "semester_number": sem_num,
+            },
+            "roster": roster,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='unlock', permission_classes=[IsAuthenticated])
+    def unlock_session(self, request, pk=None):
+        user = request.user
+        if user.role not in [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Only HOD, Principal, or Admin can unlock attendance sessions.")
+
+        session = self.get_object()
+        if user.role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            target_class = session.academic_class or (session.assignment.academic_class if session.assignment else None)
+            if target_class and target_class.course.department_id != dept.id:
+                raise PermissionDenied("Session does not belong to your department.")
+
+        now = timezone.now()
+        session.is_locked = False
+        session.created_at = now
+        session.save(update_fields=['is_locked', 'created_at', 'updated_at'])
+
+        try:
+            from common.models import AuditLog
+            AuditLog.objects.create(
+                user=user,
+                action="ATTENDANCE_SESSION_UNLOCKED",
+                module="ATTENDANCE",
+                object_type="AttendanceSession",
+                object_id=str(session.id),
+                metadata={"unlocked_by": user.username, "session_date": session.session_date.isoformat()}
+            )
+        except Exception:
+            pass
+
+        return Response({
+            "message": "Attendance session unlocked for editing.",
+            "session_id": session.id,
+            "is_locked": False,
+            "can_edit": True,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['get'], url_path='print-sheet', permission_classes=[IsAuthenticated])
+    def print_sheet(self, request, pk=None):
+        session = self.get_object()
+        records_qs = session.records.select_related('enrollment__student__user').order_by('enrollment__roll_number')
+
+        rows = []
+        present_cnt = 0
+        absent_cnt = 0
+        late_cnt = 0
+        excused_cnt = 0
+
+        for idx, r in enumerate(records_qs, start=1):
+            if r.status == 'PRESENT':
+                present_cnt += 1
+            elif r.status == 'ABSENT':
+                absent_cnt += 1
+            elif r.status == 'LATE':
+                late_cnt += 1
+            elif r.status == 'EXCUSED':
+                excused_cnt += 1
+
+            su = r.enrollment.student.user if (r.enrollment and r.enrollment.student) else None
+            rows.append({
+                "index": idx,
+                "roll_number": r.enrollment.roll_number if r.enrollment else "",
+                "admission_number": getattr(r.enrollment.student, 'admission_number', '') if (r.enrollment and r.enrollment.student) else "",
+                "student_name": (su.get_full_name() or su.username) if su else "Student",
+                "status": r.status,
+                "late_time": r.late_time.strftime("%I:%M %p").lstrip('0') if r.late_time else "",
+                "remarks": r.remarks or "",
+            })
+
+        total = len(rows)
+        pct = round(((present_cnt + late_cnt + excused_cnt) / total * 100), 1) if total > 0 else 0.0
+        assignment = session.assignment
+        ac = session.academic_class or (assignment.academic_class if assignment else None)
+
+        return Response({
+            "session_id": session.id,
+            "session_date": session.session_date.isoformat(),
+            "period_number": session.period_number,
+            "subject_code": assignment.subject.code if (assignment and assignment.subject) else "",
+            "subject_name": assignment.subject.name if (assignment and assignment.subject) else "",
+            "class_name": str(ac) if ac else "",
+            "department_name": ac.course.department.name if (ac and ac.course and ac.course.department) else "",
+            "marked_by": (session.marked_by.get_full_name() or session.marked_by.username) if session.marked_by else "",
+            "summary": {
+                "total": total,
+                "present": present_cnt,
+                "absent": absent_cnt,
+                "late": late_cnt,
+                "excused": excused_cnt,
+                "attendance_percentage": pct,
+            },
+            "rows": rows,
         }, status=status.HTTP_200_OK)
