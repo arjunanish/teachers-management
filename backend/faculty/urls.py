@@ -19,6 +19,14 @@ from .views import (
     TeacherStudentOfficialDetailsView,
     TeacherStudentHistoricalMarksView,
     TeacherStudentDeleteView,
+    FacultyLeaveBalanceView,
+    FacultyLeaveAffectedPeriodsView,
+    FacultyLeaveRequestsView,
+    FacultyLeaveHodActionView,
+    FacultyLeavePrincipalActionView,
+    FacultyLeaveHodListView,
+    FacultyLeavePrincipalListView,
+    FacultyLeaveSubstitutionsUpdateView,
 )
 
 router = DefaultRouter()
@@ -62,6 +70,17 @@ urlpatterns = [
     path('students/<str:student_id>/delete/', TeacherStudentDeleteView.as_view(), name='teacher-student-delete'),
 
     path('department-code/', HODDepartmentCodeUpdateView.as_view(), name='hod-department-code'),
+
+    # Faculty leave management & substitution arrangement
+    path('leaves/my-balance/', FacultyLeaveBalanceView.as_view(), name='faculty-leave-my-balance'),
+    path('leaves/affected-periods/', FacultyLeaveAffectedPeriodsView.as_view(), name='faculty-leave-affected-periods'),
+    path('leaves/my-requests/', FacultyLeaveRequestsView.as_view(), name='faculty-leave-my-requests'),
+    path('leaves/hod-requests/', FacultyLeaveHodListView.as_view(), name='faculty-leave-hod-requests'),
+    path('leaves/principal-requests/', FacultyLeavePrincipalListView.as_view(), name='faculty-leave-principal-requests'),
+    path('leaves/', FacultyLeaveRequestsView.as_view(), name='faculty-leave-requests'),
+    path('leaves/<int:pk>/hod-approve/', FacultyLeaveHodActionView.as_view(), name='faculty-leave-hod-approve'),
+    path('leaves/<int:pk>/principal-approve/', FacultyLeavePrincipalActionView.as_view(), name='faculty-leave-principal-approve'),
+    path('leaves/<int:pk>/substitutions/', FacultyLeaveSubstitutionsUpdateView.as_view(), name='faculty-leave-substitutions'),
 
     path('', include(router.urls)),
 ]

@@ -5,6 +5,18 @@ from django.utils import timezone
 from academics.models import Department, AcademicClass, Subject
 
 
+class LeaveTypeChoices(models.TextChoices):
+    CASUAL = "CASUAL", "Casual Leave"
+    MEDICAL = "MEDICAL", "Medical Leave"
+    DUTY = "DUTY", "Duty Leave"
+
+
+class ApprovalStatusChoices(models.TextChoices):
+    PENDING = "PENDING", "Pending"
+    APPROVED = "APPROVED", "Approved"
+    REJECTED = "REJECTED", "Rejected"
+
+
 class TeacherProfile(models.Model):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
@@ -124,7 +136,7 @@ class SubjectNote(models.Model):
         related_name='uploaded_notes'
     )
     title = models.CharField(max_length=200)
-    module = models.CharField(max_length=50, default='Module 1')  # Module 1, Module 2, Revision, etc.
+    module = models.CharField(max_length=50, blank=True, default='')
     description = models.TextField(blank=True, default='')
     file = models.FileField(upload_to='subject_notes/%Y/%m/', null=True, blank=True)
     file_url = models.URLField(max_length=500, blank=True, null=True)
@@ -140,13 +152,13 @@ class SubjectNote(models.Model):
 
 class ClassTeacherAssignment(models.Model):
     academic_class = models.OneToOneField(
-        AcademicClass, 
-        on_delete=models.CASCADE, 
+        AcademicClass,
+        on_delete=models.CASCADE,
         related_name='class_teacher_mapping'
     )
     faculty = models.ForeignKey(
-        settings.AUTH_USER_MODEL, 
-        on_delete=models.CASCADE, 
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
         related_name='class_teacher_assignments',
         limit_choices_to=models.Q(role__in=['TEACHER', 'HOD'])
     )
@@ -160,7 +172,143 @@ class ClassTeacherAssignment(models.Model):
 
     def __str__(self):
         return f"{self.academic_class} - {self.faculty.get_full_name() or self.faculty.username}"
-    
-    
-    
-    
+
+
+class LeaveQuotaPolicy(models.Model):
+    department = models.ForeignKey(
+        Department,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='leave_quota_policies',
+    )
+    leave_type = models.CharField(max_length=20, choices=LeaveTypeChoices.choices)
+    monthly_quota = models.PositiveIntegerField(null=True, blank=True)
+    annual_quota = models.PositiveIntegerField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'faculty_leave_quota_policy'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['department', 'leave_type'],
+                name='unique_dept_leave_type_policy'
+            )
+        ]
+
+    def __str__(self):
+        dept_code = self.department.code if self.department else 'GLOBAL'
+        return f"{self.get_leave_type_display()} ({dept_code})"
+
+
+class FacultyLeaveRequest(models.Model):
+    requester = models.ForeignKey(
+        TeacherProfile,
+        on_delete=models.CASCADE,
+        related_name='leave_requests',
+    )
+    from_date = models.DateField()
+    to_date = models.DateField()
+    days = models.PositiveIntegerField()
+    leave_type = models.CharField(max_length=20, choices=LeaveTypeChoices.choices)
+    reason = models.TextField()
+
+    hod_status = models.CharField(
+        max_length=15,
+        choices=ApprovalStatusChoices.choices,
+        default=ApprovalStatusChoices.PENDING,
+        db_index=True,
+    )
+    hod_reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='hod_reviewed_faculty_leaves',
+    )
+    hod_reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    principal_status = models.CharField(
+        max_length=15,
+        choices=ApprovalStatusChoices.choices,
+        default=ApprovalStatusChoices.PENDING,
+        db_index=True,
+    )
+    principal_reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='principal_reviewed_faculty_leaves',
+    )
+    principal_reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'faculty_leave_request'
+        ordering = ['-created_at']
+
+    def clean(self):
+        super().clean()
+        if self.from_date and self.to_date and self.to_date < self.from_date:
+            raise ValidationError({'to_date': 'To date cannot be earlier than From date.'})
+        if self.days is not None and self.days < 1:
+            raise ValidationError({'days': 'Leave duration must be at least 1 day.'})
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.requester} · {self.get_leave_type_display()} ({self.from_date} to {self.to_date})"
+
+
+class FacultyLeaveSubstitution(models.Model):
+    leave_request = models.ForeignKey(
+        FacultyLeaveRequest,
+        on_delete=models.CASCADE,
+        related_name='substitutions',
+    )
+    date = models.DateField()
+    period = models.PositiveIntegerField()
+    slot_key = models.CharField(max_length=120)
+    subject_name = models.CharField(max_length=200, blank=True, default='')
+    class_name = models.CharField(max_length=200, blank=True, default='')
+
+    substitute_teacher = models.ForeignKey(
+        TeacherProfile,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='assigned_leave_substitutions',
+    )
+    timetable_synced = models.BooleanField(default=False)
+    notified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'faculty_leave_substitution'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['leave_request', 'date', 'period'],
+                name='unique_leave_request_date_period'
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.substitute_teacher_id and self.leave_request_id:
+            if self.substitute_teacher_id == self.leave_request.requester_id:
+                raise ValidationError({
+                    'substitute_teacher': 'Requester cannot be assigned as their own substitute.'
+                })
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.leave_request_id} · {self.date} P{self.period}"

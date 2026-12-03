@@ -29,7 +29,12 @@ from notifications.models import Notification
 from attendance.models import AttendanceSession, AttendanceRecord
 from timetable.models import TimetableSlot
 
-from ..models import TeacherProfile, TeacherAssignment, ClassTeacherAssignment
+from ..models import (
+    TeacherProfile,
+    TeacherAssignment,
+    ClassTeacherAssignment,
+    FacultyLeaveRequest,
+)
 from ..serializers import TeacherProfileSerializer, TeacherAssignmentSerializer
 from .utils import resolve_safe_hod_department
 
@@ -621,6 +626,24 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 leave_requests_data = []
                 pending_leaves_count = 0
 
+        faculty_leaves_qs = FacultyLeaveRequest.objects.filter(
+            requester=profile
+        ).order_by('-created_at')[:5]
+
+        faculty_leave_requests_data = [
+            {
+                "id": flr.id,
+                "from_date": flr.from_date.isoformat(),
+                "to_date": flr.to_date.isoformat(),
+                "days": flr.days,
+                "leave_type": flr.leave_type,
+                "leave_type_label": flr.get_leave_type_display(),
+                "hod_status": flr.hod_status,
+                "principal_status": flr.principal_status,
+            }
+            for flr in faculty_leaves_qs
+        ]
+
         recent_sessions_qs = AttendanceSession.objects.filter(
             assignment__teacher=profile
         ).select_related('assignment__subject', 'assignment__academic_class__course').order_by('-session_date', '-id')[:6]
@@ -687,6 +710,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             "recent_activity": recent_activity,
             "pending_approvals": [lr for lr in leave_requests_data if lr["status"] == "PENDING"],
             "student_leave_requests": leave_requests_data,
+            "faculty_leave_requests": faculty_leave_requests_data,
             "today_timetable": {
                 "day_code": current_day_code,
                 "periods": periods_order,
@@ -1440,6 +1464,24 @@ class TeacherDashboardSummaryView(APIView):
                 "leave_requests_today": today_leaves_count
             }
 
+        faculty_leaves_qs = FacultyLeaveRequest.objects.filter(
+            requester=profile
+        ).order_by('-created_at')[:5]
+
+        faculty_leave_requests_data = [
+            {
+                "id": flr.id,
+                "from_date": flr.from_date.isoformat(),
+                "to_date": flr.to_date.isoformat(),
+                "days": flr.days,
+                "leave_type": flr.leave_type,
+                "leave_type_label": flr.get_leave_type_display(),
+                "hod_status": flr.hod_status,
+                "principal_status": flr.principal_status,
+            }
+            for flr in faculty_leaves_qs
+        ]
+
         personal_slots = TimetableSlot.objects.filter(
             is_active=True,
             period__day_of_week=current_day_code,
@@ -1553,6 +1595,7 @@ class TeacherDashboardSummaryView(APIView):
             "timetable_today": personal_timetable,
             "personal_timetable": personal_timetable,
             "pending_approvals": pending_approvals,
+            "faculty_leave_requests": faculty_leave_requests_data,
             "pinned_notice": pinned_notice,
             "recent_notices": recent_notices[:4],
             "notices": [pinned_notice] + recent_notices[:4] if pinned_notice else recent_notices[:5],
