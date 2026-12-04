@@ -227,12 +227,14 @@ class StudentMarksResultSheetView(APIView):
         )
 
         fyugp_records = list(
-            FYUGPMarkRecord.objects.filter(enrollment__in=enrollments).select_related(
+            FYUGPMarkRecord.objects.filter(enrollment__in=enrollments)
+            .select_related(
                 'assignment__subject',
                 'assignment__course_basket_item__course_basket',
                 'assignment__fyugp_mark_config',
                 'enrollment',
             )
+            .order_by('updated_at', 'id')
         )
 
         hist_marks = {

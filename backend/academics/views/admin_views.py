@@ -297,14 +297,25 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                                 cb_kwargs['required_courses_count'] = 4 if sem_num <= 3 else 6
                             CourseBasket.objects.create(**cb_kwargs)
 
-                    all_batch_classes = AcademicClass.objects.filter(academic_year=ay)
-                    for ac in all_batch_classes:
-                        sems = set(ac.active_semesters or [])
-                        sems.add(sem_num)
-                        sorted_sems = sorted(list(sems))
+                    # Update only cohorts matching the semester's study year (e.g., Sem 6 -> Year 3)
+                    target_batch_classes = AcademicClass.objects.filter(
+                        academic_year=ay,
+                        year_number=target_year_num,
+                    )
+                    for ac in target_batch_classes:
+                        valid_sems = {
+                            int(s) for s in (ac.active_semesters or [])
+                            if str(s).isdigit() and ((int(s) - 1) // 2 + 1) == ac.year_number
+                        }
+                        valid_sems.add(sem_num)
+                        sorted_sems = sorted(list(valid_sems))
 
                         cfg = dict(ac.portal_sync_config or {'hod': True, 'principal': True, 'faculty': True, 'student': True, 'parent': True})
-                        sem_roles = dict(cfg.get('semester_roles', {}))
+                        raw_sem_roles = dict(cfg.get('semester_roles', {}))
+                        sem_roles = {
+                            k: v for k, v in raw_sem_roles.items()
+                            if str(k).isdigit() and ((int(k) - 1) // 2 + 1) == ac.year_number
+                        }
                         sem_roles[str(sem_num)] = roles
                         cfg['semester_roles'] = sem_roles
                         cfg['hod'] = 'HOD' in roles
@@ -325,6 +336,34 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
 
                         AcademicClass.objects.filter(pk=ac.pk).update(**update_fields)
 
+                    # Scrub any stale cross-year semesters from sibling cohorts in the same batch
+                    sibling_classes = AcademicClass.objects.filter(academic_year=ay).exclude(year_number=target_year_num)
+                    for ac in sibling_classes:
+                        valid_sems = sorted({
+                            int(s) for s in (ac.active_semesters or [])
+                            if str(s).isdigit() and ((int(s) - 1) // 2 + 1) == ac.year_number
+                        })
+                        if valid_sems != sorted([int(s) for s in (ac.active_semesters or []) if str(s).isdigit()]):
+                            cfg = dict(ac.portal_sync_config or {})
+                            raw_sem_roles = dict(cfg.get('semester_roles', {}))
+                            cfg['semester_roles'] = {
+                                k: v for k, v in raw_sem_roles.items()
+                                if str(k).isdigit() and int(k) in valid_sems
+                            }
+                            sib_updates = {}
+                            if 'active_semesters' in class_field_names:
+                                sib_updates['active_semesters'] = valid_sems
+                            if 'portal_sync_config' in class_field_names:
+                                sib_updates['portal_sync_config'] = cfg
+                            if valid_sems and 'active_semester' in class_field_names:
+                                sib_updates['active_semester'] = max(valid_sems)
+                            elif not valid_sems:
+                                sib_updates['is_active'] = False
+                                if 'active_semester' in class_field_names:
+                                    sib_updates['active_semester'] = None
+                            if sib_updates:
+                                AcademicClass.objects.filter(pk=ac.pk).update(**sib_updates)
+
                     if not was_already_active and roles:
                         role_names = ', '.join(r.replace('_', ' ').title() for r in roles)
                         self._notify_targeted_roles(
@@ -341,13 +380,19 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
 
                     all_batch_classes = AcademicClass.objects.filter(academic_year=ay)
                     for ac in all_batch_classes:
-                        sems = set(ac.active_semesters or [])
+                        sems = {
+                            int(s) for s in (ac.active_semesters or [])
+                            if str(s).isdigit() and ((int(s) - 1) // 2 + 1) == ac.year_number
+                        }
                         sems.discard(sem_num)
                         sorted_sems = sorted(list(sems))
 
                         cfg = dict(ac.portal_sync_config or {})
-                        sem_roles = dict(cfg.get('semester_roles', {}))
-                        sem_roles.pop(str(sem_num), None)
+                        raw_sem_roles = dict(cfg.get('semester_roles', {}))
+                        sem_roles = {
+                            k: v for k, v in raw_sem_roles.items()
+                            if str(k).isdigit() and int(k) in sems
+                        }
                         cfg['semester_roles'] = sem_roles
 
                         update_kwargs = {}
@@ -359,6 +404,8 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                             update_kwargs['active_semester'] = max(sorted_sems)
                         elif not sorted_sems:
                             update_kwargs['is_active'] = False
+                            if 'active_semester' in class_field_names:
+                                update_kwargs['active_semester'] = None
 
                         if update_kwargs:
                             AcademicClass.objects.filter(pk=ac.pk).update(**update_kwargs)

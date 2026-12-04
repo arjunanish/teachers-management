@@ -43,7 +43,7 @@ export default function HodTimetable() {
   // Selectors
   const [selectedYear, setSelectedYear] = useState('ALL');
   const [selectedClassId, setSelectedClassId] = useState('');
-  const [selectedSemester, setSelectedSemester] = useState('1');
+  const [selectedSemester, setSelectedSemester] = useState('');
   const [selectedTeacherId, setSelectedTeacherId] = useState('');
 
   // UI State
@@ -104,7 +104,9 @@ export default function HodTimetable() {
       const pList = Array.isArray(periodsRes) ? periodsRes : periodsRes?.results || [];
       const fList = Array.isArray(facRes) ? facRes : facRes?.results || [];
       const rList = Array.isArray(roomsRes) ? roomsRes : (configData?.classrooms || []);
-      const cohortList = configData?.cohorts || [];
+      const cohortList = (configData?.cohorts || []).filter(
+        (c) => Array.isArray(c.semesters) && c.semesters.length > 0
+      );
 
       setBaskets(basketList);
       setPeriods(pList);
@@ -112,21 +114,24 @@ export default function HodTimetable() {
       setClassrooms(rList);
       setClasses(cohortList);
 
-      setIsSemesterEnabled(Boolean(configData?.is_semester_enabled ?? (cohortList.some((c) => Array.isArray(c.semesters) && c.semesters.length > 0))));
+      const hasAnyEnabled = cohortList.length > 0;
+      setIsSemesterEnabled(Boolean(hasAnyEnabled && (configData?.is_semester_enabled ?? true)));
       setDisabledReason(configData?.disabled_reason || '');
 
       let defaultClassId = '';
-      if (configData?.selected_class?.id) {
+      if (
+        configData?.selected_class?.id &&
+        cohortList.some((c) => String(c.id) === String(configData.selected_class.id))
+      ) {
         defaultClassId = String(configData.selected_class.id);
-      } else {
-        const enabledCohort = cohortList.find((c) => Array.isArray(c.semesters) && c.semesters.length > 0);
-        if (enabledCohort) {
-          defaultClassId = String(enabledCohort.id);
-        } else if (cohortList.length > 0) {
-          defaultClassId = String(cohortList[0].id);
-        }
+      } else if (cohortList.length > 0) {
+        defaultClassId = String(cohortList[0].id);
       }
       setSelectedClassId(defaultClassId);
+      if (!hasAnyEnabled) {
+        setSelectedYear('ALL');
+        setSelectedSemester('');
+      }
 
       if (fList.length > 0) {
         setSelectedTeacherId(String(fList[0].id));
@@ -143,25 +148,44 @@ export default function HodTimetable() {
     fetchConfig();
   }, []);
 
-  // 2. Year & Cohort Filtering
+  // 2. Year & Cohort Filtering (Strictly Admin-enabled years and cohorts)
   const availableYears = useMemo(() => {
     const map = new Map();
     classes.forEach((c) => {
-      if (c.year_number) map.set(Number(c.year_number), c.year_display || `${c.year_number} Year`);
+      const hasEnabledSems = Array.isArray(c.semesters) && c.semesters.length > 0;
+      if (c.year_number && hasEnabledSems) {
+        map.set(Number(c.year_number), c.year_display || `${c.year_number} Year`);
+      }
     });
     return Array.from(map.entries())
       .map(([value, label]) => ({ value: String(value), label }))
       .sort((a, b) => Number(a.value) - Number(b.value));
   }, [classes]);
 
+  useEffect(() => {
+    if (
+      selectedYear !== 'ALL' &&
+      !availableYears.some((y) => String(y.value) === String(selectedYear))
+    ) {
+      setSelectedYear('ALL');
+    }
+  }, [availableYears, selectedYear]);
+
   const filteredClasses = useMemo(() => {
-    if (selectedYear === 'ALL') return classes;
-    return classes.filter((c) => String(c.year_number) === String(selectedYear));
+    const enabledOnly = classes.filter(
+      (c) => Array.isArray(c.semesters) && c.semesters.length > 0
+    );
+    if (selectedYear === 'ALL') return enabledOnly;
+    return enabledOnly.filter((c) => String(c.year_number) === String(selectedYear));
   }, [classes, selectedYear]);
 
   useEffect(() => {
-    if (filteredClasses.length > 0 && !filteredClasses.some((c) => String(c.id) === String(selectedClassId))) {
-      setSelectedClassId(String(filteredClasses[0].id));
+    if (filteredClasses.length > 0) {
+      if (!filteredClasses.some((c) => String(c.id) === String(selectedClassId))) {
+        setSelectedClassId(String(filteredClasses[0].id));
+      }
+    } else if (selectedClassId) {
+      setSelectedClassId('');
     }
   }, [filteredClasses, selectedClassId]);
 
@@ -253,7 +277,14 @@ export default function HodTimetable() {
 
   // 5. Fetch Class Timetable Slots
   const fetchSlots = async () => {
-    if (!selectedClassId || selectedClassId === 'ALL' || isNaN(Number(selectedClassId))) {
+    if (
+      !selectedClassId ||
+      selectedClassId === 'ALL' ||
+      isNaN(Number(selectedClassId)) ||
+      !selectedSemester ||
+      isNaN(Number(selectedSemester)) ||
+      availableSemesters.length === 0
+    ) {
       setSlots([]);
       return;
     }
@@ -261,11 +292,9 @@ export default function HodTimetable() {
       setSlotsLoading(true);
       const slotParams = {
         academic_class: selectedClassId,
+        semester: selectedSemester,
         scope: 'hod'
       };
-      if (selectedSemester && !isNaN(Number(selectedSemester))) {
-        slotParams.semester = selectedSemester;
-      }
       const res = await hodService.getTimetableSlots(slotParams);
       const list = Array.isArray(res) ? res : res?.results || [];
       setSlots(list);
@@ -589,11 +618,12 @@ export default function HodTimetable() {
           </button>
 
           <button
-            onClick={() => {
-              if (viewMode === 'class') fetchSlots();
-              else fetchTeacherSlots();
+            onClick={async () => {
+              await fetchConfig();
+              if (viewMode === 'class') await fetchSlots();
+              else await fetchTeacherSlots();
             }}
-            disabled={slotsLoading || teacherSlotsLoading}
+            disabled={loading || slotsLoading || teacherSlotsLoading}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${(slotsLoading || teacherSlotsLoading) ? 'animate-spin' : ''}`} /> Refresh
@@ -625,16 +655,23 @@ export default function HodTimetable() {
                 1. Academic Year
               </label>
               <select
-                value={selectedYear}
+                value={availableYears.length === 0 ? '' : selectedYear}
                 onChange={(e) => setSelectedYear(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
+                disabled={availableYears.length === 0}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <option value="ALL">All Years</option>
-                {availableYears.map((yr) => (
-                  <option key={`yr-${yr.value}`} value={yr.value}>
-                    {yr.label}
-                  </option>
-                ))}
+                {availableYears.length === 0 ? (
+                  <option value="">No Enabled Years</option>
+                ) : (
+                  <>
+                    <option value="ALL">All Years</option>
+                    {availableYears.map((yr) => (
+                      <option key={`yr-${yr.value}`} value={yr.value}>
+                        {yr.label}
+                      </option>
+                    ))}
+                  </>
+                )}
               </select>
             </div>
 
@@ -645,13 +682,18 @@ export default function HodTimetable() {
               <select
                 value={selectedClassId}
                 onChange={(e) => setSelectedClassId(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
+                disabled={filteredClasses.length === 0}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {filteredClasses.map((cls, idx) => (
-                  <option key={`cls-cohort-${cls.id || idx}`} value={cls.id}>
-                    {cls.year_display || `${cls.year_number} Year`} ({cls.academic_year_name || 'Active Batch'})
-                  </option>
-                ))}
+                {filteredClasses.length === 0 ? (
+                  <option value="">No Enabled Cohorts</option>
+                ) : (
+                  filteredClasses.map((cls, idx) => (
+                    <option key={`cls-cohort-${cls.id || idx}`} value={cls.id}>
+                      {cls.year_display || `${cls.year_number} Year`} ({cls.academic_year_name || 'Active Batch'})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -660,7 +702,7 @@ export default function HodTimetable() {
                 3. Programme
               </label>
               <div className="w-full px-3 py-2 bg-teal-50/50 border border-teal-200 rounded-xl text-xs font-bold text-[#0f766e] truncate">
-                {activeClass?.course_name || programmes[0]?.name || departmentInfo.name || 'Academic Programme'}
+                {activeClass?.course_name || (availableYears.length > 0 ? programmes[0]?.name : '') || departmentInfo.name || 'Academic Programme'}
               </div>
             </div>
 
@@ -690,7 +732,10 @@ export default function HodTimetable() {
           <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between text-xs text-slate-500 gap-2">
             <div className="flex items-center gap-2">
               <span className="font-bold text-slate-800">
-                {departmentInfo.code || 'DEPT'} · {activeClass?.year_display || 'Cohort'} ({activeClass?.academic_year_name || ''})
+                {departmentInfo.code || 'DEPT'} ·{' '}
+                {activeClass
+                  ? `${activeClass.year_display || `Year ${activeClass.year_number}`} (${activeClass.academic_year_name || ''})`
+                  : 'No Enabled Cohort'}
               </span>
               <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 font-bold text-[10px] border border-teal-200">
                 {selectedSemester ? `Semester ${selectedSemester}` : 'No Active Semester'}

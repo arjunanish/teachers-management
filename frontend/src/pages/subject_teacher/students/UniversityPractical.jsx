@@ -204,7 +204,7 @@ export default function UniversityPractical() {
 
   const handleYearChange = (yr) => {
     setSelectedYear(yr);
-    setStatusMessage('');
+    setStatusMessage({ type: '', text: '' });
     setCurrentPage(1);
     const matchingSems = semesters.filter((s) => String(s.year_number) === String(yr));
     const nextSem = matchingSems[0] ? String(matchingSems[0].semester_number) : '';
@@ -218,7 +218,7 @@ export default function UniversityPractical() {
 
   const handleSemesterChange = (sem) => {
     setSelectedSemester(sem);
-    setStatusMessage('');
+    setStatusMessage({ type: '', text: '' });
     setCurrentPage(1);
     const matchingSubs = subjects.filter((sub) => {
       const yrOk = !selectedYear || String(sub.year_number) === String(selectedYear);
@@ -289,7 +289,10 @@ export default function UniversityPractical() {
       setCurrentPage(1);
 
       const baseTotal = Number(wsRes?.total_credits ?? practicalRes?.total_credits ?? 4) || 4;
-      const autoSplit = splitTheoryPracticalAutomatically(baseTotal);
+      const autoSplit = splitTheoryPracticalAutomatically(
+        baseTotal,
+        practicalRes?.subject_type ?? wsRes?.subject_type
+      );
       const tC = Number(
         wsRes?.theory_credits ??
           wsRes?.lecture_credits ??
@@ -337,6 +340,7 @@ export default function UniversityPractical() {
             output: row.output ?? '',
             viva: row.viva ?? '',
             record: row.record ?? '',
+            total: row.total ?? '',
             status: row.status === 'SUBMITTED' ? 'Submitted' : 'Draft',
           };
         }
@@ -457,8 +461,10 @@ export default function UniversityPractical() {
     const nums = [entry?.program, entry?.output, entry?.viva, entry?.record]
       .map(parseScore)
       .filter((v) => v !== null);
-    if (nums.length === 0) return null;
-    return nums.reduce((a, b) => a + b, 0);
+    if (nums.length > 0) {
+      return nums.reduce((a, b) => a + b, 0);
+    }
+    return parseScore(entry?.total);
   };
 
   const handleSaveMarks = async (mode) => {

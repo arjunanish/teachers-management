@@ -449,11 +449,13 @@ export default function MarksResultSheet({
 
         {isAllSemestersView ? (
           <div className="divide-y divide-slate-200">
-            {semesterGroups.map((grp) => (
-              <div key={`sem-${grp.semester_number}`}>
+            {semesterGroups.map((grp) => {
+              const semNum = grp.semester_number ?? grp.semester;
+              return (
+              <div key={`sem-${semNum}`}>
                 <div className="px-5 py-2.5 bg-slate-100/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-black text-slate-900">
-                    {grp.semester_label || `Semester ${grp.semester_number}`}
+                    {grp.semester_label || grp.label || `Semester ${semNum}`}
                     {grp.year_label ? ` · ${grp.year_label}` : ''}
                   </div>
                   <div className="text-[11px] font-bold text-slate-500">
@@ -463,10 +465,11 @@ export default function MarksResultSheet({
                 {renderMarksTable(
                   grp.subjects,
                   grp.summary || {},
-                  `Semester ${grp.semester_number} Total:`
+                  `Semester ${semNum} Total:`
                 )}
               </div>
-            ))}
+              );
+            })}
             <div className="px-5 py-3.5 bg-emerald-50/70 border-t border-emerald-200 flex flex-wrap items-center justify-between gap-3 text-xs font-black text-slate-900">
               <div>
                 Cumulative Total Across Selected Semesters:{' '}

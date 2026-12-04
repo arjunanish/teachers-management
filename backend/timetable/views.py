@@ -744,12 +744,14 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             elif user.role in [CustomUser.Role.TEACHER, CustomUser.Role.HOD]:
                 t_role = 'SUBJECT_TEACHER' if scope_param == 'subject_teacher' else 'CLASS_TEACHER'
             sems = get_admin_enabled_semesters_for_class(c, role_key=t_role)
-            if sems and sem_map.get(c.id):
+            if not sems:
+                continue
+            if sem_map.get(c.id):
                 basket_sems = sem_map.get(c.id, set())
                 intersected = sorted([s for s in sems if s in basket_sems])
                 if intersected:
                     sems = intersected
-            if c.year_number and sems:
+            if c.year_number:
                 years_set.add(c.year_number)
             all_classes.append({
                 "id": str(c.id),
@@ -1084,33 +1086,6 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         if not dept:
             return Response({"detail": "HOD Department not assigned."}, status=status.HTTP_403_FORBIDDEN)
 
-        # Active course baskets in the HOD's department
-        active_baskets = CourseBasket.objects.filter(
-            academic_class__course__department=dept,
-            is_active=True
-        ).select_related('academic_class__course', 'academic_class__academic_year')
-
-        cohort_semesters_map = {}
-        for b in active_baskets:
-            if b.academic_class_id:
-                cohort_semesters_map.setdefault(b.academic_class_id, set()).add(b.semester_number)
-
-        # Academic years present in department cohorts/baskets
-        years_map = {}
-        for b in active_baskets:
-            ay = b.academic_class.academic_year if b.academic_class else None
-            if ay and str(ay.id) not in years_map:
-                years_map[str(ay.id)] = {
-                    "id": str(ay.id),
-                    "name": ay.name,
-                    "is_current": getattr(ay, 'is_current', True)
-                }
-        academic_years = list(years_map.values())
-        if not academic_years:
-            ay = AcademicClass.objects.filter(course__department=dept, is_active=True).first()
-            if ay and ay.academic_year:
-                academic_years = [{"id": str(ay.academic_year.id), "name": ay.academic_year.name, "is_current": True}]
-
         # Programmes in this department
         programmes_qs = Course.objects.filter(department=dept, is_active=True)
         programmes = [
@@ -1118,7 +1093,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             for c in programmes_qs
         ]
 
-        # Cohorts (Active Academic Classes in non-archived AcademicYears)
+        # Cohorts (Only Active Academic Classes in non-archived AcademicYears with Admin-enabled semesters for HOD)
         basket_classes = AcademicClass.objects.filter(
             course__department=dept,
             is_active=True,
@@ -1128,18 +1103,30 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         from common.utils import get_admin_enabled_semesters_for_class, is_semester_enabled_by_admin
 
         classes_list = []
+        years_map = {}
         available_years_set = set()
         preferred_default_class = None
         for c in basket_classes:
+            sems = get_admin_enabled_semesters_for_class(c, role_key='HOD')
+            if not sems:
+                continue
+
             ct_name = ""
             if c.class_teacher and c.class_teacher.user:
                 ct_name = c.class_teacher.user.get_full_name() or c.class_teacher.user.username
 
-            sems = get_admin_enabled_semesters_for_class(c, role_key='HOD')
-            if c.year_number and sems:
+            if c.year_number:
                 available_years_set.add(c.year_number)
 
-            if sems and preferred_default_class is None:
+            ay = c.academic_year
+            if ay and str(ay.id) not in years_map:
+                years_map[str(ay.id)] = {
+                    "id": str(ay.id),
+                    "name": ay.name,
+                    "is_current": getattr(ay, 'is_current', False),
+                }
+
+            if preferred_default_class is None:
                 preferred_default_class = c
 
             classes_list.append({
@@ -1153,10 +1140,12 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 "academic_year_id": str(c.academic_year_id) if c.academic_year_id else None,
                 "academic_year_name": str(c.academic_year.name) if c.academic_year else "",
                 "class_teacher_name": ct_name,
-                "active_semester": sems[0] if sems else None,
+                "active_semester": sems[0],
                 "semesters": sems,
-                "is_semester_enabled": bool(sems),
+                "is_semester_enabled": True,
             })
+
+        academic_years = list(years_map.values())
 
         raw_class_id = request.query_params.get('class_id') or request.query_params.get('academic_class')
         req_class_id = self._parse_optional_int_param(raw_class_id, 'academic_class')
@@ -1167,13 +1156,13 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             selected_class = basket_classes.filter(id=req_class_id).first()
             if not selected_class:
                 other_cls = AcademicClass.objects.filter(id=req_class_id).first()
-                if other_cls:
+                if other_cls and other_cls.course and other_cls.course.department_id != dept.id:
                     return Response(
                         {"detail": "Cannot inspect timetable configuration for classes outside your department."},
                         status=status.HTTP_403_FORBIDDEN
                     )
         if not selected_class:
-            selected_class = preferred_default_class or basket_classes.first()
+            selected_class = preferred_default_class
 
         selected_class_sems = (
             get_admin_enabled_semesters_for_class(selected_class, role_key='HOD')
@@ -1196,11 +1185,13 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             and is_semester_enabled_by_admin(selected_class, selected_sem, role_key='HOD')
         )
         disabled_reason = ""
-        if selected_class and not is_sem_enabled:
-            if selected_sem:
+        if not is_sem_enabled:
+            if selected_class and selected_sem:
                 disabled_reason = f"Semester {selected_sem} is currently disabled by System Admin."
-            else:
+            elif selected_class:
                 disabled_reason = "No semester is currently enabled by System Admin for this cohort."
+            else:
+                disabled_reason = "No active year or semester is currently enabled by System Admin for your department."
 
         # Allocated faculty-subject mappings for selected batch and semester (only when enabled by Admin)
         allocated_subjects = []

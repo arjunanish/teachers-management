@@ -1088,6 +1088,7 @@ class InternalMarksViewSet(viewsets.ViewSet):
 
         return Response({
             "assignment_id": assignment.id,
+            "subject_type": getattr(assignment.subject, 'subject_type', 'THEORY'),
             "total_credits": cfg["total_credits"],
             "lecture_credits": cfg["theory_credits"],
             "practical_credits": cfg["practical_credits"],
@@ -1112,8 +1113,10 @@ class InternalMarksViewSet(viewsets.ViewSet):
             mode = 'DRAFT'
 
         split = request.data.get('credit_split') or {}
+        existing_cfg = CourseCreditConfig.objects.filter(assignment=assignment).first()
         sub_credits = _to_int(getattr(assignment.subject, 'credits', 4), 4, 'Subject Credits')
-        total_credits = _to_int(split.get('total_credits'), sub_credits, 'Total Credits')
+        default_total = existing_cfg.total_credits if existing_cfg else sub_credits
+        total_credits = _to_int(split.get('total_credits'), default_total, 'Total Credits')
         raw_lec = split.get('lecture_credits') if split.get('lecture_credits') is not None else split.get('theory_credits')
         raw_prac = split.get('practical_credits')
 
@@ -1128,6 +1131,9 @@ class InternalMarksViewSet(viewsets.ViewSet):
         elif raw_prac is not None:
             prac_credits = _to_int(raw_prac, 0, 'Practical Credits')
             lec_credits = max(0, total_credits - prac_credits)
+        elif existing_cfg and existing_cfg.total_credits == total_credits:
+            lec_credits = existing_cfg.theory_credits
+            prac_credits = existing_cfg.practical_credits
         else:
             sub_type = getattr(assignment.subject, 'subject_type', 'THEORY')
             lec_credits, prac_credits = default_credit_split(total_credits, sub_type)
@@ -1387,6 +1393,7 @@ class TermResultsViewSet(viewsets.ViewSet):
 
         return Response({
             "assignment_id": assignment.id,
+            "subject_type": getattr(assignment.subject, 'subject_type', 'THEORY'),
             "total_credits": cfg["total_credits"],
             "theory_credits": cfg["theory_credits"],
             "practical_credits": cfg["practical_credits"],
@@ -1418,8 +1425,10 @@ class TermResultsViewSet(viewsets.ViewSet):
 
         if exam_type in ['UNIVERSITY_THEORY_ESE', 'UNIVERSITY_PRACTICAL_ESE']:
             split = request.data.get('credit_split') or {}
+            existing_cfg = CourseCreditConfig.objects.filter(assignment=assignment).first()
             sub_credits = _to_int(getattr(assignment.subject, 'credits', 4), 4, 'Subject Credits')
-            total_credits = _to_int(split.get('total_credits'), sub_credits, 'Total Credits')
+            default_total = existing_cfg.total_credits if existing_cfg else sub_credits
+            total_credits = _to_int(split.get('total_credits'), default_total, 'Total Credits')
 
             raw_t = split.get('theory_credits')
             if raw_t is None:
@@ -1441,6 +1450,9 @@ class TermResultsViewSet(viewsets.ViewSet):
             elif raw_p is not None:
                 p_cred = _to_int(raw_p, 0, 'Practical Credits')
                 t_cred = max(0, total_credits - p_cred)
+            elif existing_cfg and existing_cfg.total_credits == total_credits:
+                t_cred = existing_cfg.theory_credits
+                p_cred = existing_cfg.practical_credits
             else:
                 sub_type = getattr(assignment.subject, 'subject_type', 'THEORY')
                 t_cred, p_cred = default_credit_split(total_credits, sub_type)
@@ -1524,6 +1536,7 @@ class TermResultsViewSet(viewsets.ViewSet):
                             enrollment_id=eid_int,
                             defaults={
                                 "ese_theory": val,
+                                "ese_theory_absent": False,
                                 "ese_theory_status": row_status,
                             }
                         )
@@ -1567,6 +1580,7 @@ class TermResultsViewSet(viewsets.ViewSet):
                         outp = _to_dec(row.get('output'), 'Output Mark')
                         viva = _to_dec(row.get('viva'), 'Viva Mark')
                         rec_m = _to_dec(row.get('record'), 'Record Mark')
+                        row_tot = _to_dec(row.get('total'), 'Practical Total')
 
                         if prog is not None and prog > p_prog_max:
                             raise ValidationError({"detail": f"Program mark ({prog}) exceeds max ({p_prog_max})."})
@@ -1578,7 +1592,7 @@ class TermResultsViewSet(viewsets.ViewSet):
                             raise ValidationError({"detail": f"Record mark ({rec_m}) exceeds max ({p_rec_max})."})
 
                         entered = [x for x in [prog, outp, viva, rec_m] if x is not None]
-                        tot = sum(entered) if entered else None
+                        tot = sum(entered) if entered else row_tot
                         if tot is not None and tot > prac_total_max:
                             raise ValidationError({"detail": f"Practical total ({tot}) exceeds max ({prac_total_max})."})
 
@@ -1587,7 +1601,7 @@ class TermResultsViewSet(viewsets.ViewSet):
                             row_status = mode
 
                         existing = FYUGPMarkRecord.objects.filter(assignment=assignment, enrollment_id=eid_int).first()
-                        if not entered:
+                        if tot is None:
                             if existing:
                                 existing.ese_practical_program = None
                                 existing.ese_practical_output = None
@@ -1616,6 +1630,7 @@ class TermResultsViewSet(viewsets.ViewSet):
                                 "ese_practical_viva": viva,
                                 "ese_practical_record": rec_m,
                                 "ese_practical_total": tot,
+                                "ese_practical_absent": False,
                                 "ese_practical_status": row_status,
                             }
                         )

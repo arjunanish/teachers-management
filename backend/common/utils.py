@@ -118,7 +118,11 @@ def get_admin_enabled_semesters_for_class(academic_class, role_key=None):
     if not isinstance(raw_active, list) or not raw_active:
         return []
 
-    sem_nums = sorted({int(s) for s in raw_active if str(s).isdigit()})
+    year_num = getattr(academic_class, 'year_number', None)
+    sem_nums = sorted({
+        int(s) for s in raw_active
+        if str(s).isdigit() and (not year_num or ((int(s) - 1) // 2 + 1) == int(year_num))
+    })
     if not sem_nums:
         return []
 

@@ -42,7 +42,7 @@ export default function LanguageHodTimetable() {
   // Dual-Programme Selectors
   const [selectedProgrammeId, setSelectedProgrammeId] = useState('');
   const [selectedClassId, setSelectedClassId] = useState('');
-  const [selectedSemester, setSelectedSemester] = useState('1');
+  const [selectedSemester, setSelectedSemester] = useState('');
   const [selectedTeacherId, setSelectedTeacherId] = useState('');
 
   // UI State
@@ -103,7 +103,9 @@ export default function LanguageHodTimetable() {
       const pList = Array.isArray(periodsRes) ? periodsRes : periodsRes?.results || [];
       const fList = Array.isArray(facRes) ? facRes : facRes?.results || [];
       const rList = Array.isArray(roomsRes) ? roomsRes : (configData?.classrooms || []);
-      const cohortList = configData?.cohorts || [];
+      const cohortList = (configData?.cohorts || []).filter(
+        (c) => Array.isArray(c.semesters) && c.semesters.length > 0
+      );
 
       setBaskets(basketList);
       setPeriods(pList);
@@ -152,30 +154,25 @@ export default function LanguageHodTimetable() {
     return filteredCohorts.find(c => String(c.id) === String(selectedClassId)) || filteredCohorts[0] || null;
   }, [filteredCohorts, selectedClassId]);
 
-  // 4. Dynamic Semesters for Selected Batch (Strict Integer Parsing & Deduplication)
+  // 4. Dynamic Semesters for Selected Batch (Strictly Admin-enabled semesters from hod-config)
   const availableSemesters = useMemo(() => {
-    if (!selectedClassId) return [1];
-    const matchingBaskets = baskets.filter(b => 
-      String(b.academic_class || b.academic_class_id) === String(selectedClassId)
-    );
-    const parsedSems = matchingBaskets
-      .map(b => parseInt(b.semester_number, 10))
-      .filter(num => !isNaN(num) && num > 0);
-
-    const uniqueSems = Array.from(new Set(parsedSems)).sort((a, b) => a - b);
-    if (uniqueSems.length === 0 && activeClass?.year_number) {
-      const parsedYear = parseInt(activeClass.year_number, 10);
-      const defaultSem = !isNaN(parsedYear) ? parsedYear * 2 - 1 : 1;
-      return [defaultSem];
+    if (!selectedClassId || !activeClass) return [];
+    if (Array.isArray(activeClass.semesters)) {
+      return [...activeClass.semesters]
+        .map((n) => parseInt(n, 10))
+        .filter((num) => !isNaN(num) && num > 0)
+        .sort((a, b) => a - b);
     }
-    return uniqueSems.length > 0 ? uniqueSems : [1];
-  }, [baskets, selectedClassId, activeClass]);
+    return [];
+  }, [selectedClassId, activeClass]);
 
   useEffect(() => {
     if (availableSemesters.length > 0) {
       if (!selectedSemester || !availableSemesters.includes(Number(selectedSemester))) {
         setSelectedSemester(String(availableSemesters[0]));
       }
+    } else if (selectedSemester) {
+      setSelectedSemester('');
     }
   }, [availableSemesters, selectedSemester]);
 
@@ -596,14 +593,18 @@ export default function LanguageHodTimetable() {
               <select
                 value={selectedSemester}
                 onChange={(e) => setSelectedSemester(e.target.value)}
-                disabled={!selectedClassId}
+                disabled={!selectedClassId || availableSemesters.length === 0}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer disabled:opacity-50"
               >
-                {availableSemesters.map((semNum, idx) => (
-                  <option key={`lang-sem-${selectedClassId}-${semNum}-${idx}`} value={semNum}>
-                    Semester {semNum}
-                  </option>
-                ))}
+                {availableSemesters.length === 0 ? (
+                  <option value="">Disabled by Admin</option>
+                ) : (
+                  availableSemesters.map((semNum, idx) => (
+                    <option key={`lang-sem-${selectedClassId}-${semNum}-${idx}`} value={semNum}>
+                      Semester {semNum}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -612,10 +613,13 @@ export default function LanguageHodTimetable() {
           <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between text-xs text-slate-500 gap-2">
             <div className="flex items-center gap-2">
               <span className="font-bold text-slate-800">
-                {departmentInfo.code || 'LANG'} · {activeClass?.year_display || 'Cohort'} ({activeClass?.academic_year_name || ''})
+                {departmentInfo.code || 'LANG'} ·{' '}
+                {activeClass
+                  ? `${activeClass.year_display || `Year ${activeClass.year_number}`} (${activeClass.academic_year_name || ''})`
+                  : 'No Enabled Cohort'}
               </span>
               <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 font-bold text-[10px] border border-teal-200">
-                Semester {selectedSemester}
+                {selectedSemester ? `Semester ${selectedSemester}` : 'No Active Semester'}
               </span>
               {activeClass?.class_teacher_name && (
                 <span className="text-[11px] text-slate-500 font-medium">

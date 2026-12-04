@@ -376,26 +376,32 @@ const StudentMarks = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {activeSemDetail.courses.map((course) => (
-                  <tr key={course.course_code} className="hover:bg-slate-50/70 transition">
+                {activeSemDetail.courses.map((course) => {
+                  const courseCode = course.course_code ?? course.code ?? '';
+                  const courseName = course.course_name ?? course.name ?? '';
+                  const internalVal = course.internal_marks ?? course.internal_scored;
+                  const eseVal = course.ese_marks ?? course.ese_scored;
+                  const totalVal = course.total_marks ?? course.total_scored;
+                  return (
+                  <tr key={courseCode || courseName} className="hover:bg-slate-50/70 transition">
                     <td className="py-2 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
-                      {course.course_code}
+                      {courseCode}
                     </td>
-                    <td className="py-2 px-3 font-medium text-slate-700">{course.course_name}</td>
+                    <td className="py-2 px-3 font-medium text-slate-700">{courseName}</td>
                     <td className="py-2 px-3 text-slate-600">{course.credits}</td>
                     <td className="py-2 px-3 font-mono font-semibold text-slate-800">
-                      {course.internal_marks !== null && course.internal_marks !== undefined
-                        ? course.internal_marks
+                      {internalVal !== null && internalVal !== undefined
+                        ? internalVal
                         : 'Pending'}
                     </td>
                     <td className="py-2 px-3 text-slate-600">
-                      {course.ese_marks !== null && course.ese_marks !== undefined
-                        ? course.ese_marks
+                      {eseVal !== null && eseVal !== undefined
+                        ? eseVal
                         : 'Awaiting exam'}
                     </td>
                     <td className="py-2 px-3 font-mono font-semibold text-slate-800">
-                      {course.total_marks !== null && course.total_marks !== undefined
-                        ? course.total_marks
+                      {totalVal !== null && totalVal !== undefined
+                        ? totalVal
                         : '—'}
                     </td>
                     <td className="py-2 px-3 font-semibold text-[#085447] whitespace-nowrap">
@@ -404,7 +410,8 @@ const StudentMarks = () => {
                         : '—'}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

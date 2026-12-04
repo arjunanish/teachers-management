@@ -174,6 +174,109 @@ def compute_subject_result_row(subject, config=None, record=None, semester_numbe
     scheme = compute_fyugp_scheme(t_cred, p_cred)
     credits = scheme["total_credits"] or sub_credits
 
+    cfg_t_fa_max = float(config.cca_theory_fa_max) if config else scheme["cca_theory_fa_max"]
+    cfg_t_sa_max = float(config.cca_theory_sa_max) if config else scheme["cca_theory_sa_max"]
+    cfg_p_fa_max = float(config.cca_practical_fa_max) if config else scheme["cca_practical_fa_max"]
+    cfg_p_sa_max = float(config.cca_practical_sa_max) if config else scheme["cca_practical_sa_max"]
+    cfg_ese_t_max = float(config.ese_theory_max) if config else scheme["ese_theory_max"]
+    cfg_ese_p_max = float(config.ese_practical_max) if config else scheme["ese_practical_max"]
+
+    raw_prac = None
+    if record is not None:
+        raw_prac = _to_float(record.ese_practical_total)
+        if raw_prac is None:
+            comp_vals = [
+                _to_float(record.ese_practical_program),
+                _to_float(record.ese_practical_output),
+                _to_float(record.ese_practical_viva),
+                _to_float(record.ese_practical_record),
+            ]
+            non_null = [v for v in comp_vals if v is not None]
+            raw_prac = sum(non_null) if non_null else None
+
+    include_cca_t_fa = (
+        scheme["cca_theory_fa_max"] > 0
+        or (config is not None and cfg_t_fa_max > 0)
+        or (record is not None and record.cca_theory_fa is not None)
+    )
+    include_cca_t_sa = (
+        scheme["cca_theory_sa_max"] > 0
+        or (config is not None and cfg_t_sa_max > 0)
+        or (record is not None and record.cca_theory_sa is not None)
+    )
+    include_cca_p_fa = (
+        scheme["cca_practical_fa_max"] > 0
+        or (config is not None and cfg_p_fa_max > 0)
+        or (record is not None and record.cca_practical_fa is not None)
+    )
+    include_cca_p_sa = (
+        scheme["cca_practical_sa_max"] > 0
+        or (config is not None and cfg_p_sa_max > 0)
+        or (record is not None and record.cca_practical_sa is not None)
+    )
+    include_ese_t = (
+        scheme["ese_theory_max"] > 0
+        or (config is not None and cfg_ese_t_max > 0)
+        or (record is not None and (record.ese_theory is not None or record.ese_theory_absent))
+    )
+    include_ese_p = (
+        scheme["ese_practical_max"] > 0
+        or (config is not None and cfg_ese_p_max > 0)
+        or (record is not None and (record.ese_practical_absent or raw_prac is not None))
+    )
+
+    def _effective_target_max(scheme_max, cfg_max, raw_val, is_included):
+        if not is_included:
+            return 0.0
+        if scheme_max > 0:
+            return float(scheme_max)
+        if cfg_max > 0:
+            return float(cfg_max)
+        if raw_val is not None and raw_val > 0:
+            return float(raw_val)
+        return 0.0
+
+    target_t_fa_max = _effective_target_max(
+        scheme["cca_theory_fa_max"],
+        cfg_t_fa_max,
+        _to_float(record.cca_theory_fa) if record else None,
+        include_cca_t_fa,
+    )
+    target_t_sa_max = _effective_target_max(
+        scheme["cca_theory_sa_max"],
+        cfg_t_sa_max,
+        _to_float(record.cca_theory_sa) if record else None,
+        include_cca_t_sa,
+    )
+    target_p_fa_max = _effective_target_max(
+        scheme["cca_practical_fa_max"],
+        cfg_p_fa_max,
+        _to_float(record.cca_practical_fa) if record else None,
+        include_cca_p_fa,
+    )
+    target_p_sa_max = _effective_target_max(
+        scheme["cca_practical_sa_max"],
+        cfg_p_sa_max,
+        _to_float(record.cca_practical_sa) if record else None,
+        include_cca_p_sa,
+    )
+    target_ese_t_max = _effective_target_max(
+        scheme["ese_theory_max"],
+        cfg_ese_t_max,
+        _to_float(record.ese_theory) if record else None,
+        include_ese_t,
+    )
+    target_ese_p_max = _effective_target_max(
+        scheme["ese_practical_max"],
+        cfg_ese_p_max,
+        raw_prac,
+        include_ese_p,
+    )
+
+    eff_cca_max = _round2(target_t_fa_max + target_t_sa_max + target_p_fa_max + target_p_sa_max)
+    eff_ese_max = _round2(target_ese_t_max + target_ese_p_max)
+    eff_grand_max = _round2(eff_cca_max + eff_ese_max)
+
     if record is None:
         return {
             "subject_id": str(subject.id),
@@ -189,112 +292,93 @@ def compute_subject_result_row(subject, config=None, record=None, semester_numbe
             "cca_practical_fa": None,
             "cca_practical_sa": None,
             "cca_total": None,
-            "cca_max": scheme["cca_max"],
+            "cca_max": eff_cca_max,
             "ese_theory": None,
             "ese_practical": None,
             "ese_total": None,
-            "ese_max": scheme["ese_max"],
+            "ese_max": eff_ese_max,
             "course_total": None,
-            "grand_max": scheme["grand_max"],
+            "grand_max": eff_grand_max,
             "gp": None,
             "cp": None,
             "grade": "Pending",
         }
 
-    cfg_t_fa_max = float(config.cca_theory_fa_max) if config else scheme["cca_theory_fa_max"]
-    cfg_t_sa_max = float(config.cca_theory_sa_max) if config else scheme["cca_theory_sa_max"]
-    cfg_p_fa_max = float(config.cca_practical_fa_max) if config else scheme["cca_practical_fa_max"]
-    cfg_p_sa_max = float(config.cca_practical_sa_max) if config else scheme["cca_practical_sa_max"]
-    cfg_ese_t_max = float(config.ese_theory_max) if config else scheme["ese_theory_max"]
-    cfg_ese_p_max = float(config.ese_practical_max) if config else scheme["ese_practical_max"]
-
     cca_t_fa = (
-        scale_component(record.cca_theory_fa, cfg_t_fa_max, scheme["cca_theory_fa_max"])
-        if scheme["theory_credits"] > 0
+        scale_component(record.cca_theory_fa, cfg_t_fa_max, target_t_fa_max)
+        if include_cca_t_fa
         else 0.0
     )
     cca_t_sa = (
-        scale_component(record.cca_theory_sa, cfg_t_sa_max, scheme["cca_theory_sa_max"])
-        if scheme["theory_credits"] > 0
+        scale_component(record.cca_theory_sa, cfg_t_sa_max, target_t_sa_max)
+        if include_cca_t_sa
         else 0.0
     )
     cca_p_fa = (
-        scale_component(record.cca_practical_fa, cfg_p_fa_max, scheme["cca_practical_fa_max"])
-        if scheme["practical_credits"] > 0
+        scale_component(record.cca_practical_fa, cfg_p_fa_max, target_p_fa_max)
+        if include_cca_p_fa
         else 0.0
     )
     cca_p_sa = (
-        scale_component(record.cca_practical_sa, cfg_p_sa_max, scheme["cca_practical_sa_max"])
-        if scheme["practical_credits"] > 0
+        scale_component(record.cca_practical_sa, cfg_p_sa_max, target_p_sa_max)
+        if include_cca_p_sa
         else 0.0
     )
 
     cca_parts = []
-    if scheme["theory_credits"] > 0:
-        if cca_t_fa is not None:
-            cca_parts.append(cca_t_fa)
-        if cca_t_sa is not None:
-            cca_parts.append(cca_t_sa)
-    if scheme["practical_credits"] > 0:
-        if cca_p_fa is not None:
-            cca_parts.append(cca_p_fa)
-        if cca_p_sa is not None:
-            cca_parts.append(cca_p_sa)
+    if include_cca_t_fa and cca_t_fa is not None:
+        cca_parts.append(cca_t_fa)
+    if include_cca_t_sa and cca_t_sa is not None:
+        cca_parts.append(cca_t_sa)
+    if include_cca_p_fa and cca_p_fa is not None:
+        cca_parts.append(cca_p_fa)
+    if include_cca_p_sa and cca_p_sa is not None:
+        cca_parts.append(cca_p_sa)
 
-    has_any_cca = (
-        (scheme["theory_credits"] > 0 and (cca_t_fa is not None or cca_t_sa is not None))
-        or (scheme["practical_credits"] > 0 and (cca_p_fa is not None or cca_p_sa is not None))
-    )
+    has_any_cca = bool(cca_parts)
     cca_total = _round2(sum(cca_parts)) if has_any_cca else None
 
-    if scheme["theory_credits"] > 0:
+    if include_ese_t:
         ese_t = 0.0 if record.ese_theory_absent else scale_component(
-            record.ese_theory, cfg_ese_t_max, scheme["ese_theory_max"]
+            record.ese_theory, cfg_ese_t_max, target_ese_t_max
         )
     else:
         ese_t = 0.0
 
-    if scheme["practical_credits"] > 0:
+    if include_ese_p:
         if record.ese_practical_absent:
             ese_p = 0.0
+        elif target_ese_p_max > 0:
+            ese_p = scale_component(raw_prac, cfg_ese_p_max, target_ese_p_max)
+        elif raw_prac is not None:
+            ese_p = _round2(raw_prac)
         else:
-            raw_prac = record.ese_practical_total
-            if raw_prac is None:
-                comp_vals = [
-                    _to_float(record.ese_practical_program),
-                    _to_float(record.ese_practical_output),
-                    _to_float(record.ese_practical_viva),
-                    _to_float(record.ese_practical_record),
-                ]
-                non_null = [v for v in comp_vals if v is not None]
-                raw_prac = sum(non_null) if non_null else None
-            ese_p = scale_component(raw_prac, cfg_ese_p_max, scheme["ese_practical_max"])
+            ese_p = None
     else:
         ese_p = 0.0
 
-    has_any_ese = (
-        (scheme["theory_credits"] > 0 and ese_t is not None)
-        or (scheme["practical_credits"] > 0 and ese_p is not None)
-    )
     ese_parts = []
-    if scheme["theory_credits"] > 0 and ese_t is not None:
+    if include_ese_t and ese_t is not None:
         ese_parts.append(ese_t)
-    if scheme["practical_credits"] > 0 and ese_p is not None:
+    if include_ese_p and ese_p is not None:
         ese_parts.append(ese_p)
+    has_any_ese = bool(ese_parts)
     ese_total = _round2(sum(ese_parts)) if has_any_ese else None
 
     cca_complete = (
-        (scheme["theory_credits"] == 0 or (cca_t_fa is not None and cca_t_sa is not None))
-        and (scheme["practical_credits"] == 0 or (cca_p_fa is not None and cca_p_sa is not None))
+        (not include_cca_t_fa or cca_t_fa is not None)
+        and (not include_cca_t_sa or cca_t_sa is not None)
+        and (not include_cca_p_fa or cca_p_fa is not None)
+        and (not include_cca_p_sa or cca_p_sa is not None)
     )
     ese_complete = (
-        (scheme["theory_credits"] == 0 or ese_t is not None)
-        and (scheme["practical_credits"] == 0 or ese_p is not None)
+        (not include_ese_t or ese_t is not None)
+        and (not include_ese_p or ese_p is not None)
     )
 
     if cca_complete and ese_complete and cca_total is not None and ese_total is not None:
         course_total = _round2(cca_total + ese_total)
-        gp, grade = calculate_grade_and_gp(course_total, scheme["grand_max"])
+        gp, grade = calculate_grade_and_gp(course_total, eff_grand_max)
         cp = _round2(credits * gp) if gp is not None else None
     else:
         course_total = None
@@ -311,18 +395,18 @@ def compute_subject_result_row(subject, config=None, record=None, semester_numbe
         "credits": credits,
         "theory_credits": scheme["theory_credits"],
         "practical_credits": scheme["practical_credits"],
-        "cca_theory_fa": cca_t_fa if scheme["theory_credits"] > 0 else 0.0,
-        "cca_theory_sa": cca_t_sa if scheme["theory_credits"] > 0 else 0.0,
-        "cca_practical_fa": cca_p_fa if scheme["practical_credits"] > 0 else 0.0,
-        "cca_practical_sa": cca_p_sa if scheme["practical_credits"] > 0 else 0.0,
+        "cca_theory_fa": cca_t_fa if include_cca_t_fa else 0.0,
+        "cca_theory_sa": cca_t_sa if include_cca_t_sa else 0.0,
+        "cca_practical_fa": cca_p_fa if include_cca_p_fa else 0.0,
+        "cca_practical_sa": cca_p_sa if include_cca_p_sa else 0.0,
         "cca_total": cca_total,
-        "cca_max": scheme["cca_max"],
-        "ese_theory": ese_t if scheme["theory_credits"] > 0 else 0.0,
-        "ese_practical": ese_p if scheme["practical_credits"] > 0 else 0.0,
+        "cca_max": eff_cca_max,
+        "ese_theory": ese_t if include_ese_t else 0.0,
+        "ese_practical": ese_p if include_ese_p else 0.0,
         "ese_total": ese_total,
-        "ese_max": scheme["ese_max"],
+        "ese_max": eff_ese_max,
         "course_total": course_total,
-        "grand_max": scheme["grand_max"],
+        "grand_max": eff_grand_max,
         "gp": gp,
         "cp": cp,
         "grade": grade,
