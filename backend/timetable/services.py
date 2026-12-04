@@ -16,6 +16,39 @@ class TimetableConflictService:
     4. Cross-department student elective clashes based on actual registrations
     """
 
+    @staticmethod
+    def resolve_slot_semester(slot) -> Optional[int]:
+        if not slot:
+            return None
+        if getattr(slot, 'course_basket_item', None) and getattr(slot.course_basket_item, 'course_basket_id', None):
+            return getattr(slot.course_basket_item.course_basket, 'semester_number', None)
+        ta = getattr(slot, 'teacher_assignment', None)
+        if ta:
+            if getattr(ta, 'course_basket_item', None) and getattr(ta.course_basket_item, 'course_basket_id', None):
+                return getattr(ta.course_basket_item.course_basket, 'semester_number', None)
+            if getattr(ta, 'subject', None) and getattr(ta.subject, 'semester_number', None):
+                return ta.subject.semester_number
+        return None
+
+    @classmethod
+    def is_stale_disabled_semester_slot(cls, slot) -> bool:
+        """
+        Returns True when an active TimetableSlot belongs to a historical/disabled
+        semester that Admin no longer keeps active on that AcademicClass.
+        """
+        ac = getattr(slot, 'academic_class', None)
+        if not ac or not getattr(ac, 'is_active', True):
+            return True
+        ay = getattr(ac, 'academic_year', None)
+        if ay and getattr(ay, 'is_archived', False):
+            return True
+        from common.utils import get_admin_enabled_semesters_for_class
+        enabled_sems = get_admin_enabled_semesters_for_class(ac)
+        slot_sem = cls.resolve_slot_semester(slot)
+        if enabled_sems and slot_sem is not None and slot_sem not in enabled_sems:
+            return True
+        return False
+
     @classmethod
     def check_conflicts(
         cls,
@@ -25,38 +58,63 @@ class TimetableConflictService:
         academic_class: AcademicClass,
         course_basket_item: Optional[CourseBasketItem] = None,
         classroom: Optional[Classroom] = None,
-        exclude_slot_id: Optional[int] = None
+        exclude_slot_id: Optional[int] = None,
+        replace_existing: bool = False,
     ) -> List[Dict[str, Any]]:
         conflicts = []
 
-        active_slots = TimetableSlot.objects.filter(
+        active_slots_qs = TimetableSlot.objects.filter(
             period=period,
             is_active=True
+        ).select_related(
+            'academic_class__course',
+            'academic_class__academic_year',
+            'teacher_assignment__teacher__user',
+            'teacher_assignment__subject',
+            'teacher_assignment__course_basket_item__course_basket',
+            'course_basket_item__course_basket',
+            'classroom',
         )
         if exclude_slot_id:
-            active_slots = active_slots.exclude(id=exclude_slot_id)
+            active_slots_qs = active_slots_qs.exclude(id=exclude_slot_id)
 
-        # 1. Teacher Clash Detection (Global across all assignments)
-        teacher_id = teacher_assignment.teacher_id
-        clashing_teacher_slot = active_slots.filter(
-            teacher_assignment__teacher_id=teacher_id
-        ).select_related('teacher_assignment__teacher__user', 'teacher_assignment__subject').first()
+        # Ignore historical/disabled-semester slots (auto-archived on write)
+        live_slot_ids = [
+            s.id for s in active_slots_qs if not cls.is_stale_disabled_semester_slot(s)
+        ]
+        # Exclude the slot being replaced in the same (period, academic_class) when replace_existing=True
+        replaced_slot_ids = []
+        if replace_existing and academic_class:
+            replaced_slot_ids = [
+                s.id for s in active_slots_qs
+                if s.academic_class_id == academic_class.id and s.id in live_slot_ids
+            ]
 
-        if clashing_teacher_slot:
-            teacher_name = (
-                clashing_teacher_slot.teacher_assignment.teacher.user.get_full_name()
-                or clashing_teacher_slot.teacher_assignment.teacher.user.username
-            )
-            conflicts.append({
-                'type': 'TEACHER_CLASH',
-                'message': (
-                    f"Faculty member '{teacher_name}' is already assigned to "
-                    f"'{clashing_teacher_slot.teacher_assignment.subject.code}' during {period}."
-                ),
-                'conflicting_slot_id': clashing_teacher_slot.id
-            })
+        active_slots = active_slots_qs.filter(id__in=[sid for sid in live_slot_ids if sid not in replaced_slot_ids])
 
-        # 2. Room Clash Detection (Global across all slots)
+        # 1. Teacher Clash Detection (Global across all live assignments)
+        if teacher_assignment:
+            teacher_id = teacher_assignment.teacher_id
+            clashing_teacher_slot = active_slots.filter(
+                teacher_assignment__teacher_id=teacher_id
+            ).first()
+
+            if clashing_teacher_slot:
+                teacher_name = (
+                    clashing_teacher_slot.teacher_assignment.teacher.user.get_full_name()
+                    or clashing_teacher_slot.teacher_assignment.teacher.user.username
+                )
+                conflicts.append({
+                    'type': 'TEACHER_CLASH',
+                    'message': (
+                        f"Faculty member '{teacher_name}' is already assigned to "
+                        f"'{clashing_teacher_slot.teacher_assignment.subject.code}' "
+                        f"({clashing_teacher_slot.academic_class}) during {period}."
+                    ),
+                    'conflicting_slot_id': clashing_teacher_slot.id
+                })
+
+        # 2. Room Clash Detection (Global across all live slots)
         if classroom:
             clashing_room_slot = active_slots.filter(classroom=classroom).first()
             if clashing_room_slot:
@@ -64,25 +122,40 @@ class TimetableConflictService:
                     'type': 'ROOM_CLASH',
                     'message': (
                         f"Classroom '{classroom.room_number}' is already occupied during {period} "
-                        f"by {clashing_room_slot.teacher_assignment.subject.code}."
+                        f"by {clashing_room_slot.teacher_assignment.subject.code} ({clashing_room_slot.academic_class})."
                     ),
                     'conflicting_slot_id': clashing_room_slot.id
                 })
 
-        # 3. Core Class Cohort Clash Detection
-        if slot_type == TimetableSlot.SlotType.CORE:
+        # 3. Class-Period Occupancy Detection (Matches unique_active_class_period_slot across Core & Elective)
+        if academic_class and not replace_existing:
             clashing_class_slot = active_slots.filter(
-                slot_type=TimetableSlot.SlotType.CORE,
                 academic_class=academic_class
             ).first()
             if clashing_class_slot:
+                sub = getattr(clashing_class_slot.teacher_assignment, 'subject', None) if clashing_class_slot.teacher_assignment else None
+                t_user = (
+                    clashing_class_slot.teacher_assignment.teacher.user
+                    if (clashing_class_slot.teacher_assignment and clashing_class_slot.teacher_assignment.teacher)
+                    else None
+                )
+                sub_code = sub.code if sub else 'Course'
+                sub_name = sub.name if sub else 'Scheduled Lecture'
+                t_name = (t_user.get_full_name() or t_user.username) if t_user else 'Assigned Faculty'
+                slot_sem = cls.resolve_slot_semester(clashing_class_slot)
+                sem_note = f" [Semester {slot_sem}]" if slot_sem else ""
                 conflicts.append({
                     'type': 'CLASS_COHORT_CLASH',
+                    'can_replace': True,
+                    'conflicting_slot_id': clashing_class_slot.id,
+                    'conflicting_subject_code': sub_code,
+                    'conflicting_subject_name': sub_name,
+                    'conflicting_teacher_name': t_name,
+                    'conflicting_semester': slot_sem,
                     'message': (
-                        f"Academic Class '{academic_class}' already has core session "
-                        f"'{clashing_class_slot.teacher_assignment.subject.code}' scheduled during {period}."
+                        f"This slot is already occupied for '{academic_class}' during {period}{sem_note}: "
+                        f"{sub_code} ({sub_name}) with {t_name}. Replace the existing slot or choose another period."
                     ),
-                    'conflicting_slot_id': clashing_class_slot.id
                 })
 
         # 4. Student-Level Elective Clash Detection (Cross-department)

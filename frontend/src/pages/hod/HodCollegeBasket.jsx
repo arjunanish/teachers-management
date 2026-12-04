@@ -23,6 +23,7 @@ export default function HodCollegeBasket() {
   const [adminEnabledBatches, setAdminEnabledBatches] = useState([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
+  const [deletingItemId, setDeletingItemId] = useState(null);
   const [feedback, setFeedback] = useState(null);
 
   // Synchronous double-submit lock
@@ -109,14 +110,32 @@ export default function HodCollegeBasket() {
     return Array.from(set).sort();
   }, [adminEnabledBatches, baskets]);
 
-  // Semesters enabled by Admin for a given batch name
+  // Semesters enabled by Admin for a given batch name (no hardcoded fallback)
   const getAllowedSemestersForBatch = (batchName) => {
     const matched = adminEnabledBatches.find((b) => b.name === batchName);
-    if (matched && Array.isArray(matched.enabled_semesters) && matched.enabled_semesters.length > 0) {
+    if (matched && Array.isArray(matched.enabled_semesters)) {
       return matched.enabled_semesters.map(String);
     }
-    return ['1', '2', '3', '4', '5', '6', '7', '8'];
+    return [];
   };
+
+  // Semesters available for the top filter dropdown
+  const availableFilterSemesters = useMemo(() => {
+    const semSet = new Set();
+    if (selectedBatch !== 'ALL') {
+      getAllowedSemestersForBatch(selectedBatch).forEach((s) => semSet.add(Number(s)));
+    } else {
+      adminEnabledBatches.forEach((b) => {
+        if (Array.isArray(b.enabled_semesters)) {
+          b.enabled_semesters.forEach((s) => semSet.add(Number(s)));
+        }
+      });
+    }
+    baskets.forEach((b) => {
+      if (b.semester_number) semSet.add(Number(b.semester_number));
+    });
+    return Array.from(semSet).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+  }, [adminEnabledBatches, baskets, selectedBatch]);
 
   // Filtered Baskets by Top Filter Bar
   const filteredBaskets = useMemo(() => {
@@ -197,9 +216,10 @@ export default function HodCollegeBasket() {
   // Open Modal to Edit existing semester basket
   const openEditModal = (basket) => {
     setEditingBasketId(basket.id);
+    const activeSubs = Array.isArray(basket.subjects) ? basket.subjects : [];
     const existingItems =
-      Array.isArray(basket.subjects) && basket.subjects.length > 0
-        ? basket.subjects.map((s) => ({
+      activeSubs.length > 0
+        ? activeSubs.map((s) => ({
             id: s.item_id,
             code: s.code || '',
             name: s.name || '',
@@ -312,6 +332,7 @@ export default function HodCollegeBasket() {
         `Batch ${cleanBatch} Semester ${cleanSem} pool saved & synced to Department Basket!`
       );
       setShowBasketModal(false);
+      window.dispatchEvent(new CustomEvent('basket-catalogue-changed'));
       await loadMasterCatalog();
     } catch (err) {
       showToast(
@@ -326,20 +347,49 @@ export default function HodCollegeBasket() {
     }
   };
 
+  // Remove stale or deleted item from local baskets state immediately
+  const pruneDeletedItemFromState = (itemId) => {
+    setBaskets((prev) =>
+      prev.map((basket) => {
+        if (!Array.isArray(basket.subjects)) return basket;
+        const nextSubjects = basket.subjects.filter((s) => s.item_id !== itemId);
+        if (nextSubjects.length === basket.subjects.length) return basket;
+        return {
+          ...basket,
+          subjects: nextSubjects,
+          subjects_count: nextSubjects.length,
+        };
+      })
+    );
+  };
+
   // Delete Individual Subject
   const handleDeleteSubject = async (itemId, code) => {
-    if (submitLockRef.current || actionLoading) return;
+    if (!itemId || submitLockRef.current || actionLoading || deletingItemId === itemId) return;
     if (!window.confirm(`Remove ${code} from this semester pool?`)) return;
 
     submitLockRef.current = true;
     setActionLoading(true);
+    setDeletingItemId(itemId);
     try {
-      await hodService.removeSubjectFromBasket(itemId);
-      showToast('success', `Subject ${code} removed.`);
+      const res = await hodService.removeSubjectFromBasket(itemId);
+      pruneDeletedItemFromState(itemId);
+      if (res?.not_found) {
+        showToast('success', `Subject ${code} was already removed. Catalog synced.`);
+      } else {
+        showToast('success', res?.detail || `Subject ${code} removed from College & Department baskets.`);
+      }
+      window.dispatchEvent(new CustomEvent('basket-catalogue-changed'));
       await loadMasterCatalog();
     } catch (err) {
-      showToast('error', err.response?.data?.detail || 'Failed to remove subject.');
+      if (err?.response?.status === 404) {
+        pruneDeletedItemFromState(itemId);
+        showToast('success', `Subject ${code} was already removed. Catalog synced.`);
+      } else {
+        showToast('error', err.response?.data?.detail || err.message || 'Failed to remove subject.');
+      }
     } finally {
+      setDeletingItemId(null);
       submitLockRef.current = false;
       setActionLoading(false);
     }
@@ -355,6 +405,7 @@ export default function HodCollegeBasket() {
       const res = await hodService.deleteSemesterBasket(deleteConfirmBasket.id);
       showToast('success', res?.detail || 'Semester basket deleted successfully.');
       setDeleteConfirmBasket(null);
+      window.dispatchEvent(new CustomEvent('basket-catalogue-changed'));
       await loadMasterCatalog();
     } catch (err) {
       showToast('error', err.response?.data?.detail || 'Failed to delete semester basket.');
@@ -488,7 +539,7 @@ export default function HodCollegeBasket() {
               className="w-full sm:w-auto px-3 py-2 sm:py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-pointer"
             >
               <option value="ALL">All Semesters</option>
-              {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+              {availableFilterSemesters.map((s) => (
                 <option key={`sem-filter-${s}`} value={s}>
                   Semester {s}
                 </option>
@@ -653,8 +704,10 @@ export default function HodCollegeBasket() {
                     </div>
                   </div>
                   <button
+                    type="button"
+                    disabled={actionLoading || deletingItemId === sub.item_id}
                     onClick={() => handleDeleteSubject(sub.item_id, sub.code)}
-                    className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer shrink-0"
+                    className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
                     title="Remove Subject"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -700,8 +753,10 @@ export default function HodCollegeBasket() {
                       </td>
                       <td className="py-3 px-4 text-right">
                         <button
+                          type="button"
+                          disabled={actionLoading || deletingItemId === sub.item_id}
                           onClick={() => handleDeleteSubject(sub.item_id, sub.code)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                           title="Remove Subject"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

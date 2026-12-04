@@ -5,8 +5,12 @@ import {
   AlertCircle,
   ArrowRight,
   Loader2,
+  Clock,
+  MapPin,
+  User,
 } from 'lucide-react';
 import studentService from '../../api/studentService';
+import { WEEK_DAYS, getSlotTone } from '../../components/timetable/SquareTimetableGrid';
 
 export default function StudentDashboard() {
   const navigate = useNavigate();
@@ -50,6 +54,9 @@ export default function StudentDashboard() {
   const pendingItems = data?.pending_items || [];
   const recentNotices = data?.recent_notices || [];
   const disciplinaryClear = data?.disciplinary_clear ?? true;
+  const todayTimetable = data?.today_timetable || {};
+  const todaySlots = Array.isArray(todayTimetable?.slots) ? todayTimetable.slots : [];
+  const todayDayLabel = WEEK_DAYS.find((d) => d.code === todayTimetable?.day_code)?.label || 'Today';
 
   const firstName = student.name ? student.name.split(' ')[0] : 'Student';
   const formatStatNumber = (num) => {
@@ -74,6 +81,12 @@ export default function StudentDashboard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => navigate('/student/timetable')}
+            className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 transition cursor-pointer"
+          >
+            Timetable
+          </button>
           <button
             onClick={() => navigate('/student/attendance')}
             className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 transition cursor-pointer"
@@ -352,34 +365,112 @@ export default function StudentDashboard() {
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-bold text-slate-900">Recent notices</h2>
-              <p className="text-[11px] text-slate-500">Department & class announcements</p>
+              <p className="text-[11px] text-slate-500">Official circulars & class announcements</p>
             </div>
-            <button
-              onClick={() => navigate('/student/notes')}
-              className="text-[11px] font-bold text-[#085447] hover:underline cursor-pointer"
+            <Link
+              to="/student/notices"
+              className="text-[11px] font-bold text-[#085447] hover:underline inline-flex items-center gap-1"
             >
-              Lecture notes
-            </button>
+              View all notices <ArrowRight className="w-3 h-3" />
+            </Link>
           </div>
 
           <div className="space-y-2.5 max-h-48 overflow-y-auto pr-1">
             {recentNotices.length > 0 ? (
               recentNotices.map((n, idx) => (
-                <div key={idx} className="pb-2 border-b border-slate-100 last:border-0 last:pb-0">
+                <div key={n.id || idx} className="pb-2 border-b border-slate-100 last:border-0 last:pb-0">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs font-bold text-slate-900 truncate">{n.title}</p>
                     <span className="text-[10px] text-[#085447] font-semibold shrink-0">{n.date}</span>
                   </div>
                   <p className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">{n.detail}</p>
+                  {(n.source || n.due_date) && (
+                    <div className="flex flex-wrap items-center gap-2 mt-1 text-[10px] text-slate-500">
+                      {n.source && <span className="font-semibold text-teal-800">{n.source}</span>}
+                      {n.due_date && (
+                        <span className="font-semibold text-amber-700">
+                          Due: {String(n.due_date).replace('T', ' ').slice(0, 16)}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))
             ) : (
               <div className="py-6 text-center text-slate-400 text-xs">
-                No new departmental notices.
+                No new official or class notices.
               </div>
             )}
           </div>
         </div>
+      </div>
+
+      {/* Row 4: Today's Class Timetable (Square-Box Cards) */}
+      <div className="bg-white rounded-xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+              <Clock className="w-4 h-4 text-[#085447]" />
+              Class Timetable ({todayDayLabel})
+            </h2>
+            <p className="text-[11px] text-slate-500">
+              {classInfo.name || 'Enrolled Class'} · Scheduled lectures for {todayDayLabel}
+            </p>
+          </div>
+          <Link
+            to="/student/timetable"
+            className="text-[11px] font-bold text-[#085447] hover:underline inline-flex items-center gap-1"
+          >
+            Full Weekly Timetable <ArrowRight className="w-3 h-3" />
+          </Link>
+        </div>
+
+        {todaySlots.length === 0 ? (
+          <p className="py-5 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+            No timetable periods scheduled for {todayDayLabel}.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
+            {todaySlots.map((sl) => {
+              const tone = getSlotTone(sl.subject_code || sl.subject_name);
+              return (
+                <div
+                  key={sl.slot_id}
+                  className={`rounded-xl border ${tone.border} ${tone.bg} p-3 flex flex-col justify-between min-h-[116px]`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-bold ${tone.codeBg}`}>
+                        {sl.subject_code || `P${sl.period_number}`}
+                      </span>
+                      <span className="text-[9.5px] font-mono font-bold text-slate-600">
+                        P{sl.period_number} · {sl.time_range}
+                      </span>
+                    </div>
+                    <p className="text-xs font-bold text-slate-900 leading-snug line-clamp-2">
+                      {sl.subject_name}
+                    </p>
+                  </div>
+
+                  <div className="pt-1.5 border-t border-black/5 space-y-0.5 text-[10.5px] text-slate-700">
+                    {sl.faculty_name && (
+                      <div className="flex items-center gap-1 font-medium truncate">
+                        <User className="w-3 h-3 text-slate-400 shrink-0" />
+                        <span className="truncate">{sl.faculty_name}</span>
+                      </div>
+                    )}
+                    {sl.classroom && (
+                      <div className="flex items-center gap-1 font-mono font-bold text-slate-700 truncate">
+                        <MapPin className="w-2.5 h-2.5 text-[#085447] shrink-0" />
+                        <span>{sl.classroom}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

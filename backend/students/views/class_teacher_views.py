@@ -825,6 +825,57 @@ class StudentHistoricalDossierView(APIView):
                 except Exception:
                     marks_data = []
 
+            try:
+                from grading.models import FYUGPMarkRecord
+                from grading.fyugp import compute_subject_result_row
+
+                fyugp_records = FYUGPMarkRecord.objects.filter(enrollment=enr).select_related(
+                    'assignment__subject', 'assignment__fyugp_mark_config'
+                )
+                for fr in fyugp_records:
+                    ta = fr.assignment
+                    sub = getattr(ta, 'subject', None)
+                    if not sub:
+                        continue
+                    cfg = getattr(ta, 'fyugp_mark_config', None)
+                    row = compute_subject_result_row(sub, cfg, fr)
+                    if row.get('cca_total') is not None:
+                        cca_max = float(row.get('cca_max') or 0)
+                        cca_val = float(row['cca_total'])
+                        pct = round((cca_val / cca_max * 100), 1) if cca_max > 0 else 0.0
+                        marks_data.append({
+                            "subject": sub.name,
+                            "subject_code": sub.code,
+                            "title": "FYUGP CCA (Internal)",
+                            "assessment_type": "INTERNAL",
+                            "assessment_type_display": "FYUGP CCA",
+                            "marks_obtained": cca_val,
+                            "max_marks": cca_max,
+                            "percentage": pct,
+                            "grade": row.get('grade') or 'Ongoing',
+                            "is_absent": False,
+                            "remarks": "Continuous Assessment (CCA)"
+                        })
+                    if row.get('ese_total') is not None:
+                        ese_max = float(row.get('ese_max') or 0)
+                        ese_val = float(row['ese_total'])
+                        pct = round((ese_val / ese_max * 100), 1) if ese_max > 0 else 0.0
+                        marks_data.append({
+                            "subject": sub.name,
+                            "subject_code": sub.code,
+                            "title": "FYUGP ESE (End Semester)",
+                            "assessment_type": "END_SEMESTER",
+                            "assessment_type_display": "FYUGP ESE",
+                            "marks_obtained": ese_val,
+                            "max_marks": ese_max,
+                            "percentage": pct,
+                            "grade": row.get('grade') or 'Ongoing',
+                            "is_absent": False,
+                            "remarks": "End Semester Examination (ESE)"
+                        })
+            except Exception:
+                pass
+
             subj_enrollments = StudentSubjectEnrollment.objects.filter(
                 student_academic_enrollment=enr,
                 status__in=['REGISTERED', 'ENROLLED']

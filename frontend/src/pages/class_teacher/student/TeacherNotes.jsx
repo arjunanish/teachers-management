@@ -1,103 +1,149 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { 
-  Search, 
-  BookOpen, 
-  Download, 
-  FileText, 
-  Upload, 
-  Loader2, 
-  X, 
-  CheckCircle2 
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BookOpen,
+  Download,
+  ExternalLink,
+  FileText,
+  Loader2,
+  Search,
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
-import apiClient from '../../../api/client';
 
 export default function TeacherNotes() {
-  const [subjects, setSubjects] = useState([]);
-  const [selectedSubjectId, setSelectedSubjectId] = useState('ALL');
-  const [notes, setNotes] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const [years, setYears] = useState([]);
+  const [semesters, setSemesters] = useState([]);
+  const [classes, setClasses] = useState([]);
+  const [subjects, setSubjects] = useState([]);
+  const [notes, setNotes] = useState([]);
+
+  const [selectedYear, setSelectedYear] = useState('');
+  const [selectedSemester, setSelectedSemester] = useState('');
+  const [selectedSubjectId, setSelectedSubjectId] = useState('ALL');
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
-  const [isUploadOpen, setIsUploadOpen] = useState(false);
-  const [uploadData, setUploadData] = useState({ title: '', subject_id: '', file: null });
 
-  useEffect(() => {
-    let isMounted = true;
-    const loadSubjectsAndNotes = async () => {
-      try {
-        setLoading(true);
-        const auditRes = await teacherService.getCourseRegistrationAudit().catch(() => null);
-        const basket = auditRes?.baskets?.[0];
-        const subs = basket?.available_papers || [];
+  const loadOptions = useCallback(async () => {
+    try {
+      setLoading(true);
+      setError('');
+      const data = await teacherService.getClassNotesOptions();
+      const yrs = Array.isArray(data?.years) ? data.years : [];
+      const sems = Array.isArray(data?.semesters) ? data.semesters : [];
+      const cls = Array.isArray(data?.classes) ? data.classes : [];
+      const subs = Array.isArray(data?.subjects) ? data.subjects : [];
 
-        if (isMounted) {
-          setSubjects(subs);
-          if (subs.length > 0) {
-            setUploadData(prev => ({ ...prev, subject_id: String(subs[0].item_id || subs[0].id) }));
-          }
-        }
+      setYears(yrs);
+      setSemesters(sems);
+      setClasses(cls);
+      setSubjects(subs);
 
-        const notesRes = await apiClient.get('/faculty/subject-notes/').catch(() => ({ data: [] }));
-        const rawNotes = Array.isArray(notesRes.data) ? notesRes.data : notesRes.data?.results || [];
-
-        if (isMounted) {
-          if (rawNotes.length > 0) {
-            setNotes(rawNotes);
-          } else {
-            // ബാസ്കറ്റ് അടിസ്ഥാനമാക്കിയുള്ള കാർഡുകൾ
-            setNotes(subs.map((s, idx) => ({
-              id: s.item_id || idx,
-              title: `${s.subject_name || s.name} Lecture Module`,
-              subject_name: s.subject_name || s.name,
-              subject_code: s.subject_code || s.code,
-              file_type: 'PDF',
-              file_size: '2.4 MB',
-              date: '28 Sep 2026'
-            })));
-          }
-        }
-      } catch (err) {
-        console.error('Failed to load notes:', err);
-      } finally {
-        if (isMounted) setLoading(false);
+      if (yrs.length > 0) {
+        const firstYr = String(yrs[0].year_number);
+        setSelectedYear(firstYr);
+        const semsForYr = sems.filter((s) => String(s.year_number) === firstYr);
+        setSelectedSemester(semsForYr[0] ? String(semsForYr[0].semester_number) : '');
+      } else {
+        setSelectedYear('');
+        setSelectedSemester('');
       }
-    };
-
-    loadSubjectsAndNotes();
-    return () => { isMounted = false; };
+    } catch (err) {
+      setError(err?.response?.data?.detail || 'Failed to load class notes options.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  const filteredNotes = useMemo(() => {
-    return notes.filter(n => {
-      const q = searchQuery.toLowerCase().trim();
-      const matchQ = !q || n.title?.toLowerCase().includes(q) || n.subject_name?.toLowerCase().includes(q);
-      const matchSub = selectedSubjectId === 'ALL' || String(n.subject_id || n.id) === String(selectedSubjectId);
-      return matchQ && matchSub;
+  useEffect(() => {
+    loadOptions();
+  }, [loadOptions]);
+
+  const availableSemesters = useMemo(() => {
+    if (!selectedYear) return semesters;
+    return semesters.filter((s) => String(s.year_number) === String(selectedYear));
+  }, [semesters, selectedYear]);
+
+  const availableSubjects = useMemo(() => {
+    return subjects.filter((s) => {
+      if (selectedYear && String(s.year_number) !== String(selectedYear)) return false;
+      if (selectedSemester && String(s.semester_number) !== String(selectedSemester)) return false;
+      return true;
     });
-  }, [notes, searchQuery, selectedSubjectId]);
+  }, [subjects, selectedYear, selectedSemester]);
+
+  const loadNotes = useCallback(async () => {
+    if (!selectedSemester) {
+      setNotes([]);
+      return;
+    }
+    try {
+      setNotesLoading(true);
+      const params = {
+        year_number: selectedYear,
+        semester_number: selectedSemester,
+      };
+      if (selectedSubjectId && selectedSubjectId !== 'ALL') {
+        params.subject_id = selectedSubjectId;
+      }
+      const list = await teacherService.getClassNotes(params);
+      setNotes(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setError(err?.response?.data?.detail || 'Failed to load class study materials.');
+      setNotes([]);
+    } finally {
+      setNotesLoading(false);
+    }
+  }, [selectedYear, selectedSemester, selectedSubjectId]);
+
+  useEffect(() => {
+    loadNotes();
+  }, [loadNotes]);
+
+  const categories = useMemo(() => {
+    return Array.from(new Set(notes.map((n) => n.category).filter(Boolean))).sort();
+  }, [notes]);
+
+  const filteredNotes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return notes.filter((n) => {
+      if (selectedCategory !== 'ALL' && n.category !== selectedCategory) return false;
+      if (q) {
+        const hay = `${n.title || ''} ${n.module || ''} ${n.subject_name || ''} ${n.subject_code || ''} ${n.uploaded_by_name || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [notes, selectedCategory, searchQuery]);
 
   return (
-    <div className="space-y-4 max-w-7xl mx-auto pb-16 font-sans text-slate-800">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-4 max-w-7xl mx-auto pb-14 font-sans text-slate-800">
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight">Academic Notes</h1>
-          <p className="text-xs text-slate-500 mt-0.5">Course syllabus, lecture presentations and learning materials</p>
+          <h1 className="text-xl font-black text-slate-900 tracking-tight">Class Study Materials</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {classes.length > 0
+              ? `Read-only class view · ${classes.map((c) => c.name).join(', ')} (Uploaded by assigned Subject Teachers)`
+              : 'View lecture notes and reference materials published for your assigned class.'}
+          </p>
         </div>
-        <button
-          onClick={() => setIsUploadOpen(true)}
-          className="flex items-center gap-1.5 px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer self-start sm:self-auto"
-        >
-          <Upload className="w-3.5 h-3.5" /> Upload Material
-        </button>
       </div>
 
+      {error && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl px-4 py-2.5 text-xs font-semibold">
+          {error}
+        </div>
+      )}
+
       {/* Filter Row */}
-      <div className="flex flex-wrap items-center gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
-        <div className="relative flex-1 min-w-[240px] max-w-xs">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 bg-white p-3.5 rounded-2xl border border-slate-200 shadow-2xs">
+        <div className="relative">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search notes or modules..."
+            placeholder="Search notes, module, faculty..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:border-[#085447]"
@@ -105,54 +151,150 @@ export default function TeacherNotes() {
         </div>
 
         <select
-          value={selectedSubjectId}
-          onChange={(e) => setSelectedSubjectId(e.target.value)}
-          className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
+          value={selectedYear}
+          onChange={(e) => {
+            const yr = e.target.value;
+            setSelectedYear(yr);
+            const matchSem = semesters.find((s) => String(s.year_number) === String(yr));
+            setSelectedSemester(matchSem ? String(matchSem.semester_number) : '');
+            setSelectedSubjectId('ALL');
+          }}
+          className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none"
         >
-          <option value="ALL">All Subjects ({subjects.length})</option>
-          {subjects.map(s => (
-            <option key={s.item_id || s.id} value={s.item_id || s.id}>
-              {s.subject_code || s.code} · {s.subject_name || s.name}
+          {years.length === 0 ? (
+            <option value="">No Active Years</option>
+          ) : (
+            years.map((y) => (
+              <option key={y.year_number} value={String(y.year_number)}>
+                {y.label || `Year ${y.year_number}`}
+              </option>
+            ))
+          )}
+        </select>
+
+        <select
+          value={selectedSemester}
+          disabled={!selectedYear}
+          onChange={(e) => {
+            setSelectedSemester(e.target.value);
+            setSelectedSubjectId('ALL');
+          }}
+          className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-[#085447] outline-none disabled:opacity-50"
+        >
+          {availableSemesters.length === 0 ? (
+            <option value="">No Semesters Enabled</option>
+          ) : (
+            availableSemesters.map((s) => (
+              <option key={s.semester_number} value={String(s.semester_number)}>
+                {s.label || `Semester ${s.semester_number}`}
+              </option>
+            ))
+          )}
+        </select>
+
+        <select
+          value={selectedSubjectId}
+          disabled={!selectedSemester}
+          onChange={(e) => setSelectedSubjectId(e.target.value)}
+          className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none disabled:opacity-50"
+        >
+          <option value="ALL">All Class Subjects ({availableSubjects.length})</option>
+          {availableSubjects.map((s) => (
+            <option key={s.subject_id} value={String(s.subject_id)}>
+              {s.subject_code} · {s.subject_name}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={selectedCategory}
+          onChange={(e) => setSelectedCategory(e.target.value)}
+          className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none"
+        >
+          <option value="ALL">All Categories</option>
+          {categories.map((cat) => (
+            <option key={cat} value={cat}>
+              {cat}
             </option>
           ))}
         </select>
       </div>
 
-      {/* Grid */}
-      {loading ? (
+      {/* Materials Grid */}
+      {loading || notesLoading ? (
         <div className="py-20 flex flex-col items-center justify-center space-y-2">
           <Loader2 className="w-7 h-7 text-[#085447] animate-spin" />
-          <span className="text-xs font-bold text-slate-500">Loading learning materials...</span>
+          <span className="text-xs font-bold text-slate-500">Loading class study materials...</span>
+        </div>
+      ) : years.length === 0 ? (
+        <div className="p-12 text-center text-slate-500 bg-white rounded-2xl border border-slate-200">
+          <BookOpen className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+          <h4 className="text-sm font-bold text-slate-700">No Active Semesters Enabled</h4>
+          <p className="text-xs text-slate-500">
+            Admin has not enabled any active semesters for your assigned class yet.
+          </p>
         </div>
       ) : filteredNotes.length === 0 ? (
         <div className="p-12 text-center text-slate-400 bg-white rounded-2xl border border-slate-200">
           <BookOpen className="w-8 h-8 text-slate-300 mx-auto mb-2" />
           <h4 className="text-sm font-bold text-slate-700">No Materials Found</h4>
-          <p className="text-xs text-slate-400">No notes matching your selected subject or query.</p>
+          <p className="text-xs text-slate-400">
+            No study materials uploaded by Subject Teachers for this selection yet.
+          </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredNotes.map((note, idx) => (
-            <div key={idx} className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-3 flex flex-col justify-between hover:border-[#085447] transition">
-              <div>
+          {filteredNotes.map((note) => (
+            <div
+              key={note.id}
+              className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-3 flex flex-col justify-between hover:border-[#085447]/50 transition"
+            >
+              <div className="space-y-2">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                   <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
-                    {note.file_type || 'PDF'}
+                    {note.file_type || 'PDF'} · {note.category || 'Lecture Notes'}
                   </span>
-                  <span className="text-[10px] text-slate-400">{note.date || 'Active'}</span>
+                  <span className="text-[10px] text-slate-500">{note.uploaded_at}</span>
                 </div>
-                <h4 className="text-sm font-bold text-slate-900 mt-2 line-clamp-1">{note.title}</h4>
-                <p className="text-xs font-semibold text-[#085447]">{note.subject_code} · {note.subject_name}</p>
+                <h4 className="text-sm font-bold text-slate-900 line-clamp-1">{note.title}</h4>
+                <p className="text-xs font-semibold text-[#085447]">
+                  {note.subject_code} · {note.subject_name}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  {[note.module, note.reference_type, `By ${note.uploaded_by_name}`]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+                {note.description && (
+                  <p className="text-[11px] text-slate-600 line-clamp-2">{note.description}</p>
+                )}
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                <span className="text-[11px] text-slate-400 font-medium">{note.file_size || '2.4 MB'}</span>
-                <button
-                  onClick={() => alert(`Downloading note: ${note.title}`)}
-                  className="px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" /> Download
-                </button>
+                <span className="text-[11px] text-slate-400 font-medium">
+                  {note.file_size_display || 'Document'}
+                </span>
+                {note.file_url ? (
+                  <div className="flex items-center gap-1.5">
+                    <a
+                      href={note.file_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition inline-flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3 h-3" /> View
+                    </a>
+                    <a
+                      href={note.file_url}
+                      download={note.file_name || true}
+                      className="px-3 py-1.5 bg-[#085447] hover:bg-[#064238] text-white rounded-xl text-xs font-bold transition inline-flex items-center gap-1"
+                    >
+                      <Download className="w-3 h-3" /> Download
+                    </a>
+                  </div>
+                ) : (
+                  <span className="text-[11px] text-slate-400">No attachment</span>
+                )}
               </div>
             </div>
           ))}

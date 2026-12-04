@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   Calendar,
   Bell,
+  CalendarOff,
   UserCircle,
   Settings,
   ArrowLeftRight,
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
   { label: 'Marks', to: '/subject-teacher/marks', icon: FileSpreadsheet },
   { label: 'Timetable', to: '/subject-teacher/timetable', icon: Calendar },
   { label: 'Notices', to: '/subject-teacher/notices', icon: Bell },
+  { label: 'Leave Request', to: '/subject-teacher/leave-request', icon: CalendarOff },
   { label: 'Profile', to: '/subject-teacher/profile', icon: UserCircle },
   { label: 'Settings', to: '/subject-teacher/settings', icon: Settings },
 ];
@@ -183,20 +185,20 @@ export default function SubjectTeacherLayout({ children }) {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200/80 px-4 sm:px-5 h-12 flex items-center justify-between gap-2.5">
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200/80 px-3.5 sm:px-5 min-h-12 py-1.5 flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
+              className="lg:hidden p-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
               aria-label="Open navigation"
             >
               <Menu className="w-4 h-4" />
             </button>
             <div className="flex items-center gap-1.5 text-xs text-slate-500 truncate">
-              <span>Subject teacher</span>
-              <span className="text-slate-300">&gt;</span>
-              <span className="font-semibold text-slate-800">
+              <span className="hidden sm:inline">Subject teacher</span>
+              <span className="hidden sm:inline text-slate-300">&gt;</span>
+              <span className="font-semibold text-slate-800 truncate">
                 {currentNav?.label || 'Dashboard'}
               </span>
             </div>
@@ -207,9 +209,9 @@ export default function SubjectTeacherLayout({ children }) {
               <button
                 type="button"
                 onClick={handleSwitchToHod}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#085447] border border-teal-200 text-[11px] font-semibold transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#085447] border border-teal-200 text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer"
               >
-                <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
                 <span>HOD</span>
               </button>
             )}
@@ -217,13 +219,13 @@ export default function SubjectTeacherLayout({ children }) {
               <button
                 type="button"
                 onClick={handleSwitchToClassTeacher}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#085447] border border-teal-200 text-[11px] font-semibold transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#085447] border border-teal-200 text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer"
               >
-                <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
                 <span>Class Teacher</span>
               </button>
             )}
-            <div className="w-7 h-7 rounded-full bg-[#e6f2ef] text-[#085447] font-bold text-[11px] flex items-center justify-center">
+            <div className="w-8 h-8 rounded-full bg-[#e6f2ef] text-[#085447] font-bold text-xs flex items-center justify-center shrink-0">
               {initials}
             </div>
           </div>

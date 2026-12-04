@@ -68,8 +68,43 @@ export const studentService = {
     return res.data;
   },
 
+  getLectureNotesOptions: async (params = {}) => {
+    const res = await apiClient.get('/faculty/notes/options/', { params });
+    return res.data;
+  },
+
   getLectureNotes: async (params = {}) => {
     const res = await apiClient.get('/faculty/notes/', { params });
+    return Array.isArray(res.data) ? res.data : res.data?.results || [];
+  },
+
+  getTimetable: async (params = {}) => {
+    const res = await apiClient.get('/timetable/slots/', { params });
+    return Array.isArray(res.data) ? res.data : res.data?.results || [];
+  },
+
+  getTimetablePeriods: async (params = {}) => {
+    const res = await apiClient.get('/timetable/periods/', { params });
+    return Array.isArray(res.data) ? res.data : res.data?.results || [];
+  },
+
+  getTimetableClassDetails: async (params = {}) => {
+    const res = await apiClient.get('/timetable/slots/class-details/', { params });
+    return res.data;
+  },
+
+  getNotices: async (params = {}) => {
+    const res = await apiClient.get('/notifications/', { params });
+    return Array.isArray(res.data) ? res.data : res.data?.results || [];
+  },
+
+  markNoticeRead: async (id) => {
+    const res = await apiClient.post(`/notifications/${id}/mark-read/`);
+    return res.data;
+  },
+
+  markAllNoticesRead: async () => {
+    const res = await apiClient.post('/notifications/mark-all-read/');
     return res.data;
   },
 };

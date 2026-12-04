@@ -12,12 +12,14 @@ import {
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
+import InternalMarksDetailSheet from '../../../components/marks/InternalMarksDetailSheet';
 
 export default function TeacherInternalMarks({ classId, initialStudents = [], initialSemester = '5', onBack }) {
   const [viewMode, setViewMode] = useState('list'); // 'list' | 'drilldown'
   const [selectedClassId, setSelectedClassId] = useState(classId || '');
-  const [selectedSemester, setSelectedSemester] = useState(initialSemester || '5');
-  const [availableSemesters, setAvailableSemesters] = useState([Number(initialSemester) || 5]);
+  const [selectedYear, setSelectedYear] = useState('ALL');
+  const [selectedSemester, setSelectedSemester] = useState(initialSemester || '');
+  const [availableSemesters, setAvailableSemesters] = useState([]);
   const [subjects, setSubjects] = useState([]);
   const [students, setStudents] = useState(initialStudents || []);
   const [loading, setLoading] = useState(false);
@@ -47,32 +49,50 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
         setLoading(true);
         let currStudents = initialStudents;
         let cId = classId || selectedClassId;
+        let resolvedSem = selectedSemester;
 
+        const rosterRes = await teacherService.getClassRoster(
+          selectedSemester ? { semester: selectedSemester } : {}
+        );
         if (!currStudents || currStudents.length === 0) {
-          const rosterRes = await teacherService.getClassRoster();
           currStudents = rosterRes?.students || rosterRes?.results || [];
-          if (!cId) cId = rosterRes?.class_id || rosterRes?.id;
-          if (rosterRes?.year_number && isMounted) {
-            const sem = Number(rosterRes.year_number) * 2 - 1;
-            setAvailableSemesters([sem]);
-            setSelectedSemester(String(sem));
+        }
+        if (rosterRes?.class_id) cId = rosterRes.class_id;
+
+        if (isMounted) {
+          const semList =
+            Array.isArray(rosterRes?.enabled_semesters) && rosterRes.enabled_semesters.length > 0
+              ? rosterRes.enabled_semesters.map(Number)
+              : rosterRes?.active_semester
+              ? [Number(rosterRes.active_semester)]
+              : rosterRes?.year_number
+              ? [Number(rosterRes.year_number) * 2 - 1, Number(rosterRes.year_number) * 2]
+              : [];
+          if (semList.length > 0) {
+            setAvailableSemesters(semList);
+            if (!resolvedSem || !semList.includes(Number(resolvedSem))) {
+              resolvedSem = String(rosterRes?.active_semester || semList[0]);
+              setSelectedSemester(resolvedSem);
+            }
           }
         }
         if (cId && isMounted) setSelectedClassId(String(cId));
 
         // 1. Fetch subjects allocated in College Basket
-        const auditRes = await teacherService.getCourseRegistrationAudit().catch(() => null);
+        const auditRes = await teacherService.getCourseRegistrationAudit(
+          resolvedSem ? { semester: resolvedSem } : {}
+        ).catch(() => null);
         let rawSubs = auditRes?.baskets?.[0]?.available_papers || [];
 
-        if (rawSubs.length === 0) {
+        if (rawSubs.length === 0 && cId) {
           const subsRes = await apiClient.get('/academics/course-baskets/by-context/', {
-            params: { academic_class_id: cId, semester: selectedSemester }
+            params: { academic_class_id: cId, semester: resolvedSem || selectedSemester }
           }).catch(() => null);
           rawSubs = subsRes?.data?.subjects || subsRes?.data?.allocated_subjects || [];
         }
 
         const mappedSubs = rawSubs.map((s, idx) => ({
-          id: String(s.item_id || s.basket_item_id || s.id || idx + 1),
+          id: String(s.subject_id || s.item_id || s.basket_item_id || s.id || idx + 1),
           code: s.code || s.subject_code || `BCA50${idx + 1}`,
           name: s.name || s.subject_name || `Subject Course ${idx + 1}`
         }));
@@ -109,6 +129,8 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
               admission_number: st.admission_number || st.studentId || ps.admission_number || `BCA241${String(i + 1).padStart(2, '0')}`,
               roll_number: st.roll_number || ps.roll_number || String(i + 1).padStart(2, '0'),
               internal_score: ps.internal_score !== undefined ? ps.internal_score : null,
+              total_internal_obtained: ps.total_internal_obtained !== undefined ? ps.total_internal_obtained : null,
+              total_internal_max: ps.total_internal_max !== undefined ? ps.total_internal_max : null,
               internal_status: ps.internal_status || 'Pending',
               subject_internals: ps.subject_internals || {}
             };
@@ -134,13 +156,27 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
     return subjects.find(s => String(s.id) === String(selectedSubjectId)) || subjects[0] || null;
   }, [subjects, selectedSubjectId]);
 
-  // Helper to compute grade from total internal mark out of 20
-  const computeGrade = (total) => {
+  const availableYears = useMemo(() => {
+    const yrs = availableSemesters.map((s) => Math.ceil(Number(s) / 2)).filter((y) => y >= 1);
+    return Array.from(new Set(yrs)).sort((a, b) => a - b);
+  }, [availableSemesters]);
+
+  const filteredSemestersByYear = useMemo(() => {
+    if (selectedYear === 'ALL') return availableSemesters;
+    return availableSemesters.filter((s) => Math.ceil(Number(s) / 2) === Number(selectedYear));
+  }, [availableSemesters, selectedYear]);
+
+  // Helper to compute grade from internal percentage or total
+  const computeGrade = (total, max = 20) => {
     if (total === null || total === undefined) return null;
-    if (total >= 18) return 'A+';
-    if (total >= 16) return 'A';
-    if (total >= 14) return 'B';
-    if (total >= 10) return 'C';
+    const m = Number(max) || 20;
+    const pct = m > 0 ? (Number(total) / m) * 100 : 0;
+    if (pct >= 90) return 'A+';
+    if (pct >= 80) return 'A';
+    if (pct >= 70) return 'B+';
+    if (pct >= 60) return 'B';
+    if (pct >= 50) return 'C';
+    if (pct >= 40) return 'P';
     return 'F';
   };
 
@@ -150,7 +186,7 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
       const matchQ = !q || s.name?.toLowerCase().includes(q) || String(s.roll_number).includes(q) || String(s.admission_number).toLowerCase().includes(q);
 
       const curRec = s.subject_internals?.[activeSubject?.id];
-      const curGrade = computeGrade(curRec?.total);
+      const curGrade = computeGrade(curRec?.total, curRec?.max || 20);
       const matchGrade = selectedGradeFilter === 'ALL' || (curGrade && curGrade === selectedGradeFilter);
 
       return matchQ && matchGrade;
@@ -294,60 +330,26 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
           </button>
         </div>
 
-        {drillLoading ? (
-          <div className="py-20 flex flex-col items-center justify-center space-y-2">
-            <Loader2 className="w-7 h-7 text-[#085447] animate-spin" />
+        {drillLoading && (
+          <div className="py-3 flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 text-[#085447] animate-spin" />
             <span className="text-xs font-bold text-slate-500">Loading student internal dossier...</span>
           </div>
-        ) : markRecords.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-xs text-slate-400 space-y-2">
-            <BookOpen className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-            <p className="font-semibold text-slate-700">No Internal Assessments Recorded</p>
-            <p>Component marks (assignments, tests, and seminar evaluations) will appear here once saved.</p>
-          </div>
-        ) : (
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="p-4 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-sm font-black text-slate-900">
-                Semester {selectedSemester} Internal Assessment Records
-              </h3>
-              <span className="text-xs font-bold text-[#085447]">Verified Continuous Assessments</span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50/70 border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                  <tr>
-                    <th className="py-2.5 px-4">Subject</th>
-                    <th className="py-2.5 px-4">Assessment Title</th>
-                    <th className="py-2.5 px-4">Type</th>
-                    <th className="py-2.5 px-4 text-center">Marks Obtained</th>
-                    <th className="py-2.5 px-4 text-center">Max Marks</th>
-                    <th className="py-2.5 px-4 text-right pr-4">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
-                  {markRecords.map((c, cIdx) => (
-                    <tr key={cIdx} className="hover:bg-slate-50/50 transition">
-                      <td className="py-2.5 px-4">
-                        <p className="font-bold text-slate-900">{c.subject_name}</p>
-                        <p className="font-mono text-[10px] text-slate-400">{c.subject_code}</p>
-                      </td>
-                      <td className="py-2.5 px-4 font-semibold text-slate-800">{c.assessment_title}</td>
-                      <td className="py-2.5 px-4 text-slate-600">{c.assessment_type}</td>
-                      <td className="py-2.5 px-4 text-center font-mono font-bold text-slate-900">
-                        {c.marks_obtained !== null && c.marks_obtained !== undefined ? c.marks_obtained : '—'}
-                      </td>
-                      <td className="py-2.5 px-4 text-center font-mono text-slate-600">{c.max_marks}</td>
-                      <td className="py-2.5 px-4 text-right pr-4">
-                        <span className="font-bold text-emerald-700">{c.status}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
         )}
+
+        <InternalMarksDetailSheet
+          studentId={
+            selectedStudent.student_id ||
+            selectedStudent.id ||
+            selectedStudent.admission_number
+          }
+          initialYear={selectedYear || 'ALL'}
+          initialSemester={selectedSemester || 'ALL'}
+          initialSubjectId="ALL"
+          allowSubjectFilter={true}
+          allowAllSemesters={true}
+          title="Internal Marks Breakdown (Assignment + Model Exam)"
+        />
       </div>
     );
   }
@@ -435,11 +437,32 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
           </div>
 
           <select
+            value={selectedYear}
+            onChange={(e) => {
+              const yr = e.target.value;
+              setSelectedYear(yr);
+              if (yr !== 'ALL') {
+                const matchSems = availableSemesters.filter((s) => Math.ceil(Number(s) / 2) === Number(yr));
+                if (matchSems.length > 0 && !matchSems.includes(Number(selectedSemester))) {
+                  setSelectedSemester(String(matchSems[0]));
+                }
+              }
+              setCurrentPage(1);
+            }}
+            className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
+          >
+            <option value="ALL">All Years</option>
+            {availableYears.map((yr) => (
+              <option key={yr} value={String(yr)}>Year {yr}</option>
+            ))}
+          </select>
+
+          <select
             value={selectedSemester}
             onChange={(e) => { setSelectedSemester(e.target.value); setCurrentPage(1); }}
             className="px-3 py-1.5 bg-slate-50 border border-teal-300 rounded-xl text-xs font-bold text-[#085447] outline-none cursor-pointer"
           >
-            {availableSemesters.map(s => (
+            {filteredSemestersByYear.map(s => (
               <option key={s} value={s}>Semester {s}</option>
             ))}
           </select>
@@ -480,11 +503,11 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
                 <th className="py-3 px-4 text-center">Roll no.</th>
                 <th className="py-3 px-4">Semester</th>
                 <th className="py-3 px-4">Subject</th>
-                <th className="py-3 px-4 text-center">Assignment / 10</th>
-                <th className="py-3 px-4 text-center">Internal test / 10</th>
-                <th className="py-3 px-4 text-center">Total / 20</th>
+                <th className="py-3 px-4 text-center">Assignment</th>
+                <th className="py-3 px-4 text-center">Model Exam</th>
+                <th className="py-3 px-4 text-center">Subject Total</th>
                 <th className="py-3 px-4 text-center">Grade</th>
-                <th className="py-3 px-4 text-right pr-4">Action</th>
+                <th className="py-3 px-4 text-right pr-4">Internal Details</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium">
@@ -505,8 +528,9 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
                 paginatedStudents.map((s) => {
                   const isSelected = String(s.enrollment_id || s.id) === String(selectedRowStudentId);
                   const record = s.subject_internals?.[activeSubject?.id];
+                  const modelVal = record?.model_exam !== undefined ? record.model_exam : record?.test;
                   const hasRecord = record && record.total !== null && record.total !== undefined;
-                  const grade = computeGrade(record?.total);
+                  const grade = computeGrade(record?.total, record?.max || 20);
 
                   return (
                     <tr
@@ -525,21 +549,21 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
                       </td>
                       <td className="py-3 px-4 text-center font-mono font-bold text-slate-700">
                         {record?.assignment !== null && record?.assignment !== undefined ? (
-                          record.assignment
+                          `${record.assignment}${record.assignment_max ? ` / ${record.assignment_max}` : ''}`
                         ) : (
                           <span className="text-slate-400 font-normal italic">—</span>
                         )}
                       </td>
                       <td className="py-3 px-4 text-center font-mono font-bold text-slate-700">
-                        {record?.test !== null && record?.test !== undefined ? (
-                          record.test
+                        {modelVal !== null && modelVal !== undefined ? (
+                          `${modelVal}${record.model_exam_max ? ` / ${record.model_exam_max}` : ''}`
                         ) : (
                           <span className="text-slate-400 font-normal italic">—</span>
                         )}
                       </td>
                       <td className="py-3 px-4 text-center font-mono font-black text-slate-900">
                         {hasRecord ? (
-                          `${record.total} / 20`
+                          `${record.total}${record.max ? ` / ${record.max}` : ''}`
                         ) : (
                           <span className="text-slate-400 font-normal italic text-xs">Not Entered</span>
                         )}
@@ -549,7 +573,7 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                             grade === 'A+' ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' :
                             grade === 'A' ? 'bg-teal-50 text-teal-800 border border-teal-200' :
-                            grade === 'B' ? 'bg-blue-50 text-blue-800 border border-blue-200' :
+                            grade.startsWith('B') ? 'bg-blue-50 text-blue-800 border border-blue-200' :
                             'bg-amber-50 text-amber-800 border border-amber-200'
                           }`}>
                             {grade}
@@ -562,10 +586,11 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
                         <button
                           type="button"
                           onClick={(e) => { e.stopPropagation(); handleSelectStudent(s); }}
-                          className="p-1 text-slate-400 hover:text-[#085447] cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#085447] text-[11px] font-bold border border-teal-200 cursor-pointer"
                           title="View internal breakdown"
                         >
-                          <ChevronRight className="w-4 h-4" />
+                          <span>View Details</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
                         </button>
                       </td>
                     </tr>
@@ -624,15 +649,16 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             {subjects.map((sub, sIdx) => {
               const rec = selectedRowStudent.subject_internals?.[sub.id];
+              const modelV = rec?.model_exam !== undefined ? rec.model_exam : rec?.test;
               const hasRec = rec && rec.total !== null && rec.total !== undefined;
               return (
                 <div key={sIdx} className="p-3.5 rounded-xl border border-slate-100 bg-slate-50/60 space-y-1">
                   <span className="font-mono text-[10px] font-black text-teal-800">{sub.code} · {sub.name}</span>
                   <p className="text-[10px] text-slate-400">
-                    Assignment {rec?.assignment !== null && rec?.assignment !== undefined ? rec.assignment : '—'}/10 · Test {rec?.test !== null && rec?.test !== undefined ? rec.test : '—'}/10
+                    Assignment {rec?.assignment !== null && rec?.assignment !== undefined ? `${rec.assignment}${rec.assignment_max ? `/${rec.assignment_max}` : ''}` : '—'} · Model {modelV !== null && modelV !== undefined ? `${modelV}${rec.model_exam_max ? `/${rec.model_exam_max}` : ''}` : '—'}
                   </p>
                   <div className="text-xl font-black text-slate-900">
-                    {hasRec ? `${rec.total} / 20` : <span className="text-slate-400 text-sm font-normal italic">—</span>}
+                    {hasRec ? `${rec.total}${rec.max ? ` / ${rec.max}` : ''}` : <span className="text-slate-400 text-sm font-normal italic">—</span>}
                   </div>
                 </div>
               );

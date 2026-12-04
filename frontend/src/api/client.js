@@ -25,6 +25,9 @@ const BASE_URL = getCleanBaseUrl();
 // Track active write requests (POST/PUT/PATCH/DELETE) to block duplicate submissions
 const inFlightMutations = new Map();
 
+// Prevent parallel /auth/refresh/ calls during token rotation
+let refreshPromise = null;
+
 const getMutationKey = (config) => {
   const method = (config.method || 'get').toLowerCase();
   if (!['post', 'put', 'patch', 'delete'].includes(method)) return null;
@@ -35,6 +38,54 @@ const getMutationKey = (config) => {
       ? 'form-data'
       : JSON.stringify(config.data || {});
   return `${method}:${config.url}:${bodyStr}`;
+};
+
+const clearSessionAndRedirect = () => {
+  sessionStorage.removeItem('access_token');
+  sessionStorage.removeItem('refresh_token');
+  sessionStorage.removeItem('user');
+  if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+    window.location.href = '/login';
+  }
+};
+
+const refreshAccessToken = async () => {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  const refreshToken = sessionStorage.getItem('refresh_token');
+  if (!refreshToken) {
+    clearSessionAndRedirect();
+    throw new Error('Missing refresh token');
+  }
+
+  refreshPromise = axios
+    .post(
+      `${BASE_URL}/auth/refresh/`,
+      { refresh: refreshToken },
+      { timeout: 10000 }
+    )
+    .then((res) => {
+      const newAccessToken = res.data?.access;
+      if (!newAccessToken) {
+        throw new Error('No access token returned on refresh');
+      }
+      sessionStorage.setItem('access_token', newAccessToken);
+      if (res.data?.refresh) {
+        sessionStorage.setItem('refresh_token', res.data.refresh);
+      }
+      return newAccessToken;
+    })
+    .catch((refreshErr) => {
+      clearSessionAndRedirect();
+      throw refreshErr;
+    })
+    .finally(() => {
+      refreshPromise = null;
+    });
+
+  return refreshPromise;
 };
 
 const apiClient = axios.create({
@@ -74,6 +125,7 @@ apiClient.interceptors.request.use(
     // 3. Attach tab-scoped access token from sessionStorage
     const accessToken = sessionStorage.getItem('access_token');
     if (accessToken) {
+      config.headers = config.headers || {};
       config.headers['Authorization'] = `Bearer ${accessToken}`;
     }
 
@@ -115,40 +167,22 @@ apiClient.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    // Silent JWT refresh using this tab's refresh_token
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    const reqUrl = String(originalRequest.url || '');
+    const isAuthEndpoint =
+      reqUrl.includes('/auth/login') ||
+      reqUrl.includes('/auth/refresh') ||
+      reqUrl.includes('/auth/logout');
+
+    // Silent JWT refresh using this tab's refresh_token (serialized across concurrent 401s)
+    if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
       originalRequest._retry = true;
-      const refreshToken = sessionStorage.getItem('refresh_token');
-
-      if (refreshToken) {
-        try {
-          const res = await axios.post(
-            `${BASE_URL}/auth/refresh/`,
-            { refresh: refreshToken },
-            { timeout: 10000 }
-          );
-
-          const newAccessToken = res.data.access;
-          sessionStorage.setItem('access_token', newAccessToken);
-
-          if (res.data.refresh) {
-            sessionStorage.setItem('refresh_token', res.data.refresh);
-          }
-
-          originalRequest.headers['Authorization'] = `Bearer ${newAccessToken}`;
-          return apiClient(originalRequest);
-        } catch (refreshErr) {
-          sessionStorage.removeItem('access_token');
-          sessionStorage.removeItem('refresh_token');
-          sessionStorage.removeItem('user');
-          window.location.href = '/login';
-          return Promise.reject(refreshErr);
-        }
-      } else {
-        sessionStorage.removeItem('access_token');
-        sessionStorage.removeItem('refresh_token');
-        sessionStorage.removeItem('user');
-        window.location.href = '/login';
+      try {
+        const newAccessToken = await refreshAccessToken();
+        originalRequest.headers = originalRequest.headers || {};
+        originalRequest.headers['Authorization'] = `Bearer ${newAccessToken}`;
+        return apiClient(originalRequest);
+      } catch (refreshErr) {
+        return Promise.reject(refreshErr);
       }
     }
 

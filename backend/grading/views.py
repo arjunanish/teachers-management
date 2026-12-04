@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.shortcuts import render, get_object_or_404
 
@@ -16,7 +16,7 @@ from rest_framework.response import Response
 
 from rest_framework.permissions import IsAuthenticated
 
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError, NotFound
 
 from common.utils import get_active_hod_department
 
@@ -24,13 +24,23 @@ from common.permissions import IsHODUserRole
 
 from accounts.models import CustomUser
 
-from faculty.models import TeacherProfile
+from faculty.models import TeacherProfile, TeacherAssignment
+
+from faculty.views.utils import resolve_safe_hod_department
 
 from academics.models import AcademicClass
 
 from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
 
-from .models import Assessment, StudentMark
+from .models import Assessment, StudentMark, CourseCreditConfig, FYUGPMarkRecord
+
+from .fyugp import compute_fyugp_scheme, default_credit_split, compute_subject_result_row
+from .internals import (
+    ASSIGNMENT_ASSESSMENT_TYPES,
+    MODEL_EXAM_ASSESSMENT_TYPES,
+    compute_subject_internal_breakdown,
+    compute_semester_internal_summary,
+)
 
 from .serializers import (
 
@@ -508,29 +518,44 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=['get'], url_path='class-performance')
     def class_performance(self, request):
         """
-        Returns class students with aggregated marks and internal summaries.
-        Supports ?class_id=X or ?academic_class_id=X with BOLA/IDOR protection.
+        Returns class students with aggregated marks and Assignment + Model Exam internal summaries.
+        Supports ?class_id=X or ?year=Y&semester=S with strict RBAC protection.
         """
         user = request.user
-        if user.role == CustomUser.Role.STUDENT:
-            raise PermissionDenied("Students are not permitted to view class performance rosters.")
+        if user.role in [CustomUser.Role.STUDENT, CustomUser.Role.PARENT]:
+            raise PermissionDenied("Students and parents are not permitted to view class performance rosters.")
+
         class_id = request.query_params.get('class_id') or request.query_params.get('academic_class_id')
+        req_year = str(request.query_params.get('year') or '').strip()
+        req_semester = str(request.query_params.get('semester') or '').strip()
         from faculty.models import ClassTeacherAssignment, TeacherAssignment
 
         target_class = None
+        allowed_subject_ids = None
+
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            qs = AcademicClass.objects.filter(is_active=True)
             if class_id:
-                target_class = AcademicClass.objects.filter(id=class_id, is_active=True).first()
+                target_class = qs.filter(id=class_id).first()
             else:
-                target_class = AcademicClass.objects.filter(is_active=True).first()
+                if req_year.isdigit():
+                    qs = qs.filter(year_number=int(req_year))
+                elif req_semester.isdigit():
+                    qs = qs.filter(year_number=(int(req_semester) - 1) // 2 + 1)
+                target_class = qs.first()
         elif user.role == CustomUser.Role.HOD:
-            dept = get_active_hod_department(user, raise_exception=True)
+            dept = resolve_safe_hod_department(user) or get_active_hod_department(user, raise_exception=True)
+            qs = AcademicClass.objects.filter(course__department=dept, is_active=True)
             if class_id:
-                target_class = AcademicClass.objects.filter(id=class_id, course__department=dept, is_active=True).first()
+                target_class = qs.filter(id=class_id).first()
                 if not target_class:
                     raise PermissionDenied("Class does not belong to your department.")
             else:
-                target_class = AcademicClass.objects.filter(course__department=dept, is_active=True).first()
+                if req_year.isdigit():
+                    qs = qs.filter(year_number=int(req_year))
+                elif req_semester.isdigit():
+                    qs = qs.filter(year_number=(int(req_semester) - 1) // 2 + 1)
+                target_class = qs.first()
         elif user.role == CustomUser.Role.TEACHER:
             if class_id:
                 target_class = AcademicClass.objects.filter(id=class_id, is_active=True).first()
@@ -540,9 +565,12 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
                     (target_class.class_teacher and target_class.class_teacher.user == user) or
                     ClassTeacherAssignment.objects.filter(academic_class=target_class, faculty=user).exists()
                 )
-                is_st = TeacherAssignment.objects.filter(academic_class=target_class, teacher__user=user, is_active=True).exists()
+                ta_qs = TeacherAssignment.objects.filter(academic_class=target_class, teacher__user=user, is_active=True)
+                is_st = ta_qs.exists()
                 if not is_ct and not is_st:
                     raise PermissionDenied("You are not authorized to view performance data for this class.")
+                if not is_ct:
+                    allowed_subject_ids = set(ta_qs.values_list('subject_id', flat=True))
             else:
                 ct_assign = ClassTeacherAssignment.objects.filter(faculty=user, academic_class__is_active=True).first()
                 if ct_assign:
@@ -553,25 +581,60 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
                     ta = TeacherAssignment.objects.filter(teacher__user=user, is_active=True, academic_class__is_active=True).first()
                     if ta:
                         target_class = ta.academic_class
+                        allowed_subject_ids = set(
+                            TeacherAssignment.objects.filter(
+                                academic_class=target_class, teacher__user=user, is_active=True
+                            ).values_list('subject_id', flat=True)
+                        )
 
         if not target_class:
             return Response({"class_id": None, "class_name": "", "students": []}, status=status.HTTP_200_OK)
 
         enrollments = StudentAcademicEnrollment.objects.filter(
             academic_class=target_class,
-            status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
+            status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
         ).select_related('student__user').order_by('roll_number')
 
         marks_qs = StudentMark.objects.filter(
             enrollment__academic_class=target_class
-        ).select_related('assessment__assignment__subject')
+        ).select_related('assessment__assignment__subject', 'assessment__assignment__course_basket_item')
+        if allowed_subject_ids is not None:
+            marks_qs = marks_qs.filter(assessment__assignment__subject_id__in=allowed_subject_ids)
+
+        assessments_qs = Assessment.objects.filter(
+            assignment__academic_class=target_class
+        ).select_related('assignment__subject', 'assignment__course_basket_item')
+        if allowed_subject_ids is not None:
+            assessments_qs = assessments_qs.filter(assignment__subject_id__in=allowed_subject_ids)
+
+        fyugp_qs = FYUGPMarkRecord.objects.filter(
+            enrollment__academic_class=target_class
+        ).select_related(
+            'assignment__subject',
+            'assignment__course_basket_item',
+            'assignment__fyugp_mark_config'
+        )
+        if allowed_subject_ids is not None:
+            fyugp_qs = fyugp_qs.filter(assignment__subject_id__in=allowed_subject_ids)
 
         student_marks_map = {}
         for m in marks_qs:
-            eid = m.enrollment_id
-            if eid not in student_marks_map:
-                student_marks_map[eid] = []
-            student_marks_map[eid].append(m)
+            student_marks_map.setdefault(m.enrollment_id, []).append(m)
+
+        assessments_by_subj = {}
+        subject_objs_by_id = {}
+        subject_item_id_map = {}
+        for a in assessments_qs:
+            ta = getattr(a, 'assignment', None)
+            if ta and ta.subject_id:
+                assessments_by_subj.setdefault(ta.subject_id, []).append(a)
+                subject_objs_by_id[ta.subject_id] = ta.subject
+                if ta.course_basket_item_id:
+                    subject_item_id_map[ta.subject_id] = str(ta.course_basket_item_id)
+
+        student_fyugp_map = {}
+        for fr in fyugp_qs:
+            student_fyugp_map.setdefault(fr.enrollment_id, []).append(fr)
 
         roster = []
         for e in enrollments:
@@ -583,36 +646,122 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
             valid_marks = [m for m in s_marks if m.marks_obtained is not None]
             total_obtained = sum(float(m.marks_obtained) for m in valid_marks)
             total_max = sum(float(m.assessment.max_marks or 50) for m in valid_marks)
-            avg_pct = round((total_obtained / total_max * 100), 1) if total_max > 0 else None
 
             subject_marks = {}
             subject_grades = {}
             subject_internals = {}
+
+            # Group StudentMark by subject_id for combined Assignment + Model Exam breakdown
+            marks_by_subj = {}
             for m in s_marks:
-                sub_id = str(m.assessment.assignment.subject_id)
-                if m.marks_obtained is not None:
-                    val = float(m.marks_obtained)
-                    subject_marks[sub_id] = val
-                    pass_threshold = float(m.assessment.pass_marks or (m.assessment.max_marks * Decimal('0.4')))
-                    subject_grades[sub_id] = "Pass" if val >= pass_threshold else "Fail"
+                ta = getattr(getattr(m, 'assessment', None), 'assignment', None)
+                if not ta or not ta.subject_id:
+                    continue
+                marks_by_subj.setdefault(ta.subject_id, []).append(m)
+                subject_objs_by_id[ta.subject_id] = ta.subject
+                if ta.course_basket_item_id:
+                    subject_item_id_map[ta.subject_id] = str(ta.course_basket_item_id)
 
-                if m.assessment.assessment_type in ['INTERNAL', 'CLASS_TEST', 'ASSIGNMENT']:
-                    if sub_id not in subject_internals:
-                        subject_internals[sub_id] = {'assignment': None, 'test': None, 'total': None}
-                    if m.assessment.assessment_type == 'ASSIGNMENT' and m.marks_obtained is not None:
-                        subject_internals[sub_id]['assignment'] = float(m.marks_obtained)
-                    elif m.assessment.assessment_type in ['INTERNAL', 'CLASS_TEST'] and m.marks_obtained is not None:
-                        subject_internals[sub_id]['test'] = float(m.marks_obtained)
+            int_obtained = 0.0
+            int_max = 0.0
+            int_evaluated_count = 0
 
-                    a_val = subject_internals[sub_id]['assignment']
-                    t_val = subject_internals[sub_id]['test']
-                    if a_val is not None or t_val is not None:
-                        subject_internals[sub_id]['total'] = round((a_val or 0) + (t_val or 0), 1)
+            all_known_subj_ids = set(marks_by_subj.keys()) | set(assessments_by_subj.keys())
+            for sid in all_known_subj_ids:
+                sub_obj = subject_objs_by_id.get(sid)
+                if not sub_obj:
+                    continue
+                breakdown = compute_subject_internal_breakdown(
+                    subject=sub_obj,
+                    student_marks=marks_by_subj.get(sid, []),
+                    subject_assessments=assessments_by_subj.get(sid, []),
+                    semester_number=req_semester if req_semester.isdigit() else None,
+                    year_number=target_class.year_number,
+                )
+                sub_key = str(sid)
+                item_id = subject_item_id_map.get(sid)
 
-            internal_records = [m for m in s_marks if m.assessment.assessment_type in ['INTERNAL', 'CLASS_TEST', 'ASSIGNMENT'] and m.marks_obtained is not None]
-            int_obtained = sum(float(m.marks_obtained) for m in internal_records)
-            int_max = sum(float(m.assessment.max_marks or 20) for m in internal_records)
-            int_avg = round((int_obtained / int_max * 20), 1) if int_max > 0 else None
+                if breakdown["internal_total"] is not None:
+                    subject_marks[sub_key] = breakdown["internal_total"]
+                    subject_grades[sub_key] = breakdown["grade"]
+                    int_obtained += float(breakdown["internal_total"])
+                    int_max += float(breakdown["internal_max"] or 0.0)
+                    int_evaluated_count += 1
+                    if item_id:
+                        subject_marks[item_id] = breakdown["internal_total"]
+                        subject_grades[item_id] = breakdown["grade"]
+
+                int_entry = {
+                    "assignment": breakdown["assignment_obtained"],
+                    "assignment_max": breakdown["assignment_max"],
+                    "model_exam": breakdown["model_exam_obtained"],
+                    "model_exam_max": breakdown["model_exam_max"],
+                    "test": breakdown["model_exam_obtained"],
+                    "total": breakdown["internal_total"],
+                    "max": breakdown["internal_max"],
+                    "percentage": breakdown["percentage"],
+                    "grade": breakdown["grade"],
+                }
+                subject_internals[sub_key] = int_entry
+                if item_id:
+                    subject_internals[item_id] = int_entry
+
+            # Include FYUGP CCA + ESE records (also supplying internal fallback if no StudentMark exists)
+            s_fyugp = student_fyugp_map.get(e.id, [])
+            fyugp_eval_count = 0
+            for fr in s_fyugp:
+                ta = fr.assignment
+                sub = getattr(ta, 'subject', None)
+                if not sub:
+                    continue
+                cfg = getattr(ta, 'fyugp_mark_config', None)
+                row = compute_subject_result_row(sub, cfg, fr)
+                sub_id = str(sub.id)
+                item_id = str(ta.course_basket_item_id) if ta.course_basket_item_id else None
+
+                cca_tot = row.get('cca_total')
+                ese_tot = row.get('ese_total')
+                course_tot = row.get('course_total')
+
+                disp_score = course_tot
+                disp_max = row.get('grand_max') or 80
+                if disp_score is None:
+                    parts = [v for v in [cca_tot, ese_tot] if v is not None]
+                    if parts:
+                        disp_score = round(sum(parts), 2)
+                        disp_max = (row.get('cca_max') or 0) if ese_tot is None else disp_max
+                if disp_score is not None:
+                    fyugp_eval_count += 1
+                    total_obtained += float(disp_score)
+                    total_max += float(disp_max or 0)
+                    subject_marks[sub_id] = disp_score
+                    subject_grades[sub_id] = row.get('grade') or 'Ongoing'
+                    if item_id:
+                        subject_marks[item_id] = disp_score
+                        subject_grades[item_id] = subject_grades[sub_id]
+
+                existing_int = subject_internals.get(sub_id)
+                if cca_tot is not None and (not existing_int or existing_int.get("total") is None):
+                    fa_sum = (row.get('cca_theory_fa') or 0) + (row.get('cca_practical_fa') or 0)
+                    sa_sum = (row.get('cca_theory_sa') or 0) + (row.get('cca_practical_sa') or 0)
+                    int_entry = {
+                        'assignment': round(fa_sum, 2),
+                        'assignment_max': float(row.get('cca_max') or 20) / 2,
+                        'model_exam': round(sa_sum, 2),
+                        'model_exam_max': float(row.get('cca_max') or 20) / 2,
+                        'test': round(sa_sum, 2),
+                        'total': cca_tot,
+                        'max': row.get('cca_max') or 20,
+                    }
+                    subject_internals[sub_id] = int_entry
+                    if item_id:
+                        subject_internals[item_id] = int_entry
+                    int_obtained += float(cca_tot)
+                    int_max += float(row.get('cca_max') or 20)
+
+            avg_pct = round((total_obtained / total_max * 100), 1) if total_max > 0 else None
+            int_avg = round((int_obtained / int_max * 20), 1) if int_max > 0 and (int_evaluated_count > 0 or int_obtained > 0) else None
+            int_pct = round((int_obtained / int_max * 100), 1) if int_max > 0 and (int_evaluated_count > 0 or int_obtained > 0) else None
 
             performance_tier = "Not Evaluated"
             if avg_pct is not None:
@@ -626,8 +775,8 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
                     performance_tier = "Needs Attention"
 
             internal_status = "Pending"
-            if int_avg is not None:
-                internal_status = "Eligible" if int_avg >= 8 else "Needs Attention"
+            if int_pct is not None:
+                internal_status = "Eligible" if int_pct >= 40 else "Needs Attention"
 
             roster.append({
                 "enrollment_id": str(e.id),
@@ -635,12 +784,16 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
                 "name": student_name,
                 "roll_number": roll_no,
                 "admission_number": e.student.admission_number if e.student else roll_no,
-                "assessments_count": len(valid_marks),
-                "total_obtained": total_obtained,
-                "total_max": total_max,
+                "assessments_count": len(valid_marks) + fyugp_eval_count,
+                "total_obtained": round(total_obtained, 2),
+                "total_max": round(total_max, 2),
                 "overall_percentage": avg_pct,
                 "performance_tier": performance_tier,
+                "total_internal_obtained": round(int_obtained, 2) if (int_evaluated_count > 0 or int_obtained > 0) else None,
+                "total_internal_max": round(int_max, 2) if int_max > 0 else None,
+                "internal_percentage": int_pct,
                 "internal_score": int_avg,
+                "internal_average": int_avg,
                 "internal_status": internal_status,
                 "subject_marks": subject_marks,
                 "subject_grades": subject_grades,
@@ -650,6 +803,7 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
         return Response({
             "class_id": str(target_class.id),
             "class_name": str(target_class),
+            "year_number": target_class.year_number,
             "students": roster
         }, status=status.HTTP_200_OK)
 
@@ -732,3 +886,1032 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
             "student": student_info,
             "marks": records
         }, status=status.HTTP_200_OK)
+
+
+def _resolve_authorized_assignment(user, assignment_id):
+    """
+    Resolves an active TeacherAssignment and enforces strict role-based access:
+    - TEACHER: must be the assigned subject teacher (403 otherwise).
+    - HOD: must belong to HOD's department (403 otherwise).
+    - ADMIN / PRINCIPAL: full access.
+    - STUDENT / PARENT: always 403.
+    """
+    if not assignment_id:
+        raise ValidationError({"detail": "assignment_id is required."})
+
+    assignment = TeacherAssignment.objects.select_related(
+        'teacher__user',
+        'subject__course__department',
+        'academic_class__course__department',
+        'course_basket_item__course_basket',
+    ).filter(id=assignment_id, is_active=True).first()
+
+    if not assignment:
+        raise NotFound("Subject assignment not found.")
+
+    if user.role in [CustomUser.Role.STUDENT, CustomUser.Role.PARENT]:
+        raise PermissionDenied("Students and parents cannot access subject marks entry.")
+
+    if user.role == CustomUser.Role.TEACHER:
+        if not assignment.teacher or assignment.teacher.user_id != user.id:
+            raise PermissionDenied(
+                "You are not assigned to this subject/class. Only the assigned Subject Teacher can access or modify marks."
+            )
+    elif user.role == CustomUser.Role.HOD:
+        dept = resolve_safe_hod_department(user) or get_active_hod_department(user, raise_exception=False)
+        if not dept:
+            raise PermissionDenied("Active HOD department could not be resolved.")
+        class_dept_id = assignment.academic_class.course.department_id if assignment.academic_class and assignment.academic_class.course else None
+        subj_dept_id = assignment.subject.course.department_id if assignment.subject and assignment.subject.course else None
+        if dept.id not in [class_dept_id, subj_dept_id]:
+            raise PermissionDenied("This subject assignment belongs to another department.")
+    elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        raise PermissionDenied("Unauthorized role.")
+
+    return assignment
+
+
+def _eligible_enrollment_ids(assignment):
+    """Returns valid StudentAcademicEnrollment IDs for the given TeacherAssignment."""
+    if assignment.course_basket_item_id:
+        return set(
+            StudentAcademicEnrollment.objects.filter(
+                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
+                subject_registrations__course_basket_item_id=assignment.course_basket_item_id,
+                subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED,
+            ).values_list('id', flat=True)
+        )
+    return set(
+        StudentAcademicEnrollment.objects.filter(
+            academic_class_id=assignment.academic_class_id,
+            status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
+        ).values_list('id', flat=True)
+    )
+
+
+def _get_effective_config_dict(assignment):
+    """Returns either saved CourseCreditConfig values or FYUGP defaults from Subject credits."""
+    config = CourseCreditConfig.objects.filter(assignment=assignment).first()
+    if config:
+        scheme = compute_fyugp_scheme(config.theory_credits, config.practical_credits)
+        return {
+            "config": config,
+            "total_credits": config.total_credits,
+            "theory_credits": config.theory_credits,
+            "practical_credits": config.practical_credits,
+            "lecture_scale": float(config.cca_theory_fa_max + config.cca_theory_sa_max),
+            "practical_scale": float(config.cca_practical_fa_max + config.cca_practical_sa_max),
+            "cca_theory_fa_max": float(config.cca_theory_fa_max),
+            "cca_theory_sa_max": float(config.cca_theory_sa_max),
+            "cca_practical_fa_max": float(config.cca_practical_fa_max),
+            "cca_practical_sa_max": float(config.cca_practical_sa_max),
+            "ese_theory_max": float(config.ese_theory_max),
+            "ese_practical_program_max": float(config.ese_practical_program_max),
+            "ese_practical_output_max": float(config.ese_practical_output_max),
+            "ese_practical_viva_max": float(config.ese_practical_viva_max),
+            "ese_practical_record_max": float(config.ese_practical_record_max),
+            "ese_practical_max": float(config.ese_practical_max),
+            "scheme": scheme,
+        }
+
+    total_credits = max(1, int(getattr(assignment.subject, 'credits', 4) or 4))
+    sub_type = getattr(assignment.subject, 'subject_type', 'THEORY')
+    t_cred, p_cred = default_credit_split(total_credits, sub_type)
+    scheme = compute_fyugp_scheme(t_cred, p_cred)
+    return {
+        "config": None,
+        "total_credits": scheme["total_credits"],
+        "theory_credits": scheme["theory_credits"],
+        "practical_credits": scheme["practical_credits"],
+        "lecture_scale": scheme["cca_theory_max"],
+        "practical_scale": scheme["cca_practical_max"],
+        "cca_theory_fa_max": scheme["cca_theory_fa_max"],
+        "cca_theory_sa_max": scheme["cca_theory_sa_max"],
+        "cca_practical_fa_max": scheme["cca_practical_fa_max"],
+        "cca_practical_sa_max": scheme["cca_practical_sa_max"],
+        "ese_theory_max": scheme["ese_theory_max"],
+        "ese_practical_program_max": scheme["ese_practical_program_max"],
+        "ese_practical_output_max": scheme["ese_practical_output_max"],
+        "ese_practical_viva_max": scheme["ese_practical_viva_max"],
+        "ese_practical_record_max": scheme["ese_practical_record_max"],
+        "ese_practical_max": scheme["ese_practical_max"],
+        "scheme": scheme,
+    }
+
+
+def _to_dec(val, field_label="Mark"):
+    if val is None:
+        return None
+    s = str(val).strip()
+    if s == "" or s.lower() in ("null", "undefined", "nan"):
+        return None
+    try:
+        d = Decimal(s).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except Exception:
+        raise ValidationError({"detail": f"Invalid numeric value for {field_label}."})
+    if d < Decimal("0.00"):
+        raise ValidationError({"detail": f"{field_label} cannot be negative."})
+    return d
+
+
+def _to_int(val, default=0, field_label="Credits"):
+    if val is None:
+        return default
+    s = str(val).strip()
+    if s == "" or s.lower() in ("null", "undefined", "nan"):
+        return default
+    try:
+        return int(Decimal(s))
+    except Exception:
+        raise ValidationError({"detail": f"Invalid integer value for {field_label}."})
+
+
+def _is_fyugp_record_empty(rec):
+    return all(
+        getattr(rec, f) is None
+        for f in (
+            "cca_theory_fa",
+            "cca_theory_sa",
+            "cca_practical_fa",
+            "cca_practical_sa",
+            "ese_theory",
+            "ese_practical_program",
+            "ese_practical_output",
+            "ese_practical_viva",
+            "ese_practical_record",
+            "ese_practical_total",
+        )
+    ) and not rec.ese_theory_absent and not rec.ese_practical_absent
+
+
+class InternalMarksViewSet(viewsets.ViewSet):
+    """
+    GET /api/v1/marks/internal/?assignment_id=...
+    POST /api/v1/marks/internal/bulk-save/
+    POST /api/v1/marks/internal/clear-all/
+    Handles FYUGP CCA (Theory FA/SA & Practical FA/SA) marks per Subject Teacher assignment.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def list(self, request):
+        assignment_id = request.query_params.get('assignment_id')
+        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        cfg = _get_effective_config_dict(assignment)
+
+        eligible_ids = _eligible_enrollment_ids(assignment)
+        records = FYUGPMarkRecord.objects.filter(
+            assignment=assignment,
+            enrollment_id__in=eligible_ids
+        ).select_related('enrollment')
+
+        results = []
+        for rec in records:
+            has_cca = any(
+                v is not None
+                for v in (
+                    rec.cca_theory_sa,
+                    rec.cca_theory_fa,
+                    rec.cca_practical_sa,
+                    rec.cca_practical_fa,
+                )
+            )
+            if not has_cca:
+                continue
+            results.append({
+                "enrollment_id": rec.enrollment_id,
+                "lecture_sa": float(rec.cca_theory_sa) if rec.cca_theory_sa is not None else None,
+                "lecture_fa": float(rec.cca_theory_fa) if rec.cca_theory_fa is not None else None,
+                "practical_sa": float(rec.cca_practical_sa) if rec.cca_practical_sa is not None else None,
+                "practical_fa": float(rec.cca_practical_fa) if rec.cca_practical_fa is not None else None,
+                "status": rec.cca_status,
+            })
+
+        return Response({
+            "assignment_id": assignment.id,
+            "total_credits": cfg["total_credits"],
+            "lecture_credits": cfg["theory_credits"],
+            "practical_credits": cfg["practical_credits"],
+            "lecture_scale": cfg["lecture_scale"],
+            "practical_scale": cfg["practical_scale"],
+            "max_marks": {
+                "lecture_sa": cfg["cca_theory_sa_max"],
+                "lecture_fa": cfg["cca_theory_fa_max"],
+                "practical_sa": cfg["cca_practical_sa_max"],
+                "practical_fa": cfg["cca_practical_fa_max"],
+            },
+            "results": results,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='bulk-save')
+    def bulk_save(self, request):
+        assignment_id = request.data.get('assignment_id')
+        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+
+        mode = str(request.data.get('status') or 'DRAFT').upper().strip()
+        if mode not in ['DRAFT', 'SUBMITTED', 'LOCKED']:
+            mode = 'DRAFT'
+
+        split = request.data.get('credit_split') or {}
+        sub_credits = _to_int(getattr(assignment.subject, 'credits', 4), 4, 'Subject Credits')
+        total_credits = _to_int(split.get('total_credits'), sub_credits, 'Total Credits')
+        raw_lec = split.get('lecture_credits') if split.get('lecture_credits') is not None else split.get('theory_credits')
+        raw_prac = split.get('practical_credits')
+
+        if raw_lec is not None and raw_prac is not None:
+            lec_credits = _to_int(raw_lec, 0, 'Lecture Credits')
+            prac_credits = _to_int(raw_prac, 0, 'Practical Credits')
+            if split.get('total_credits') is None and (lec_credits + prac_credits) > 0:
+                total_credits = lec_credits + prac_credits
+        elif raw_lec is not None:
+            lec_credits = _to_int(raw_lec, total_credits, 'Lecture Credits')
+            prac_credits = max(0, total_credits - lec_credits)
+        elif raw_prac is not None:
+            prac_credits = _to_int(raw_prac, 0, 'Practical Credits')
+            lec_credits = max(0, total_credits - prac_credits)
+        else:
+            sub_type = getattr(assignment.subject, 'subject_type', 'THEORY')
+            lec_credits, prac_credits = default_credit_split(total_credits, sub_type)
+
+        if total_credits < 1 or lec_credits < 0 or prac_credits < 0 or (lec_credits + prac_credits) != total_credits:
+            raise ValidationError({
+                "detail": f"Theory credits ({lec_credits}) + Practical credits ({prac_credits}) must equal Total credits ({total_credits})."
+            })
+
+        scheme = compute_fyugp_scheme(lec_credits, prac_credits)
+        raw_max = request.data.get('max_marks') or {}
+
+        lec_sa_max = _to_dec(raw_max.get('lecture_sa'), 'Lecture SA Max')
+        lec_fa_max = _to_dec(raw_max.get('lecture_fa'), 'Lecture FA Max')
+        prac_sa_max = _to_dec(raw_max.get('practical_sa'), 'Practical SA Max')
+        prac_fa_max = _to_dec(raw_max.get('practical_fa'), 'Practical FA Max')
+
+        if lec_sa_max is None:
+            lec_sa_max = Decimal(str(scheme['cca_theory_sa_max']))
+        if lec_fa_max is None:
+            lec_fa_max = Decimal(str(scheme['cca_theory_fa_max']))
+        if prac_sa_max is None:
+            prac_sa_max = Decimal(str(scheme['cca_practical_sa_max']))
+        if prac_fa_max is None:
+            prac_fa_max = Decimal(str(scheme['cca_practical_fa_max']))
+
+        marks_rows = request.data.get('marks') or []
+        eligible_ids = _eligible_enrollment_ids(assignment)
+
+        with transaction.atomic():
+            config, created = CourseCreditConfig.objects.get_or_create(
+                assignment=assignment,
+                defaults={
+                    "total_credits": total_credits,
+                    "theory_credits": lec_credits,
+                    "practical_credits": prac_credits,
+                    "cca_theory_sa_max": lec_sa_max,
+                    "cca_theory_fa_max": lec_fa_max,
+                    "cca_practical_sa_max": prac_sa_max,
+                    "cca_practical_fa_max": prac_fa_max,
+                    "ese_theory_max": Decimal(str(scheme['ese_theory_max'])),
+                    "ese_practical_program_max": Decimal(str(scheme['ese_practical_program_max'])),
+                    "ese_practical_output_max": Decimal(str(scheme['ese_practical_output_max'])),
+                    "ese_practical_viva_max": Decimal(str(scheme['ese_practical_viva_max'])),
+                    "ese_practical_record_max": Decimal(str(scheme['ese_practical_record_max'])),
+                    "ese_practical_max": Decimal(str(scheme['ese_practical_max'])),
+                    "cca_status": mode,
+                }
+            )
+            if not created:
+                split_changed = (
+                    config.total_credits != total_credits
+                    or config.theory_credits != lec_credits
+                    or config.practical_credits != prac_credits
+                )
+                config.total_credits = total_credits
+                config.theory_credits = lec_credits
+                config.practical_credits = prac_credits
+                config.cca_theory_sa_max = lec_sa_max
+                config.cca_theory_fa_max = lec_fa_max
+                config.cca_practical_sa_max = prac_sa_max
+                config.cca_practical_fa_max = prac_fa_max
+                config.cca_status = mode
+                if split_changed:
+                    if config.ese_theory_status == 'DRAFT':
+                        config.ese_theory_max = Decimal(str(scheme['ese_theory_max']))
+                    if config.ese_practical_status == 'DRAFT':
+                        config.ese_practical_program_max = Decimal(str(scheme['ese_practical_program_max']))
+                        config.ese_practical_output_max = Decimal(str(scheme['ese_practical_output_max']))
+                        config.ese_practical_viva_max = Decimal(str(scheme['ese_practical_viva_max']))
+                        config.ese_practical_record_max = Decimal(str(scheme['ese_practical_record_max']))
+                        config.ese_practical_max = Decimal(str(scheme['ese_practical_max']))
+                config.save()
+
+            saved_count = 0
+            for row in marks_rows:
+                eid = row.get('enrollment_id')
+                try:
+                    eid_int = int(eid)
+                except (TypeError, ValueError):
+                    raise ValidationError({"detail": f"Invalid enrollment_id: {eid}."})
+                if eid_int not in eligible_ids:
+                    raise ValidationError({
+                        "detail": f"Student enrollment {eid} does not belong to this assignment roster."
+                    })
+
+                l_sa = _to_dec(row.get('lecture_sa'), 'Lecture SA')
+                l_fa = _to_dec(row.get('lecture_fa'), 'Lecture FA')
+                p_sa = _to_dec(row.get('practical_sa'), 'Practical SA')
+                p_fa = _to_dec(row.get('practical_fa'), 'Practical FA')
+
+                if l_sa is not None and l_sa > lec_sa_max:
+                    raise ValidationError({"detail": f"Lecture SA ({l_sa}) cannot exceed max ({lec_sa_max})."})
+                if l_fa is not None and l_fa > lec_fa_max:
+                    raise ValidationError({"detail": f"Lecture FA ({l_fa}) cannot exceed max ({lec_fa_max})."})
+                if p_sa is not None and p_sa > prac_sa_max:
+                    raise ValidationError({"detail": f"Practical SA ({p_sa}) cannot exceed max ({prac_sa_max})."})
+                if p_fa is not None and p_fa > prac_fa_max:
+                    raise ValidationError({"detail": f"Practical FA ({p_fa}) cannot exceed max ({prac_fa_max})."})
+
+                row_status = str(row.get('status') or mode).upper().strip()
+                if row_status not in ['DRAFT', 'SUBMITTED', 'LOCKED']:
+                    row_status = mode
+
+                all_blank = all(v is None for v in (l_sa, l_fa, p_sa, p_fa))
+                existing = FYUGPMarkRecord.objects.filter(
+                    assignment=assignment, enrollment_id=eid_int
+                ).first()
+
+                if all_blank:
+                    if existing:
+                        existing.cca_theory_sa = None
+                        existing.cca_theory_fa = None
+                        existing.cca_practical_sa = None
+                        existing.cca_practical_fa = None
+                        existing.cca_status = 'DRAFT'
+                        if _is_fyugp_record_empty(existing):
+                            existing.delete()
+                        else:
+                            existing.save(update_fields=[
+                                'cca_theory_sa', 'cca_theory_fa',
+                                'cca_practical_sa', 'cca_practical_fa',
+                                'cca_status', 'updated_at'
+                            ])
+                    continue
+
+                FYUGPMarkRecord.objects.update_or_create(
+                    assignment=assignment,
+                    enrollment_id=eid_int,
+                    defaults={
+                        "cca_theory_sa": l_sa,
+                        "cca_theory_fa": l_fa,
+                        "cca_practical_sa": p_sa,
+                        "cca_practical_fa": p_fa,
+                        "cca_status": row_status,
+                    }
+                )
+                saved_count += 1
+
+        return Response({
+            "message": "CCA marks saved successfully.",
+            "assignment_id": assignment.id,
+            "saved_count": saved_count,
+            "status": mode,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='clear-all')
+    def clear_all(self, request):
+        """
+        POST /api/v1/marks/internal/clear-all/
+        Clears all CCA marks for the assignment in PostgreSQL and resets config status to DRAFT.
+        """
+        assignment_id = request.data.get('assignment_id')
+        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+
+        with transaction.atomic():
+            records = list(FYUGPMarkRecord.objects.filter(assignment=assignment))
+            cleared_count = 0
+            for rec in records:
+                had_cca = any(
+                    getattr(rec, f) is not None
+                    for f in ("cca_theory_fa", "cca_theory_sa", "cca_practical_fa", "cca_practical_sa")
+                )
+                if had_cca:
+                    cleared_count += 1
+                rec.cca_theory_fa = None
+                rec.cca_theory_sa = None
+                rec.cca_practical_fa = None
+                rec.cca_practical_sa = None
+                rec.cca_status = 'DRAFT'
+                if _is_fyugp_record_empty(rec):
+                    rec.delete()
+                else:
+                    rec.save(update_fields=[
+                        'cca_theory_fa', 'cca_theory_sa',
+                        'cca_practical_fa', 'cca_practical_sa',
+                        'cca_status', 'updated_at'
+                    ])
+
+            CourseCreditConfig.objects.filter(assignment=assignment).update(cca_status='DRAFT')
+
+            # Also clear any legacy non-locked internal StudentMark records for this assignment
+            StudentMark.objects.filter(
+                assessment__assignment=assignment,
+                assessment__assessment_type__in=['INTERNAL', 'CLASS_TEST', 'ASSIGNMENT', 'PRACTICAL'],
+            ).exclude(assessment__status='LOCKED').delete()
+
+        return Response({
+            "message": "All CCA marks cleared successfully.",
+            "assignment_id": assignment.id,
+            "cleared_count": cleared_count,
+        }, status=status.HTTP_200_OK)
+
+
+class TermResultsViewSet(viewsets.ViewSet):
+    """
+    GET /api/v1/marks/term-results/?assignment_id=...
+    POST /api/v1/marks/term-results/bulk-save/
+    Handles FYUGP ESE Theory, ESE Practical, and Term/Model Exam marks.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def list(self, request):
+        assignment_id = request.query_params.get('assignment_id')
+        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        cfg = _get_effective_config_dict(assignment)
+
+        eligible_ids = _eligible_enrollment_ids(assignment)
+        records = FYUGPMarkRecord.objects.filter(
+            assignment=assignment,
+            enrollment_id__in=eligible_ids
+        ).select_related('enrollment')
+
+        practical_results = []
+        theory_results = []
+        for rec in records:
+            practical_results.append({
+                "enrollment_id": rec.enrollment_id,
+                "program": float(rec.ese_practical_program) if rec.ese_practical_program is not None else None,
+                "output": float(rec.ese_practical_output) if rec.ese_practical_output is not None else None,
+                "viva": float(rec.ese_practical_viva) if rec.ese_practical_viva is not None else None,
+                "record": float(rec.ese_practical_record) if rec.ese_practical_record is not None else None,
+                "total": float(rec.ese_practical_total) if rec.ese_practical_total is not None else None,
+                "status": rec.ese_practical_status,
+            })
+            theory_results.append({
+                "enrollment_id": rec.enrollment_id,
+                "marks": float(rec.ese_theory) if rec.ese_theory is not None else None,
+                "theory_marks": float(rec.ese_theory) if rec.ese_theory is not None else None,
+                "status": rec.ese_theory_status,
+            })
+
+        # Also return latest MIDTERM Assessment records and metadata if used by Model Exam view
+        term_records = []
+        term_meta = {}
+        latest_term = Assessment.objects.filter(
+            assignment=assignment,
+            assessment_type=Assessment.AssessmentType.MIDTERM
+        ).order_by('-updated_at').first()
+        if latest_term:
+            parts = latest_term.title.split(' - ', 1)
+            term_meta = {
+                "max_marks": float(latest_term.max_marks) if latest_term.max_marks is not None else None,
+                "term_code": parts[0] if len(parts) > 0 else "",
+                "criteria": parts[1] if len(parts) > 1 else latest_term.title,
+                "exam_date": latest_term.assessment_date.isoformat() if latest_term.assessment_date else "",
+                "term_status": latest_term.status,
+            }
+            for m in StudentMark.objects.filter(assessment=latest_term, enrollment_id__in=eligible_ids):
+                term_records.append({
+                    "enrollment_id": m.enrollment_id,
+                    "marks_obtained": float(m.marks_obtained) if m.marks_obtained is not None else None,
+                    "is_absent": m.is_absent,
+                    "exam_status": "Absent" if m.is_absent else "Present",
+                    "grade": m.remarks or "",
+                })
+
+        return Response({
+            "assignment_id": assignment.id,
+            "total_credits": cfg["total_credits"],
+            "theory_credits": cfg["theory_credits"],
+            "practical_credits": cfg["practical_credits"],
+            "cca_credits": cfg["theory_credits"],
+            "ese_credits": cfg["practical_credits"],
+            "theory_max": cfg["ese_theory_max"],
+            "theory_results": theory_results,
+            "practical_max": {
+                "program": cfg["ese_practical_program_max"],
+                "output": cfg["ese_practical_output_max"],
+                "viva": cfg["ese_practical_viva_max"],
+                "record": cfg["ese_practical_record_max"],
+            },
+            "results": practical_results,
+            "records": term_records,
+            **term_meta,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='bulk-save')
+    def bulk_save(self, request):
+        assignment_id = request.data.get('assignment_id')
+        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        eligible_ids = _eligible_enrollment_ids(assignment)
+
+        exam_type = str(request.data.get('exam_type') or '').upper().strip()
+        mode = str(request.data.get('status') or 'DRAFT').upper().strip()
+        if mode not in ['DRAFT', 'SUBMITTED', 'LOCKED']:
+            mode = 'DRAFT'
+
+        if exam_type in ['UNIVERSITY_THEORY_ESE', 'UNIVERSITY_PRACTICAL_ESE']:
+            split = request.data.get('credit_split') or {}
+            sub_credits = _to_int(getattr(assignment.subject, 'credits', 4), 4, 'Subject Credits')
+            total_credits = _to_int(split.get('total_credits'), sub_credits, 'Total Credits')
+
+            raw_t = split.get('theory_credits')
+            if raw_t is None:
+                raw_t = split.get('lecture_credits')
+            if raw_t is None:
+                raw_t = split.get('cca_credits')
+            raw_p = split.get('practical_credits')
+            if raw_p is None:
+                raw_p = split.get('ese_credits')
+
+            if raw_t is not None and raw_p is not None:
+                t_cred = _to_int(raw_t, 0, 'Theory Credits')
+                p_cred = _to_int(raw_p, 0, 'Practical Credits')
+                if split.get('total_credits') is None and (t_cred + p_cred) > 0:
+                    total_credits = t_cred + p_cred
+            elif raw_t is not None:
+                t_cred = _to_int(raw_t, total_credits, 'Theory Credits')
+                p_cred = max(0, total_credits - t_cred)
+            elif raw_p is not None:
+                p_cred = _to_int(raw_p, 0, 'Practical Credits')
+                t_cred = max(0, total_credits - p_cred)
+            else:
+                sub_type = getattr(assignment.subject, 'subject_type', 'THEORY')
+                t_cred, p_cred = default_credit_split(total_credits, sub_type)
+
+            if total_credits < 1 or t_cred < 0 or p_cred < 0 or (t_cred + p_cred) != total_credits:
+                raise ValidationError({
+                    "detail": f"Theory credits ({t_cred}) + Practical credits ({p_cred}) must equal Total credits ({total_credits})."
+                })
+
+            scheme = compute_fyugp_scheme(t_cred, p_cred)
+            marks_rows = request.data.get('marks') or []
+
+            with transaction.atomic():
+                config, created = CourseCreditConfig.objects.get_or_create(
+                    assignment=assignment,
+                    defaults={
+                        "total_credits": total_credits,
+                        "theory_credits": t_cred,
+                        "practical_credits": p_cred,
+                        "cca_theory_fa_max": Decimal(str(scheme['cca_theory_fa_max'])),
+                        "cca_theory_sa_max": Decimal(str(scheme['cca_theory_sa_max'])),
+                        "cca_practical_fa_max": Decimal(str(scheme['cca_practical_fa_max'])),
+                        "cca_practical_sa_max": Decimal(str(scheme['cca_practical_sa_max'])),
+                        "ese_theory_max": Decimal(str(scheme['ese_theory_max'])),
+                        "ese_practical_program_max": Decimal(str(scheme['ese_practical_program_max'])),
+                        "ese_practical_output_max": Decimal(str(scheme['ese_practical_output_max'])),
+                        "ese_practical_viva_max": Decimal(str(scheme['ese_practical_viva_max'])),
+                        "ese_practical_record_max": Decimal(str(scheme['ese_practical_record_max'])),
+                        "ese_practical_max": Decimal(str(scheme['ese_practical_max'])),
+                    }
+                )
+                split_changed = (
+                    config.total_credits != total_credits
+                    or config.theory_credits != t_cred
+                    or config.practical_credits != p_cred
+                )
+                config.total_credits = total_credits
+                config.theory_credits = t_cred
+                config.practical_credits = p_cred
+                if split_changed and config.cca_status == 'DRAFT':
+                    config.cca_theory_fa_max = Decimal(str(scheme['cca_theory_fa_max']))
+                    config.cca_theory_sa_max = Decimal(str(scheme['cca_theory_sa_max']))
+                    config.cca_practical_fa_max = Decimal(str(scheme['cca_practical_fa_max']))
+                    config.cca_practical_sa_max = Decimal(str(scheme['cca_practical_sa_max']))
+
+                if exam_type == 'UNIVERSITY_THEORY_ESE':
+                    theory_max = _to_dec(request.data.get('theory_max'), 'ESE Theory Max')
+                    if theory_max is None:
+                        theory_max = Decimal(str(scheme['ese_theory_max']))
+                    config.ese_theory_max = theory_max
+                    config.ese_theory_status = mode
+                    config.save()
+
+                    for row in marks_rows:
+                        eid = row.get('enrollment_id')
+                        try:
+                            eid_int = int(eid)
+                        except (TypeError, ValueError):
+                            raise ValidationError({"detail": f"Invalid enrollment_id: {eid}."})
+                        if eid_int not in eligible_ids:
+                            raise ValidationError({"detail": f"Student enrollment {eid} does not belong to this assignment roster."})
+                        val = _to_dec(row.get('marks'), 'ESE Theory Mark')
+                        if val is not None and val > theory_max:
+                            raise ValidationError({"detail": f"ESE Theory mark ({val}) cannot exceed max ({theory_max})."})
+                        row_status = str(row.get('status') or mode).upper().strip()
+                        if row_status not in ['DRAFT', 'SUBMITTED', 'LOCKED']:
+                            row_status = mode
+                        existing = FYUGPMarkRecord.objects.filter(assignment=assignment, enrollment_id=eid_int).first()
+                        if val is None:
+                            if existing:
+                                existing.ese_theory = None
+                                existing.ese_theory_absent = False
+                                existing.ese_theory_status = 'DRAFT'
+                                if _is_fyugp_record_empty(existing):
+                                    existing.delete()
+                                else:
+                                    existing.save(update_fields=['ese_theory', 'ese_theory_absent', 'ese_theory_status', 'updated_at'])
+                            continue
+                        FYUGPMarkRecord.objects.update_or_create(
+                            assignment=assignment,
+                            enrollment_id=eid_int,
+                            defaults={
+                                "ese_theory": val,
+                                "ese_theory_status": row_status,
+                            }
+                        )
+                else:
+                    raw_pmax = request.data.get('practical_max') or {}
+                    p_prog_max = _to_dec(raw_pmax.get('program'), 'Program Max')
+                    p_out_max = _to_dec(raw_pmax.get('output'), 'Output Max')
+                    p_viva_max = _to_dec(raw_pmax.get('viva'), 'Viva Max')
+                    p_rec_max = _to_dec(raw_pmax.get('record'), 'Record Max')
+
+                    if all(x is None for x in [p_prog_max, p_out_max, p_viva_max, p_rec_max]):
+                        p_prog_max = Decimal(str(scheme['ese_practical_program_max']))
+                        p_out_max = Decimal(str(scheme['ese_practical_output_max']))
+                        p_viva_max = Decimal(str(scheme['ese_practical_viva_max']))
+                        p_rec_max = Decimal(str(scheme['ese_practical_record_max']))
+                    else:
+                        p_prog_max = p_prog_max or Decimal('0.00')
+                        p_out_max = p_out_max or Decimal('0.00')
+                        p_viva_max = p_viva_max or Decimal('0.00')
+                        p_rec_max = p_rec_max or Decimal('0.00')
+
+                    prac_total_max = p_prog_max + p_out_max + p_viva_max + p_rec_max
+                    config.ese_practical_program_max = p_prog_max
+                    config.ese_practical_output_max = p_out_max
+                    config.ese_practical_viva_max = p_viva_max
+                    config.ese_practical_record_max = p_rec_max
+                    config.ese_practical_max = prac_total_max
+                    config.ese_practical_status = mode
+                    config.save()
+
+                    for row in marks_rows:
+                        eid = row.get('enrollment_id')
+                        try:
+                            eid_int = int(eid)
+                        except (TypeError, ValueError):
+                            raise ValidationError({"detail": f"Invalid enrollment_id: {eid}."})
+                        if eid_int not in eligible_ids:
+                            raise ValidationError({"detail": f"Student enrollment {eid} does not belong to this assignment roster."})
+
+                        prog = _to_dec(row.get('program'), 'Program Mark')
+                        outp = _to_dec(row.get('output'), 'Output Mark')
+                        viva = _to_dec(row.get('viva'), 'Viva Mark')
+                        rec_m = _to_dec(row.get('record'), 'Record Mark')
+
+                        if prog is not None and prog > p_prog_max:
+                            raise ValidationError({"detail": f"Program mark ({prog}) exceeds max ({p_prog_max})."})
+                        if outp is not None and outp > p_out_max:
+                            raise ValidationError({"detail": f"Output mark ({outp}) exceeds max ({p_out_max})."})
+                        if viva is not None and viva > p_viva_max:
+                            raise ValidationError({"detail": f"Viva mark ({viva}) exceeds max ({p_viva_max})."})
+                        if rec_m is not None and rec_m > p_rec_max:
+                            raise ValidationError({"detail": f"Record mark ({rec_m}) exceeds max ({p_rec_max})."})
+
+                        entered = [x for x in [prog, outp, viva, rec_m] if x is not None]
+                        tot = sum(entered) if entered else None
+                        if tot is not None and tot > prac_total_max:
+                            raise ValidationError({"detail": f"Practical total ({tot}) exceeds max ({prac_total_max})."})
+
+                        row_status = str(row.get('status') or mode).upper().strip()
+                        if row_status not in ['DRAFT', 'SUBMITTED', 'LOCKED']:
+                            row_status = mode
+
+                        existing = FYUGPMarkRecord.objects.filter(assignment=assignment, enrollment_id=eid_int).first()
+                        if not entered:
+                            if existing:
+                                existing.ese_practical_program = None
+                                existing.ese_practical_output = None
+                                existing.ese_practical_viva = None
+                                existing.ese_practical_record = None
+                                existing.ese_practical_total = None
+                                existing.ese_practical_absent = False
+                                existing.ese_practical_status = 'DRAFT'
+                                if _is_fyugp_record_empty(existing):
+                                    existing.delete()
+                                else:
+                                    existing.save(update_fields=[
+                                        'ese_practical_program', 'ese_practical_output',
+                                        'ese_practical_viva', 'ese_practical_record',
+                                        'ese_practical_total', 'ese_practical_absent',
+                                        'ese_practical_status', 'updated_at'
+                                    ])
+                            continue
+
+                        FYUGPMarkRecord.objects.update_or_create(
+                            assignment=assignment,
+                            enrollment_id=eid_int,
+                            defaults={
+                                "ese_practical_program": prog,
+                                "ese_practical_output": outp,
+                                "ese_practical_viva": viva,
+                                "ese_practical_record": rec_m,
+                                "ese_practical_total": tot,
+                                "ese_practical_status": row_status,
+                            }
+                        )
+
+            return Response({
+                "message": "ESE marks saved successfully.",
+                "assignment_id": assignment.id,
+                "exam_type": exam_type,
+                "status": mode,
+            }, status=status.HTTP_200_OK)
+
+        # Standard Model Exam / Term Exam persistence via Assessment + StudentMark
+        term_code = str(request.data.get('term_code') or 'model_exam').strip()
+        criteria = str(request.data.get('criteria') or 'Written test').strip()
+        max_m = _to_dec(request.data.get('max_marks'), 'Max Marks') or Decimal('50.00')
+        if max_m <= Decimal('0.00'):
+            max_m = Decimal('50.00')
+        exam_date = request.data.get('exam_date') or timezone.localdate()
+        title = f"{term_code} - {criteria}"[:100]
+
+        records = request.data.get('records') or []
+        with transaction.atomic():
+            assessment = Assessment.objects.filter(
+                assignment=assignment,
+                assessment_type=Assessment.AssessmentType.MIDTERM,
+            ).order_by('-updated_at').first()
+
+            pass_m = (max_m * Decimal('0.40')).quantize(Decimal('0.01'))
+            target_status = mode if mode in ['DRAFT', 'SUBMITTED', 'LOCKED'] else 'DRAFT'
+            if assessment:
+                assessment.title = title
+                assessment.max_marks = max_m
+                assessment.pass_marks = pass_m
+                assessment.assessment_date = exam_date
+                assessment.status = target_status
+                assessment.save()
+            else:
+                assessment = Assessment.objects.create(
+                    assignment=assignment,
+                    title=title,
+                    assessment_type=Assessment.AssessmentType.MIDTERM,
+                    max_marks=max_m,
+                    pass_marks=pass_m,
+                    assessment_date=exam_date,
+                    status=target_status,
+                )
+
+            for row in records:
+                eid = row.get('enrollment_id')
+                eid_int = _to_int(eid, -1, 'enrollment_id')
+                if eid_int not in eligible_ids:
+                    raise ValidationError({"detail": f"Student enrollment {eid} does not belong to this assignment roster."})
+                is_abs = str(row.get('exam_status') or '').upper() == 'ABSENT'
+                obt = _to_dec(row.get('marks_obtained'), 'Marks Obtained')
+                if not is_abs and obt is None:
+                    StudentMark.objects.filter(assessment=assessment, enrollment_id=eid_int).delete()
+                    continue
+                if obt is not None and obt > max_m:
+                    raise ValidationError({"detail": f"Marks ({obt}) exceed max marks ({max_m})."})
+                StudentMark.objects.update_or_create(
+                    assessment=assessment,
+                    enrollment_id=eid_int,
+                    defaults={
+                        "marks_obtained": Decimal('0.00') if is_abs else obt,
+                        "is_absent": is_abs,
+                        "remarks": str(row.get('grade') or '')[:200],
+                    }
+                )
+
+        return Response({
+            "message": "Term exam results saved successfully.",
+            "assignment_id": assignment.id,
+            "max_marks": float(max_m),
+            "status": mode,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='clear-all')
+    def clear_all(self, request):
+        """
+        POST /api/v1/marks/term-results/clear-all/
+        Clears ESE Theory, ESE Practical, or Model Exam marks for the assignment in PostgreSQL.
+        """
+        assignment_id = request.data.get('assignment_id')
+        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        exam_type = str(request.data.get('exam_type') or 'ALL').upper().strip()
+
+        with transaction.atomic():
+            cleared_count = 0
+            if exam_type in ['UNIVERSITY_THEORY_ESE', 'UNIVERSITY_PRACTICAL_ESE', 'ALL']:
+                for rec in list(FYUGPMarkRecord.objects.filter(assignment=assignment)):
+                    changed = False
+                    if exam_type in ['UNIVERSITY_THEORY_ESE', 'ALL']:
+                        if rec.ese_theory is not None or rec.ese_theory_absent:
+                            changed = True
+                        rec.ese_theory = None
+                        rec.ese_theory_absent = False
+                        rec.ese_theory_status = 'DRAFT'
+                    if exam_type in ['UNIVERSITY_PRACTICAL_ESE', 'ALL']:
+                        if any(
+                            getattr(rec, f) is not None
+                            for f in (
+                                'ese_practical_program',
+                                'ese_practical_output',
+                                'ese_practical_viva',
+                                'ese_practical_record',
+                                'ese_practical_total',
+                            )
+                        ) or rec.ese_practical_absent:
+                            changed = True
+                        rec.ese_practical_program = None
+                        rec.ese_practical_output = None
+                        rec.ese_practical_viva = None
+                        rec.ese_practical_record = None
+                        rec.ese_practical_total = None
+                        rec.ese_practical_absent = False
+                        rec.ese_practical_status = 'DRAFT'
+                    if changed:
+                        cleared_count += 1
+                    if _is_fyugp_record_empty(rec):
+                        rec.delete()
+                    else:
+                        rec.save()
+
+                cfg = CourseCreditConfig.objects.filter(assignment=assignment).first()
+                if cfg:
+                    if exam_type in ['UNIVERSITY_THEORY_ESE', 'ALL']:
+                        cfg.ese_theory_status = 'DRAFT'
+                    if exam_type in ['UNIVERSITY_PRACTICAL_ESE', 'ALL']:
+                        cfg.ese_practical_status = 'DRAFT'
+                    cfg.save(update_fields=['ese_theory_status', 'ese_practical_status', 'updated_at'])
+
+            if exam_type in ['MODEL_EXAM', 'TERM', 'ALL']:
+                qs = StudentMark.objects.filter(
+                    assessment__assignment=assignment,
+                    assessment__assessment_type=Assessment.AssessmentType.MIDTERM,
+                ).exclude(assessment__status='LOCKED')
+                deleted, _ = qs.delete()
+                cleared_count += deleted
+
+        return Response({
+            "message": "Term / ESE marks cleared successfully.",
+            "assignment_id": assignment.id,
+            "exam_type": exam_type,
+            "cleared_count": cleared_count,
+        }, status=status.HTTP_200_OK)
+
+
+class SubjectAssignmentViewSet(viewsets.ViewSet):
+    """
+    GET /api/v1/academics/assignments/?assignment_id=...
+    POST /api/v1/academics/assignments/
+    POST /api/v1/academics/assignments/clear-all/
+    Persists Subject Teacher Assignment marks in PostgreSQL (Assessment + StudentMark)
+    with strict subject-teacher ownership validation.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def list(self, request):
+        assignment_id = request.query_params.get('assignment_id')
+        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        eligible_ids = _eligible_enrollment_ids(assignment)
+
+        assessments = Assessment.objects.filter(
+            assignment=assignment,
+            assessment_type=Assessment.AssessmentType.ASSIGNMENT,
+        ).order_by('-updated_at')
+
+        payload = []
+        for ass in assessments:
+            marks = StudentMark.objects.filter(
+                assessment=ass, enrollment_id__in=eligible_ids
+            ).select_related('enrollment')
+            submissions = []
+            for m in marks:
+                submissions.append({
+                    "enrollment_id": m.enrollment_id,
+                    "submission_status": "Submitted" if ass.status == Assessment.Status.SUBMITTED else "Evaluated",
+                    "marks_obtained": float(m.marks_obtained) if m.marks_obtained is not None else None,
+                    "remarks": m.remarks or "",
+                    "submitted_at": m.updated_at.isoformat() if m.updated_at else "",
+                })
+            # Extract criteria / topic from title cleanly
+            raw_title = ass.title or ""
+            criteria_val = ""
+            topic_val = raw_title
+            if " :: " in raw_title:
+                criteria_val, topic_val = raw_title.split(" :: ", 1)
+
+            payload.append({
+                "id": ass.id,
+                "assignment_id": assignment.id,
+                "assessment_type": "FORMATIVE",
+                "criteria": criteria_val or raw_title,
+                "max_marks": float(ass.max_marks) if ass.max_marks is not None else 10.0,
+                "title": topic_val,
+                "topic": topic_val,
+                "due_date": ass.assessment_date.isoformat() if ass.assessment_date else "",
+                "status": ass.status,
+                "submissions": submissions,
+            })
+
+        return Response(payload, status=status.HTTP_200_OK)
+
+    def create(self, request):
+        assignment_id = request.data.get('assignment_id')
+        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        eligible_ids = _eligible_enrollment_ids(assignment)
+
+        mode = str(request.data.get('save_mode') or request.data.get('status') or 'DRAFT').upper().strip()
+        if mode not in ['DRAFT', 'SUBMITTED', 'LOCKED']:
+            mode = 'DRAFT'
+
+        criteria = str(request.data.get('criteria') or 'Home Assignments').strip()
+        topic = str(request.data.get('title') or request.data.get('topic') or '').strip()
+        combined_title = f"{criteria} :: {topic}"[:100] if topic else criteria[:100]
+
+        max_m = _to_dec(request.data.get('max_marks'), 'Max Marks') or Decimal('10.00')
+        if max_m <= Decimal('0.00'):
+            raise ValidationError({"detail": "Max Marks must be greater than zero."})
+        due_date = request.data.get('due_date') or timezone.localdate()
+
+        records = request.data.get('records') or []
+        saved_count = 0
+
+        with transaction.atomic():
+            assessment = Assessment.objects.filter(
+                assignment=assignment,
+                assessment_type=Assessment.AssessmentType.ASSIGNMENT,
+            ).order_by('-updated_at').first()
+
+            pass_m = (max_m * Decimal('0.40')).quantize(Decimal('0.01'))
+            if assessment:
+                assessment.title = combined_title
+                assessment.max_marks = max_m
+                assessment.pass_marks = pass_m
+                assessment.assessment_date = due_date
+                assessment.status = mode
+                assessment.save()
+            else:
+                assessment = Assessment.objects.create(
+                    assignment=assignment,
+                    title=combined_title,
+                    assessment_type=Assessment.AssessmentType.ASSIGNMENT,
+                    max_marks=max_m,
+                    pass_marks=pass_m,
+                    assessment_date=due_date,
+                    status=mode,
+                )
+
+            for row in records:
+                eid = row.get('enrollment_id')
+                eid_int = _to_int(eid, -1, 'enrollment_id')
+                if eid_int not in eligible_ids:
+                    raise ValidationError({
+                        "detail": f"Student enrollment {eid} does not belong to this assignment roster."
+                    })
+                obt = _to_dec(row.get('marks_obtained'), 'Assignment Mark')
+                if obt is None:
+                    StudentMark.objects.filter(assessment=assessment, enrollment_id=eid_int).delete()
+                    continue
+                if obt > max_m:
+                    raise ValidationError({"detail": f"Assignment mark ({obt}) exceeds max marks ({max_m})."})
+                StudentMark.objects.update_or_create(
+                    assessment=assessment,
+                    enrollment_id=eid_int,
+                    defaults={
+                        "marks_obtained": obt,
+                        "is_absent": False,
+                        "remarks": str(row.get('remarks') or '')[:200],
+                    }
+                )
+                saved_count += 1
+
+        return Response({
+            "message": "Assignment marks saved successfully.",
+            "assignment_id": assignment.id,
+            "assessment_id": assessment.id,
+            "max_marks": float(max_m),
+            "saved_count": saved_count,
+            "status": mode,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='clear-all')
+    def clear_all(self, request):
+        assignment_id = request.data.get('assignment_id')
+        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+
+        with transaction.atomic():
+            deleted, _ = StudentMark.objects.filter(
+                assessment__assignment=assignment,
+                assessment__assessment_type=Assessment.AssessmentType.ASSIGNMENT,
+            ).exclude(assessment__status='LOCKED').delete()
+
+        return Response({
+            "message": "All assignment marks cleared successfully.",
+            "assignment_id": assignment.id,
+            "cleared_count": deleted,
+        }, status=status.HTTP_200_OK)
+

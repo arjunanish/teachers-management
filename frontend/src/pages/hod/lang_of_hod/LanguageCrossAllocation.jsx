@@ -23,7 +23,7 @@ export default function LanguageCrossAllocation() {
   const fetchWorkload = async () => {
     try {
       setLoading(true);
-      const res = await apiClient.get('/academics/cross-allocation/cross-language-workload/', {
+      const res = await apiClient.get('/academics/course-baskets/cross-language-workload/', {
         params: { semester }
       });
       setData(res.data);
@@ -70,7 +70,7 @@ export default function LanguageCrossAllocation() {
         };
       });
 
-      const res = await apiClient.post('/academics/cross-allocation/save-cross-allocation/', {
+      const res = await apiClient.post('/academics/course-baskets/save-cross-allocation/', {
         allocations
       });
 

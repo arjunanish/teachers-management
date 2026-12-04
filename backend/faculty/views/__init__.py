@@ -4,6 +4,7 @@ from .admin_views import *
 from .hod_views import *
 from .faculty_views import *
 from .class_teacher import *
+from .notes_views import SubjectNoteViewSet
 from .leave_views import (
     FacultyLeaveBalanceView,
     FacultyLeaveAffectedPeriodsView,
@@ -11,6 +12,8 @@ from .leave_views import (
     FacultyLeaveHodActionView,
     FacultyLeavePrincipalActionView,
     FacultyLeaveHodListView,
+    FacultyLeaveHodSummaryView,
+    FacultyLeaveQuotaPolicyView,
     FacultyLeavePrincipalListView,
     FacultyLeaveSubstitutionsUpdateView,
 )
@@ -22,6 +25,9 @@ __all__ = [
     "FacultyLeaveHodActionView",
     "FacultyLeavePrincipalActionView",
     "FacultyLeaveHodListView",
+    "FacultyLeaveHodSummaryView",
+    "FacultyLeaveQuotaPolicyView",
     "FacultyLeavePrincipalListView",
     "FacultyLeaveSubstitutionsUpdateView",
+    "SubjectNoteViewSet",
 ]

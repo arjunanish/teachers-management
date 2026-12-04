@@ -11,8 +11,10 @@ import {
   KeyRound,
   Eye,
   EyeOff,
+  FileSpreadsheet,
 } from 'lucide-react';
 import studentService from '../../api/studentService';
+import MarksResultSheet from '../../components/marks/MarksResultSheet';
 
 const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 
@@ -40,6 +42,7 @@ const StudentProfile = () => {
   const [pwdSaving, setPwdSaving] = useState(false);
   const [pwdError, setPwdError] = useState('');
   const [pwdSuccess, setPwdSuccess] = useState('');
+  const [showMarksSheet, setShowMarksSheet] = useState(false);
 
   useEffect(() => {
     fetchProfile();
@@ -672,6 +675,39 @@ const StudentProfile = () => {
               </button>
             </div>
           </form>
+
+          {/* Academic Marks & Result Sheet Section */}
+          <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-4 h-4 text-[#085447]" />
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">Academic Marks &amp; Results</h2>
+                  <p className="text-[11px] text-slate-500">
+                    View your CCA &amp; ESE marks across semesters and subjects
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMarksSheet((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold transition cursor-pointer"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{showMarksSheet ? 'Hide Marks' : 'View Marks'}</span>
+              </button>
+            </div>
+
+            {showMarksSheet && (
+              <MarksResultSheet
+                initialSemester="ALL"
+                initialSubjectId="ALL"
+                allowSubjectFilter={true}
+                allowAllSemesters={true}
+                title="My Marks & Result Sheet"
+              />
+            )}
+          </div>
         </div>
       </div>
     </div>

@@ -152,9 +152,7 @@ export default function HodCourseBasket() {
       });
 
       const mergedBatchNames = Array.from(batchSet);
-      const schemes = structRes?.curriculum_schemes?.length
-        ? structRes.curriculum_schemes
-        : ['2024 scheme', '2025 scheme'];
+      const schemes = Array.isArray(structRes?.curriculum_schemes) ? structRes.curriculum_schemes : [];
 
       setSavedStructure({
         admission_batches: mergedBatchNames,
@@ -170,7 +168,7 @@ export default function HodCourseBasket() {
 
       setSelectedScheme((prev) => {
         if (prev) return prev;
-        return schemes[0] || '2024 scheme';
+        return schemes[0] || '';
       });
     } catch (err) {
       console.error('Failed to load academic structure:', err);
@@ -301,6 +299,15 @@ export default function HodCourseBasket() {
   useEffect(() => {
     fetchPoolSubjects({ clearExistingFeedback: true });
   }, [fetchPoolSubjects]);
+
+  useEffect(() => {
+    const handleCatalogueSync = () => {
+      loadStructure();
+      fetchPoolSubjects({ clearExistingFeedback: false });
+    };
+    window.addEventListener('basket-catalogue-changed', handleCatalogueSync);
+    return () => window.removeEventListener('basket-catalogue-changed', handleCatalogueSync);
+  }, [loadStructure, fetchPoolSubjects]);
 
   const selectedCount = Object.keys(selectedCourseMap).length;
   const isFull = selectedCount === targetOfferCount;

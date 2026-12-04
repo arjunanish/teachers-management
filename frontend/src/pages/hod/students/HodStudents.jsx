@@ -12,9 +12,13 @@ import {
   Loader2,
   Layers,
   ShieldCheck,
+  Eye,
+  X,
+  Search,
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
+import MarksResultSheet from '../../../components/marks/MarksResultSheet';
 
 export default function HodStudents() {
   const navigate = useNavigate();
@@ -25,6 +29,10 @@ export default function HodStudents() {
   const [selectedBatch, setSelectedBatch] = useState('');
   const [selectedSemester, setSelectedSemester] = useState('');
   const [loading, setLoading] = useState(true);
+  const [classStudents, setClassStudents] = useState([]);
+  const [studentsLoading, setStudentsLoading] = useState(false);
+  const [studentSearch, setStudentSearch] = useState('');
+  const [resultModalStudent, setResultModalStudent] = useState(null);
 
   const deptCode = user?.department_code || user?.department?.code || 'BCA';
 
@@ -134,6 +142,41 @@ export default function HodStudents() {
     });
     return match ? String(match.academic_class || match.academic_class_id || match.id) : '';
   }, [selectedBatch, selectedSemester, courseBaskets]);
+
+  useEffect(() => {
+    if (!activeClassId) {
+      setClassStudents([]);
+      return;
+    }
+    let mounted = true;
+    setStudentsLoading(true);
+    hodService
+      .getStudentsByClass(activeClassId)
+      .then((res) => {
+        if (!mounted) return;
+        const list = Array.isArray(res) ? res : res?.results || res?.students || [];
+        setClassStudents(list);
+      })
+      .catch(() => {
+        if (mounted) setClassStudents([]);
+      })
+      .finally(() => {
+        if (mounted) setStudentsLoading(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [activeClassId]);
+
+  const filteredClassStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return classStudents;
+    return classStudents.filter((s) => {
+      const name = (s.name || `${s.first_name || ''} ${s.last_name || ''}`).toLowerCase();
+      const roll = String(s.roll_number || s.admission_number || s.studentId || '').toLowerCase();
+      return name.includes(q) || roll.includes(q);
+    });
+  }, [classStudents, studentSearch]);
 
   const resolveStudyYearLabel = (sem) => {
     const n = Number(sem);
@@ -323,6 +366,120 @@ export default function HodStudents() {
           );
         })}
       </div>
+
+      {/* Inline Department Student Results Section */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden shrink-0">
+        <div className="px-5 py-3.5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-black text-slate-900">
+              Department Student Results ({deptCode} · {selectedBatch || 'Cohort'} · Sem {selectedSemester || '—'})
+            </h2>
+            <p className="text-[11px] text-slate-500">
+              View live FYUGP CCA &amp; ESE result sheets directly from the department roster
+            </p>
+          </div>
+          <div className="relative w-full sm:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={studentSearch}
+              onChange={(e) => setStudentSearch(e.target.value)}
+              placeholder="Search student name or roll no..."
+              className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium text-slate-800 focus:outline-none focus:border-teal-700"
+            />
+          </div>
+        </div>
+
+        {studentsLoading ? (
+          <div className="py-8 flex items-center justify-center gap-2 text-xs font-semibold text-slate-500">
+            <Loader2 className="w-4 h-4 animate-spin text-teal-700" />
+            <span>Loading cohort students...</span>
+          </div>
+        ) : filteredClassStudents.length === 0 ? (
+          <div className="py-8 text-center text-xs text-slate-400 font-medium">
+            No students found for the selected batch and semester.
+          </div>
+        ) : (
+          <div className="overflow-x-auto max-h-80 overflow-y-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold text-slate-500 uppercase sticky top-0">
+                <tr>
+                  <th className="py-2.5 px-4">Roll No</th>
+                  <th className="py-2.5 px-4">Student Name</th>
+                  <th className="py-2.5 px-4">Admission No</th>
+                  <th className="py-2.5 px-4 text-right">Result Sheet</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredClassStudents.map((st, idx) => {
+                  const fullName =
+                    st.name || `${st.first_name || ''} ${st.last_name || ''}`.trim() || `Student ${idx + 1}`;
+                  const admNo = st.admission_number || st.studentId || '—';
+                  const targetId = st.student_id || st.uuid || st.id || admNo;
+                  return (
+                    <tr key={targetId || idx} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 px-4 font-mono font-bold text-slate-700">
+                        {st.roll_number || '—'}
+                      </td>
+                      <td className="py-2.5 px-4 font-bold text-slate-900">{fullName}</td>
+                      <td className="py-2.5 px-4 font-mono text-slate-500">{admNo}</td>
+                      <td className="py-2.5 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setResultModalStudent({
+                              id: targetId,
+                              name: fullName,
+                              roll: st.roll_number || admNo,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-[11px] font-bold cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>View Result</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {resultModalStudent && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
+          <div className="bg-slate-50 rounded-2xl border border-slate-200 shadow-2xl w-full max-w-6xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-black text-slate-900">
+                  {resultModalStudent.name} — FYUGP Result Sheet
+                </h3>
+                <p className="text-[11px] font-semibold text-slate-500">
+                  {resultModalStudent.roll} · Department {deptCode}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResultModalStudent(null)}
+                className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer"
+                aria-label="Close result sheet"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto">
+              <MarksResultSheet
+                studentId={resultModalStudent.id}
+                initialSemester={selectedSemester || ''}
+                initialSubjectId="ALL"
+                allowSubjectFilter={true}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

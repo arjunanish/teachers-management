@@ -101,7 +101,7 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
         initial_sem = int(request.data.get('initial_semester') or 1)
         roles = request.data.get('roles')
         if not isinstance(roles, list) or not roles:
-            roles = ['HOD', 'CLASS_TEACHER']
+            roles = ['HOD', 'CLASS_TEACHER', 'SUBJECT_TEACHER']
 
         if not batch_name:
             return Response({"detail": "Batch name (e.g., 2024-2027) is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -240,6 +240,10 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
         try:
             with transaction.atomic():
                 if enabled:
+                    if getattr(ay, 'is_archived', False):
+                        ay.is_archived = False
+                        ay.save(update_fields=['is_archived', 'updated_at'])
+
                     was_already_active = CourseBasket.objects.filter(
                         academic_class__academic_year=ay,
                         semester_number=sem_num,

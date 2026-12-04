@@ -2,6 +2,7 @@ import csv
 import io
 import uuid
 import logging
+from decimal import Decimal
 
 from django.db import transaction, IntegrityError
 from django.db.models import Q, Count
@@ -2318,10 +2319,112 @@ class StudentDisciplinaryView(APIView):
         }, status=status.HTTP_200_OK)
 
     def post(self, request):
-        if request.user.role == CustomUser.Role.STUDENT:
-            raise PermissionDenied("Students are not permitted to record disciplinary incidents.")
-        data = request.data
+        user = request.user
+        role = getattr(user, 'role', '')
+        if role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Only faculty, HOD, or administrators can record disciplinary incidents.")
+
+        student_ref = request.data.get('student') or request.data.get('student_id')
+        class_id = request.data.get('academic_class') or request.data.get('academic_class_id')
+        fine_type = str(
+            request.data.get('category') or request.data.get('incident_type') or request.data.get('fine_type') or 'Disciplinary'
+        ).strip()
+        description = str(request.data.get('description') or request.data.get('reason') or '').strip()
+        action_taken = str(request.data.get('resolution_notes') or request.data.get('action_taken') or '').strip()
+        status_raw = str(request.data.get('status') or 'Open').strip().lower()
+        date_raw = request.data.get('incident_date') or request.data.get('date')
+
+        if not student_ref or not description:
+            return Response({"detail": "Student and description are required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        enroll_qs = StudentAcademicEnrollment.objects.filter(
+            Q(student_id=student_ref) | Q(id=student_ref) if str(student_ref).isdigit() else Q(student_id=student_ref)
+        ).select_related('student__user', 'academic_class__course__department')
+        if class_id:
+            enroll_qs = enroll_qs.filter(academic_class_id=class_id)
+        enrollment = enroll_qs.filter(status__in=['ENROLLED', 'ACTIVE']).first() or enroll_qs.first()
+        if not enrollment:
+            return Response({"detail": "Student enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if role == CustomUser.Role.TEACHER:
+            from faculty.models import ClassTeacherAssignment
+            tp = getattr(user, 'teacher_profile', None)
+            is_ct = ClassTeacherAssignment.objects.filter(academic_class=enrollment.academic_class, faculty=user).exists() or (
+                tp and enrollment.academic_class.class_teacher_id == tp.id
+            )
+            if not is_ct:
+                raise PermissionDenied("You can only record disciplinary incidents for your assigned class.")
+        elif role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            if enrollment.academic_class.course.department_id != dept.id:
+                raise PermissionDenied("Student does not belong to your department.")
+
+        reason_text = f"{description} ({action_taken})" if action_taken else description
+        pay_status = StudentFine.PaymentStatus.PAID if status_raw in ('resolved', 'paid') else (
+            StudentFine.PaymentStatus.WAIVED if status_raw == 'waived' else StudentFine.PaymentStatus.UNPAID
+        )
+        inc_date = timezone.localdate()
+        if date_raw:
+            try:
+                from datetime import date as dt_date
+                inc_date = dt_date.fromisoformat(str(date_raw)[:10])
+            except ValueError:
+                pass
+
+        fine_obj = StudentFine.objects.create(
+            enrollment=enrollment,
+            fine_type=fine_type[:50],
+            reason=reason_text,
+            amount=Decimal(str(request.data.get('amount') or 0)),
+            date=inc_date,
+            status=pay_status,
+            issued_by=user,
+            paid_at=timezone.now() if pay_status in (StudentFine.PaymentStatus.PAID, StudentFine.PaymentStatus.WAIVED) else None,
+        )
         return Response({
             "message": "Disciplinary incident recorded successfully.",
-            "record": data
+            "id": str(fine_obj.id),
+            "status": "Resolved" if pay_status in (StudentFine.PaymentStatus.PAID, StudentFine.PaymentStatus.WAIVED) else "Open",
         }, status=status.HTTP_201_CREATED)
+
+    def patch(self, request, pk=None):
+        if not pk:
+            return Response({"detail": "Record ID is required."}, status=status.HTTP_400_BAD_REQUEST)
+        user = request.user
+        role = getattr(user, 'role', '')
+        if role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            raise PermissionDenied("Unauthorized to modify disciplinary records.")
+
+        fine_obj = StudentFine.objects.select_related('enrollment__academic_class__course__department').filter(pk=pk).first()
+        if not fine_obj:
+            return Response({"detail": "Disciplinary record not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if role == CustomUser.Role.TEACHER:
+            from faculty.models import ClassTeacherAssignment
+            tp = getattr(user, 'teacher_profile', None)
+            is_ct = ClassTeacherAssignment.objects.filter(academic_class=fine_obj.enrollment.academic_class, faculty=user).exists() or (
+                tp and fine_obj.enrollment.academic_class.class_teacher_id == tp.id
+            )
+            if not is_ct:
+                raise PermissionDenied("You can only modify records for your assigned class.")
+        elif role == CustomUser.Role.HOD:
+            dept = get_active_hod_department(user, raise_exception=True)
+            if fine_obj.enrollment.academic_class.course.department_id != dept.id:
+                raise PermissionDenied("Record belongs to another department.")
+
+        status_raw = str(request.data.get('status') or '').strip().lower()
+        if status_raw in ('resolved', 'paid'):
+            fine_obj.status = StudentFine.PaymentStatus.PAID
+            fine_obj.paid_at = timezone.now()
+        elif status_raw == 'waived':
+            fine_obj.status = StudentFine.PaymentStatus.WAIVED
+            fine_obj.paid_at = timezone.now()
+        elif status_raw in ('open', 'unpaid'):
+            fine_obj.status = StudentFine.PaymentStatus.UNPAID
+            fine_obj.paid_at = None
+
+        notes = request.data.get('resolution_notes')
+        if notes is not None and str(notes).strip():
+            fine_obj.reason = str(notes).strip()
+        fine_obj.save()
+        return Response({"message": "Disciplinary record updated.", "id": str(fine_obj.id)}, status=status.HTTP_200_OK)

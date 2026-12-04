@@ -283,23 +283,110 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             self._validate_destination_class(target_class)
         serializer.save()
 
-    def perform_destroy(self, instance):
+    def _validate_basket_department_access(self, basket):
         user = self.request.user
-        user_role = getattr(user, 'role', '')
-        if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-            dept = get_safe_hod_department(user)
-            if (
-                dept
-                and instance.academic_class
-                and hasattr(instance.academic_class, 'course')
-                and getattr(instance.academic_class.course, 'department_id', None) != dept.id
-            ):
-                raise PermissionDenied(
-                    "You cannot delete course baskets belonging to another department."
-                )
+        if not user or not user.is_authenticated:
+            raise PermissionDenied("Authentication credentials were not provided.")
 
-        items = instance.items.all() if hasattr(instance, 'items') else instance.coursebasketitem_set.all()
+        user_role = getattr(user, 'role', '')
+        if user.is_superuser or getattr(user, 'is_staff', False) or user_role in ['ADMIN', 'PRINCIPAL']:
+            return
+
+        is_hod = (
+            user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD')
+            or user_role == 'HOD'
+        )
+        if not is_hod:
+            raise PermissionDenied("Only authorized HOD or Admin accounts can modify course baskets.")
+
+        dept = get_safe_hod_department(user)
+        if not dept:
+            raise PermissionDenied("No authorized department found for this HOD profile.")
+
+        ac = getattr(basket, 'academic_class', None) if basket else None
+        class_dept_id = (
+            getattr(ac.course, 'department_id', None)
+            if (ac and hasattr(ac, 'course') and ac.course)
+            else None
+        )
+        if class_dept_id is not None and class_dept_id != dept.id:
+            raise PermissionDenied("You cannot modify course baskets belonging to another department.")
+
+    def get_object(self):
+        if self.action in ['update', 'partial_update', 'destroy', 'delete_semester_basket', 'save_cohort_package']:
+            lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
+            pk = self.kwargs.get(lookup_url_kwarg)
+            obj = get_object_or_404(
+                CourseBasket.objects.select_related('academic_class__course__department', 'academic_class__academic_year'),
+                **{self.lookup_field: pk}
+            )
+            self.check_object_permissions(self.request, obj)
+            self._validate_basket_department_access(obj)
+            return obj
+        return super().get_object()
+
+    def _collect_sibling_baskets(self, basket):
+        """
+        Return the target basket along with any derived/sibling department/course baskets
+        for the same department, batch (academic_year), and semester_number.
+        """
+        baskets = [basket]
+        ac = getattr(basket, 'academic_class', None)
+        sem_num = getattr(basket, 'semester_number', None)
+        if ac and sem_num and getattr(ac, 'academic_year_id', None) and getattr(ac, 'course', None):
+            dept_id = getattr(ac.course, 'department_id', None)
+            sibling_qs = CourseBasket.objects.filter(
+                semester_number=sem_num,
+                academic_class__academic_year_id=ac.academic_year_id,
+            )
+            if dept_id:
+                sibling_qs = sibling_qs.filter(academic_class__course__department_id=dept_id)
+            else:
+                sibling_qs = sibling_qs.filter(academic_class_id=ac.id)
+            baskets = list({b.id: b for b in [basket, *sibling_qs]}.values())
+        return baskets
+
+    def _cleanup_orphaned_subjects(self, subject_ids):
+        if not subject_ids:
+            return
+        for sub in Subject.objects.filter(id__in=subject_ids):
+            has_basket_refs = CourseBasketItem.objects.filter(subject_id=sub.id).exists()
+            has_ta_refs = False
+            for app in ['faculty', 'teachers', 'academics']:
+                try:
+                    TA = apps.get_model(app, 'TeacherAssignment')
+                    if TA and TA.objects.filter(subject_id=sub.id).exists():
+                        has_ta_refs = True
+                        break
+                except LookupError:
+                    pass
+            has_note_refs = False
+            try:
+                SubjectNote = apps.get_model('faculty', 'SubjectNote')
+                if SubjectNote and SubjectNote.objects.filter(subject_id=sub.id).exists():
+                    has_note_refs = True
+            except LookupError:
+                pass
+
+            if not has_basket_refs and not has_ta_refs and not has_note_refs:
+                try:
+                    sub.delete()
+                    continue
+                except ProtectedError:
+                    pass
+
+            if not CourseBasketItem.objects.filter(subject_id=sub.id, course_basket__is_active=True).exists():
+                if sub.is_active:
+                    sub.is_active = False
+                    sub.save(update_fields=['is_active'])
+
+    def perform_destroy(self, instance):
+        self._validate_basket_department_access(instance)
+        baskets_to_delete = self._collect_sibling_baskets(instance)
+        basket_ids = [b.id for b in baskets_to_delete]
+        items = CourseBasketItem.objects.filter(course_basket_id__in=basket_ids)
         item_ids = list(items.values_list('id', flat=True))
+        subject_ids = list(items.values_list('subject_id', flat=True).distinct())
 
         with transaction.atomic():
             try:
@@ -342,7 +429,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 pass
 
             items.delete()
-            instance.delete()
+            CourseBasket.objects.filter(id__in=basket_ids).delete()
+            self._cleanup_orphaned_subjects(subject_ids)
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -356,35 +444,18 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['delete'], url_path='delete-semester-basket')
     def delete_semester_basket(self, request, pk=None):
+        basket = get_object_or_404(
+            CourseBasket.objects.select_related('academic_class__course__department', 'academic_class__academic_year'),
+            pk=pk
+        )
+        self._validate_basket_department_access(basket)
+
         try:
-            basket = CourseBasket.objects.filter(pk=pk).first()
-            if not basket:
-                return Response(
-                    {"detail": f"Course basket with ID {pk} does not exist."},
-                    status=status.HTTP_404_NOT_FOUND
-                )
-
-            user = request.user
-            user_role = getattr(user, 'role', '')
-            if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-                dept = get_safe_hod_department(user)
-                if (
-                    dept
-                    and basket.academic_class
-                    and hasattr(basket.academic_class, 'course')
-                    and getattr(basket.academic_class.course, 'department_id', None)
-                    and basket.academic_class.course.department_id != dept.id
-                ):
-                    raise PermissionDenied("You cannot delete course baskets belonging to another department.")
-
-            if hasattr(basket, 'items'):
-                items_qs = basket.items.all()
-            elif hasattr(basket, 'coursebasketitem_set'):
-                items_qs = basket.coursebasketitem_set.all()
-            else:
-                items_qs = CourseBasketItem.objects.filter(course_basket=basket)
-
+            baskets_to_delete = self._collect_sibling_baskets(basket)
+            basket_ids = [b.id for b in baskets_to_delete]
+            items_qs = CourseBasketItem.objects.filter(course_basket_id__in=basket_ids)
             item_ids = list(items_qs.values_list('id', flat=True))
+            subject_ids = list(items_qs.values_list('subject_id', flat=True).distinct())
 
             try:
                 StudentEnrollment = apps.get_model('students', 'StudentSubjectEnrollment')
@@ -447,7 +518,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 items_qs.delete()
                 sem_label = getattr(basket, 'semester_number', getattr(basket, 'semester', 'Unknown'))
                 basket_id = basket.id
-                basket.delete()
+                CourseBasket.objects.filter(id__in=basket_ids).delete()
+                self._cleanup_orphaned_subjects(subject_ids)
 
             return Response(
                 {"detail": f"Semester {sem_label} basket (ID: {basket_id}) deleted successfully."},
@@ -483,11 +555,20 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             data = []
             for b in qs:
                 if hasattr(b, 'items'):
-                    items_qs = b.items.all().select_related('subject').order_by('id')
+                    items_qs = b.items.filter(subject__is_active=True)
                 elif hasattr(b, 'coursebasketitem_set'):
-                    items_qs = b.coursebasketitem_set.all().select_related('subject').order_by('id')
+                    items_qs = b.coursebasketitem_set.filter(subject__is_active=True)
                 else:
-                    items_qs = CourseBasketItem.objects.filter(course_basket=b).select_related('subject').order_by('id')
+                    items_qs = CourseBasketItem.objects.filter(
+                        course_basket=b,
+                        subject__is_active=True,
+                    )
+                items_qs = (
+                    items_qs.exclude(is_active=False, student_enrollments__status='REGISTERED')
+                    .select_related('subject')
+                    .distinct()
+                    .order_by('id')
+                )
 
                 items_data = []
                 for item in items_qs:
@@ -614,11 +695,15 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         Strict Single Source of Truth: Returns ONLY the Admission Batches & Semesters
         that System Admin currently has toggled ON and opened for the HOD role.
         """
+        user = request.user
+        dept = get_safe_hod_department(user) if getattr(user, 'role', '') == 'HOD' else None
         years_qs = AcademicYear.objects.filter(is_archived=False).order_by('-start_date', '-id')
         enabled_batches = []
 
         for ay in years_qs:
-            classes = AcademicClass.objects.filter(academic_year=ay)
+            classes = AcademicClass.objects.filter(academic_year=ay, is_active=True)
+            if dept:
+                classes = classes.filter(course__department=dept)
             active_sems = set()
             sem_roles_map = {}
 
@@ -954,6 +1039,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             data['subjects'] = all_items
             data['items'] = all_items
             data['allocated_subjects'] = allocated_items
+            data['mapped_assignments'] = [it for it in allocated_items if it.get('assignment_id') and it.get('assigned_teacher_id')]
             data['unallocated_subjects'] = unallocated_items
             data['academic_class_id'] = basket.academic_class_id
             data['semester_number'] = basket.semester_number
@@ -1171,12 +1257,8 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
     filterset_fields = ['course_basket', 'paper_type', 'is_active']
     search_fields = ['subject__name', 'subject__code', 'subject__course__department__name']
 
-    def get_queryset(self):
-        user = self.request.user
-        if not user or not user.is_authenticated:
-            return CourseBasketItem.objects.none()
-
-        qs = CourseBasketItem.objects.select_related(
+    def _base_queryset(self):
+        return CourseBasketItem.objects.select_related(
             'course_basket__academic_class__course__department',
             'course_basket__academic_class__academic_year',
             'subject__course__department'
@@ -1185,7 +1267,14 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
                 'student_enrollments',
                 filter=Q(student_enrollments__status='REGISTERED')
             )
-        ).order_by('paper_type', 'subject__code')
+        )
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return CourseBasketItem.objects.none()
+
+        qs = self._base_queryset().order_by('paper_type', 'subject__code')
 
         is_active_param = self.request.query_params.get('is_active')
         if is_active_param is None:
@@ -1200,19 +1289,31 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
             qs = qs.filter(course_basket_id=basket_param)
 
         user_role = getattr(user, 'role', '')
-        if user.is_superuser or user_role in ['ADMIN', 'PRINCIPAL']:
+        if user.is_superuser or getattr(user, 'is_staff', False) or user_role in ['ADMIN', 'PRINCIPAL']:
             return qs
 
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
             dept = get_safe_hod_department(user)
-            if dept:
-                return qs.filter(
-                    Q(course_basket__academic_class__course__department=dept) |
-                    Q(subject__course__department=dept) |
-                    Q(course_basket__academic_class__isnull=True)
-                ).distinct()
+            if not dept:
+                return CourseBasketItem.objects.none()
+            return qs.filter(
+                Q(course_basket__academic_class__course__department=dept) |
+                (
+                    Q(course_basket__academic_class__isnull=True) &
+                    (Q(subject__course__department=dept) | Q(subject__course__isnull=True))
+                )
+            ).distinct()
 
-        return qs
+        return CourseBasketItem.objects.none()
+
+    def get_object(self):
+        # Resolve from unfiltered queryset so cross-department HOD access raises 403 Forbidden instead of 404.
+        lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
+        pk = self.kwargs.get(lookup_url_kwarg)
+        instance = get_object_or_404(self._base_queryset(), **{self.lookup_field: pk})
+        self.check_object_permissions(self.request, instance)
+        self._validate_department_access(instance)
+        return instance
 
     def _validate_department_access(self, basket_item):
         user = self.request.user
@@ -1223,29 +1324,26 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
             return
 
         user_role = getattr(user, 'role', '')
-        if user_role == 'ADMIN':
+        if user_role in ['ADMIN', 'PRINCIPAL']:
             return
 
         is_hod = (
             user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD')
             or user_role == 'HOD'
         )
+        if not is_hod:
+            raise PermissionDenied("Only authorized HOD or Admin accounts can modify course basket items.")
 
-        if is_hod and basket_item:
+        if basket_item:
             dept = get_safe_hod_department(user)
             if not dept:
                 raise PermissionDenied("No authorized department found for this HOD profile.")
 
             course_basket = getattr(basket_item, 'course_basket', None)
-            if not course_basket:
-                return
-
-            academic_class = getattr(course_basket, 'academic_class', None)
-            if academic_class is None:
-                return
+            academic_class = getattr(course_basket, 'academic_class', None) if course_basket else None
 
             class_dept_id = None
-            if getattr(academic_class, 'course', None):
+            if academic_class and getattr(academic_class, 'course', None):
                 class_dept_id = getattr(academic_class.course, 'department_id', None)
 
             subject_dept_id = None
@@ -1253,69 +1351,109 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
             if subject and getattr(subject, 'course', None):
                 subject_dept_id = getattr(subject.course, 'department_id', None)
 
-            is_class_authorized = class_dept_id is not None and class_dept_id == dept.id
-            is_subject_authorized = subject_dept_id is not None and subject_dept_id == dept.id
-
-            if not is_class_authorized and not is_subject_authorized:
+            if class_dept_id is not None:
+                if class_dept_id != dept.id:
+                    raise PermissionDenied("You cannot modify courses outside your assigned department.")
+            elif subject_dept_id is not None and subject_dept_id != dept.id:
                 raise PermissionDenied("You cannot modify courses outside your assigned department.")
 
     def perform_create(self, serializer):
-        item = serializer.save()
-        self._validate_department_access(item)
+        with transaction.atomic():
+            item = serializer.save()
+            self._validate_department_access(item)
 
     def perform_update(self, serializer):
-        item = serializer.save()
-        self._validate_department_access(item)
+        with transaction.atomic():
+            item = serializer.save()
+            self._validate_department_access(item)
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
         self._validate_department_access(instance)
 
-        ta_ids = []
-        for app_label in ['faculty', 'teachers', 'academics']:
+        basket = getattr(instance, 'course_basket', None)
+        sem_num = getattr(basket, 'semester_number', None) if basket else None
+        ac = getattr(basket, 'academic_class', None) if basket else None
+        ay_id = getattr(ac, 'academic_year_id', None) if ac else None
+        dept_id = (
+            getattr(ac.course, 'department_id', None)
+            if (ac and getattr(ac, 'course', None))
+            else None
+        ) or (
+            getattr(instance.subject.course, 'department_id', None)
+            if (getattr(instance, 'subject', None) and getattr(instance.subject, 'course', None))
+            else None
+        )
+
+        with transaction.atomic():
+            related_qs = CourseBasketItem.objects.filter(subject_id=instance.subject_id)
+            if sem_num is not None:
+                related_qs = related_qs.filter(course_basket__semester_number=sem_num)
+            if ay_id is not None:
+                related_qs = related_qs.filter(
+                    Q(course_basket__academic_class__academic_year_id=ay_id) |
+                    Q(course_basket__academic_class__isnull=True)
+                )
+            if dept_id is not None:
+                related_qs = related_qs.filter(
+                    Q(course_basket__academic_class__course__department_id=dept_id) |
+                    Q(course_basket__academic_class__isnull=True)
+                )
+            related_item_ids = list(set([instance.id]) | set(related_qs.values_list('id', flat=True)))
+
+            ta_ids = []
+            for app_label in ['faculty', 'teachers', 'academics']:
+                try:
+                    TA = apps.get_model(app_label, 'TeacherAssignment')
+                    if TA:
+                        ta_ids.extend(list(TA.objects.filter(course_basket_item_id__in=related_item_ids).values_list('id', flat=True)))
+                except LookupError:
+                    pass
+
+            has_enrollments = False
+            student_count = 0
             try:
-                TA = apps.get_model(app_label, 'TeacherAssignment')
-                if TA:
-                    ta_ids.extend(list(TA.objects.filter(course_basket_item=instance).values_list('id', flat=True)))
+                StudentEnrollment = apps.get_model('students', 'StudentSubjectEnrollment')
+                if StudentEnrollment:
+                    active_enrs = StudentEnrollment.objects.filter(
+                        course_basket_item_id__in=related_item_ids,
+                        status='REGISTERED',
+                    )
+                    student_count = active_enrs.count()
+                    has_enrollments = student_count > 0
             except LookupError:
                 pass
 
-        has_enrollments = False
-        student_count = 0
-        try:
-            StudentEnrollment = apps.get_model('students', 'StudentSubjectEnrollment')
-            if StudentEnrollment:
-                active_enrs = StudentEnrollment.objects.filter(course_basket_item=instance, status='REGISTERED')
-                student_count = active_enrs.count()
-                has_enrollments = student_count > 0
-        except LookupError:
-            pass
+            if has_enrollments:
+                CourseBasketItem.objects.filter(id__in=related_item_ids).update(is_active=False)
+                for app_label in ['faculty', 'teachers', 'academics']:
+                    try:
+                        TA = apps.get_model(app_label, 'TeacherAssignment')
+                        if TA:
+                            TA.objects.filter(course_basket_item_id__in=related_item_ids).update(is_active=False)
+                    except LookupError:
+                        pass
+                return Response(
+                    {
+                        "detail": f"Course archived from active baskets. {student_count} registered student record(s) preserved."
+                    },
+                    status=status.HTTP_200_OK
+                )
 
-        if has_enrollments:
-            instance.is_active = False
-            instance.save(update_fields=['is_active'])
-            return Response(
-                {
-                    "detail": f"Course archived from active basket. {student_count} registered student record(s) preserved."
-                },
-                status=status.HTTP_200_OK
-            )
-
-        with transaction.atomic():
             try:
                 AttendanceSession = apps.get_model('attendance', 'AttendanceSession')
                 if AttendanceSession:
                     if ta_ids and hasattr(AttendanceSession, 'assignment_id'):
                         AttendanceSession.objects.filter(assignment_id__in=ta_ids).delete()
                     if hasattr(AttendanceSession, 'course_basket_item_id'):
-                        AttendanceSession.objects.filter(course_basket_item=instance).delete()
+                        AttendanceSession.objects.filter(course_basket_item_id__in=related_item_ids).delete()
             except LookupError:
                 pass
 
             try:
                 TimetableSlot = apps.get_model('timetable', 'TimetableSlot')
                 if TimetableSlot:
-                    TimetableSlot.objects.filter(course_basket_item=instance).delete()
+                    TimetableSlot.objects.filter(course_basket_item_id__in=related_item_ids).delete()
             except LookupError:
                 pass
 
@@ -1323,23 +1461,49 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
                 try:
                     TA = apps.get_model(app_label, 'TeacherAssignment')
                     if TA:
-                        TA.objects.filter(course_basket_item=instance).delete()
+                        TA.objects.filter(course_basket_item_id__in=related_item_ids).delete()
                 except LookupError:
                     pass
 
             try:
                 StudentEnrollment = apps.get_model('students', 'StudentSubjectEnrollment')
                 if StudentEnrollment:
-                    StudentEnrollment.objects.filter(course_basket_item=instance).delete()
+                    StudentEnrollment.objects.filter(course_basket_item_id__in=related_item_ids).delete()
             except LookupError:
                 pass
 
             try:
-                instance.delete()
+                subject_id = instance.subject_id
+                CourseBasketItem.objects.filter(id__in=related_item_ids).delete()
+
+                # Clean up orphaned Subject so by-context does not resurrect it into Department/Course Basket
+                if subject_id:
+                    sub = Subject.objects.filter(id=subject_id).first()
+                    if sub:
+                        still_in_baskets = CourseBasketItem.objects.filter(subject_id=sub.id).exists()
+                        still_in_assignments = False
+                        for app_label in ['faculty', 'teachers', 'academics']:
+                            try:
+                                TA = apps.get_model(app_label, 'TeacherAssignment')
+                                if TA and TA.objects.filter(subject_id=sub.id).exists():
+                                    still_in_assignments = True
+                                    break
+                            except LookupError:
+                                pass
+                        if not still_in_baskets and not still_in_assignments:
+                            try:
+                                sub.delete()
+                            except ProtectedError:
+                                sub.is_active = False
+                                sub.save(update_fields=['is_active'])
+                        elif not CourseBasketItem.objects.filter(subject_id=sub.id, course_basket__is_active=True).exists():
+                            if sub.is_active:
+                                sub.is_active = False
+                                sub.save(update_fields=['is_active'])
+
                 return Response(status=status.HTTP_204_NO_CONTENT)
             except ProtectedError:
-                instance.is_active = False
-                instance.save(update_fields=['is_active'])
+                CourseBasketItem.objects.filter(id__in=related_item_ids).update(is_active=False)
                 return Response(
                     {
                         "detail": "Course has protected records (marks/grades). It has been archived from the basket."
@@ -1540,9 +1704,11 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
 
         saved_pairs = []
         with transaction.atomic():
-            cohort_assignments.exclude(
+            dropped_qs = cohort_assignments.exclude(
                 course_basket_item_id__in=submitted_basket_item_ids
-            ).update(is_active=False)
+            )
+            dropped_qs.filter(approval_status='PENDING').update(is_active=False, approval_status='REJECTED')
+            dropped_qs.exclude(approval_status='PENDING').update(is_active=False)
 
             for item in allocations:
                 basket_item = get_object_or_404(
@@ -1566,15 +1732,13 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                     course_basket_item=basket_item
                 ).first()
 
-                existing_tuple = None
-                if not existing_item_assignment:
-                    existing_tuple = TeacherAssignment.objects.filter(
-                        teacher_id=item['teacher_id'],
-                        academic_class=academic_class,
-                        subject=basket_item.subject
-                    ).first()
+                existing_tuple = TeacherAssignment.objects.filter(
+                    teacher_id=item['teacher_id'],
+                    academic_class=academic_class,
+                    subject=basket_item.subject
+                ).first()
 
-                prior_assign = existing_item_assignment or existing_tuple
+                prior_assign = existing_tuple or existing_item_assignment
                 is_same_approved_teacher = bool(
                     prior_assign and
                     prior_assign.teacher_id == item['teacher_id'] and
@@ -1596,6 +1760,15 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                     approved_by_user = request.user
                     approval_date_val = timezone.now()
                     is_active_val = True
+
+                # Prevent unique_teacher_class_subject collision when switching back to a previously assigned teacher
+                if existing_tuple and existing_item_assignment and existing_tuple.id != existing_item_assignment.id:
+                    existing_item_assignment.is_active = False
+                    if existing_item_assignment.approval_status == 'PENDING':
+                        existing_item_assignment.approval_status = 'REJECTED'
+                    existing_item_assignment.course_basket_item = None
+                    existing_item_assignment.save(update_fields=['is_active', 'approval_status', 'course_basket_item'])
+                    existing_item_assignment = None
 
                 if existing_item_assignment:
                     existing_item_assignment.subject = basket_item.subject

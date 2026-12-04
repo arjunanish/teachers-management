@@ -60,76 +60,23 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
         }));
       }
 
-      const res = await apiClient.get('/students/disciplinary-records/', {
+      const res = await apiClient.get('/students/disciplinary/', {
         params: { semester: selectedSemester, academic_class: classId || rosterRes?.class_id }
-      }).catch(() => null);
+      });
 
-      let recordList = res?.data?.results || res?.data || [];
-
-      if (!Array.isArray(recordList) || recordList.length === 0) {
-        recordList = [
-          {
-            id: 1,
-            student_name: 'Haris Iqbal',
-            admission_number: 'BCA24004',
-            incident_type: 'Repeated lateness',
-            date: '02 Oct 2026',
-            description: 'Late arrival on three teaching days.',
-            action_taken: 'Written warning; parent meeting on 07 Oct.',
-            status: 'Open'
-          },
-          {
-            id: 2,
-            student_name: 'Vishnu Prasad',
-            admission_number: 'BCA24008',
-            incident_type: 'Class disruption',
-            date: '01 Oct 2026',
-            description: 'Repeated disruption during Java lab.',
-            action_taken: 'Counselling scheduled; ₹600 fine issued.',
-            status: 'Open'
-          },
-          {
-            id: 3,
-            student_name: 'Arjun Ashok',
-            admission_number: 'BCA24002',
-            incident_type: 'ID card violation',
-            date: '28 Sep 2026',
-            description: 'Attended class without college ID.',
-            action_taken: 'Verbal warning; ID verified next day.',
-            status: 'Resolved'
-          },
-          {
-            id: 4,
-            student_name: 'Nikhil Raj',
-            admission_number: 'BCA24006',
-            incident_type: 'Lab conduct',
-            date: '24 Sep 2026',
-            description: 'Food brought into the computer lab.',
-            action_taken: 'Safety briefing and written undertaking.',
-            status: 'Resolved'
-          },
-          {
-            id: 5,
-            student_name: 'Meera Krishnan',
-            admission_number: 'BCA24005',
-            incident_type: 'Late submission',
-            date: '21 Sep 2026',
-            description: 'Library book returned after due date.',
-            action_taken: 'Book returned; library fine issued.',
-            status: 'Resolved'
-          },
-          {
-            id: 6,
-            student_name: 'Haris Iqbal',
-            admission_number: 'BCA24004',
-            incident_type: 'Attendance concern',
-            date: '18 Sep 2026',
-            description: 'Uninformed absence from mentoring.',
-            action_taken: 'Counselling completed; follow-up recorded.',
-            status: 'Resolved'
-          }
-        ];
-      }
+      const rawRecords = res?.data?.records || res?.data?.results || [];
+      const recordList = Array.isArray(rawRecords)
+        ? rawRecords.map((r) => ({
+            id: r.id,
+            student_name: r.student_name || r.name || 'Student',
+            admission_number: r.admission_number || r.studentId || '',
+            incident_type: r.incident_type || r.category || 'Disciplinary',
+            date: r.date || '',
+            description: r.description || '',
+            action_taken: r.action_taken || r.resolution_notes || '',
+            status: r.status || 'Open',
+          }))
+        : [];
 
       setIncidents(recordList);
     } catch (err) {
@@ -153,12 +100,9 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
 
     try {
       setSubmitting(true);
-      const selStudent = students.find(
-        s => String(s.student_id || s.id) === String(newIncidentForm.studentId)
-      );
-
       const payload = {
-        student: Number(newIncidentForm.studentId),
+        student: newIncidentForm.studentId,
+        academic_class: classId || undefined,
         incident_type: newIncidentForm.incidentType,
         incident_date: newIncidentForm.date,
         description: newIncidentForm.description,
@@ -167,20 +111,8 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
         semester: selectedSemester
       };
 
-      const res = await apiClient.post('/students/disciplinary-records/', payload).catch(() => null);
-
-      const newEntry = {
-        id: res?.data?.id || Date.now(),
-        student_name: selStudent?.full_name || selStudent?.name || 'Student',
-        admission_number: selStudent?.admission_number || selStudent?.studentId || 'BCA24001',
-        incident_type: newIncidentForm.incidentType,
-        date: new Date(newIncidentForm.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-        description: newIncidentForm.description,
-        action_taken: newIncidentForm.actionTaken,
-        status: newIncidentForm.status
-      };
-
-      setIncidents(prev => [newEntry, ...prev]);
+      await apiClient.post('/students/disciplinary/', payload);
+      await loadDisciplinaryData();
       setIsModalOpen(false);
       setNewIncidentForm({
         studentId: students[0]?.student_id || '',

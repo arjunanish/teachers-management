@@ -5,6 +5,7 @@ import {
   TrendingUp,
   FileEdit,
   Award,
+  FlaskConical,
   BookOpen,
   Layers,
   Loader2,
@@ -24,13 +25,23 @@ const HUB_CARDS = [
   },
   {
     key: 'INTERNAL_MARKS',
-    title: 'Internal Mark Entry & Reports',
+    title: 'CCA MARKS',
     subtitle: 'Manage and view internal assessments, test scores, and progress.',
     icon: TrendingUp,
     to: '/subject-teacher/students/internal-marks',
     iconBg: 'bg-violet-50 text-violet-600 border-violet-100',
     badgeBg: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     badgeLabel: 'Continuous',
+  },
+  {
+    key: 'UNIVERSITY_PRACTICAL',
+    title: 'ESE MARKS',
+    subtitle: 'Switch between ESE Theory and ESE Practical marks entry for students.',
+    icon: FlaskConical,
+    to: '/subject-teacher/students/university-practical',
+    iconBg: 'bg-rose-50 text-rose-600 border-rose-100',
+    badgeBg: 'bg-rose-50 text-rose-700 border-rose-200',
+    badgeLabel: 'ESE Theory & Lab',
   },
   {
     key: 'ASSIGNMENTS',
@@ -64,6 +75,17 @@ const HUB_CARDS = [
   },
 ];
 
+const deduplicateByKey = (list, getKey) => {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  return list.filter((item) => {
+    const k = getKey(item);
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+};
+
 export default function SubjectTeacherClasses() {
   const navigate = useNavigate();
 
@@ -73,6 +95,8 @@ export default function SubjectTeacherClasses() {
   const [subjects, setSubjects] = useState([]);
   const [years, setYears] = useState([]);
   const [semesters, setSemesters] = useState([]);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [inactiveDetails, setInactiveDetails] = useState([]);
 
   const [selectedYear, setSelectedYear] = useState('');
   const [selectedSemester, setSelectedSemester] = useState('');
@@ -83,13 +107,20 @@ export default function SubjectTeacherClasses() {
       setLoading(true);
       setError('');
       const data = await subjectTeacherService.getSubjectOptions();
-      const yrs = Array.isArray(data?.years) ? data.years : [];
-      const sems = Array.isArray(data?.semesters) ? data.semesters : [];
-      const subs = Array.isArray(data?.subjects) ? data.subjects : [];
+      const yrs = deduplicateByKey(data?.years, (y) => String(y.year_number ?? ''));
+      const sems = deduplicateByKey(
+        data?.semesters,
+        (s) => `${s.year_number ?? ''}-${s.semester_number ?? ''}`
+      );
+      const subs = deduplicateByKey(data?.subjects, (sub) =>
+        String(sub.assignment_id ?? `${sub.subject_code ?? ''}-${sub.class_name ?? ''}`)
+      );
 
       setYears(yrs);
       setSemesters(sems);
       setSubjects(subs);
+      setStatusMessage(data?.status_message || '');
+      setInactiveDetails(Array.isArray(data?.inactive_details) ? data.inactive_details : []);
 
       if (subs.length > 0) {
         const first = subs[0];
@@ -98,6 +129,10 @@ export default function SubjectTeacherClasses() {
         setSelectedYear(yrVal);
         setSelectedSemester(semVal);
         setSelectedAssignmentId(String(first.assignment_id ?? ''));
+      } else {
+        setSelectedYear('');
+        setSelectedSemester('');
+        setSelectedAssignmentId('');
       }
     } catch (err) {
       console.error('Failed to load subject options:', err);
@@ -228,10 +263,11 @@ export default function SubjectTeacherClasses() {
             </label>
             <select
               value={selectedYear}
+              disabled={years.length === 0}
               onChange={(e) => handleYearChange(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:border-[#085447]"
             >
-              <option value="">Select Year</option>
+              <option value="">{years.length === 0 ? 'No Active Years' : 'Select Year'}</option>
               {years.map((y) => (
                 <option key={y.year_number} value={String(y.year_number)}>
                   {y.label || `Year ${y.year_number}`}
@@ -246,11 +282,13 @@ export default function SubjectTeacherClasses() {
             </label>
             <select
               value={selectedSemester}
-              disabled={!selectedYear}
+              disabled={!selectedYear || availableSemesters.length === 0}
               onChange={(e) => handleSemesterChange(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:border-[#085447]"
             >
-              <option value="">Select Semester</option>
+              <option value="">
+                {availableSemesters.length === 0 ? 'No Active Semesters' : 'Select Semester'}
+              </option>
               {availableSemesters.map((sem) => (
                 <option key={sem.semester_number} value={String(sem.semester_number)}>
                   {sem.label || `Semester ${sem.semester_number}`}
@@ -265,11 +303,13 @@ export default function SubjectTeacherClasses() {
             </label>
             <select
               value={selectedAssignmentId}
-              disabled={!selectedSemester}
+              disabled={!selectedSemester || availableSubjects.length === 0}
               onChange={(e) => setSelectedAssignmentId(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:border-[#085447]"
             >
-              <option value="">Select Subject</option>
+              <option value="">
+                {availableSubjects.length === 0 ? 'No Active Subjects' : 'Select Subject'}
+              </option>
               {availableSubjects.map((sub) => (
                 <option key={sub.assignment_id} value={String(sub.assignment_id)}>
                   {sub.subject_name} ({sub.subject_code})
@@ -278,9 +318,36 @@ export default function SubjectTeacherClasses() {
             </select>
           </div>
         </div>
+
+        {subjects.length === 0 ? (
+          <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-900 space-y-1.5">
+            <p className="font-bold">
+              {statusMessage ||
+                'No active subjects are available in Admin-enabled semesters for your account.'}
+            </p>
+            {inactiveDetails.length > 0 && (
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-800">
+                {inactiveDetails.slice(0, 5).map((item) => (
+                  <li key={item.assignment_id}>
+                    <span className="font-semibold">
+                      {item.subject_code} · {item.subject_name}
+                    </span>{' '}
+                    ({item.class_name}) — {item.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ) : (
+          inactiveDetails.length > 0 && (
+            <p className="text-[11px] text-slate-500">
+              Note: {inactiveDetails.length} additional allocated subject(s) belong to semesters currently inactive in Admin Batch &amp; Semester Settings.
+            </p>
+          )
+        )}
       </div>
 
-      {/* Hub Cards Grid (Matches reference card proportions, badges, spacing & View Details CTA) */}
+      {/* Hub Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {HUB_CARDS.map((card, idx) => {
           const Icon = card.icon;

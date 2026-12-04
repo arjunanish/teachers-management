@@ -23,6 +23,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
+import SquareTimetableGrid from '../../../components/timetable/SquareTimetableGrid';
 
 export default function TeachersProfiles() {
   const navigate = useNavigate();
@@ -48,6 +49,7 @@ export default function TeachersProfiles() {
 
   // Selected Faculty for Detailed View
   const [selectedFaculty, setSelectedFaculty] = useState(null);
+  const [timetablePeriods, setTimetablePeriods] = useState([]);
 
   // Edit Profile Modal
   const [showEditModal, setShowEditModal] = useState(false);
@@ -110,12 +112,16 @@ export default function TeachersProfiles() {
     });
   }, [facultyList, searchQuery, statusFilter]);
 
-  // Click row -> Load detailed profile
+  // Click row -> Load detailed profile & period definitions
   const handleOpenDetail = async (facultyId) => {
     try {
       setLoading(true);
-      const detail = await hodService.getFacultyDetail(facultyId);
+      const [detail, periodsRes] = await Promise.all([
+        hodService.getFacultyDetail(facultyId),
+        hodService.getPeriods ? hodService.getPeriods().catch(() => []) : Promise.resolve([]),
+      ]);
       setSelectedFaculty(detail);
+      setTimetablePeriods(Array.isArray(periodsRes) ? periodsRes : periodsRes?.results || []);
       setViewMode('DETAIL');
     } catch {
       setFeedback({ type: 'error', text: 'Could not open teacher details. Please try again.' });
@@ -175,7 +181,9 @@ export default function TeachersProfiles() {
         <div>
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-teal-700 uppercase tracking-wider">
             <Building className="w-3.5 h-3.5" />
-            <span>Department of BCA · Faculty Records</span>
+            <span>
+              {selectedFaculty?.department_name || facultyList[0]?.department_name || 'Department Faculty Records'}
+            </span>
           </div>
           <h1 className="text-2xl font-black text-slate-900 tracking-tight mt-0.5">
             {viewMode === 'DIRECTORY' ? 'Department Faculty Members' : selectedFaculty?.full_name}
@@ -320,10 +328,12 @@ export default function TeachersProfiles() {
                 />
               </div>
 
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-semibold text-slate-600">
-                  Dept: <strong className="text-slate-800 font-bold">BCA</strong>
-                </div>
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                {facultyList[0]?.department_code && (
+                  <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-semibold text-slate-600">
+                    Dept: <strong className="text-slate-800 font-bold">{facultyList[0].department_code}</strong>
+                  </div>
+                )}
 
                 <select
                   value={statusFilter}
@@ -385,7 +395,7 @@ export default function TeachersProfiles() {
                           </div>
                         </td>
                         <td className="py-3.5 px-3 font-mono font-medium text-slate-700">{f.employee_id || '—'}</td>
-                        <td className="py-3.5 px-3 font-semibold text-slate-700">{f.department_code || 'BCA'}</td>
+                        <td className="py-3.5 px-3 font-semibold text-slate-700">{f.department_code || '—'}</td>
                         <td className="py-3.5 px-3 font-medium text-slate-600">{f.designation || 'Faculty'}</td>
                         <td className="py-3.5 px-3 text-right">
                           <span className={`inline-block px-3 py-1 rounded-full text-[11px] font-bold ${
@@ -448,7 +458,8 @@ export default function TeachersProfiles() {
                     <span className="px-2.5 py-0.5 bg-slate-100 text-slate-600 rounded-full text-[10px] font-bold">Full-Time Faculty</span>
                   </div>
                   <p className="text-xs text-slate-400">
-                    {selectedFaculty.designation || 'Assistant Professor'} · Department of {selectedFaculty.department_code || 'BCA'}
+                    {selectedFaculty.designation || 'Faculty'}
+                    {selectedFaculty.department_name ? ` · ${selectedFaculty.department_name}` : ''}
                   </p>
                 </div>
               </div>
@@ -461,16 +472,16 @@ export default function TeachersProfiles() {
                 </div>
                 <div className="bg-slate-50/70 rounded-2xl p-4">
                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Department</p>
-                  <p className="text-xs font-bold text-slate-900 mt-1">{selectedFaculty.department_code || 'BCA'}</p>
+                  <p className="text-xs font-bold text-slate-900 mt-1">{selectedFaculty.department_code || selectedFaculty.department_name || '—'}</p>
                 </div>
                 <div className="bg-slate-50/70 rounded-2xl p-4">
                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Position</p>
-                  <p className="text-xs font-bold text-slate-900 mt-1 truncate">{selectedFaculty.designation || 'Professor'}</p>
+                  <p className="text-xs font-bold text-slate-900 mt-1 truncate">{selectedFaculty.designation || 'Faculty'}</p>
                 </div>
                 <div className="bg-slate-50/70 rounded-2xl p-4">
                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Date of Joining</p>
                   <p className="text-xs font-bold text-slate-900 mt-1">
-                    {selectedFaculty.joining_date || '01 Aug 2018'}
+                    {selectedFaculty.joining_date || '—'}
                   </p>
                 </div>
               </div>
@@ -490,25 +501,61 @@ export default function TeachersProfiles() {
                 </div>
               </div>
 
-              {/* Teaching Responsibilities Overview */}
+              {/* Real Working Hours & Leave Metrics */}
               <div className="space-y-3 pt-2 border-t border-slate-100">
-                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Teaching Workload & Assignments</h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Working Hours, Assignments &amp; Leave Balance</h4>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div className="p-3.5 bg-slate-50/80 rounded-2xl space-y-1">
-                    <span className="text-slate-400 text-[11px] block">Subjects Currently Teaching</span>
+                    <span className="text-slate-400 text-[11px] block">Working Hours</span>
                     <strong className="text-base font-black text-slate-900 block">
-                      {selectedFaculty.assigned_subjects_count || 0} Subjects
+                      {selectedFaculty.working_hours?.total_weekly_hours ?? 0} hrs
                     </strong>
-                    <p className="text-[11px] text-teal-700 font-semibold mt-1">Allocated in current semester</p>
+                    <p className="text-[10.5px] text-teal-700 font-semibold">
+                      {selectedFaculty.working_hours?.base_weekly_periods ?? 0} reg + {selectedFaculty.working_hours?.substituted_periods ?? 0} sub
+                    </p>
                   </div>
                   <div className="p-3.5 bg-slate-50/80 rounded-2xl space-y-1">
-                    <span className="text-slate-400 text-[11px] block">Assigned Batches / Classes</span>
+                    <span className="text-slate-400 text-[11px] block">Leave Taken</span>
                     <strong className="text-base font-black text-slate-900 block">
-                      {selectedFaculty.assigned_classes_count || 0} Batches
+                      {selectedFaculty.leave_summary?.leave_taken ?? 0} days
                     </strong>
-                    <p className="text-[11px] text-teal-700 font-semibold mt-1">Direct classroom engagement</p>
+                    <p className="text-[10.5px] text-slate-500 font-semibold">
+                      This month: {selectedFaculty.leave_summary?.monthly_leave_days ?? 0}d
+                    </p>
+                  </div>
+                  <div className="p-3.5 bg-slate-50/80 rounded-2xl space-y-1">
+                    <span className="text-slate-400 text-[11px] block">Leave Balance</span>
+                    <strong className="text-base font-black text-[#085447] block">
+                      {selectedFaculty.leave_summary?.remaining_leave !== null && selectedFaculty.leave_summary?.remaining_leave !== undefined
+                        ? `${selectedFaculty.leave_summary.remaining_leave} days`
+                        : '—'}
+                    </strong>
+                    <p className="text-[10.5px] text-slate-500 font-semibold">
+                      {selectedFaculty.leave_summary?.total_quota !== null && selectedFaculty.leave_summary?.total_quota !== undefined
+                        ? `Quota: ${selectedFaculty.leave_summary.total_quota}d`
+                        : 'Quota not configured'}
+                    </p>
+                  </div>
+                  <div className="p-3.5 bg-slate-50/80 rounded-2xl space-y-1">
+                    <span className="text-slate-400 text-[11px] block">Assigned Load</span>
+                    <strong className="text-base font-black text-slate-900 block">
+                      {selectedFaculty.assigned_subjects_count || 0} Subj · {selectedFaculty.assigned_classes_count || 0} Cls
+                    </strong>
+                    <p className="text-[10.5px] text-teal-700 font-semibold">Active allocations</p>
                   </div>
                 </div>
+              </div>
+
+              {/* Weekly Timetable Schedule (Including Substituted Periods) */}
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Weekly Timetable Schedule</h4>
+                <SquareTimetableGrid
+                  slots={selectedFaculty.timetable_schedule || []}
+                  periods={timetablePeriods}
+                  showTeacher={false}
+                  showClassLabel={true}
+                  emptyLabel="Free"
+                />
               </div>
 
               {/* Uploaded Documents */}
@@ -540,25 +587,23 @@ export default function TeachersProfiles() {
               <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] space-y-4">
                 <div>
                   <h4 className="text-sm font-bold text-slate-900">Academic Background</h4>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Degrees, core specialization, and verified experience.</p>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Qualifications, specialization, and teaching assignments.</p>
                 </div>
 
                 <div className="space-y-3 text-xs divide-y divide-slate-100">
                   <div className="pt-2 flex items-center justify-between">
                     <span className="text-slate-400">Highest Degree</span>
-                    <span className="font-bold text-slate-900">{selectedFaculty.qualification || 'PhD Computer Science'}</span>
+                    <span className="font-bold text-slate-900">{selectedFaculty.qualification || '—'}</span>
                   </div>
                   <div className="pt-2 flex items-center justify-between">
                     <span className="text-slate-400">Specialization</span>
-                    <span className="font-bold text-slate-900">{selectedFaculty.specialization || 'Data Science'}</span>
+                    <span className="font-bold text-slate-900">{selectedFaculty.specialization || '—'}</span>
                   </div>
                   <div className="pt-2 flex items-center justify-between">
-                    <span className="text-slate-400">Teaching Experience</span>
-                    <span className="font-bold text-slate-900">12+ Years</span>
-                  </div>
-                  <div className="pt-2 flex items-center justify-between">
-                    <span className="text-slate-400">Published Papers</span>
-                    <span className="font-bold text-slate-900">18 Publications</span>
+                    <span className="text-slate-400">Leave Requests</span>
+                    <span className="font-bold text-slate-900">
+                      {selectedFaculty.leave_summary?.total_requests ?? 0} ({selectedFaculty.leave_summary?.approved_count ?? 0} approved)
+                    </span>
                   </div>
                 </div>
 
@@ -566,9 +611,9 @@ export default function TeachersProfiles() {
                 <div className="pt-3 border-t border-slate-100 space-y-1.5">
                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Courses Handled</p>
                   <p className="text-xs text-slate-700 leading-relaxed font-semibold">
-                    {selectedFaculty.assigned_subjects?.length > 0 
-                      ? selectedFaculty.assigned_subjects.map(s => s.name).join(', ')
-                      : 'Data Structures, Computer Networks, Research Methodology'
+                    {selectedFaculty.assigned_subjects?.length > 0
+                      ? selectedFaculty.assigned_subjects.map(s => `${s.code ? `${s.code} · ` : ''}${s.name}`).join(', ')
+                      : 'No subjects allocated yet'
                     }
                   </p>
                 </div>
@@ -577,9 +622,9 @@ export default function TeachersProfiles() {
                 <div className="pt-3 border-t border-slate-100 space-y-1.5">
                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Assigned Classes</p>
                   <p className="text-xs text-slate-700 leading-relaxed font-semibold">
-                    {selectedFaculty.assigned_classes?.length > 0 
+                    {selectedFaculty.assigned_classes?.length > 0
                       ? selectedFaculty.assigned_classes.map(c => c.class_name).join(', ')
-                      : 'BCA Semester 3, BCA Semester 5'
+                      : 'No classes assigned yet'
                     }
                   </p>
                 </div>

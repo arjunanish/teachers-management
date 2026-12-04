@@ -20,6 +20,7 @@ import {
 import { teacherService } from '../../api/teacherService';
 import apiClient from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { getSlotTone } from '../../components/timetable/SquareTimetableGrid';
 
 const WEEK_DAYS = [
   { code: 'MON', label: 'Monday', short: 'Mon' },
@@ -80,7 +81,9 @@ export default function TeacherDashboard() {
 
       const [summaryRes, slotsRes, assignRes, codeRes, appRes] = await Promise.allSettled([
         teacherService.getDashboardSummary(),
-        teacherService.getClassTimetable ? teacherService.getClassTimetable() : Promise.resolve([]),
+        teacherService.getClassTimetable
+          ? teacherService.getClassTimetable({ scope: 'class_teacher' })
+          : Promise.resolve([]),
         apiClient.get('/faculty/class-teacher-assignments/').catch(() => ({ data: [] })),
         teacherService.getClassJoinCode().catch(() => null),
         teacherService.getPendingApprovals().catch(() => null)
@@ -218,12 +221,14 @@ export default function TeacherDashboard() {
     teacher_profile?.name || teacher_profile?.first_name || user?.first_name
   ].filter(Boolean).join(' ') || teacherFirstName;
 
-  const assignedClassName = assignedClassInfo?.className || 
-    (class_summary?.class_name && !class_summary.class_name.includes('') ? class_summary.class_name : '[]');
+  const assignedClassName =
+    assignedClassInfo?.className ||
+    class_summary?.class_name ||
+    'Assigned Class';
 
   const totalStudentsCount = assignedClassInfo?.totalStudents ?? class_summary?.total_students ?? 0;
-  const departmentName = teacher_profile?.department || teacher_profile?.department_name || user?.department_name || 'BCA';
-  const academicYear = assignedClassInfo?.academicYear || class_summary?.academic_year || '2026-27';
+  const departmentName = teacher_profile?.department || teacher_profile?.department_name || user?.department_name || '';
+  const academicYear = assignedClassInfo?.academicYear || class_summary?.academic_year || '';
 
   // Attendance metrics circle calculation
   const monthlyPct = class_summary?.monthly_attendance_percentage ?? 0;
@@ -244,10 +249,10 @@ export default function TeacherDashboard() {
         const subName = s.subject_name || s.teacher_assignment_detail?.subject_name || s.subject?.name || 'Subject';
         const subCode = s.subject_code || s.teacher_assignment_detail?.subject_code || s.subject?.code || '';
         const facultyName = s.teacher_name || s.teacher_assignment_detail?.teacher_name || 'Faculty Assigned';
-        const roomName = s.classroom_number || s.classroom_detail?.room_number || s.room || '—';
+        const roomName = s.classroom_number || s.classroom_detail?.room_number || s.room || '';
 
         return {
-          id: s.id || Math.random(),
+          id: s.id || `${day}-${periodNum}`,
           day,
           periodNum,
           time: timeFormatted,
@@ -262,12 +267,12 @@ export default function TeacherDashboard() {
     return dashboardTimetable.map((s, idx) => ({
       id: s.slot_id || idx,
       day: (s.day_of_week || getInitialDayCode()).toUpperCase(),
-      periodNum: idx + 1,
-      time: s.time || '—',
+      periodNum: s.period_number || idx + 1,
+      time: s.time || '',
       subject: s.subject || 'Subject',
       subject_code: s.subject_code || '',
-      faculty: s.faculty || 'Faculty Assigned',
-      room: s.room || '—'
+      faculty: s.faculty || '',
+      room: s.room || ''
     }));
   }, [timetableSlots, dashboardTimetable]);
 
@@ -707,69 +712,43 @@ export default function TeacherDashboard() {
                 <p className="text-[11px]">Timetable slots configured by HOD will automatically reflect here.</p>
               </div>
             ) : (
-              <>
-                <div className="md:hidden divide-y divide-slate-100 mt-2">
-                  {activeDaySlots.map((slot) => (
-                    <div key={slot.id} className="py-3 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-mono font-semibold text-teal-800 bg-teal-50 px-2 py-0.5 rounded-md">
-                          {slot.time}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
-                          <MapPin className="w-2.5 h-2.5 text-slate-400" />
-                          {slot.room}
-                        </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5 mt-3">
+                {activeDaySlots.map((slot) => {
+                  const tone = getSlotTone(slot.subject_code || slot.subject);
+                  return (
+                    <div
+                      key={slot.id}
+                      className={`rounded-xl border ${tone.border} ${tone.bg} p-3 flex flex-col justify-between min-h-[122px]`}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-bold ${tone.codeBg}`}>
+                            {slot.subject_code || `P${slot.periodNum}`}
+                          </span>
+                          <span className="text-[9.5px] font-mono font-bold text-slate-600">
+                            P{slot.periodNum} · {slot.time}
+                          </span>
+                        </div>
+                        <p className="text-xs font-bold text-slate-900 leading-snug line-clamp-2">
+                          {slot.subject}
+                        </p>
                       </div>
-                      <div className="font-bold text-xs text-slate-900">
-                        {slot.subject}{' '}
-                        {slot.subject_code && (
-                          <span className="text-[10px] font-mono font-normal text-slate-400">({slot.subject_code})</span>
+
+                      <div className="pt-1.5 border-t border-black/5 space-y-0.5 text-[10.5px] text-slate-700">
+                        {slot.faculty && (
+                          <p className="font-medium truncate">{slot.faculty}</p>
+                        )}
+                        {slot.room && (
+                          <span className="inline-flex items-center gap-1 text-[9.5px] font-mono font-bold text-slate-700">
+                            <MapPin className="w-2.5 h-2.5 text-[#085447] shrink-0" />
+                            {slot.room}
+                          </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        {slot.faculty}
-                      </div>
                     </div>
-                  ))}
-                </div>
-
-                <div className="hidden md:block overflow-x-auto mt-3">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-100 text-[10px] uppercase tracking-wider text-slate-400 font-bold">
-                        <th className="py-2.5 px-2">Time</th>
-                        <th className="py-2.5 px-3">Subject / Paper</th>
-                        <th className="py-2.5 px-3">Faculty Instructor</th>
-                        <th className="py-2.5 px-2 text-center">Classroom</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                      {activeDaySlots.map((slot) => (
-                        <tr key={slot.id} className="hover:bg-slate-50/60 transition">
-                          <td className="py-3 px-2 text-slate-500 font-mono text-[11px] whitespace-nowrap">
-                            {slot.time}
-                          </td>
-                          <td className="py-3 px-3">
-                            <div className="font-bold text-slate-900">{slot.subject}</div>
-                            {slot.subject_code && (
-                              <div className="text-[10px] font-mono text-slate-400">{slot.subject_code}</div>
-                            )}
-                          </td>
-                          <td className="py-3 px-3 text-slate-700">
-                            {slot.faculty}
-                          </td>
-                          <td className="py-3 px-2 text-center">
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
-                              <MapPin className="w-2.5 h-2.5 text-slate-400" />
-                              {slot.room}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
+                  );
+                })}
+              </div>
             )}
           </div>
 

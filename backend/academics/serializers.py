@@ -326,11 +326,11 @@ class AcademicClassSerializer(serializers.ModelSerializer):
             'year_display',
             'class_teacher',
             'class_teacher_name',
+            'active_semester',
+            'active_semesters',
             'is_active',
-            'created_at',
-            'updated_at',
         ]
-        read_only_fields = ['id', 'class_teacher', 'class_teacher_name', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'class_teacher', 'class_teacher_name']
 
     def get_class_teacher_name(self, obj):
         if not obj.class_teacher_id:

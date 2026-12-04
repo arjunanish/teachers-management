@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
+import MarksResultSheet from '../../../components/marks/MarksResultSheet';
 
 export default function HodStudentProfile() {
   const navigate = useNavigate();
@@ -1035,6 +1036,16 @@ export default function HodStudentProfile() {
               </table>
             </div>
           </div>
+
+          {/* FYUGP Official Result Sheet (CCA & ESE) */}
+          <MarksResultSheet
+            studentId={selectedStudentTargetId}
+            initialSemester={activeCohort?.sem_number ? String(activeCohort.sem_number) : 'ALL'}
+            initialSubjectId="ALL"
+            allowSubjectFilter={true}
+            allowAllSemesters={true}
+            title="FYUGP Marks & Result Sheet (CCA & ESE)"
+          />
 
           {/* 3 Columns: Lectures, Notes & Disciplinary */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

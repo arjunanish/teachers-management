@@ -1,353 +1,338 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  Calendar,
   Clock,
   Printer,
   Search,
-  ChevronDown,
+  RefreshCw,
   Loader2,
-  BookOpen,
   MapPin,
   User,
-  AlertCircle
 } from 'lucide-react';
-import apiClient from '../../api/client';
+import { teacherService } from '../../api/teacherService';
+import SquareTimetableGrid, {
+  WEEK_DAYS,
+  normalizeSlotFields,
+  getSlotTone,
+} from '../../components/timetable/SquareTimetableGrid';
+
+const getTodayDayCode = () => {
+  const map = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+  const code = map[new Date().getDay()];
+  return ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'].includes(code) ? code : 'MON';
+};
 
 export default function TeacherTimetable() {
   const [slots, setSlots] = useState([]);
-  const [classInfo, setClassInfo] = useState({
-    name: 'BCA Semester 3 · Section A',
-    short_name: 'BCA S3 - A',
-    academic_year: '2026-27'
-  });
+  const [periods, setPeriods] = useState([]);
+  const [classInfo, setClassInfo] = useState(null);
   const [availableClasses, setAvailableClasses] = useState([]);
   const [selectedClassId, setSelectedClassId] = useState('');
-  const [loading, setLoading] = useState(true);
-
-  // Filters State
-  const [selectedDay, setSelectedDay] = useState('Monday');
+  const [selectedYear, setSelectedYear] = useState('ALL');
+  const [selectedSemester, setSelectedSemester] = useState('ALL');
+  const [selectedDay, setSelectedDay] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  // Defined Period Timings
-  const PERIODS = [
-    { num: 1, label: 'P1', time: '09:00–09:50', rawStart: '09:00', rawEnd: '09:50' },
-    { num: 2, label: 'P2', time: '09:50–10:40', rawStart: '09:50', rawEnd: '10:40' },
-    { num: 3, label: 'P3', time: '10:50–11:40', rawStart: '10:50', rawEnd: '11:40' },
-    { num: 4, label: 'P4', time: '11:40–12:30', rawStart: '11:40', rawEnd: '12:30' },
-    { num: 5, label: 'P5', time: '13:15–14:05', rawStart: '13:15', rawEnd: '14:05' },
-    { num: 6, label: 'P6', time: '14:05–14:55', rawStart: '14:05', rawEnd: '14:55' }
-  ];
-
-  const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-
-  const DAY_CODE_MAP = {
-    MON: 'Monday',
-    TUE: 'Tuesday',
-    WED: 'Wednesday',
-    THU: 'Thursday',
-    FRI: 'Friday',
-    SAT: 'Saturday',
-    Monday: 'MON',
-    Tuesday: 'TUE',
-    Wednesday: 'WED',
-    Thursday: 'THU',
-    Friday: 'FRI',
-    Saturday: 'SAT'
-  };
-
-  // Set today's day by default (Monday to Friday)
-  useEffect(() => {
-    const dayIndex = new Date().getDay(); // 0 is Sun, 1 is Mon, 5 is Fri
-    const dayNames = ['Monday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Monday'];
-    setSelectedDay(dayNames[dayIndex] || 'Monday');
-  }, []);
-
-  // Fetch Class Timetable Slots from Backend API
-  const loadTimetableData = async () => {
+  const loadTimetableData = useCallback(async () => {
     try {
       setLoading(true);
-      const [slotsRes, classRes] = await Promise.all([
-        apiClient.get('/timetable/slots/', {
-          params: selectedClassId ? { academic_class: selectedClassId } : {}
-        }),
-        apiClient.get('/timetable/slots/class-details/').catch(() => null)
+      setError('');
+      const slotParams = { scope: 'class_teacher' };
+      if (selectedClassId) slotParams.academic_class = selectedClassId;
+
+      const classDetailsParams = { scope: 'class_teacher' };
+      if (selectedClassId) classDetailsParams.class_id = selectedClassId;
+
+      const [slotsRes, periodsRes, classDetailsRes] = await Promise.all([
+        teacherService.getTimetableSlots(slotParams),
+        teacherService.getPeriods(),
+        teacherService.getTimetableClassDetails(classDetailsParams).catch(() => null),
       ]);
 
-      const slotsData = Array.isArray(slotsRes.data)
-        ? slotsRes.data
-        : slotsRes.data?.results || [];
-      setSlots(slotsData);
+      setSlots(Array.isArray(slotsRes) ? slotsRes : slotsRes?.results || []);
+      setPeriods(Array.isArray(periodsRes) ? periodsRes : periodsRes?.results || []);
 
-      if (classRes?.data?.current_class) {
-        setClassInfo(classRes.data.current_class);
-        setAvailableClasses(classRes.data.available_classes || []);
+      if (classDetailsRes?.current_class) {
+        setClassInfo(classDetailsRes.current_class);
+      }
+      if (Array.isArray(classDetailsRes?.available_classes)) {
+        setAvailableClasses(classDetailsRes.available_classes);
       }
     } catch (err) {
-      console.error('Failed to load timetable:', err);
+      console.error('Failed to load class timetable:', err);
+      setError(err?.response?.data?.detail || 'Failed to load class timetable.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedClassId]);
 
   useEffect(() => {
     loadTimetableData();
-  }, [selectedClassId]);
+  }, [loadTimetableData]);
 
-  // Handle Timetable Printing
-  const handlePrint = () => {
-    window.print();
-  };
-
-  // 1. Matrix Grid Mapping: [Day][PeriodNumber] -> Slot Data
-  const gridMatrix = useMemo(() => {
-    const matrix = {
-      Monday: {},
-      Tuesday: {},
-      Wednesday: {},
-      Thursday: {},
-      Friday: {}
-    };
-
+  const yearOptions = useMemo(() => {
+    const map = new Map();
+    availableClasses.forEach((c) => {
+      if (c.year_number) map.set(Number(c.year_number), c.year_display || `${c.year_number} Year`);
+    });
     slots.forEach((s) => {
-      const pDetail = s.period_detail || {};
-      const dayCode = pDetail.day_of_week || s.day_of_week;
-      const dayName = DAY_CODE_MAP[dayCode] || dayCode;
-      const pNum = pDetail.period_number || s.period_number;
-
-      if (matrix[dayName] && pNum) {
-        matrix[dayName][pNum] = s;
+      if (s.year_number && !map.has(Number(s.year_number))) {
+        map.set(Number(s.year_number), s.year_display || `${s.year_number} Year`);
       }
     });
+    return Array.from(map.entries())
+      .map(([value, label]) => ({ value: String(value), label }))
+      .sort((a, b) => Number(a.value) - Number(b.value));
+  }, [availableClasses, slots]);
 
-    return matrix;
-  }, [slots]);
-
-  // 2. Filtered Detailed Periods for Selected Day
-  const detailedPeriods = useMemo(() => {
-    return PERIODS.map((p) => {
-      const slot = gridMatrix[selectedDay]?.[p.num];
-      return {
-        periodNumber: p.num,
-        periodLabel: p.label,
-        time: p.time,
-        subject: slot?.subject_name || slot?.teacher_assignment?.subject?.name || 'Class activity',
-        subjectCode: slot?.subject_code || slot?.teacher_assignment?.subject?.code || '',
-        faculty: slot?.teacher_name || 'Class Teacher',
-        classroom: slot?.classroom_number || slot?.classroom?.room_number || 'B-203'
-      };
-    }).filter((item) => {
-      if (!searchQuery.trim()) return true;
-      const q = searchQuery.toLowerCase().trim();
-      return (
-        item.subject.toLowerCase().includes(q) ||
-        item.faculty.toLowerCase().includes(q) ||
-        item.classroom.toLowerCase().includes(q)
-      );
+  const semesterOptions = useMemo(() => {
+    const set = new Set();
+    (classInfo?.semesters || []).forEach((s) => set.add(Number(s)));
+    slots.forEach((s) => {
+      if (selectedYear !== 'ALL' && String(s.year_number) !== selectedYear) return;
+      if (s.semester_number) set.add(Number(s.semester_number));
     });
-  }, [selectedDay, gridMatrix, searchQuery]);
+    return Array.from(set).filter((n) => !Number.isNaN(n)).sort((a, b) => a - b);
+  }, [classInfo, slots, selectedYear]);
 
-  if (loading) {
+  const filteredSlots = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return slots.filter((s) => {
+      if (selectedYear !== 'ALL' && String(s.year_number) !== selectedYear) return false;
+      if (selectedSemester !== 'ALL' && s.semester_number && String(s.semester_number) !== selectedSemester) {
+        return false;
+      }
+      if (q) {
+        const subCode = (s.subject_code || '').toLowerCase();
+        const subName = (s.subject_name || '').toLowerCase();
+        const teacher = (s.teacher_name || '').toLowerCase();
+        const room = (s.classroom_number || '').toLowerCase();
+        if (!subCode.includes(q) && !subName.includes(q) && !teacher.includes(q) && !room.includes(q)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [slots, selectedYear, selectedSemester, searchQuery]);
+
+  const todayCode = getTodayDayCode();
+  const todayLabel = WEEK_DAYS.find((d) => d.code === todayCode)?.label || todayCode;
+  const todaySlots = useMemo(() => {
+    return filteredSlots
+      .map(normalizeSlotFields)
+      .filter((n) => n.dayCode === todayCode)
+      .sort((a, b) => a.periodNumber - b.periodNumber);
+  }, [filteredSlots, todayCode]);
+
+  if (loading && slots.length === 0) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-20 flex flex-col items-center justify-center space-y-3">
         <Loader2 className="w-8 h-8 text-[#085447] animate-spin" />
-        <span className="text-xs font-bold text-slate-500">Loading complete class timetable...</span>
+        <span className="text-xs font-bold text-slate-500">Loading class timetable...</span>
       </div>
     );
   }
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16 font-sans text-slate-800">
-      {/* Print-Only Header (Visible only when printing) */}
-      <div className="hidden print:block text-center pb-4 border-b border-slate-300">
-        <h1 className="text-xl font-bold uppercase tracking-wider text-slate-900">CHMM College for Advanced Studies</h1>
-        <h2 className="text-sm font-semibold text-slate-700 mt-1">Weekly Teaching Schedule · {classInfo.name}</h2>
-        <p className="text-xs text-slate-500">Academic Year 2026–27 · Effective from 01 Oct 2026</p>
-      </div>
-
-      {/* Screen Top Header (Hidden in Print) */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
+    <div className="space-y-5 max-w-7xl mx-auto pb-16 font-sans text-slate-800">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
         <div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight">Timetable</h1>
-          <p className="text-xs text-slate-500 mt-1">
-            {classInfo.name} · Effective 01 Oct 2026 · Weekly teaching schedule
+          <p className="text-[10px] font-bold uppercase tracking-wider text-[#085447]">
+            {classInfo?.name || 'Class Teacher Portal'}
+            {classInfo?.academic_year ? ` · ${classInfo.academic_year}` : ''}
+          </p>
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+            Class Timetable
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Live weekly schedule for your assigned class cohort, synced with HOD timetable updates.
           </p>
         </div>
 
-        <button
-          onClick={handlePrint}
-          className="px-4 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-2 self-start sm:self-auto cursor-pointer"
-        >
-          <Printer className="w-3.5 h-3.5 text-slate-500" />
-          <span>Print timetable</span>
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={loadTimetableData}
+            disabled={loading}
+            className="px-3 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="px-4 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-2 cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5 text-slate-500" />
+            <span>Print</span>
+          </button>
+        </div>
       </div>
 
-      {/* 1. Weekly Class Schedule (Top Matrix Table) */}
-      <div className="bg-white rounded-2xl border border-slate-200/90 p-6 shadow-xs space-y-4 print:border-none print:shadow-none print:p-0">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 print:hidden">
+      {error && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-800">
+          {error}
+        </div>
+      )}
+
+      {/* Today's Class Periods Strip */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-3">
+        <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-sm font-bold text-slate-900">Weekly class schedule</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Monday–Friday · 09:00–14:55 · Break 10:40–10:50 · Lunch 12:30–13:15
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+              <Clock className="w-4 h-4 text-[#085447]" />
+              Today&apos;s Class Periods ({todayLabel})
+            </h2>
+            <p className="text-[11px] text-slate-500">
+              {classInfo?.name ? `${classInfo.name} · ` : ''}Periods scheduled for {todayLabel}
             </p>
           </div>
-
-          <div className="flex items-center gap-1.5 px-3 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200/80 rounded-lg text-xs font-bold font-mono self-start sm:self-auto">
-            <Calendar className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Week of 05 Oct</span>
-          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold">
+            {todaySlots.length} {todaySlots.length === 1 ? 'period' : 'periods'}
+          </span>
         </div>
 
-        {/* Matrix Grid */}
-        <div className="rounded-xl border border-slate-200 overflow-hidden text-xs">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead className="bg-slate-50/70 border-b border-slate-200 text-[11px] font-bold text-slate-500">
-                <tr>
-                  <th className="py-3 px-4 w-28 font-bold text-slate-700">Day</th>
-                  {PERIODS.map((p) => (
-                    <th key={p.num} className="py-3 px-3 text-center border-l border-slate-100 font-bold whitespace-nowrap">
-                      {p.label} · {p.time}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {DAYS.map((day) => (
-                  <tr
-                    key={day}
-                    onClick={() => setSelectedDay(day)}
-                    className={`transition cursor-pointer ${
-                      selectedDay === day
-                        ? 'bg-emerald-50/40 font-semibold'
-                        : 'hover:bg-slate-50/60'
-                    }`}
-                  >
-                    <td className="py-3.5 px-4 font-bold text-slate-800 whitespace-nowrap">
-                      {day}
-                    </td>
-
-                    {PERIODS.map((p) => {
-                      const slot = gridMatrix[day]?.[p.num];
-                      const subName = slot?.subject_name || slot?.teacher_assignment?.subject?.name;
-
-                      return (
-                        <td
-                          key={p.num}
-                          className="py-3.5 px-3 text-center border-l border-slate-100 font-medium text-slate-700 whitespace-nowrap"
-                        >
-                          {subName ? (
-                            <span className="hover:text-emerald-800 transition">
-                              {subName}
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">Class activity</span>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {todaySlots.length === 0 ? (
+          <p className="py-5 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+            No class periods scheduled on {todayLabel}.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-3">
+            {todaySlots.map((item) => {
+              const tone = getSlotTone(item.subjectCode || item.subjectName);
+              return (
+                <div
+                  key={`ct-today-${item.id}`}
+                  className={`rounded-2xl border ${tone.border} ${tone.bg} p-3.5 flex flex-col justify-between min-h-[124px]`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-bold ${tone.codeBg}`}>
+                        {item.subjectCode || `P${item.periodNumber}`}
+                      </span>
+                      <span className="text-[10px] font-mono font-bold text-slate-600">
+                        P{item.periodNumber} · {item.timeRange}
+                      </span>
+                    </div>
+                    <p className="text-xs font-bold text-slate-900 leading-snug line-clamp-2">
+                      {item.subjectName}
+                    </p>
+                  </div>
+                  <div className="pt-2 border-t border-black/5 space-y-1 text-[10.5px] text-slate-700">
+                    {item.teacherName && (
+                      <div className="flex items-center gap-1 font-medium truncate">
+                        <User className="w-3 h-3 text-slate-400 shrink-0" />
+                        <span className="truncate">{item.teacherName}</span>
+                      </div>
+                    )}
+                    {item.classroom && (
+                      <div className="flex items-center gap-1 font-mono font-bold text-slate-700 truncate">
+                        <MapPin className="w-3 h-3 text-[#085447] shrink-0" />
+                        <span>{item.classroom}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
-        </div>
+        )}
       </div>
 
-      {/* 2. Filter Bar & Detailed Day Breakdown (Bottom Section) */}
-      <div className="space-y-4 pt-1">
-        {/* Controls Row */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+      {/* Filters & Square-Box Weekly Grid */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
           <div className="flex flex-wrap items-center gap-2.5 flex-1">
-            {/* Search Input */}
-            <div className="relative flex-1 min-w-[200px] max-w-sm">
+            <div className="relative flex-1 min-w-[180px] max-w-xs">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Search subject or faculty"
+                placeholder="Search subject, faculty, room..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-8 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium outline-none focus:border-[#085447] shadow-xs"
+                className="w-full pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:border-[#085447]"
               />
             </div>
 
-            {/* Day Selector Dropdown */}
-            <div className="relative">
-              <select
-                value={selectedDay}
-                onChange={(e) => setSelectedDay(e.target.value)}
-                className="appearance-none pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-pointer shadow-xs focus:border-[#085447]"
-              >
-                {DAYS.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
-
-            {/* Class Dropdown */}
-            <div className="relative">
+            {availableClasses.length > 1 && (
               <select
                 value={selectedClassId}
                 onChange={(e) => setSelectedClassId(e.target.value)}
-                className="appearance-none pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none cursor-pointer shadow-xs focus:border-[#085447]"
+                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:border-[#085447] cursor-pointer"
               >
-                <option value="">{classInfo.short_name || 'BCA S3 - A'}</option>
+                <option value="">All Assigned Classes</option>
                 {availableClasses.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
                   </option>
                 ))}
               </select>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
+            )}
+
+            {yearOptions.length > 1 && (
+              <select
+                value={selectedYear}
+                onChange={(e) => {
+                  setSelectedYear(e.target.value);
+                  setSelectedSemester('ALL');
+                }}
+                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:border-[#085447] cursor-pointer"
+              >
+                <option value="ALL">All Years</option>
+                {yearOptions.map((y) => (
+                  <option key={y.value} value={y.value}>
+                    {y.label}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {semesterOptions.length > 0 && (
+              <select
+                value={selectedSemester}
+                onChange={(e) => setSelectedSemester(e.target.value)}
+                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:border-[#085447] cursor-pointer"
+              >
+                <option value="ALL">All Semesters</option>
+                {semesterOptions.map((sem) => (
+                  <option key={sem} value={String(sem)}>
+                    Semester {sem}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <select
+              value={selectedDay}
+              onChange={(e) => setSelectedDay(e.target.value)}
+              className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:border-[#085447] cursor-pointer"
+            >
+              <option value="ALL">Full Week</option>
+              {WEEK_DAYS.slice(0, 5).map((d) => (
+                <option key={d.code} value={d.code}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
           </div>
 
-          {/* Periods & Duration Summary */}
-          <div className="text-xs font-medium text-slate-500 self-end sm:self-auto">
-            {detailedPeriods.length} periods · 5 hours
-          </div>
+          <span className="text-xs font-semibold text-slate-500">
+            {filteredSlots.length} scheduled {filteredSlots.length === 1 ? 'period' : 'periods'}
+          </span>
         </div>
 
-        {/* Detailed Periods Table */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50/70 border-b border-slate-200 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                <tr>
-                  <th className="py-3 px-4 w-28">Day</th>
-                  <th className="py-3 px-4 w-20">Period</th>
-                  <th className="py-3 px-4 w-32">Time</th>
-                  <th className="py-3 px-4">Subject</th>
-                  <th className="py-3 px-4">Faculty</th>
-                  <th className="py-3 px-4 w-28">Classroom</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {detailedPeriods.length === 0 ? (
-                  <tr>
-                    <td colSpan="6" className="py-12 text-center text-slate-400 font-medium">
-                      No periods found for {selectedDay} matching your search.
-                    </td>
-                  </tr>
-                ) : (
-                  detailedPeriods.map((row, idx) => (
-                    <tr key={idx} className="hover:bg-slate-50/60 transition">
-                      <td className="py-3 px-4 text-slate-700 font-medium">{selectedDay}</td>
-                      <td className="py-3 px-4 font-bold text-slate-900">{row.periodLabel}</td>
-                      <td className="py-3 px-4 font-mono text-slate-500 text-[11px]">{row.time}</td>
-                      <td className="py-3 px-4 font-bold text-slate-900">{row.subject}</td>
-                      <td className="py-3 px-4 text-slate-700 font-medium">{row.faculty}</td>
-                      <td className="py-3 px-4 font-mono font-semibold text-slate-700">{row.classroom}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <SquareTimetableGrid
+          slots={filteredSlots}
+          periods={periods}
+          selectedDay={selectedDay}
+          onSelectDay={(dayCode) => setSelectedDay((prev) => (prev === dayCode ? 'ALL' : dayCode))}
+          showTeacher={true}
+          showClassLabel={availableClasses.length > 1}
+          emptyLabel="No Period"
+        />
       </div>
     </div>
   );

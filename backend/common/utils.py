@@ -97,3 +97,52 @@ def ensure_hod_teacher_profile(user, department):
             except Exception:
                 pass
     return profile
+
+
+def get_admin_enabled_semesters_for_class(academic_class, role_key=None):
+    """
+    Returns sorted list of semester numbers explicitly enabled by System Admin
+    for the given AcademicClass (and optional portal role key such as
+    'HOD', 'CLASS_TEACHER', 'SUBJECT_TEACHER', 'STUDENT', 'PARENT', 'PRINCIPAL').
+    Returns an empty list when Admin has not enabled any semesters or the
+    cohort/year is inactive/archived.
+    """
+    if not academic_class or not getattr(academic_class, 'is_active', True):
+        return []
+
+    ay = getattr(academic_class, 'academic_year', None)
+    if ay and getattr(ay, 'is_archived', False):
+        return []
+
+    raw_active = getattr(academic_class, 'active_semesters', None)
+    if not isinstance(raw_active, list) or not raw_active:
+        return []
+
+    sem_nums = sorted({int(s) for s in raw_active if str(s).isdigit()})
+    if not sem_nums:
+        return []
+
+    if not role_key:
+        return sem_nums
+
+    cfg = getattr(academic_class, 'portal_sync_config', None) or {}
+    sem_roles = cfg.get('semester_roles') if isinstance(cfg, dict) else None
+    if not isinstance(sem_roles, dict):
+        return sem_nums
+
+    norm_role = str(role_key).upper().strip()
+    allowed = []
+    for s in sem_nums:
+        roles_for_sem = sem_roles.get(str(s))
+        if roles_for_sem is None or norm_role in roles_for_sem:
+            allowed.append(s)
+    return allowed
+
+
+def is_semester_enabled_by_admin(academic_class, semester_number, role_key=None):
+    """Checks whether a specific semester_number is enabled by Admin for the class/role."""
+    if semester_number is None or not str(semester_number).isdigit():
+        return False
+    return int(semester_number) in get_admin_enabled_semesters_for_class(
+        academic_class, role_key=role_key
+    )

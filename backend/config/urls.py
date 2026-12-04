@@ -31,6 +31,7 @@ urlpatterns = [
     path('api/v1/attendance/', include('attendance.urls')),
     path('api/v1/students/', include('students.urls')),
     path('api/v1/grading/', include('grading.urls')),
+    path('api/v1/marks/', include('grading.urls')),
     path('api/v1/analytics/', include('analytics.urls')),
     path('api/v1/notifications/', include('notifications.urls')),
     path('api/v1/principal-portal/', include(principal_router.urls)),

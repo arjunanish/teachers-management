@@ -12,7 +12,7 @@ from rest_framework.exceptions import PermissionDenied
 from accounts.models import CustomUser
 from academics.models import AcademicClass, CourseBasket
 from faculty.models import TeacherAssignment
-from common.utils import get_active_hod_department
+from common.utils import get_active_hod_department, get_admin_enabled_semesters_for_class
 from timetable.models import TimetableSlot
 from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
 from ..models import AttendanceSession, AttendanceRecord
@@ -59,8 +59,10 @@ def _resolve_assignment_semester(assignment):
     sub = getattr(assignment, 'subject', None)
     ac = getattr(assignment, 'academic_class', None)
     basket_item = getattr(assignment, 'course_basket_item', None)
+    basket = getattr(basket_item, 'course_basket', None) if basket_item else None
     sem = (
-        getattr(basket_item, 'semester_number', None)
+        getattr(basket, 'semester_number', None)
+        or getattr(basket_item, 'semester_number', None)
         or getattr(sub, 'semester_number', None)
         or (getattr(ac, 'active_semester', None) if ac else None)
         or ((ac.year_number * 2 - 1) if (ac and ac.year_number) else 1)
@@ -880,6 +882,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         user = request.user
         assignments_qs = TeacherAssignment.objects.filter(
             is_active=True
+        ).filter(
+            Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
         ).select_related(
             'teacher__user',
             'subject',
@@ -888,22 +892,54 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             'course_basket_item__course_basket'
         )
 
+        role_key = None
         if user.role == CustomUser.Role.TEACHER:
             assignments_qs = assignments_qs.filter(teacher__user=user)
+            scope_param = str(request.query_params.get('scope') or '').lower().strip()
+            role_key = 'CLASS_TEACHER' if scope_param == 'class_teacher' else 'SUBJECT_TEACHER'
         elif user.role == CustomUser.Role.HOD:
-            dept = get_active_hod_department(user, raise_exception=True)
-            assignments_qs = assignments_qs.filter(academic_class__course__department=dept)
-        elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            scope_param = str(request.query_params.get('scope') or '').lower().strip()
+            if scope_param == 'subject_teacher':
+                assignments_qs = assignments_qs.filter(teacher__user=user)
+                role_key = 'SUBJECT_TEACHER'
+            else:
+                dept = get_active_hod_department(user, raise_exception=True)
+                assignments_qs = assignments_qs.filter(academic_class__course__department=dept)
+                role_key = 'HOD'
+        elif user.role == CustomUser.Role.PRINCIPAL:
+            role_key = 'PRINCIPAL'
+        elif user.role != CustomUser.Role.ADMIN:
             raise PermissionDenied("Not authorized to view subject options.")
 
         options = []
         years_map = {}
         semesters_by_year = {}
+        total_assigned_count = 0
+        inactive_details = []
 
         for a in assignments_qs:
             if not a.subject or not a.academic_class:
                 continue
+            total_assigned_count += 1
             sem_num = _resolve_assignment_semester(a)
+            enabled_sems = get_admin_enabled_semesters_for_class(a.academic_class, role_key=role_key)
+            if sem_num not in enabled_sems:
+                ay = getattr(a.academic_class, 'academic_year', None)
+                if ay and getattr(ay, 'is_archived', False):
+                    reason = f"Batch {ay.name} is archived in Admin settings"
+                elif not getattr(a.academic_class, 'is_active', True):
+                    reason = "Class is currently inactive in Admin settings"
+                else:
+                    reason = f"Semester {sem_num} is currently inactive in Admin settings"
+                inactive_details.append({
+                    "assignment_id": a.id,
+                    "subject_code": a.subject.code,
+                    "subject_name": a.subject.name,
+                    "class_name": str(a.academic_class),
+                    "semester_number": sem_num,
+                    "reason": reason,
+                })
+                continue
             yr_num = _resolve_assignment_year(a, sem_num)
             is_open = _is_assignment_attendance_open(a)
             course_code = a.academic_class.course.code if a.academic_class.course else ""
@@ -924,6 +960,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 "semester_label": f"Semester {sem_num}",
                 "is_elective": bool(a.course_basket_item_id),
                 "paper_type": a.course_basket_item.paper_type if a.course_basket_item else "CORE",
+                "credits": getattr(a.subject, 'credits', 4) or 4,
+                "subject_type": getattr(a.subject, 'subject_type', 'THEORY'),
                 "is_attendance_enabled": is_open,
             }
             options.append(item)
@@ -948,10 +986,24 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             elif is_open:
                 semesters_by_year[sem_key]["is_attendance_enabled"] = True
 
+        status_message = ""
+        if not options:
+            if total_assigned_count > 0:
+                status_message = (
+                    "Your assigned subjects belong to semesters currently disabled or archived "
+                    "in Admin Batch & Semester Settings."
+                )
+            else:
+                status_message = "No active subject allocations are currently assigned to your account."
+
         return Response({
             "years": sorted(years_map.values(), key=lambda x: x["year_number"]),
             "semesters": sorted(semesters_by_year.values(), key=lambda x: (x["year_number"], x["semester_number"])),
             "subjects": options,
+            "total_assigned_count": total_assigned_count,
+            "disabled_by_admin_count": len(inactive_details),
+            "inactive_details": inactive_details,
+            "status_message": status_message,
         }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'], url_path='subject-roster', permission_classes=[IsAuthenticated])
@@ -1022,6 +1074,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             full_name = (su.get_full_name() or su.username) if su else "Student"
             roster.append({
                 "enrollment_id": enr.id,
+                "student_uuid": str(enr.student.id) if enr.student_id else "",
                 "student_id": getattr(enr.student, 'admission_number', '') or enr.roll_number,
                 "roll_number": enr.roll_number,
                 "name": full_name,

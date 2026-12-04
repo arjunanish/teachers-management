@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { hodService } from '../../api/hodService';
 import { useAuth } from '../../context/AuthContext';
+import SquareTimetableGrid from '../../components/timetable/SquareTimetableGrid';
 
 export default function HodTimetable() {
   const { user } = useAuth();
@@ -32,6 +33,7 @@ export default function HodTimetable() {
   const [periods, setPeriods] = useState([]);
   const [slots, setSlots] = useState([]);
   const [faculty, setFaculty] = useState([]);
+  const [classrooms, setClassrooms] = useState([]);
   const [allocatedSubjects, setAllocatedSubjects] = useState([]);
 
   // Teacher Schedule Datasets
@@ -39,6 +41,7 @@ export default function HodTimetable() {
   const [teacherSlotsLoading, setTeacherSlotsLoading] = useState(false);
 
   // Selectors
+  const [selectedYear, setSelectedYear] = useState('ALL');
   const [selectedClassId, setSelectedClassId] = useState('');
   const [selectedSemester, setSelectedSemester] = useState('1');
   const [selectedTeacherId, setSelectedTeacherId] = useState('');
@@ -47,6 +50,8 @@ export default function HodTimetable() {
   const [loading, setLoading] = useState(true);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [subjectsLoading, setSubjectsLoading] = useState(false);
+  const [isSemesterEnabled, setIsSemesterEnabled] = useState(true);
+  const [disabledReason, setDisabledReason] = useState('');
   const [error, setError] = useState(null);
   const [actionMsg, setActionMsg] = useState(null);
 
@@ -56,8 +61,10 @@ export default function HodTimetable() {
   const [targetPeriod, setTargetPeriod] = useState(null);
   const [targetDay, setTargetDay] = useState('MON');
   const [selectedAssignmentId, setSelectedAssignmentId] = useState('');
+  const [selectedClassroomId, setSelectedClassroomId] = useState('');
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [conflictErrors, setConflictErrors] = useState([]);
+  const [canReplaceConflict, setCanReplaceConflict] = useState(false);
 
   // Period Timings Modal State
   const [isTimingModalOpen, setIsTimingModalOpen] = useState(false);
@@ -78,11 +85,12 @@ export default function HodTimetable() {
       setLoading(true);
       setError(null);
 
-      const [configData, basketsRes, periodsRes, facRes] = await Promise.all([
-        hodService.getTimetableConfig(),
+      const [configData, basketsRes, periodsRes, facRes, roomsRes] = await Promise.all([
+        hodService.getTimetableConfig({ scope: 'hod' }),
         hodService.getCourseBaskets(),
         hodService.getPeriods(),
-        hodService.getFacultyProfiles ? hodService.getFacultyProfiles() : Promise.resolve([])
+        hodService.getFacultyProfiles ? hodService.getFacultyProfiles() : Promise.resolve([]),
+        hodService.getClassrooms ? hodService.getClassrooms().catch(() => []) : Promise.resolve([])
       ]);
 
       if (configData?.department) {
@@ -95,18 +103,28 @@ export default function HodTimetable() {
       const basketList = Array.isArray(basketsRes) ? basketsRes : basketsRes?.results || [];
       const pList = Array.isArray(periodsRes) ? periodsRes : periodsRes?.results || [];
       const fList = Array.isArray(facRes) ? facRes : facRes?.results || [];
+      const rList = Array.isArray(roomsRes) ? roomsRes : (configData?.classrooms || []);
       const cohortList = configData?.cohorts || [];
 
       setBaskets(basketList);
       setPeriods(pList);
       setFaculty(fList);
+      setClassrooms(rList);
       setClasses(cohortList);
+
+      setIsSemesterEnabled(Boolean(configData?.is_semester_enabled ?? (cohortList.some((c) => Array.isArray(c.semesters) && c.semesters.length > 0))));
+      setDisabledReason(configData?.disabled_reason || '');
 
       let defaultClassId = '';
       if (configData?.selected_class?.id) {
         defaultClassId = String(configData.selected_class.id);
-      } else if (cohortList.length > 0) {
-        defaultClassId = String(cohortList[0].id);
+      } else {
+        const enabledCohort = cohortList.find((c) => Array.isArray(c.semesters) && c.semesters.length > 0);
+        if (enabledCohort) {
+          defaultClassId = String(enabledCohort.id);
+        } else if (cohortList.length > 0) {
+          defaultClassId = String(cohortList[0].id);
+        }
       }
       setSelectedClassId(defaultClassId);
 
@@ -125,95 +143,135 @@ export default function HodTimetable() {
     fetchConfig();
   }, []);
 
-  // 2. Active Selected Class Object
-  const activeClass = useMemo(() => {
-    return classes.find(c => String(c.id) === String(selectedClassId)) || classes[0] || null;
-  }, [classes, selectedClassId]);
+  // 2. Year & Cohort Filtering
+  const availableYears = useMemo(() => {
+    const map = new Map();
+    classes.forEach((c) => {
+      if (c.year_number) map.set(Number(c.year_number), c.year_display || `${c.year_number} Year`);
+    });
+    return Array.from(map.entries())
+      .map(([value, label]) => ({ value: String(value), label }))
+      .sort((a, b) => Number(a.value) - Number(b.value));
+  }, [classes]);
 
-  // 3. Dynamic Semesters for Selected Batch (Strict Integer Parsing & Deduplication)
-  const availableSemesters = useMemo(() => {
-    if (!selectedClassId) return [1];
-    const matchingBaskets = baskets.filter(b => 
-      String(b.academic_class || b.academic_class_id) === String(selectedClassId)
-    );
-    const parsedSems = matchingBaskets
-      .map(b => parseInt(b.semester_number, 10))
-      .filter(num => !isNaN(num) && num > 0);
+  const filteredClasses = useMemo(() => {
+    if (selectedYear === 'ALL') return classes;
+    return classes.filter((c) => String(c.year_number) === String(selectedYear));
+  }, [classes, selectedYear]);
 
-    const uniqueSems = Array.from(new Set(parsedSems)).sort((a, b) => a - b);
-    if (uniqueSems.length === 0 && activeClass?.year_number) {
-      const parsedYear = parseInt(activeClass.year_number, 10);
-      const defaultSem = !isNaN(parsedYear) ? parsedYear * 2 - 1 : 1;
-      return [defaultSem];
+  useEffect(() => {
+    if (filteredClasses.length > 0 && !filteredClasses.some((c) => String(c.id) === String(selectedClassId))) {
+      setSelectedClassId(String(filteredClasses[0].id));
     }
-    return uniqueSems.length > 0 ? uniqueSems : [1];
-  }, [baskets, selectedClassId, activeClass]);
+  }, [filteredClasses, selectedClassId]);
+
+  const activeClass = useMemo(() => {
+    return filteredClasses.find(c => String(c.id) === String(selectedClassId)) || filteredClasses[0] || null;
+  }, [filteredClasses, selectedClassId]);
+
+  // 3. Dynamic Semesters for Selected Batch (Strictly Admin-enabled semesters from hod-config)
+  const availableSemesters = useMemo(() => {
+    if (!selectedClassId || !activeClass) return [];
+    if (Array.isArray(activeClass.semesters)) {
+      return [...activeClass.semesters]
+        .map(Number)
+        .filter((n) => !isNaN(n) && n > 0)
+        .sort((a, b) => a - b);
+    }
+    return [];
+  }, [selectedClassId, activeClass]);
 
   useEffect(() => {
     if (availableSemesters.length > 0) {
       if (!selectedSemester || !availableSemesters.includes(Number(selectedSemester))) {
         setSelectedSemester(String(availableSemesters[0]));
       }
+    } else {
+      setSelectedSemester('');
     }
   }, [availableSemesters, selectedSemester]);
 
-  // 4. Fetch Allocated Subjects with Cross-Dept Protection
+  // 4. Fetch Mapped Teacher Assignments (Strict Admin-enabled semester & TeacherAssignment lookup)
   useEffect(() => {
     const fetchAllocatedSubjects = async () => {
-      if (!selectedClassId) {
+      if (!selectedClassId || availableSemesters.length === 0 || !selectedSemester) {
         setAllocatedSubjects([]);
+        setIsSemesterEnabled(false);
+        setDisabledReason(
+          selectedClassId
+            ? 'No semester is currently enabled by System Admin for this cohort. Timetable editing is closed.'
+            : ''
+        );
         return;
       }
       try {
         setSubjectsLoading(true);
         let allocList = [];
 
-        if (typeof hodService.getCourseBasketByContext === 'function') {
-          const res = await hodService.getCourseBasketByContext({
-            academic_class_id: selectedClassId,
-            semester: selectedSemester || '1'
-          });
-          allocList = res?.allocated_subjects || res?.subjects?.filter(s => s.is_allocated) || [];
+        const configRes = await hodService.getTimetableConfig({
+          academic_class: selectedClassId,
+          semester: selectedSemester,
+          scope: 'hod'
+        });
+        const semEnabled = Boolean(configRes?.is_semester_enabled);
+        setIsSemesterEnabled(semEnabled);
+        setDisabledReason(configRes?.disabled_reason || '');
+
+        if (!semEnabled) {
+          setAllocatedSubjects([]);
+          return;
         }
 
-        if (allocList.length === 0) {
-          const configRes = await hodService.getTimetableConfig({
-            academic_class: selectedClassId,
-            semester: selectedSemester || '1'
+        if (Array.isArray(configRes?.allocated_subjects)) {
+          allocList = configRes.allocated_subjects.filter(
+            (a) => Boolean(a.assignment_id && (a.teacher_id || a.assigned_teacher_id))
+          );
+        }
+
+        if (allocList.length === 0 && typeof hodService.getCourseBasketByContext === 'function') {
+          const res = await hodService.getCourseBasketByContext({
+            academic_class_id: selectedClassId,
+            semester: selectedSemester
           });
-          allocList = configRes?.allocated_subjects || [];
+          const rawMapped = res?.mapped_assignments || res?.allocated_subjects || res?.subjects || [];
+          allocList = rawMapped.filter(
+            (s) => Boolean(s.assignment_id && (s.teacher_id || s.assigned_teacher_id))
+          );
         }
 
         setAllocatedSubjects(allocList);
       } catch (err) {
-        console.warn('Context lookup fallback initiated:', err);
-        try {
-          const configRes = await hodService.getTimetableConfig();
-          setAllocatedSubjects(configRes?.allocated_subjects || []);
-        } catch (fallbackErr) {
-          setAllocatedSubjects([]);
-        }
+        console.warn('Timetable allocation lookup error:', err);
+        setAllocatedSubjects([]);
       } finally {
         setSubjectsLoading(false);
       }
     };
 
     fetchAllocatedSubjects();
-  }, [selectedClassId, selectedSemester]);
+  }, [selectedClassId, selectedSemester, availableSemesters]);
 
   // 5. Fetch Class Timetable Slots
   const fetchSlots = async () => {
-    if (!selectedClassId) return;
+    if (!selectedClassId || selectedClassId === 'ALL' || isNaN(Number(selectedClassId))) {
+      setSlots([]);
+      return;
+    }
     try {
       setSlotsLoading(true);
-      const res = await hodService.getTimetableSlots({ 
+      const slotParams = {
         academic_class: selectedClassId,
-        semester: selectedSemester 
-      });
+        scope: 'hod'
+      };
+      if (selectedSemester && !isNaN(Number(selectedSemester))) {
+        slotParams.semester = selectedSemester;
+      }
+      const res = await hodService.getTimetableSlots(slotParams);
       const list = Array.isArray(res) ? res : res?.results || [];
       setSlots(list);
     } catch (err) {
       console.error('Failed to load slots:', err);
+      setSlots([]);
     } finally {
       setSlotsLoading(false);
     }
@@ -225,10 +283,13 @@ export default function HodTimetable() {
 
   // 6. Fetch Teacher Schedule Slots
   const fetchTeacherSlots = async () => {
-    if (!selectedTeacherId) return;
+    if (!selectedTeacherId || selectedTeacherId === 'ALL' || isNaN(Number(selectedTeacherId))) {
+      setTeacherSlots([]);
+      return;
+    }
     try {
       setTeacherSlotsLoading(true);
-      const res = await hodService.getTimetableSlots({ teacher_id: selectedTeacherId });
+      const res = await hodService.getTimetableSlots({ teacher_id: selectedTeacherId, scope: 'hod' });
       const list = Array.isArray(res) ? res : res?.results || [];
       setTeacherSlots(list);
     } catch (err) {
@@ -301,7 +362,9 @@ export default function HodTimetable() {
     const matched = periods.find(p => p.day_of_week === dayCode && p.period_number === periodObj.period_number);
     setTargetPeriod(matched || periodObj);
     setSelectedAssignmentId('');
+    setSelectedClassroomId('');
     setConflictErrors([]);
+    setCanReplaceConflict(false);
     setIsModalOpen(true);
   };
 
@@ -315,25 +378,27 @@ export default function HodTimetable() {
     }
     const assignId = slot.teacher_assignment?.id || slot.teacher_assignment;
     setSelectedAssignmentId(String(assignId || ''));
+    setSelectedClassroomId(slot.classroom ? String(slot.classroom) : '');
     setConflictErrors([]);
+    setCanReplaceConflict(false);
     setIsModalOpen(true);
   };
 
-  const handleSubmitSlot = async (e) => {
-    e.preventDefault();
+  const submitSlot = async ({ replaceExisting = false } = {}) => {
     if (!targetPeriod?.id || !selectedAssignmentId || !selectedClassId) return;
 
     try {
       setFormSubmitting(true);
       setConflictErrors([]);
+      setCanReplaceConflict(false);
 
       const matchedAssigned = allocatedSubjects.find(
-        a => String(a.assignment_id || a.id) === String(selectedAssignmentId)
+        a => String(a.assignment_id) === String(selectedAssignmentId)
       );
 
-      if (matchedAssigned && matchedAssigned.is_schedulable === false) {
+      if (matchedAssigned && matchedAssigned.is_cross_department && matchedAssigned.approval_status === 'REJECTED') {
         setConflictErrors([
-          `Cannot schedule ${matchedAssigned.teacher_name}. This allocation is currently '${matchedAssigned.approval_status}' awaiting approval from ${matchedAssigned.teacher_department || 'Home Department'}.`
+          `Cannot schedule ${matchedAssigned.teacher_name}. This cross-department allocation was rejected by ${matchedAssigned.teacher_department || 'Home Department'}.`
         ]);
         setFormSubmitting(false);
         return;
@@ -342,44 +407,82 @@ export default function HodTimetable() {
       const payload = {
         period: Number(targetPeriod.id),
         slot_type: 'CORE',
-        academic_class: Number(selectedClassId),
+        academic_class: Number(matchedAssigned?.assignment_class_id || selectedClassId),
         teacher_assignment: Number(selectedAssignmentId),
         course_basket_item: matchedAssigned?.course_basket_item_id || matchedAssigned?.basket_item_id || null,
-        classroom: null,
-        is_active: true
+        classroom: selectedClassroomId ? Number(selectedClassroomId) : null,
+        is_active: true,
+        replace_existing: Boolean(replaceExisting),
       };
 
+      let savedSlot = null;
       if (editingSlot?.id) {
-        await hodService.updateTimetableSlot(editingSlot.id, payload);
-        setActionMsg({ type: 'success', text: 'Timetable slot updated successfully.' });
+        savedSlot = await hodService.updateTimetableSlot(editingSlot.id, payload);
       } else {
-        await hodService.createTimetableSlot(payload);
-        setActionMsg({ type: 'success', text: 'Lecture slot scheduled successfully.' });
+        savedSlot = await hodService.createTimetableSlot(payload);
       }
 
+      const isPendingCross = Boolean(
+        savedSlot?.is_pending_approval ||
+        savedSlot?.is_active === false ||
+        (matchedAssigned?.is_cross_department && matchedAssigned?.approval_status !== 'APPROVED')
+      );
+      setActionMsg({
+        type: 'success',
+        text: isPendingCross
+          ? `Slot saved in PENDING state and routed to ${matchedAssigned?.teacher_department || 'target'} HOD for approval.`
+          : editingSlot?.id || replaceExisting
+          ? 'Timetable slot updated successfully.'
+          : 'Lecture slot scheduled successfully.',
+      });
+
       setIsModalOpen(false);
-      await fetchSlots();
+      window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
+      if (
+        matchedAssigned?.assignment_class_id &&
+        String(matchedAssigned.assignment_class_id) !== String(selectedClassId)
+      ) {
+        setSelectedClassId(String(matchedAssigned.assignment_class_id));
+      } else {
+        await fetchSlots();
+      }
       if (viewMode === 'teacher') await fetchTeacherSlots();
-      setTimeout(() => setActionMsg(null), 4000);
+      setTimeout(() => setActionMsg(null), 5000);
     } catch (err) {
       const resData = err.response?.data;
       const parsedErrors = [];
-      if (typeof resData === 'string') parsedErrors.push(resData);
-      else if (resData?.detail) parsedErrors.push(resData.detail);
-      else if (resData?.teacher_assignment) {
+      let allowReplace = Boolean(resData?.can_replace);
+
+      if (Array.isArray(resData?.conflicts) && resData.conflicts.length > 0) {
+        resData.conflicts.forEach((c) => {
+          if (c?.message) parsedErrors.push(c.message);
+          if (c?.can_replace) allowReplace = true;
+        });
+      } else if (typeof resData === 'string') {
+        parsedErrors.push(resData);
+      } else if (resData?.detail) {
+        parsedErrors.push(resData.detail);
+      } else if (resData?.teacher_assignment) {
         parsedErrors.push(Array.isArray(resData.teacher_assignment) ? resData.teacher_assignment.join(', ') : resData.teacher_assignment);
-      }
-      else if (resData?.non_field_errors) parsedErrors.push(...resData.non_field_errors);
-      else if (resData && typeof resData === 'object') {
+      } else if (resData?.non_field_errors) {
+        parsedErrors.push(...resData.non_field_errors);
+      } else if (resData && typeof resData === 'object') {
         Object.entries(resData).forEach(([field, msg]) => {
+          if (field === 'conflicts' || field === 'can_replace') return;
           const text = Array.isArray(msg) ? msg.join(', ') : String(msg);
           parsedErrors.push(`${field}: ${text}`);
         });
       }
+      setCanReplaceConflict(allowReplace);
       setConflictErrors(parsedErrors.length > 0 ? parsedErrors : ['Unable to schedule slot.']);
     } finally {
       setFormSubmitting(false);
     }
+  };
+
+  const handleSubmitSlot = async (e) => {
+    e.preventDefault();
+    await submitSlot({ replaceExisting: false });
   };
 
   const handleDeleteSlot = async (slotId) => {
@@ -516,17 +619,35 @@ export default function HodTimetable() {
       {/* 2. Class Selectors with Dynamic Programme */}
       {viewMode === 'class' && (
         <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-[0_1px_8px_rgba(0,0,0,0.02)] space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                1. Cohort / Academic Batch
+                1. Academic Year
+              </label>
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
+              >
+                <option value="ALL">All Years</option>
+                {availableYears.map((yr) => (
+                  <option key={`yr-${yr.value}`} value={yr.value}>
+                    {yr.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                2. Cohort / Academic Batch
               </label>
               <select
                 value={selectedClassId}
                 onChange={(e) => setSelectedClassId(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
               >
-                {classes.map((cls, idx) => (
+                {filteredClasses.map((cls, idx) => (
                   <option key={`cls-cohort-${cls.id || idx}`} value={cls.id}>
                     {cls.year_display || `${cls.year_number} Year`} ({cls.academic_year_name || 'Active Batch'})
                   </option>
@@ -536,7 +657,7 @@ export default function HodTimetable() {
 
             <div>
               <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                2. Programme
+                3. Programme
               </label>
               <div className="w-full px-3 py-2 bg-teal-50/50 border border-teal-200 rounded-xl text-xs font-bold text-[#0f766e] truncate">
                 {activeClass?.course_name || programmes[0]?.name || departmentInfo.name || 'Academic Programme'}
@@ -545,18 +666,23 @@ export default function HodTimetable() {
 
             <div>
               <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                3. Semester Term
+                4. Semester Term
               </label>
               <select
                 value={selectedSemester}
                 onChange={(e) => setSelectedSemester(e.target.value)}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
+                disabled={availableSemesters.length === 0}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {availableSemesters.map((semNum, idx) => (
-                  <option key={`sem-opt-${selectedClassId}-${semNum}-${idx}`} value={semNum}>
-                    Semester {semNum}
-                  </option>
-                ))}
+                {availableSemesters.length === 0 ? (
+                  <option value="">Disabled by Admin</option>
+                ) : (
+                  availableSemesters.map((semNum, idx) => (
+                    <option key={`sem-opt-${selectedClassId}-${semNum}-${idx}`} value={semNum}>
+                      Semester {semNum}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
           </div>
@@ -567,7 +693,7 @@ export default function HodTimetable() {
                 {departmentInfo.code || 'DEPT'} · {activeClass?.year_display || 'Cohort'} ({activeClass?.academic_year_name || ''})
               </span>
               <span className="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 font-bold text-[10px] border border-teal-200">
-                Semester {selectedSemester}
+                {selectedSemester ? `Semester ${selectedSemester}` : 'No Active Semester'}
               </span>
               {activeClass?.class_teacher_name && (
                 <span className="text-[11px] text-slate-500 font-medium">
@@ -581,122 +707,32 @@ export default function HodTimetable() {
               <span>Allocated Teachers: <strong className="text-teal-800">{allocatedSubjects.length}</strong></span>
             </div>
           </div>
+
+          {(!isSemesterEnabled || availableSemesters.length === 0) && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs flex items-center gap-2 font-semibold">
+              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                {disabledReason || 'No active semester is currently enabled by System Admin for this cohort. Timetable editing and slot assignment are closed.'}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
-      {/* 3. Class Timetable Grid View */}
+      {/* 3. Class Timetable Square-Box Grid View */}
       {viewMode === 'class' && (
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-[0_1px_8px_rgba(0,0,0,0.02)] space-y-4">
-          <div className="overflow-x-auto w-full">
-            <table className="w-full text-left text-xs table-fixed min-w-[900px] border-collapse">
-              <thead>
-                <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400">
-                  <th className="py-2.5 px-3 w-28 bg-slate-50/70 rounded-l-xl">Day</th>
-                  {periodColumns.map((col, idx) => (
-                    <th key={`grid-col-${col.period_number}-${idx}`} className="py-2.5 px-2.5 text-center">
-                      <span className="block text-slate-800 font-bold">{col.name}</span>
-                      <span className="block text-[9.5px] text-teal-700 font-mono mt-0.5 font-bold">
-                        {col.start_time}–{col.end_time}
-                      </span>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-medium">
-                {DAYS_OF_WEEK.map((day) => (
-                  <tr key={`day-row-${day.code}`} className="hover:bg-slate-50/30 transition-colors">
-                    <td className="py-3 px-3 font-bold text-slate-800 bg-slate-50/50">
-                      {day.label}
-                    </td>
-
-                    {periodColumns.map((col, pIdx) => {
-                      const cellKey = `${day.code}_${col.period_number}`;
-                      const slot = slotMatrix[cellKey];
-
-                      if (col.is_break) {
-                        return (
-                          <td key={`break-${day.code}-${col.period_number}-${pIdx}`} className="p-1 text-center bg-slate-50/80">
-                            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                              Break
-                            </span>
-                          </td>
-                        );
-                      }
-
-                      if (slot) {
-                        const subCode = slot.subject_code || slot.teacher_assignment_detail?.subject_code || '';
-                        const subName = slot.subject_name || slot.teacher_assignment_detail?.subject_name || 'Subject';
-                        const teacherName = slot.teacher_name || slot.teacher_assignment_detail?.teacher_name || 'Faculty Assigned';
-                        const isExternal = Boolean(slot.is_cross_department || slot.teacher_assignment_detail?.is_cross_department);
-                        const extDept = slot.teacher_department_code || slot.teacher_assignment_detail?.teacher_department_code;
-
-                        return (
-                          <td key={`slot-${slot.id || cellKey}-${pIdx}`} className="p-1.5 align-top">
-                            <div className="p-2.5 rounded-xl border border-teal-200 bg-teal-50/60 text-teal-950 flex flex-col justify-between h-[95px] transition-all group">
-                              <div className="space-y-0.5">
-                                <div className="flex items-center justify-between">
-                                  <span className="font-mono text-[9.5px] font-bold text-teal-800">
-                                    {subCode}
-                                  </span>
-                                  {isExternal && (
-                                    <span className="text-[8px] font-bold px-1 rounded bg-purple-100 text-purple-800 border border-purple-200">
-                                      {extDept || 'EXT'}
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="font-bold text-[11px] leading-tight line-clamp-2">
-                                  {subName}
-                                </p>
-                              </div>
-
-                              <div>
-                                <p className="text-[10px] font-semibold text-slate-700 truncate">
-                                  {teacherName}
-                                </p>
-                                <div className="flex items-center justify-end gap-1.5 pt-1 mt-1 border-t border-black/5 opacity-0 group-hover:opacity-100 transition-opacity">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditSlot(slot)}
-                                    className="p-1 rounded bg-white text-slate-600 hover:text-teal-700 shadow-2xs cursor-pointer"
-                                    title="Edit slot"
-                                  >
-                                    <Edit3 className="w-3 h-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteSlot(slot.id)}
-                                    className="p-1 rounded bg-white text-slate-600 hover:text-rose-600 shadow-2xs cursor-pointer"
-                                    title="Remove slot"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          </td>
-                        );
-                      }
-
-                      return (
-                        <td key={`free-${day.code}-${col.period_number}-${pIdx}`} className="p-1.5 align-middle">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenCreateSlot(day.code, col)}
-                            className="w-full h-[95px] rounded-xl border border-dashed border-slate-200 hover:border-teal-400 hover:bg-teal-50/20 transition-all flex flex-col items-center justify-center gap-1 group text-slate-300 hover:text-teal-700 cursor-pointer"
-                          >
-                            <Plus className="w-4 h-4 group-hover:scale-110 transition-transform" />
-                            <span className="text-[10px] font-bold opacity-0 group-hover:opacity-100 transition-opacity">
-                              Assign
-                            </span>
-                          </button>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <SquareTimetableGrid
+            slots={slots}
+            periods={periods}
+            editable={Boolean(isSemesterEnabled && availableSemesters.length > 0)}
+            onCreateSlot={handleOpenCreateSlot}
+            onEditSlot={handleOpenEditSlot}
+            onDeleteSlot={handleDeleteSlot}
+            showTeacher={true}
+            showClassLabel={false}
+            emptyLabel="Free"
+          />
         </div>
       )}
 
@@ -741,90 +777,14 @@ export default function HodTimetable() {
               <span>Loading weekly schedule for {activeTeacher?.full_name || 'Faculty'}...</span>
             </div>
           ) : (
-            <div className="overflow-x-auto w-full">
-              <table className="w-full text-left text-xs table-fixed min-w-[900px] border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400">
-                    <th className="py-2.5 px-3 w-28 bg-slate-50/70 rounded-l-xl">Day</th>
-                    {periodColumns.map((col, idx) => (
-                      <th key={`teacher-col-${col.period_number}-${idx}`} className="py-2.5 px-2.5 text-center">
-                        <span className="block text-slate-800 font-bold">{col.name}</span>
-                        <span className="block text-[9.5px] text-teal-700 font-mono mt-0.5 font-bold">
-                          {col.start_time}–{col.end_time}
-                        </span>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
-                  {DAYS_OF_WEEK.map((day) => (
-                    <tr key={`teacher-day-${day.code}`} className="hover:bg-slate-50/30 transition-colors">
-                      <td className="py-3 px-3 font-bold text-slate-800 bg-slate-50/50">
-                        {day.label}
-                      </td>
-
-                      {periodColumns.map((col, pIdx) => {
-                        const cellKey = `${day.code}_${col.period_number}`;
-                        const slot = teacherSlotMatrix[cellKey];
-
-                        if (col.is_break) {
-                          return (
-                            <td key={`teacher-break-${day.code}-${col.period_number}-${pIdx}`} className="p-1 text-center bg-slate-50/80">
-                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                                Break
-                              </span>
-                            </td>
-                          );
-                        }
-
-                        if (slot) {
-                          const subCode = slot.subject_code || slot.teacher_assignment_detail?.subject_code || '';
-                          const subName = slot.subject_name || slot.teacher_assignment_detail?.subject_name || 'Subject';
-                          const className = slot.academic_class_name || 'Class Batch';
-
-                          return (
-                            <td key={`teacher-slot-${slot.id || cellKey}-${pIdx}`} className="p-1.5 align-top">
-                              <div className="p-2.5 rounded-xl border border-teal-300 bg-teal-50/80 text-teal-950 flex flex-col justify-between h-[95px] shadow-2xs">
-                                <div className="space-y-0.5">
-                                  <div className="flex items-center justify-between">
-                                    <span className="font-mono text-[9.5px] font-black text-teal-800">
-                                      {subCode}
-                                    </span>
-                                    <span className="text-[8.5px] font-bold px-1.5 py-0.2 rounded bg-white/90 border border-teal-200 text-teal-800">
-                                      Lecture
-                                    </span>
-                                  </div>
-                                  <p className="font-bold text-[11px] leading-tight line-clamp-2">
-                                    {subName}
-                                  </p>
-                                </div>
-
-                                <div className="pt-1 border-t border-teal-100 flex items-center justify-between">
-                                  <span className="text-[9.5px] font-semibold text-slate-600 truncate flex items-center gap-1">
-                                    <GraduationCap className="w-3 h-3 text-teal-700" />
-                                    {className}
-                                  </span>
-                                </div>
-                              </div>
-                            </td>
-                          );
-                        }
-
-                        return (
-                          <td key={`teacher-free-${day.code}-${col.period_number}-${pIdx}`} className="p-1.5 align-middle">
-                            <div className="w-full h-[95px] rounded-xl border border-dashed border-slate-100 bg-slate-50/30 flex items-center justify-center">
-                              <span className="text-[10px] font-semibold text-slate-300">
-                                Free
-                              </span>
-                            </div>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <SquareTimetableGrid
+              slots={teacherSlots}
+              periods={periods}
+              editable={false}
+              showTeacher={false}
+              showClassLabel={true}
+              emptyLabel="Free"
+            />
           )}
         </div>
       )}
@@ -852,7 +812,7 @@ export default function HodTimetable() {
             </div>
 
             {conflictErrors.length > 0 && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs space-y-1">
+              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs space-y-2">
                 <div className="flex items-center gap-1.5 font-bold">
                   <ShieldAlert className="w-4 h-4 text-rose-600" />
                   <span>Scheduling Conflict / Restriction:</span>
@@ -862,6 +822,18 @@ export default function HodTimetable() {
                     <li key={`conflict-item-${idx}`}>{err}</li>
                   ))}
                 </ul>
+                {canReplaceConflict && (
+                  <div className="pt-1 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={formSubmitting}
+                      onClick={() => submitSlot({ replaceExisting: true })}
+                      className="px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white rounded-lg text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
+                    >
+                      Replace Existing Slot
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -891,27 +863,59 @@ export default function HodTimetable() {
                   >
                     <option value="">Choose subject and instructor...</option>
                     {allocatedSubjects.map((a, idx) => {
-                      const assignId = a.assignment_id || a.id;
+                      const assignId = a.assignment_id;
                       const code = a.subject_code || a.code;
                       const name = a.subject_name || a.name;
                       const teacher = a.teacher_name || a.assigned_teacher_name;
-                      const isPending = a.is_cross_department && a.approval_status !== 'APPROVED';
-                      const isBlocked = a.is_schedulable === false || isPending;
+                      const isPending = a.is_cross_department && a.approval_status === 'PENDING';
+                      const isRejected = a.is_cross_department && a.approval_status === 'REJECTED';
 
                       return (
-                        <option 
-                          key={`assign-opt-${assignId || idx}`} 
-                          value={assignId} 
-                          disabled={isBlocked}
-                          className={isBlocked ? 'text-slate-400 bg-slate-100' : 'text-slate-800 font-bold'}
+                        <option
+                          key={`assign-opt-${assignId || idx}`}
+                          value={assignId}
+                          disabled={isRejected}
+                          className={isRejected ? 'text-rose-400 bg-slate-100' : 'text-slate-800 font-bold'}
                         >
                           {code} · {name} — Faculty: {teacher}
-                          {isPending ? ` [Approval Pending - ${a.teacher_department || 'External'}]` : ''}
+                          {isPending ? ` [Pending ${a.teacher_department || 'External'} HOD Approval]` : ''}
+                          {isRejected ? ` [Rejected]` : ''}
                         </option>
                       );
                     })}
                   </select>
                 )}
+                {(() => {
+                  const chosen = allocatedSubjects.find(
+                    (a) => String(a.assignment_id) === String(selectedAssignmentId)
+                  );
+                  if (chosen && chosen.is_cross_department && chosen.approval_status !== 'APPROVED') {
+                    return (
+                      <div className="mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 font-medium">
+                        Cross-department faculty selected ({chosen.teacher_department || 'External Department'}). This slot will stay in <strong>PENDING</strong> state until approved by their department HOD.
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Classroom (Optional)
+                </label>
+                <select
+                  value={selectedClassroomId}
+                  onChange={(e) => setSelectedClassroomId(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
+                >
+                  <option value="">No Classroom Assigned</option>
+                  {classrooms.map((room) => (
+                    <option key={room.id} value={room.id}>
+                      {room.room_number}{room.building ? ` · ${room.building}` : ''} (Cap: {room.capacity})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">

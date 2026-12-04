@@ -18,6 +18,7 @@ import StudentLayout from './layouts/StudentLayout';
 import StudentDashboard from './pages/students/StudentDashboard';
 import StudentAttendance from './pages/students/StudentAttendance';
 import StudentMarks from './pages/students/StudentMarks';
+import StudentTimetable from './pages/students/StudentTimetable';
 import StudentCourseRegistration from './pages/students/StudentCourseRegistration';
 import {
   StudentProfile,
@@ -25,6 +26,7 @@ import {
   StudentDisciplinary,
   StudentNotes,
 } from './pages/students/StudentOtherPages';
+import StudentNotices from './pages/students/StudentNotices';
 
 // HOD Layout & Main Hub
 import HodLayout from './layouts/HodLayout';
@@ -57,7 +59,7 @@ import FacultyManagementHub from './pages/hod/faculty/FacultyManagementHub';
 import TeachersProfiles from './pages/hod/faculty/TeachersProfiles';
 import WorkloadManagement from './pages/hod/faculty/WorkloadManagement';
 import ClassTeacherAssignment from './pages/hod/faculty/ClassTeacherAssignment';
-import LeaveManagement from './pages/hod/faculty/LeaveManagement';
+import LeaveManagement from './pages/hod/LeaveManagement';
 import HodSubjectAllocation from './pages/hod/HodSubjectAllocation';
 
 // Class Teacher Layout & Direct Module Pages (src/pages/class_teacher/)
@@ -83,7 +85,19 @@ import SubjectTeacherLayout from './layouts/SubjectTeacherLayout';
 import SubjectTeacherDashboard from './pages/subject_teacher/SubjectTeacherDashboard';
 import SubjectTeacherAttendance from './pages/subject_teacher/SubjectTeacherAttendance';
 import SubjectTeacherClasses from './pages/subject_teacher/SubjectTeacherClasses';
+import SubjectTeacherLeaveRequest from './pages/subject_teacher/LeaveRequest';
+import SubjectTeacherTimetable from './pages/subject_teacher/SubjectTeacherTimetable';
+import SubjectTeacherNotices from './pages/subject_teacher/SubjectTeacherNotices';
+import SubjectTeacherProfile from './pages/subject_teacher/SubjectTeacherProfile';
 import TeacherRoleChooser from './pages/subject_teacher/TeacherRoleChooser';
+
+// Subject Teacher Students Sub-Module Pages (src/pages/subject_teacher/students/)
+import SubjectTeacherClassList from './pages/subject_teacher/students/ClassList';
+import SubjectTeacherInternalMarks from './pages/subject_teacher/students/InternalMarks';
+import SubjectTeacherAssignments from './pages/subject_teacher/students/Assignments';
+import SubjectTeacherTermResults from './pages/subject_teacher/students/TermResults';
+import SubjectTeacherCourseNotes from './pages/subject_teacher/students/CourseNotes';
+import SubjectTeacherUniversityPractical from './pages/subject_teacher/students/UniversityPractical';
 
 // Principal Portal Layout & Pages
 import PrincipalLayout from './layouts/PrincipalLayout';
@@ -171,11 +185,13 @@ export default function App() {
                 <Route path="subject-allocation" element={<HodSubjectAllocationRouter />} />
                 <Route path="class-teacher" element={<ClassTeacherAssignment />} />
                 <Route path="leave" element={<LeaveManagement />} />
+                <Route path="leaves" element={<Navigate to="/hod/faculty/leave" replace />} />
               </Route>
 
               <Route path="pending-approvals" element={<HodPendingApprovals />} />
               <Route path="announcements" element={<HodAnnouncements />} />
               <Route path="timetable" element={<HodTimetableRouter />} />
+              <Route path="leave" element={<LeaveManagement />} />
             </Route>
           </Route>
 
@@ -210,6 +226,20 @@ export default function App() {
               <Route path="dashboard" element={<SubjectTeacherDashboard />} />
               <Route path="classes" element={<SubjectTeacherClasses />} />
               <Route path="attendance" element={<SubjectTeacherAttendance />} />
+              <Route path="timetable" element={<SubjectTeacherTimetable />} />
+              <Route path="leave-request" element={<SubjectTeacherLeaveRequest />} />
+              <Route path="notices" element={<SubjectTeacherNotices />} />
+              <Route path="profile" element={<SubjectTeacherProfile />} />
+
+              {/* Subject Teacher Modular Students Sub-Routes */}
+              <Route path="students" element={<SubjectTeacherClassList />} />
+              <Route path="students/class-list" element={<SubjectTeacherClassList />} />
+              <Route path="students/internal-marks" element={<SubjectTeacherInternalMarks />} />
+              <Route path="students/assignments" element={<SubjectTeacherAssignments />} />
+              <Route path="students/term-results" element={<SubjectTeacherTermResults />} />
+              <Route path="students/course-notes" element={<SubjectTeacherCourseNotes />} />
+              <Route path="students/university-practical" element={<SubjectTeacherUniversityPractical />} />
+
               <Route path="*" element={<Navigate to="/subject-teacher/dashboard" replace />} />
             </Route>
           </Route>
@@ -230,11 +260,13 @@ export default function App() {
               <Route path="dashboard" element={<StudentDashboard />} />
               <Route path="attendance" element={<StudentAttendance />} />
               <Route path="marks" element={<StudentMarks />} />
+              <Route path="timetable" element={<StudentTimetable />} />
               <Route path="course-registration" element={<StudentCourseRegistration />} />
               <Route path="profile" element={<StudentProfile />} />
               <Route path="progress-report" element={<StudentProgressReport />} />
               <Route path="disciplinary" element={<StudentDisciplinary />} />
               <Route path="notes" element={<StudentNotes />} />
+              <Route path="notices" element={<StudentNotices />} />
             </Route>
           </Route>
 

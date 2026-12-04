@@ -13,7 +13,8 @@ import {
   Menu, 
   X, 
   Calendar,
-  GraduationCap
+  GraduationCap,
+  Bell
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import studentService from '../api/studentService';
@@ -77,11 +78,13 @@ export default function StudentLayout() {
     { name: 'Dashboard', path: '/student/dashboard', icon: LayoutDashboard },
     { name: 'Attendance', path: '/student/attendance', icon: CheckSquare },
     { name: 'Marks', path: '/student/marks', icon: FileText },
+    { name: 'Timetable', path: '/student/timetable', icon: Calendar },
     { name: 'Course Registration', path: '/student/course-registration', icon: BookOpen },
     { name: 'Profile', path: '/student/profile', icon: User },
     { name: 'Progress Report', path: '/student/progress-report', icon: TrendingUp },
     { name: 'Disciplinary Records', path: '/student/disciplinary', icon: ShieldCheck },
     { name: 'Lecture Notes', path: '/student/notes', icon: BookMarked },
+    { name: 'Notices', path: '/student/notices', icon: Bell },
   ];
 
   const currentDateStr = new Date().toLocaleDateString('en-GB', {

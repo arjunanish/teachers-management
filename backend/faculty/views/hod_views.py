@@ -515,11 +515,34 @@ class HODDashboardSummaryView(APIView):
 
         notices = []
         try:
-            notices_qs = Notification.objects.filter(recipient=user).order_by('-created_at')[:4]
+            notices_qs = (
+                Notification.objects.filter(
+                    status='PUBLISHED'
+                )
+                .filter(
+                    Q(recipient=user)
+                    | Q(sender__role__in=[CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN], target_audience='COLLEGE_ALL')
+                )
+                .select_related('sender')
+                .order_by('-is_pinned', '-created_at')[:6]
+            )
+            seen_hod_notices = set()
             for n in notices_qs:
+                dedup_key = (n.title, n.sender_id)
+                if dedup_key in seen_hod_notices and n.recipient_id != user.id:
+                    continue
+                seen_hod_notices.add(dedup_key)
+                s_name = (
+                    f"{n.sender.first_name} {n.sender.last_name}".strip() or n.sender.username
+                    if n.sender
+                    else "Academic Administration"
+                )
                 notices.append({
                     "id": str(n.id),
                     "title": getattr(n, 'title', 'Department Notice'),
+                    "message": getattr(n, 'message', ''),
+                    "sender_name": s_name,
+                    "due_date": n.due_date.isoformat() if getattr(n, 'due_date', None) else None,
                     "date": n.created_at.strftime("%d-%m-%Y") if hasattr(n, 'created_at') and n.created_at else "Active"
                 })
         except Exception:
@@ -754,8 +777,25 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
             'course_basket_item'
         ).order_by('-id')
 
+        from timetable.models import TimetableSlot
+
         data = []
-        for ta in pending_assignments:
+        pending_list = list(pending_assignments)
+        pending_ids = [ta.id for ta in pending_list]
+        slots_by_ta = {}
+        if pending_ids:
+            for s in TimetableSlot.objects.filter(
+                teacher_assignment_id__in=pending_ids,
+                is_active=False,
+            ).select_related('period', 'classroom').order_by('period__day_of_week', 'period__period_number'):
+                slots_by_ta.setdefault(s.teacher_assignment_id, []).append({
+                    "slot_id": s.id,
+                    "day_of_week": s.period.day_of_week if s.period else "",
+                    "period_number": s.period.period_number if s.period else None,
+                    "classroom": s.classroom.room_number if s.classroom else "",
+                })
+
+        for ta in pending_list:
             req_dept = (
                 ta.academic_class.course.department.name
                 if (ta.academic_class and ta.academic_class.course and ta.academic_class.course.department)
@@ -771,6 +811,7 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
                 if (ta.academic_class and ta.academic_class.course)
                 else "Academic Class"
             )
+            pending_slots = slots_by_ta.get(ta.id, [])
 
             data.append({
                 "id": str(ta.id),
@@ -788,7 +829,9 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
                 "paper_type": getattr(ta.course_basket_item, 'paper_type', 'CORE') if ta.course_basket_item else 'CORE',
                 "credits": getattr(ta.subject, 'credits', 4) if ta.subject else 4,
                 "submitted_on": ta.created_at.strftime("%d %b %Y") if hasattr(ta, 'created_at') and ta.created_at else "Recent",
-                "approval_status": "PENDING"
+                "approval_status": "PENDING",
+                "pending_slots_count": len(pending_slots),
+                "pending_slots": pending_slots,
             })
 
         return Response(data, status=status.HTTP_200_OK)
@@ -796,7 +839,9 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
     @action(detail=True, methods=['post'], url_path='action-cross-department')
     def action_cross_department(self, request, pk=None):
         dept = resolve_safe_hod_department(request.user)
-        action_choice = request.data.get('action', 'APPROVE').upper()
+        action_choice = str(request.data.get('action', 'APPROVE')).upper()
+        if action_choice not in ['APPROVE', 'REJECT']:
+            return Response({"detail": "action must be APPROVE or REJECT."}, status=status.HTTP_400_BAD_REQUEST)
 
         assignment = get_object_or_404(
             TeacherAssignment.objects.select_related(
@@ -808,19 +853,47 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
             pk=pk
         )
 
-        if dept and assignment.teacher.department_id != dept.id:
-            raise PermissionDenied("You can only action requests involving faculty from your own department.")
+        if getattr(request.user, 'role', '') == CustomUser.Role.HOD:
+            if not dept or assignment.teacher.department_id != dept.id:
+                raise PermissionDenied("You can only action requests involving faculty from your own department.")
 
         requesting_dept = assignment.academic_class.course.department if (assignment.academic_class and assignment.academic_class.course) else None
         teacher_full_name = assignment.teacher.user.get_full_name() or assignment.teacher.user.username
         sub_display = f"{assignment.subject.code} - {assignment.subject.name}" if assignment.subject else "assigned course"
 
+        from timetable.models import TimetableSlot
+        from timetable.services import TimetableConflictService
+
         if action_choice == 'APPROVE':
-            assignment.approval_status = 'APPROVED'
-            assignment.is_active = True
-            assignment.approved_by = request.user
-            assignment.approval_date = timezone.now()
-            assignment.save(update_fields=['approval_status', 'is_active', 'approved_by', 'approval_date', 'updated_at'])
+            activated_slots = 0
+            slot_conflicts = []
+            with transaction.atomic():
+                assignment.approval_status = 'APPROVED'
+                assignment.is_active = True
+                assignment.approved_by = request.user
+                assignment.approval_date = timezone.now()
+                assignment.save(update_fields=['approval_status', 'is_active', 'approved_by', 'approval_date', 'updated_at'])
+
+                pending_slots = TimetableSlot.objects.filter(
+                    teacher_assignment=assignment,
+                    is_active=False,
+                ).select_related('period', 'academic_class', 'course_basket_item', 'classroom')
+                for slot in pending_slots:
+                    conflicts = TimetableConflictService.check_conflicts(
+                        period=slot.period,
+                        teacher_assignment=assignment,
+                        slot_type=slot.slot_type,
+                        academic_class=slot.academic_class,
+                        course_basket_item=slot.course_basket_item,
+                        classroom=slot.classroom,
+                        exclude_slot_id=slot.id,
+                    )
+                    if conflicts:
+                        slot_conflicts.extend([c['message'] for c in conflicts])
+                    else:
+                        slot.is_active = True
+                        slot.save(update_fields=['is_active', 'updated_at'])
+                        activated_slots += 1
 
             if requesting_dept:
                 try:
@@ -841,12 +914,16 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
 
             return Response({
                 "message": f"Cross-department assignment for {teacher_full_name} approved successfully.",
-                "approval_status": "APPROVED"
+                "approval_status": "APPROVED",
+                "activated_slots": activated_slots,
+                "slot_conflicts": slot_conflicts,
             }, status=status.HTTP_200_OK)
         else:
-            assignment.approval_status = 'REJECTED'
-            assignment.is_active = False
-            assignment.save(update_fields=['approval_status', 'is_active', 'updated_at'])
+            with transaction.atomic():
+                assignment.approval_status = 'REJECTED'
+                assignment.is_active = False
+                assignment.save(update_fields=['approval_status', 'is_active', 'updated_at'])
+                TimetableSlot.objects.filter(teacher_assignment=assignment, is_active=False).delete()
 
             if requesting_dept:
                 try:

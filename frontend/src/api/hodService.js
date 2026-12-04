@@ -306,8 +306,8 @@ export const hodService = {
   // ==========================================
   // 10. Timetable Module (Deduplicated & Cleaned)
   // ==========================================
-  getTimetableConfig: async () => {
-    const res = await apiClient.get('/timetable/slots/hod-config/');
+  getTimetableConfig: async (params = {}) => {
+    const res = await apiClient.get('/timetable/slots/hod-config/', { params });
     return res.data;
   },
 
@@ -414,11 +414,6 @@ export const hodService = {
     return res.data;
   },
 
-  removeSubjectFromBasket: async (basketItemId) => {
-    const res = await apiClient.delete(`/academics/course-basket-items/${basketItemId}/`);
-    return res.data;
-  },
-
   checkExistingAllocations: async (academicClassId, basketId = null) => {
     const params = { academic_class_id: academicClassId };
     if (basketId) params.basket_id = basketId;
@@ -437,7 +432,7 @@ export const hodService = {
   },
 
   removeSubjectAssignment: async (payload) => {
-    const res = await apiClient.post('/academics/subject-allocations/remove-assignment/', payload);
+    const res = await apiClient.post('/academics/course-baskets/remove-assignment/', payload);
     return res.data;
   },
 
@@ -445,14 +440,13 @@ export const hodService = {
     const res = await apiClient.post('/academics/subject-allocations/reset-allocation/', payload);
     return res.data;
   },
-  // 1. Course Basket by Context (S5/S3 ഫിൽട്ടർ ചെയ്യാനും അലോക്കേഷൻ എടുക്കാനും)
-  // 1. Course Basket by Context
+  // Fetch Course Basket by Context
   getCourseBasketByContext: async (params) => {
     const res = await apiClient.get('/academics/course-baskets/by-context/', { params });
     return res.data;
   },
 
-  // 2. പീരിയഡ് ടൈമിംഗ് അപ്ഡേറ്റ് ചെയ്യാൻ
+  // Update period timings
   updatePeriodTimings: async (timings) => {
     const res = await apiClient.post('/timetable/periods/bulk-update-timings/', { timings });
     return res.data;
@@ -463,35 +457,30 @@ export const hodService = {
     });
     return res.data;
   },
-  // വിദ്യാർത്ഥിയുടെ യഥാർത്ഥ കോഴ്സ് രജിസ്ട്രേഷൻ വിവരങ്ങളും ആ സെമസ്റ്ററിലെ വിഷയങ്ങളും ഫെച്ച് ചെയ്യാൻ
+  // Fetch student course registration configuration and subjects for a semester
   getRegistrationConfig: async (params) => {
     const res = await apiClient.get('/students/subject-enrollments/registration-config/', { params });
     return res.data;
   },
 
-  // എച്ച്.ഒ.ഡിക്ക് കോഴ്സ് രജിസ്ട്രേഷൻ ആറ്റോമിക്കലായി സേവ് / മോഡിഫൈ ചെയ്യാൻ
+  // Atomically save or replace student course registration (HOD)
   saveStudentRegistration: async (payload) => {
     const res = await apiClient.post('/students/subject-enrollments/save-student-registration/', payload);
     return res.data;
   },
-  // നോട്സ് ഫെച്ച് ചെയ്യാൻ
-  getSubjectNotes: async (params = {}) => {
-    const res = await apiClient.get('/faculty/subject-notes/', { params });
-    return Array.isArray(res.data) ? res.data : res.data?.results || [];
-  },
-
-  // എച്ച്.ഒ.ഡിക്ക് പുതിയ നോട്ട് അപ്‌ലോഡ് ചെയ്യാൻ
-  uploadSubjectNote: async (formData) => {
-    const res = await apiClient.post('/faculty/subject-notes/', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' }
+  // Scoped Course Notes Options & List (HOD Read-Only)
+  getHodNotesOptions: async (params = {}) => {
+    const res = await apiClient.get('/faculty/notes/options/', {
+      params: { scope: 'hod', ...params },
     });
     return res.data;
   },
 
-  // നോട്ട് ഡിലീറ്റ് ചെയ്യാൻ
-  deleteSubjectNote: async (id) => {
-    const res = await apiClient.delete(`/faculty/subject-notes/${id}/`);
-    return res.data;
+  getSubjectNotes: async (params = {}) => {
+    const res = await apiClient.get('/faculty/notes/', {
+      params: { scope: 'hod', ...params },
+    });
+    return Array.isArray(res.data) ? res.data : res.data?.results || [];
   },
   getDisciplinaryRecords: async (params = {}) => {
     const res = await apiClient.get('/students/disciplinary/', { params });
@@ -526,8 +515,23 @@ export const hodService = {
   },
 
   removeSubjectFromBasket: async (basketItemId) => {
-    const res = await apiClient.delete(`/academics/course-basket-items/${basketItemId}/`);
-    return res.data;
+    if (!basketItemId) {
+      throw new Error('Missing basket item ID.');
+    }
+    try {
+      const res = await apiClient.delete(`/academics/course-basket-items/${basketItemId}/`);
+      return res.data || { detail: 'Subject removed.' };
+    } catch (err) {
+      // Treat 404 as already removed so stale UI rows can sync cleanly without retry storms
+      if (err?.response?.status === 404) {
+        return {
+          already_removed: true,
+          not_found: true,
+          detail: err.response?.data?.detail || 'Course item was already removed.',
+        };
+      }
+      throw err;
+    }
   },
   // Cross-Department Faculty Requests
   getCrossDeptFacultyRequests: async () => {

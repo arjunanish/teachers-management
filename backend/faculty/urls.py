@@ -12,7 +12,7 @@ from .views import (
     HODDashboardSummaryView,
     HODDepartmentCodeUpdateView,
     TeacherFineViewSet,
-    TeacherNotesViewSet,
+    SubjectNoteViewSet,
     FacultyProfileListView,
     ClassTeacherAssignmentView,
     TeacherClassJoinCodeView,
@@ -25,6 +25,8 @@ from .views import (
     FacultyLeaveHodActionView,
     FacultyLeavePrincipalActionView,
     FacultyLeaveHodListView,
+    FacultyLeaveHodSummaryView,
+    FacultyLeaveQuotaPolicyView,
     FacultyLeavePrincipalListView,
     FacultyLeaveSubstitutionsUpdateView,
 )
@@ -35,7 +37,8 @@ router.register(r'assignments', TeacherAssignmentViewSet, basename='assignments'
 router.register(r'pending', PendingTeacherApprovalViewSet, basename='pending-teachers')
 router.register(r'hod/teachers', HODFacultyManagementViewSet, basename='hod-teachers')
 router.register(r'fines', TeacherFineViewSet, basename='teacher-fines')
-router.register(r'notes', TeacherNotesViewSet, basename='teacher-notes')
+router.register(r'notes', SubjectNoteViewSet, basename='teacher-notes')
+router.register(r'subject-notes', SubjectNoteViewSet, basename='subject-notes')
 
 urlpatterns = [
     path('profiles/', FacultyProfileListView.as_view(), name='faculty-profiles'),
@@ -76,6 +79,8 @@ urlpatterns = [
     path('leaves/affected-periods/', FacultyLeaveAffectedPeriodsView.as_view(), name='faculty-leave-affected-periods'),
     path('leaves/my-requests/', FacultyLeaveRequestsView.as_view(), name='faculty-leave-my-requests'),
     path('leaves/hod-requests/', FacultyLeaveHodListView.as_view(), name='faculty-leave-hod-requests'),
+    path('leaves/hod-summary/', FacultyLeaveHodSummaryView.as_view(), name='faculty-leave-hod-summary'),
+    path('leaves/quotas/', FacultyLeaveQuotaPolicyView.as_view(), name='faculty-leave-quotas'),
     path('leaves/principal-requests/', FacultyLeavePrincipalListView.as_view(), name='faculty-leave-principal-requests'),
     path('leaves/', FacultyLeaveRequestsView.as_view(), name='faculty-leave-requests'),
     path('leaves/<int:pk>/hod-approve/', FacultyLeaveHodActionView.as_view(), name='faculty-leave-hod-approve'),

@@ -53,11 +53,34 @@ class PeriodDefinitionSerializer(serializers.ModelSerializer):
 class TimetableSlotReadSerializer(serializers.ModelSerializer):
     period_detail = PeriodDefinitionSerializer(source='period', read_only=True)
     classroom_number = serializers.CharField(source='classroom.room_number', read_only=True, default=None)
+    classroom_building = serializers.CharField(source='classroom.building', read_only=True, default=None)
     academic_class_name = serializers.SerializerMethodField()
-    subject_code = serializers.CharField(source='teacher_assignment.subject.code', read_only=True)
-    subject_name = serializers.CharField(source='teacher_assignment.subject.name', read_only=True)
+    course_code = serializers.CharField(source='academic_class.course.code', read_only=True, default='')
+    course_name = serializers.CharField(source='academic_class.course.name', read_only=True, default='')
+    year_number = serializers.IntegerField(source='academic_class.year_number', read_only=True, default=None)
+    year_display = serializers.SerializerMethodField()
+    academic_year_id = serializers.IntegerField(source='academic_class.academic_year_id', read_only=True, default=None)
+    academic_year_name = serializers.CharField(source='academic_class.academic_year.name', read_only=True, default='')
+    semester_number = serializers.SerializerMethodField()
+    subject_id = serializers.IntegerField(source='teacher_assignment.subject_id', read_only=True, default=None)
+    subject_code = serializers.CharField(source='teacher_assignment.subject.code', read_only=True, default='')
+    subject_name = serializers.CharField(source='teacher_assignment.subject.name', read_only=True, default='')
+    teacher_id = serializers.IntegerField(source='teacher_assignment.teacher_id', read_only=True, default=None)
     teacher_name = serializers.SerializerMethodField()
+    teacher_department = serializers.CharField(source='teacher_assignment.teacher.department.name', read_only=True, default='')
+    teacher_department_code = serializers.CharField(source='teacher_assignment.teacher.department.code', read_only=True, default='')
+    is_cross_department = serializers.SerializerMethodField()
+    approval_status = serializers.CharField(
+        source='teacher_assignment.approval_status',
+        read_only=True,
+        default='APPROVED'
+    )
+    is_pending_approval = serializers.SerializerMethodField()
+    is_substitute = serializers.SerializerMethodField()
+    original_teacher_name = serializers.SerializerMethodField()
+    substitute_teacher_name = serializers.SerializerMethodField()
     basket_name = serializers.CharField(source='course_basket_item.course_basket.name', read_only=True, default=None)
+    paper_type = serializers.SerializerMethodField()
 
     class Meta:
         model = TimetableSlot
@@ -69,42 +92,135 @@ class TimetableSlotReadSerializer(serializers.ModelSerializer):
             'course_category',
             'academic_class',
             'academic_class_name',
+            'course_code',
+            'course_name',
+            'year_number',
+            'year_display',
+            'academic_year_id',
+            'academic_year_name',
+            'semester_number',
             'teacher_assignment',
+            'subject_id',
             'subject_code',
             'subject_name',
+            'teacher_id',
             'teacher_name',
+            'teacher_department',
+            'teacher_department_code',
+            'is_cross_department',
+            'approval_status',
+            'is_pending_approval',
+            'is_substitute',
+            'original_teacher_name',
+            'substitute_teacher',
+            'substitute_teacher_name',
             'course_basket_item',
             'basket_name',
+            'paper_type',
             'classroom',
             'classroom_number',
+            'classroom_building',
             'is_active',
             'created_at',
         ]
 
     def get_teacher_name(self, obj):
-        if obj.teacher_assignment and obj.teacher_assignment.teacher:
+        if obj.substitute_teacher and obj.substitute_teacher.user:
+            sub_user = obj.substitute_teacher.user
+            return sub_user.get_full_name() or sub_user.username
+        if obj.teacher_assignment and obj.teacher_assignment.teacher and obj.teacher_assignment.teacher.user:
             user = obj.teacher_assignment.teacher.user
             return user.get_full_name() or user.username
         return 'TBD'
 
+    def get_is_substitute(self, obj):
+        return bool(obj.substitute_teacher_id)
+
+    def get_original_teacher_name(self, obj):
+        if obj.teacher_assignment and obj.teacher_assignment.teacher and obj.teacher_assignment.teacher.user:
+            u = obj.teacher_assignment.teacher.user
+            return u.get_full_name() or u.username
+        return None
+
+    def get_substitute_teacher_name(self, obj):
+        if obj.substitute_teacher and obj.substitute_teacher.user:
+            u = obj.substitute_teacher.user
+            return u.get_full_name() or u.username
+        return None
+
     def get_academic_class_name(self, obj):
         return str(obj.academic_class) if obj.academic_class else None
+
+    def get_year_display(self, obj):
+        yr = getattr(obj.academic_class, 'year_number', None) if obj.academic_class else None
+        if not yr:
+            return ''
+        suffix_map = {1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year'}
+        return suffix_map.get(yr, f'{yr} Year')
+
+    def get_semester_number(self, obj):
+        if obj.course_basket_item and obj.course_basket_item.course_basket_id:
+            return obj.course_basket_item.course_basket.semester_number
+        if obj.teacher_assignment:
+            ta = obj.teacher_assignment
+            if ta.course_basket_item and ta.course_basket_item.course_basket_id:
+                return ta.course_basket_item.course_basket.semester_number
+            if ta.subject and getattr(ta.subject, 'semester_number', None):
+                return ta.subject.semester_number
+        if obj.academic_class:
+            return getattr(obj.academic_class, 'current_semester', None) or (
+                obj.academic_class.year_number * 2 - 1 if obj.academic_class.year_number else None
+            )
+        return None
+
+    def get_is_cross_department(self, obj):
+        class_dept_id = (
+            obj.academic_class.course.department_id
+            if obj.academic_class and obj.academic_class.course else None
+        )
+        teacher_dept_id = (
+            obj.teacher_assignment.teacher.department_id
+            if obj.teacher_assignment and obj.teacher_assignment.teacher else None
+        )
+        return bool(class_dept_id and teacher_dept_id and class_dept_id != teacher_dept_id)
+
+    def get_is_pending_approval(self, obj):
+        if not obj.is_active:
+            ta = getattr(obj, 'teacher_assignment', None)
+            if ta and getattr(ta, 'approval_status', None) == 'PENDING':
+                return True
+        return bool(
+            obj.teacher_assignment
+            and self.get_is_cross_department(obj)
+            and getattr(obj.teacher_assignment, 'approval_status', None) == 'PENDING'
+        )
+
+    def get_paper_type(self, obj):
+        if obj.course_basket_item and getattr(obj.course_basket_item, 'paper_type', None):
+            return obj.course_basket_item.paper_type
+        if obj.teacher_assignment and obj.teacher_assignment.course_basket_item:
+            return getattr(obj.teacher_assignment.course_basket_item, 'paper_type', None) or obj.course_category or 'CORE'
+        return obj.course_category or 'CORE'
 
 
 class TimetableSlotWriteSerializer(serializers.ModelSerializer):
     classroom = serializers.PrimaryKeyRelatedField(
         queryset=Classroom.objects.all(),
         required=False,
-        allow_null=True
+        allow_null=True,
+        default=None,
     )
     course_basket_item = serializers.PrimaryKeyRelatedField(
         queryset=CourseBasketItem.objects.all(),
         required=False,
-        allow_null=True
+        allow_null=True,
+        default=None,
     )
+    replace_existing = serializers.BooleanField(required=False, default=False, write_only=True)
 
     class Meta:
         model = TimetableSlot
+        validators = []
         fields = [
             'id',
             'period',
@@ -115,6 +231,7 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
             'course_category',
             'classroom',
             'is_active',
+            'replace_existing',
         ]
         extra_kwargs = {
             'classroom': {'required': False, 'allow_null': True},
@@ -123,20 +240,42 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
         }
 
     def validate(self, attrs):
+        replace_existing = bool(attrs.pop('replace_existing', False))
+        self._replace_existing = replace_existing
+
         slot_type = attrs.get('slot_type') or (self.instance.slot_type if self.instance else TimetableSlot.SlotType.CORE)
-        course_basket_item = attrs.get('course_basket_item') or (self.instance.course_basket_item if self.instance else None)
+        course_basket_item = attrs.get('course_basket_item') if 'course_basket_item' in attrs else (self.instance.course_basket_item if self.instance else None)
         academic_class = attrs.get('academic_class') or (self.instance.academic_class if self.instance else None)
         teacher_assignment = attrs.get('teacher_assignment') or (self.instance.teacher_assignment if self.instance else None)
         period = attrs.get('period') or (self.instance.period if self.instance else None)
         classroom = attrs.get('classroom') if 'classroom' in attrs else (self.instance.classroom if self.instance else None)
 
-        # 1. FYUGP അലോക്കേഷൻ സിങ്കിംഗ്: ടീച്ചർ അസൈൻമെന്റിൽ ബാസ്കറ്റ് ഉണ്ടെങ്കിൽ അത് ഓട്ടോമാറ്റിക് ആയി ലിങ്ക് ചെയ്യുന്നു
+        # Link course_basket_item automatically from the selected teacher assignment when omitted
         if teacher_assignment and not course_basket_item:
-            if hasattr(teacher_assignment, 'course_basket_item') and teacher_assignment.course_basket_item:
+            if getattr(teacher_assignment, 'course_basket_item', None):
                 course_basket_item = teacher_assignment.course_basket_item
                 attrs['course_basket_item'] = course_basket_item
 
-        # 2. സ്ട്രക്ചറൽ വാലിഡേഷൻ
+        if teacher_assignment and academic_class and teacher_assignment.academic_class_id != academic_class.id:
+            if slot_type == TimetableSlot.SlotType.CORE:
+                raise serializers.ValidationError({
+                    'teacher_assignment': 'Selected teacher assignment does not belong to the chosen academic class.'
+                })
+
+        if teacher_assignment:
+            class_dept_id = (
+                academic_class.course.department_id
+                if (academic_class and hasattr(academic_class, 'course') and academic_class.course)
+                else None
+            )
+            teacher_dept_id = getattr(teacher_assignment.teacher, 'department_id', None)
+            is_cross = bool(class_dept_id and teacher_dept_id and class_dept_id != teacher_dept_id)
+            if is_cross and teacher_assignment.approval_status == 'REJECTED':
+                raise serializers.ValidationError({
+                    'teacher_assignment': 'This cross-department faculty allocation was rejected by their home department HOD.'
+                })
+
+        # Structural validation by slot type
         if slot_type == TimetableSlot.SlotType.BASKET_ELECTIVE:
             if not course_basket_item:
                 raise serializers.ValidationError({'course_basket_item': 'Required for elective basket slots.'})
@@ -147,9 +286,8 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
         elif slot_type == TimetableSlot.SlotType.CORE:
             if not academic_class:
                 raise serializers.ValidationError({'academic_class': 'Academic Class is mandatory for Core slots.'})
-            # Core സ്ലോട്ടുകളിൽ course_basket_item ബ്ലോക്ക് ചെയ്തിരുന്ന തെറ്റായ പഴയ ചെക്ക് പൂർണ്ണമായി നീക്കം ചെയ്തു!
 
-        # 3. ടൈംടേബിൾ കോൺഫ്ലിക്റ്റ് ഡിറ്റക്ഷൻ (ക്ലാഷ് ഉണ്ടെങ്കിൽ മാത്രം)
+        # Conflict detection across faculty, classroom, cohort, and student electives
         exclude_id = self.instance.id if self.instance else None
         conflicts = TimetableConflictService.check_conflicts(
             period=period,
@@ -158,13 +296,15 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
             academic_class=academic_class,
             course_basket_item=course_basket_item,
             classroom=classroom,
-            exclude_slot_id=exclude_id
+            exclude_slot_id=exclude_id,
+            replace_existing=replace_existing,
         )
 
         if conflicts:
             raise serializers.ValidationError({
                 'non_field_errors': [c['message'] for c in conflicts],
-                'details': conflicts
+                'conflicts': conflicts,
+                'can_replace': any(bool(c.get('can_replace')) for c in conflicts),
             })
 
         return attrs

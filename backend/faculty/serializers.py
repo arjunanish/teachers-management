@@ -33,9 +33,12 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
     total_workload = serializers.SerializerMethodField()
     workload_status = serializers.SerializerMethodField()
 
-    # Detailed breakdown
+    # Detailed breakdown & live academic/leave metrics
     assigned_subjects = serializers.SerializerMethodField()
     assigned_classes = serializers.SerializerMethodField()
+    working_hours = serializers.SerializerMethodField()
+    leave_summary = serializers.SerializerMethodField()
+    timetable_schedule = serializers.SerializerMethodField()
     documents = serializers.SerializerMethodField()
 
     class Meta:
@@ -48,6 +51,7 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
             'class_teacher_classes',
             'assigned_subjects_count', 'assigned_classes_count',
             'weekly_teaching_periods', 'total_workload', 'workload_status',
+            'working_hours', 'leave_summary', 'timetable_schedule',
             'assigned_subjects', 'assigned_classes', 'documents',
             'created_at', 'updated_at'
         ]
@@ -92,19 +96,17 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
 
     def get_department_name(self, obj):
         dept = getattr(obj, 'department', None)
-        return dept.name if dept else "BCA"
+        return dept.name if dept else ""
 
     def get_department_code(self, obj):
         dept = getattr(obj, 'department', None)
-        if dept:
-            return getattr(dept, 'code', 'BCA') or 'BCA'
-        return "BCA"
+        return (getattr(dept, 'code', '') or '') if dept else ""
 
     def get_phone_number(self, obj):
         user = getattr(obj, 'user', None)
         if user:
-            return getattr(user, 'phone_number', None) or getattr(user, 'phone', None) or "phone not available"
-        return "phone not available"
+            return getattr(user, 'phone_number', None) or getattr(user, 'phone', None) or ""
+        return ""
 
     def get_designation(self, obj):
         user = getattr(obj, 'user', None)
@@ -162,12 +164,58 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         return len(set(getattr(a, 'academic_class_id', None) for a in assignments if getattr(a, 'academic_class_id', None)))
 
     def get_weekly_teaching_periods(self, obj):
+        wh = self.get_working_hours(obj)
+        if wh.get('total_weekly_periods', 0) > 0:
+            return wh['total_weekly_periods']
         assignments = self._get_active_assignments(obj)
         return sum((getattr(a.subject, 'credits', 4) or 4) for a in assignments if getattr(a, 'subject', None))
 
     def get_total_workload(self, obj):
+        wh = self.get_working_hours(obj)
+        if wh.get('total_weekly_hours', 0) > 0:
+            return wh['total_weekly_hours']
         periods = self.get_weekly_teaching_periods(obj)
         return round(periods * 1.25, 1) if periods > 0 else 0.0
+
+    def get_working_hours(self, obj):
+        if hasattr(obj, '_cached_working_hours'):
+            return obj._cached_working_hours
+        from faculty.views.leave_views import compute_teacher_working_hours
+        wh = compute_teacher_working_hours(obj)
+        obj._cached_working_hours = wh
+        return wh
+
+    def get_leave_summary(self, obj):
+        from faculty.views.leave_views import compute_teacher_leave_summary
+        return compute_teacher_leave_summary(obj)
+
+    def get_timetable_schedule(self, obj):
+        from django.db.models import Q
+        from timetable.models import TimetableSlot
+        from timetable.serializers import TimetableSlotReadSerializer
+        slots_qs = (
+            TimetableSlot.objects.filter(is_active=True)
+            .filter(
+                Q(teacher_assignment__teacher=obj, teacher_assignment__is_active=True) |
+                Q(substitute_teacher=obj)
+            )
+            .select_related(
+                'period',
+                'period__academic_year',
+                'classroom',
+                'academic_class__course',
+                'academic_class__academic_year',
+                'teacher_assignment__teacher__user',
+                'teacher_assignment__teacher__department',
+                'teacher_assignment__subject',
+                'teacher_assignment__course_basket_item__course_basket',
+                'course_basket_item__course_basket',
+                'substitute_teacher__user',
+            )
+            .distinct()
+            .order_by('period__day_of_week', 'period__period_number')
+        )
+        return TimetableSlotReadSerializer(slots_qs, many=True).data
 
     def get_workload_status(self, obj):
         periods = self.get_weekly_teaching_periods(obj)
@@ -203,21 +251,14 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         for a in assignments:
             ac = getattr(a, 'academic_class', None)
             if ac:
-                cid = ac.id
                 cname = str(ac)
                 sub = getattr(a, 'subject', None)
-                periods = (getattr(sub, 'credits', 4) if sub else 4) * 2
-                class_map[cid] = class_map.get(cid, 0) + periods
+                periods = getattr(sub, 'credits', 4) if sub else 4
+                class_map[cname] = class_map.get(cname, 0) + periods
         return [{"class_name": cname, "periods": p} for cname, p in class_map.items()]
 
     def get_documents(self, obj):
-        j_date = getattr(obj, 'joining_date', None)
-        j_year = j_date.year if j_date else 2026
-        return [
-            {"title": "Appointment letter", "status": "Verified", "date": f"12 Jan {j_year}"},
-            {"title": "Qualification certificates", "status": "Verified", "date": f"18 Feb {j_year}"},
-            {"title": "ID proof", "status": "Verified", "date": f"22 Mar {j_year}"},
-        ]
+        return []
 
     def validate_employee_id(self, value):
         return value.upper().strip() if value else None

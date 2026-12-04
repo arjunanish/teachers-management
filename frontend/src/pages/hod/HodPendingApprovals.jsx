@@ -1,51 +1,61 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  CheckCircle2, 
-  XCircle, 
-  Loader2, 
-  RefreshCw, 
-  AlertCircle, 
-  KeyRound, 
-  Save, 
-  Mail, 
-  UserCheck, 
-  ShieldCheck, 
-  Building, 
-  Edit2, 
-  Copy, 
-  Check, 
+import { useNavigate } from 'react-router-dom';
+import { subjectTeacherService } from '../../api/subjectTeacher';
+import {
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+  AlertCircle,
+  KeyRound,
+  Save,
+  Mail,
+  UserCheck,
+  ShieldCheck,
+  Building,
+  Edit2,
+  Copy,
+  Check,
   Phone,
-  BookOpen,
+  Calendar,
   ArrowRight,
-  GraduationCap
+  FileText,
 } from 'lucide-react';
 import { hodService } from '../../api/hodService';
 
 export default function HodPendingApprovals() {
+  const navigate = useNavigate();
+
   const [approvals, setApprovals] = useState([]);
   const [crossDeptRequests, setCrossDeptRequests] = useState([]);
-  const [activeTab, setActiveTab] = useState('ALL'); // 'ALL' | 'CROSS_DEPT' | 'REGISTRATION'
+  const [leaveRequests, setLeaveRequests] = useState([]);
+  const [activeTab, setActiveTab] = useState('ALL'); // 'ALL' | 'LEAVES' | 'CROSS_DEPT' | 'REGISTRATION'
   const [deptCode, setDeptCode] = useState('');
   const [tempCode, setTempCode] = useState('');
   const [isEditingCode, setIsEditingCode] = useState(false);
   const [copied, setCopied] = useState(false);
-  
+
   const [loading, setLoading] = useState(true);
   const [savingCode, setSavingCode] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState(null);
   const [feedback, setFeedback] = useState({ type: '', message: '' });
 
-  // 1. Fetch current Department Registration Code, Pending Teachers List & Cross-Dept Requests
   const fetchApprovalsAndCode = async () => {
     try {
       setLoading(true);
       setFeedback({ type: '', message: '' });
 
-      // Fetch pending teachers list
+      try {
+        const leavesRes = await subjectTeacherService.getHodLeaveRequests('PENDING');
+        setLeaveRequests(Array.isArray(leavesRes) ? leavesRes : []);
+      } catch (err) {
+        console.warn('Failed to load pending faculty leave requests:', err);
+        setLeaveRequests([]);
+      }
+
       try {
         const teachersRes = await hodService.getPendingTeachers();
-        const list = Array.isArray(teachersRes) 
-          ? teachersRes 
+        const list = Array.isArray(teachersRes)
+          ? teachersRes
           : teachersRes?.data || teachersRes?.results || [];
         setApprovals(list);
       } catch (err) {
@@ -53,7 +63,6 @@ export default function HodPendingApprovals() {
         setApprovals([]);
       }
 
-      // Fetch cross-department requests awaiting approval from this HOD
       try {
         const crossRes = await hodService.getCrossDeptFacultyRequests();
         const crossList = Array.isArray(crossRes)
@@ -65,20 +74,36 @@ export default function HodPendingApprovals() {
         setCrossDeptRequests([]);
       }
 
-      // Fetch active Department Code
       try {
         const codeRes = await hodService.getDepartmentCode();
-        const codeVal = typeof codeRes === 'string' 
-          ? codeRes 
-          : (codeRes?.code || codeRes?.data?.code || codeRes?.department_code || '');
+        const codeVal =
+          typeof codeRes === 'string'
+            ? codeRes
+            : codeRes?.code || codeRes?.data?.code || codeRes?.department_code || '';
         setDeptCode(codeVal);
         setTempCode(codeVal);
       } catch (err) {
         console.warn('Failed to load department code:', err);
       }
-
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleApproveLeave = async (lr) => {
+    try {
+      setActionLoadingId(`leave-${lr.id}`);
+      setFeedback({ type: '', message: '' });
+      await subjectTeacherService.hodReviewLeave(lr.id, 'APPROVED');
+      window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
+      navigate(`/hod/faculty/leave?leaveId=${lr.id}`);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.detail || err.message || 'Failed to approve leave request.',
+      });
+    } finally {
+      setActionLoadingId(null);
     }
   };
 
@@ -86,7 +111,6 @@ export default function HodPendingApprovals() {
     fetchApprovalsAndCode();
   }, []);
 
-  // 2. Save / Update Department Registration Code
   const handleSaveDeptCode = async (e) => {
     if (e) e.preventDefault();
     if (!tempCode.trim()) {
@@ -103,14 +127,14 @@ export default function HodPendingApprovals() {
 
       setDeptCode(cleanCode);
       setIsEditingCode(false);
-      setFeedback({ 
-        type: 'success', 
-        message: `Department Faculty Registration Code updated to "${cleanCode}". Share this with faculty to register.` 
+      setFeedback({
+        type: 'success',
+        message: `Department Faculty Registration Code updated to "${cleanCode}". Share this with faculty to register.`,
       });
     } catch (err) {
-      setFeedback({ 
-        type: 'error', 
-        message: err.response?.data?.detail || err.message || 'Failed to update department code.' 
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.detail || err.message || 'Failed to update department code.',
       });
     } finally {
       setSavingCode(false);
@@ -124,7 +148,6 @@ export default function HodPendingApprovals() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // 3. Approve Teacher Registration
   const handleApprove = async (item) => {
     const teacherId = item.id || item.teacher_id;
     try {
@@ -133,27 +156,29 @@ export default function HodPendingApprovals() {
 
       await hodService.approveTeacher(teacherId);
 
-      setFeedback({ 
-        type: 'success', 
-        message: `Successfully approved ${item.name || item.full_name || 'faculty member'}. Account is now active!` 
+      setFeedback({
+        type: 'success',
+        message: `Successfully approved ${item.name || item.full_name || 'faculty member'}. Account is now active!`,
       });
       window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
       await fetchApprovalsAndCode();
     } catch (err) {
-      setFeedback({ 
-        type: 'error', 
-        message: err.response?.data?.detail || err.message || 'Failed to approve faculty registration.' 
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.detail || err.message || 'Failed to approve faculty registration.',
       });
     } finally {
       setActionLoadingId(null);
     }
   };
 
-  // 4. Reject Teacher Registration
   const handleReject = async (item) => {
     const teacherId = item.id || item.teacher_id;
-    const reason = window.prompt(`Enter rejection reason for ${item.name || 'this faculty member'}:`, 'Invalid department code');
-    if (reason === null) return; // User cancelled
+    const reason = window.prompt(
+      `Enter rejection reason for ${item.name || 'this faculty member'}:`,
+      'Invalid department code'
+    );
+    if (reason === null) return;
 
     try {
       setActionLoadingId(teacherId);
@@ -161,23 +186,22 @@ export default function HodPendingApprovals() {
 
       await hodService.rejectTeacher(teacherId, reason);
 
-      setFeedback({ 
-        type: 'success', 
-        message: `Registration for ${item.name || 'faculty'} has been rejected.` 
+      setFeedback({
+        type: 'success',
+        message: `Registration for ${item.name || 'faculty'} has been rejected.`,
       });
       window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
       await fetchApprovalsAndCode();
     } catch (err) {
-      setFeedback({ 
-        type: 'error', 
-        message: err.response?.data?.detail || err.message || 'Failed to reject faculty registration.' 
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.detail || err.message || 'Failed to reject faculty registration.',
       });
     } finally {
       setActionLoadingId(null);
     }
   };
 
-  // 5. Action Cross-Department Allocation Request (Approve / Reject)
   const handleActionCrossDept = async (assignmentId, action) => {
     try {
       setActionLoadingId(`cross-${assignmentId}`);
@@ -187,27 +211,28 @@ export default function HodPendingApprovals() {
 
       setFeedback({
         type: 'success',
-        message: res?.message || (action === 'APPROVE'
-          ? 'Cross-department faculty allocation approved and activated successfully.'
-          : 'Cross-department faculty allocation declined.')
+        message:
+          res?.message ||
+          (action === 'APPROVE'
+            ? 'Cross-department faculty allocation approved and activated successfully.'
+            : 'Cross-department faculty allocation declined.'),
       });
       window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
       await fetchApprovalsAndCode();
     } catch (err) {
       setFeedback({
         type: 'error',
-        message: err.response?.data?.detail || err.message || 'Failed to action cross-department allocation.'
+        message: err.response?.data?.detail || err.message || 'Failed to action cross-department allocation.',
       });
     } finally {
       setActionLoadingId(null);
     }
   };
 
-  const totalPending = approvals.length + crossDeptRequests.length;
+  const totalPending = leaveRequests.length + approvals.length + crossDeptRequests.length;
 
   return (
     <div className="max-w-[1600px] mx-auto space-y-5 animate-fadeIn pb-12 font-sans text-slate-800">
-      
       {/* TOP NAVBAR / HEADER WITH EDITABLE JOIN CODE */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs">
         <div>
@@ -220,7 +245,7 @@ export default function HodPendingApprovals() {
             )}
           </h2>
           <p className="text-xs text-slate-400 font-medium mt-0.5">
-            Authorize new department faculty registrations and review cross-department teaching requests
+            Approve leave requests or open Leave Management to edit substitutions and view leave details
           </p>
         </div>
 
@@ -249,7 +274,10 @@ export default function HodPendingApprovals() {
               </button>
               <button
                 type="button"
-                onClick={() => { setIsEditingCode(false); setTempCode(deptCode); }}
+                onClick={() => {
+                  setIsEditingCode(false);
+                  setTempCode(deptCode);
+                }}
                 className="px-2.5 py-1.5 border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-xl text-xs font-bold transition cursor-pointer"
               >
                 Cancel
@@ -257,14 +285,16 @@ export default function HodPendingApprovals() {
             </form>
           ) : (
             <div className="flex items-center gap-2">
-              <div 
+              <div
                 onClick={() => setIsEditingCode(true)}
                 title="Click to edit department registration code"
                 className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 cursor-pointer hover:bg-teal-100/70 transition shadow-2xs group"
               >
                 <KeyRound className="w-4 h-4 text-teal-700" />
                 <div className="flex flex-col text-left">
-                  <span className="text-[9px] font-bold text-teal-700 uppercase tracking-wider leading-none">Dept Join Code</span>
+                  <span className="text-[9px] font-bold text-teal-700 uppercase tracking-wider leading-none">
+                    Dept Join Code
+                  </span>
                   <span className="font-mono text-xs font-black text-teal-950">
                     {deptCode || 'CLICK TO SET CODE'}
                   </span>
@@ -279,7 +309,11 @@ export default function HodPendingApprovals() {
                   title="Copy code to clipboard"
                   className="p-2 border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-xl transition cursor-pointer shadow-2xs"
                 >
-                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5 text-slate-500" />}
+                  {copied ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-slate-500" />
+                  )}
                 </button>
               )}
             </div>
@@ -297,16 +331,24 @@ export default function HodPendingApprovals() {
       </div>
 
       {feedback.message && (
-        <div className={`p-4 rounded-2xl text-xs font-bold flex items-center gap-2.5 border transition ${
-          feedback.type === 'error' ? 'bg-rose-50 text-rose-800 border-rose-200' : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-        }`}>
-          {feedback.type === 'error' ? <AlertCircle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 shrink-0" />}
+        <div
+          className={`p-4 rounded-2xl text-xs font-bold flex items-center gap-2.5 border transition ${
+            feedback.type === 'error'
+              ? 'bg-rose-50 text-rose-800 border-rose-200'
+              : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+          }`}
+        >
+          {feedback.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          )}
           <span>{feedback.message}</span>
         </div>
       )}
 
       {/* FILTER TABS */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
         <button
           type="button"
           onClick={() => setActiveTab('ALL')}
@@ -317,8 +359,26 @@ export default function HodPendingApprovals() {
           }`}
         >
           <span>All Requests</span>
-          <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-white/20">
-            {totalPending}
+          <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-white/20">{totalPending}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('LEAVES')}
+          className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
+            activeTab === 'LEAVES'
+              ? 'bg-[#085447] text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <Calendar className="w-3.5 h-3.5" />
+          <span>Faculty Leave Requests</span>
+          <span
+            className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+              leaveRequests.length > 0 ? 'bg-amber-100 text-amber-900 font-black' : 'bg-slate-100 text-slate-500'
+            }`}
+          >
+            {leaveRequests.length}
           </span>
         </button>
 
@@ -333,9 +393,11 @@ export default function HodPendingApprovals() {
         >
           <Building className="w-3.5 h-3.5" />
           <span>Cross-Department Requests</span>
-          <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-            crossDeptRequests.length > 0 ? 'bg-purple-100 text-purple-900 font-black' : 'bg-slate-100 text-slate-500'
-          }`}>
+          <span
+            className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+              crossDeptRequests.length > 0 ? 'bg-purple-100 text-purple-900 font-black' : 'bg-slate-100 text-slate-500'
+            }`}
+          >
             {crossDeptRequests.length}
           </span>
         </button>
@@ -351,13 +413,149 @@ export default function HodPendingApprovals() {
         >
           <UserCheck className="w-3.5 h-3.5" />
           <span>Faculty Onboarding</span>
-          <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-            approvals.length > 0 ? 'bg-teal-100 text-teal-900 font-black' : 'bg-slate-100 text-slate-500'
-          }`}>
+          <span
+            className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+              approvals.length > 0 ? 'bg-teal-100 text-teal-900 font-black' : 'bg-slate-100 text-slate-500'
+            }`}
+          >
             {approvals.length}
           </span>
         </button>
       </div>
+
+      {/* SECTION 0: FACULTY LEAVE REQUESTS */}
+      {(activeTab === 'ALL' || activeTab === 'LEAVES') && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div>
+              <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                <FileText className="w-4 h-4 text-teal-700" />
+                Faculty Leave Requests ({leaveRequests.length})
+              </h4>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Approve directly or open Leave Management to edit substitutions and view leave details
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/hod/faculty/leave')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 hover:bg-teal-100 text-xs font-bold cursor-pointer"
+            >
+              <span>Go to Leave Management</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {loading ? (
+            <div className="py-10 flex flex-col items-center justify-center space-y-2 text-slate-400 text-xs">
+              <Loader2 className="w-6 h-6 animate-spin text-[#085447]" />
+              <span className="font-bold">Checking faculty leave requests...</span>
+            </div>
+          ) : leaveRequests.length === 0 ? (
+            <div className="py-8 text-center text-slate-400 text-xs flex flex-col items-center justify-center space-y-1.5">
+              <ShieldCheck className="w-8 h-8 text-slate-300" />
+              <p className="font-bold text-slate-700 text-sm">No pending faculty leave requests</p>
+              <p className="text-slate-400 max-w-sm">
+                Faculty leave applications will appear here and in Leave Management.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider bg-slate-50/60">
+                    <th className="py-3 px-4">Faculty Member</th>
+                    <th className="py-3 px-4">Leave Type</th>
+                    <th className="py-3 px-4">Dates & Duration</th>
+                    <th className="py-3 px-4">Substitutions</th>
+                    <th className="py-3 px-4">Reason</th>
+                    <th className="py-3 px-4 text-right pr-4">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-medium">
+                  {leaveRequests.map((lr) => {
+                    const isProcessing = actionLoadingId === `leave-${lr.id}`;
+                    const subsCount = Array.isArray(lr.substitutes) ? lr.substitutes.length : 0;
+
+                    return (
+                      <tr
+                        key={`leave-req-${lr.id}`}
+                        onClick={() => navigate(`/hod/faculty/leave?leaveId=${lr.id}`)}
+                        className="hover:bg-teal-50/40 transition cursor-pointer"
+                      >
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-slate-900">{lr.requester_name}</div>
+                        </td>
+
+                        <td className="py-3 px-4">
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-teal-50 text-teal-900 font-bold border border-teal-200 text-xs">
+                            {lr.leave_type_label || lr.leave_type}
+                          </span>
+                        </td>
+
+                        <td className="py-3 px-4 text-slate-700">
+                          <div className="font-bold">
+                            {lr.from_date} to {lr.to_date}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {lr.days} {lr.days === 1 ? 'day' : 'days'}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-4 text-slate-700">
+                          {subsCount > 0 ? (
+                            <div className="space-y-0.5">
+                              {lr.substitutes.slice(0, 2).map((s) => (
+                                <div key={s.id} className="text-[11px]">
+                                  <span className="font-bold">P{s.period}:</span>{' '}
+                                  <span>{s.teacher_name || 'Unassigned'}</span>
+                                </div>
+                              ))}
+                              {subsCount > 2 && (
+                                <div className="text-[10px] text-teal-700 font-bold">
+                                  +{subsCount - 2} more period(s)
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">No classes affected</span>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-4 text-slate-600 max-w-xs truncate" title={lr.reason}>
+                          {lr.reason}
+                        </td>
+
+                        <td
+                          className="py-3 px-4 text-right pr-4 space-x-2 whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/hod/faculty/leave?leaveId=${lr.id}`)}
+                            className="px-3 py-1.5 border border-teal-200 bg-teal-50 text-teal-900 hover:bg-teal-100 rounded-xl text-xs font-bold transition cursor-pointer"
+                          >
+                            Manage / Substitute
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isProcessing}
+                            onClick={() => handleApproveLeave(lr)}
+                            className="px-3.5 py-1.5 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-40"
+                          >
+                            {isProcessing && <Loader2 className="w-3 h-3 animate-spin" />}
+                            <span>Approve</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* SECTION 1: CROSS-DEPARTMENT ALLOCATION REQUESTS */}
       {(activeTab === 'ALL' || activeTab === 'CROSS_DEPT') && (
@@ -414,7 +612,8 @@ export default function HodPendingApprovals() {
                         <td className="py-3 px-4">
                           <div className="font-bold text-slate-900">{item.teacher_name}</div>
                           <div className="text-[10px] text-slate-400 font-mono">
-                            {item.employee_id ? `ID: ${item.employee_id} · ` : ''}{item.teacher_email || ''}
+                            {item.employee_id ? `ID: ${item.employee_id} · ` : ''}
+                            {item.teacher_email || ''}
                           </div>
                         </td>
 
@@ -436,17 +635,20 @@ export default function HodPendingApprovals() {
                             <span>·</span>
                             <span>{item.subject_name}</span>
                           </div>
-                          <div className="text-[10px] text-slate-400 flex items-center gap-2 mt-0.5">
+                          <div className="text-[10px] text-slate-400 flex items-center gap-2 mt-0.5 flex-wrap">
                             <span className="px-1.5 py-0.2 bg-slate-100 rounded text-slate-600 font-bold">
                               {item.paper_type || 'CORE'}
                             </span>
                             <span>{item.credits || 4} Credits</span>
+                            {Number(item.pending_slots_count) > 0 && (
+                              <span className="px-1.5 py-0.2 bg-amber-50 text-amber-800 border border-amber-200 rounded font-bold">
+                                {item.pending_slots_count} Pending Slot(s): {(item.pending_slots || []).map((s) => `${s.day_of_week} P${s.period_number}`).join(', ')}
+                              </span>
+                            )}
                           </div>
                         </td>
 
-                        <td className="py-3 px-4 text-slate-400 text-[11px]">
-                          {item.submitted_on || 'Recent'}
-                        </td>
+                        <td className="py-3 px-4 text-slate-400 text-[11px]">{item.submitted_on || 'Recent'}</td>
 
                         <td className="py-3 px-4 text-right pr-4 space-x-2">
                           <button
@@ -505,7 +707,8 @@ export default function HodPendingApprovals() {
               <ShieldCheck className="w-8 h-8 text-slate-300" />
               <p className="font-bold text-slate-700 text-sm">No pending faculty applications!</p>
               <p className="text-slate-400 max-w-sm">
-                Any faculty member who enters your department code <strong className="font-mono text-slate-700">{deptCode || 'BCA112'}</strong> during registration will show up here for your verification and approval.
+                Any faculty member who enters your department code{' '}
+                <strong className="font-mono text-slate-700">{deptCode || 'BCA112'}</strong> during registration will show up here for your verification and approval.
               </p>
             </div>
           ) : (
@@ -529,8 +732,12 @@ export default function HodPendingApprovals() {
                     return (
                       <tr key={itemId} className="hover:bg-slate-50/60 transition">
                         <td className="py-3 px-4">
-                          <div className="font-bold text-slate-900">{item.name || item.full_name || item.user?.get_full_name || 'Faculty Member'}</div>
-                          <div className="text-[10px] text-slate-400 font-mono">@{item.username || item.user?.username}</div>
+                          <div className="font-bold text-slate-900">
+                            {item.name || item.full_name || item.user?.get_full_name || 'Faculty Member'}
+                          </div>
+                          <div className="text-[10px] text-slate-400 font-mono">
+                            @{item.username || item.user?.username}
+                          </div>
                         </td>
 
                         <td className="py-3 px-4 text-slate-600">
@@ -586,7 +793,6 @@ export default function HodPendingApprovals() {
           )}
         </div>
       )}
-
     </div>
   );
 }

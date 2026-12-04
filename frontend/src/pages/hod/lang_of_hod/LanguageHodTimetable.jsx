@@ -16,9 +16,9 @@ import {
   GraduationCap,
   Languages
 } from 'lucide-react';
-// ലൈൻ 3 & 4 ഇപ്രകാരം മാറ്റുക:
 import { hodService } from "../../../api/hodService";
 import { useAuth } from "../../../context/AuthContext";
+import SquareTimetableGrid from "../../../components/timetable/SquareTimetableGrid";
 
 export default function LanguageHodTimetable() {
   const { user } = useAuth();
@@ -32,6 +32,7 @@ export default function LanguageHodTimetable() {
   const [periods, setPeriods] = useState([]);
   const [slots, setSlots] = useState([]);
   const [faculty, setFaculty] = useState([]);
+  const [classrooms, setClassrooms] = useState([]);
   const [allocatedSubjects, setAllocatedSubjects] = useState([]);
 
   // Teacher Schedule Datasets
@@ -57,6 +58,7 @@ export default function LanguageHodTimetable() {
   const [targetPeriod, setTargetPeriod] = useState(null);
   const [targetDay, setTargetDay] = useState('MON');
   const [selectedAssignmentId, setSelectedAssignmentId] = useState('');
+  const [selectedClassroomId, setSelectedClassroomId] = useState('');
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [conflictErrors, setConflictErrors] = useState([]);
 
@@ -79,11 +81,12 @@ export default function LanguageHodTimetable() {
       setLoading(true);
       setError(null);
 
-      const [configData, basketsRes, periodsRes, facRes] = await Promise.all([
-        hodService.getTimetableConfig(),
+      const [configData, basketsRes, periodsRes, facRes, roomsRes] = await Promise.all([
+        hodService.getTimetableConfig({ scope: 'hod' }),
         hodService.getCourseBaskets(),
         hodService.getPeriods(),
-        hodService.getFacultyProfiles ? hodService.getFacultyProfiles() : Promise.resolve([])
+        hodService.getFacultyProfiles ? hodService.getFacultyProfiles() : Promise.resolve([]),
+        hodService.getClassrooms ? hodService.getClassrooms().catch(() => []) : Promise.resolve([])
       ]);
 
       if (configData?.department) {
@@ -99,11 +102,13 @@ export default function LanguageHodTimetable() {
       const basketList = Array.isArray(basketsRes) ? basketsRes : basketsRes?.results || [];
       const pList = Array.isArray(periodsRes) ? periodsRes : periodsRes?.results || [];
       const fList = Array.isArray(facRes) ? facRes : facRes?.results || [];
+      const rList = Array.isArray(roomsRes) ? roomsRes : (configData?.classrooms || []);
       const cohortList = configData?.cohorts || [];
 
       setBaskets(basketList);
       setPeriods(pList);
       setFaculty(fList);
+      setClassrooms(rList);
       setClasses(cohortList);
 
       if (fList.length > 0) {
@@ -196,7 +201,8 @@ export default function LanguageHodTimetable() {
         if (allocList.length === 0) {
           const configRes = await hodService.getTimetableConfig({
             academic_class: selectedClassId,
-            semester: selectedSemester || '1'
+            semester: selectedSemester || '1',
+            scope: 'hod'
           });
           allocList = configRes?.allocated_subjects || [];
         }
@@ -220,7 +226,8 @@ export default function LanguageHodTimetable() {
       setSlotsLoading(true);
       const res = await hodService.getTimetableSlots({ 
         academic_class: selectedClassId,
-        semester: selectedSemester 
+        semester: selectedSemester,
+        scope: 'hod'
       });
       const list = Array.isArray(res) ? res : res?.results || [];
       setSlots(list);
@@ -240,7 +247,7 @@ export default function LanguageHodTimetable() {
     if (!selectedTeacherId) return;
     try {
       setTeacherSlotsLoading(true);
-      const res = await hodService.getTimetableSlots({ teacher_id: selectedTeacherId });
+      const res = await hodService.getTimetableSlots({ teacher_id: selectedTeacherId, scope: 'hod' });
       const list = Array.isArray(res) ? res : res?.results || [];
       setTeacherSlots(list);
     } catch (err) {
@@ -312,6 +319,7 @@ export default function LanguageHodTimetable() {
     const matched = periods.find(p => p.day_of_week === dayCode && p.period_number === periodObj.period_number);
     setTargetPeriod(matched || periodObj);
     setSelectedAssignmentId('');
+    setSelectedClassroomId('');
     setConflictErrors([]);
     setIsModalOpen(true);
   };
@@ -326,6 +334,7 @@ export default function LanguageHodTimetable() {
     }
     const assignId = slot.teacher_assignment?.id || slot.teacher_assignment;
     setSelectedAssignmentId(String(assignId || ''));
+    setSelectedClassroomId(slot.classroom ? String(slot.classroom) : '');
     setConflictErrors([]);
     setIsModalOpen(true);
   };
@@ -356,7 +365,7 @@ export default function LanguageHodTimetable() {
         academic_class: Number(selectedClassId),
         teacher_assignment: Number(selectedAssignmentId),
         course_basket_item: matchedAssigned?.course_basket_item_id || matchedAssigned?.basket_item_id || null,
-        classroom: null,
+        classroom: selectedClassroomId ? Number(selectedClassroomId) : null,
         is_active: true
       };
 
@@ -623,119 +632,20 @@ export default function LanguageHodTimetable() {
         </div>
       )}
 
-      {/* 3. Timetable Grid */}
+      {/* 3. Timetable Square-Box Grid */}
       {viewMode === 'class' && (
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-[0_1px_8px_rgba(0,0,0,0.02)] space-y-4">
-          <div className="overflow-x-auto w-full">
-            <table className="w-full text-left text-xs table-fixed min-w-[900px] border-collapse">
-              <thead>
-                <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400">
-                  <th className="py-2.5 px-3 w-28 bg-slate-50/70 rounded-l-xl">Day</th>
-                  {periodColumns.map((col, idx) => (
-                    <th key={`lang-col-${col.period_number}-${idx}`} className="py-2.5 px-2.5 text-center">
-                      <span className="block text-slate-800 font-bold">{col.name}</span>
-                      <span className="block text-[9.5px] text-teal-700 font-mono mt-0.5 font-bold">
-                        {col.start_time}–{col.end_time}
-                      </span>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-medium">
-                {DAYS_OF_WEEK.map((day) => (
-                  <tr key={day.code} className="hover:bg-slate-50/30 transition-colors">
-                    <td className="py-3 px-3 font-bold text-slate-800 bg-slate-50/50">
-                      {day.label}
-                    </td>
-
-                    {periodColumns.map((col, pIdx) => {
-                      const cellKey = `${day.code}_${col.period_number}`;
-                      const slot = slotMatrix[cellKey];
-
-                      if (col.is_break) {
-                        return (
-                          <td key={`lang-break-${day.code}-${col.period_number}-${pIdx}`} className="p-1 text-center bg-slate-50/80">
-                            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                              Break
-                            </span>
-                          </td>
-                        );
-                      }
-
-                      if (slot) {
-                        const subCode = slot.subject_code || slot.teacher_assignment_detail?.subject_code || '';
-                        const subName = slot.subject_name || slot.teacher_assignment_detail?.subject_name || 'Subject';
-                        const teacherName = slot.teacher_name || slot.teacher_assignment_detail?.teacher_name || 'Faculty Assigned';
-                        const isExternal = Boolean(slot.is_cross_department || slot.teacher_assignment_detail?.is_cross_department);
-                        const extDept = slot.teacher_department_code || slot.teacher_assignment_detail?.teacher_department_code;
-
-                        return (
-                          <td key={`lang-slot-${slot.id || cellKey}-${pIdx}`} className="p-1.5 align-top">
-                            <div className="p-2.5 rounded-xl border border-teal-200 bg-teal-50/60 text-teal-950 flex flex-col justify-between h-[95px] transition-all group">
-                              <div className="space-y-0.5">
-                                <div className="flex items-center justify-between">
-                                  <span className="font-mono text-[9.5px] font-bold text-teal-800">
-                                    {subCode}
-                                  </span>
-                                  {isExternal && (
-                                    <span className="text-[8px] font-bold px-1 rounded bg-purple-100 text-purple-800 border border-purple-200">
-                                      {extDept || 'EXT'}
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="font-bold text-[11px] leading-tight line-clamp-2">
-                                  {subName}
-                                </p>
-                              </div>
-
-                              <div>
-                                <p className="text-[10px] font-semibold text-slate-700 truncate">
-                                  {teacherName}
-                                </p>
-                                <div className="flex items-center justify-end gap-1.5 pt-1 mt-1 border-t border-black/5 opacity-0 group-hover:opacity-100 transition-opacity">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditSlot(slot)}
-                                    className="p-1 rounded bg-white text-slate-600 hover:text-teal-700 shadow-2xs cursor-pointer"
-                                    title="Edit slot"
-                                  >
-                                    <Edit3 className="w-3 h-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteSlot(slot.id)}
-                                    className="p-1 rounded bg-white text-slate-600 hover:text-rose-600 shadow-2xs cursor-pointer"
-                                    title="Remove slot"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          </td>
-                        );
-                      }
-
-                      return (
-                        <td key={`lang-free-${day.code}-${col.period_number}-${pIdx}`} className="p-1.5 align-middle">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenCreateSlot(day.code, col)}
-                            className="w-full h-[95px] rounded-xl border border-dashed border-slate-200 hover:border-teal-400 hover:bg-teal-50/20 transition-all flex flex-col items-center justify-center gap-1 group text-slate-300 hover:text-teal-700 cursor-pointer"
-                          >
-                            <Plus className="w-4 h-4 group-hover:scale-110 transition-transform" />
-                            <span className="text-[10px] font-bold opacity-0 group-hover:opacity-100 transition-opacity">
-                              Assign
-                            </span>
-                          </button>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <SquareTimetableGrid
+            slots={slots}
+            periods={periods}
+            editable={true}
+            onCreateSlot={handleOpenCreateSlot}
+            onEditSlot={handleOpenEditSlot}
+            onDeleteSlot={handleDeleteSlot}
+            showTeacher={true}
+            showClassLabel={false}
+            emptyLabel="Free"
+          />
         </div>
       )}
 
@@ -780,90 +690,14 @@ export default function LanguageHodTimetable() {
               <span>Loading weekly schedule for {activeTeacher?.full_name || 'Faculty'}...</span>
             </div>
           ) : (
-            <div className="overflow-x-auto w-full">
-              <table className="w-full text-left text-xs table-fixed min-w-[900px] border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-100 text-[10px] uppercase font-bold text-slate-400">
-                    <th className="py-2.5 px-3 w-28 bg-slate-50/70 rounded-l-xl">Day</th>
-                    {periodColumns.map((col, idx) => (
-                      <th key={`lang-fac-col-${col.period_number}-${idx}`} className="py-2.5 px-2.5 text-center">
-                        <span className="block text-slate-800 font-bold">{col.name}</span>
-                        <span className="block text-[9.5px] text-teal-700 font-mono mt-0.5 font-bold">
-                          {col.start_time}–{col.end_time}
-                        </span>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
-                  {DAYS_OF_WEEK.map((day) => (
-                    <tr key={`lang-fac-day-${day.code}`} className="hover:bg-slate-50/30 transition-colors">
-                      <td className="py-3 px-3 font-bold text-slate-800 bg-slate-50/50">
-                        {day.label}
-                      </td>
-
-                      {periodColumns.map((col, pIdx) => {
-                        const cellKey = `${day.code}_${col.period_number}`;
-                        const slot = teacherSlotMatrix[cellKey];
-
-                        if (col.is_break) {
-                          return (
-                            <td key={`lang-fac-break-${day.code}-${col.period_number}-${pIdx}`} className="p-1 text-center bg-slate-50/80">
-                              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                                Break
-                              </span>
-                            </td>
-                          );
-                        }
-
-                        if (slot) {
-                          const subCode = slot.subject_code || slot.teacher_assignment_detail?.subject_code || '';
-                          const subName = slot.subject_name || slot.teacher_assignment_detail?.subject_name || 'Subject';
-                          const className = slot.academic_class_name || 'Class Batch';
-
-                          return (
-                            <td key={`lang-fac-slot-${slot.id || cellKey}-${pIdx}`} className="p-1.5 align-top">
-                              <div className="p-2.5 rounded-xl border border-teal-300 bg-teal-50/80 text-teal-950 flex flex-col justify-between h-[95px] shadow-2xs">
-                                <div className="space-y-0.5">
-                                  <div className="flex items-center justify-between">
-                                    <span className="font-mono text-[9.5px] font-black text-teal-800">
-                                      {subCode}
-                                    </span>
-                                    <span className="text-[8.5px] font-bold px-1.5 py-0.2 rounded bg-white/90 border border-teal-200 text-teal-800">
-                                      Lecture
-                                    </span>
-                                  </div>
-                                  <p className="font-bold text-[11px] leading-tight line-clamp-2">
-                                    {subName}
-                                  </p>
-                                </div>
-
-                                <div className="pt-1 border-t border-teal-100 flex items-center justify-between">
-                                  <span className="text-[9.5px] font-semibold text-slate-600 truncate flex items-center gap-1">
-                                    <GraduationCap className="w-3 h-3 text-teal-700" />
-                                    {className}
-                                  </span>
-                                </div>
-                              </div>
-                            </td>
-                          );
-                        }
-
-                        return (
-                          <td key={`lang-fac-free-${day.code}-${col.period_number}-${pIdx}`} className="p-1.5 align-middle">
-                            <div className="w-full h-[95px] rounded-xl border border-dashed border-slate-100 bg-slate-50/30 flex items-center justify-center">
-                              <span className="text-[10px] font-semibold text-slate-300">
-                                Free
-                              </span>
-                            </div>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <SquareTimetableGrid
+              slots={teacherSlots}
+              periods={periods}
+              editable={false}
+              showTeacher={false}
+              showClassLabel={true}
+              emptyLabel="Free"
+            />
           )}
         </div>
       )}
@@ -951,6 +785,24 @@ export default function LanguageHodTimetable() {
                     })}
                   </select>
                 )}
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Classroom (Optional)
+                </label>
+                <select
+                  value={selectedClassroomId}
+                  onChange={(e) => setSelectedClassroomId(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
+                >
+                  <option value="">No Classroom Assigned</option>
+                  {classrooms.map((room) => (
+                    <option key={room.id} value={room.id}>
+                      {room.room_number}{room.building ? ` · ${room.building}` : ''} (Cap: {room.capacity})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">

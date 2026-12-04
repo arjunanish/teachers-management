@@ -19,6 +19,8 @@ from .views import (
     StudentSelfProgressReportView,
     StudentSelfDisciplinaryView,
     StudentSelfCourseRegistrationView,
+    StudentMarksResultSheetView,
+    StudentInternalDetailsView,
 )
 
 router = NoSuffixRouter()
@@ -60,6 +62,9 @@ urlpatterns = [
     path('class-teacher/add-student/', ClassTeacherAddStudentView.as_view(), name='class-teacher-add-student'),
     path('<str:student_id>/dossier/', StudentHistoricalDossierView.as_view(), name='student-historical-dossier'),
     path('results/<str:student_id>/', StudentSemesterResultView.as_view(), name='student-semester-results'),
+    path('marks/result-sheet/', StudentMarksResultSheetView.as_view(), name='student-marks-result-sheet'),
+    path('marks/internal-details/', StudentInternalDetailsView.as_view(), name='student-marks-internal-details'),
     path('disciplinary/', StudentDisciplinaryView.as_view(), name='student-disciplinary'),
+    path('disciplinary/<str:pk>/', StudentDisciplinaryView.as_view(), name='student-disciplinary-detail'),
     path('', include(router.urls)),
 ]

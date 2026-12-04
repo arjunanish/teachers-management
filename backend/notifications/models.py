@@ -16,8 +16,26 @@ class Notification(models.Model):
     is_read = models.BooleanField(default=False)
     is_pinned = models.BooleanField(default=False)
     status = models.CharField(max_length=20, default='PUBLISHED', choices=[('PUBLISHED', 'Published'), ('DRAFT', 'Draft')])
+    priority = models.CharField(max_length=20, default='NORMAL', choices=[('NORMAL', 'Normal'), ('URGENT', 'Urgent'), ('EVENT', 'Event')])
     target_audience = models.CharField(max_length=50, default='ENTIRE_CLASS')
-    target_summary = models.CharField(max_length=150, blank=True, default='')
+    target_summary = models.CharField(max_length=200, blank=True, default='')
+    due_date = models.DateField(null=True, blank=True)
+    year_number = models.PositiveSmallIntegerField(null=True, blank=True)
+    semester_number = models.PositiveSmallIntegerField(null=True, blank=True)
+    academic_class = models.ForeignKey(
+        'academics.AcademicClass',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='notifications',
+    )
+    department = models.ForeignKey(
+        'academics.Department',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='notifications',
+    )
     scheduled_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

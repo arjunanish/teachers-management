@@ -1,3 +1,4 @@
+from django.db.models import Q
 from django.db.models.deletion import ProtectedError
 from rest_framework import viewsets, status
 from rest_framework.exceptions import PermissionDenied
@@ -107,10 +108,11 @@ class AcademicClassViewSet(viewsets.ModelViewSet):
 
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
             dept = get_safe_hod_department(user)
-            if dept:
-                if hasattr(AcademicClass, 'department'):
-                    return qs.filter(department=dept, is_active=True)
-                return qs.filter(course__department=dept, is_active=True)
+            if not dept:
+                return AcademicClass.objects.none()
+            if hasattr(AcademicClass, 'department'):
+                return qs.filter(department=dept, is_active=True)
+            return qs.filter(course__department=dept, is_active=True)
         if user_role in ['ADMIN', 'PRINCIPAL'] or user.is_superuser:
             dept_id = self.request.query_params.get('department')
             if dept_id:
@@ -125,13 +127,16 @@ class AcademicClassViewSet(viewsets.ModelViewSet):
                 return AcademicClass.objects.none()
             taught_ids = teacher_profile.subject_assignments.filter(
                 is_active=True
+            ).filter(
+                Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
             ).values_list('academic_class_id', flat=True)
             primary_ids = teacher_profile.primary_classes.values_list('id', flat=True)
-            return qs.filter(id__in=set(taught_ids) | set(primary_ids), is_active=True).distinct()
+            ct_map_ids = AcademicClass.objects.filter(class_teacher_mapping__faculty=user, is_active=True).values_list('id', flat=True)
+            return qs.filter(id__in=set(taught_ids) | set(primary_ids) | set(ct_map_ids), is_active=True).distinct()
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'STUDENT', 'STUDENT') or user_role == 'STUDENT':
             return qs.filter(
-                enrollments__student__user=user,
-                enrollments__status='ENROLLED',
+                student_roster__student__user=user,
+                student_roster__status='ENROLLED',
                 is_active=True
             ).distinct()
         return AcademicClass.objects.none()

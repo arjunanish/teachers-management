@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Download, Info, BookOpen, AlertCircle } from 'lucide-react';
+import { Download, Info, BookOpen, AlertCircle, FileSpreadsheet, Award } from 'lucide-react';
 import studentService from '../../api/studentService';
+import MarksResultSheet from '../../components/marks/MarksResultSheet';
+import InternalMarksDetailSheet from '../../components/marks/InternalMarksDetailSheet';
 
 const StudentMarks = () => {
+  const [activeTab, setActiveTab] = useState('RESULTS'); // 'INTERNAL' | 'RESULTS'
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [marksData, setMarksData] = useState(null);
@@ -95,7 +98,70 @@ const StudentMarks = () => {
         </div>
       )}
 
-      {/* Row 1: 4 Compact Summary Cards */}
+      {/* Top Portal Cards / Tabs: Internal Marks & Results */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 print:hidden">
+        <button
+          type="button"
+          onClick={() => setActiveTab('RESULTS')}
+          className={`text-left rounded-xl border p-3.5 transition cursor-pointer flex items-center justify-between ${
+            activeTab === 'RESULTS'
+              ? 'bg-[#085447] text-white border-[#085447] shadow-xs'
+              : 'bg-white text-slate-800 border-slate-200 hover:border-teal-300'
+          }`}
+        >
+          <div>
+            <p className={`text-[11px] font-bold ${activeTab === 'RESULTS' ? 'text-emerald-100' : 'text-slate-500'}`}>
+              University &amp; FYUGP Statement
+            </p>
+            <h2 className="text-sm font-black mt-0.5">Results</h2>
+            <p className={`text-[11px] mt-0.5 ${activeTab === 'RESULTS' ? 'text-white/80' : 'text-slate-400'}`}>
+              All Semesters (Year-wise) · Subject-wise CCA &amp; ESE marksheet
+            </p>
+          </div>
+          <Award className={`w-6 h-6 shrink-0 ${activeTab === 'RESULTS' ? 'text-emerald-200' : 'text-[#085447]'}`} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('INTERNAL')}
+          className={`text-left rounded-xl border p-3.5 transition cursor-pointer flex items-center justify-between ${
+            activeTab === 'INTERNAL'
+              ? 'bg-[#085447] text-white border-[#085447] shadow-xs'
+              : 'bg-white text-slate-800 border-slate-200 hover:border-teal-300'
+          }`}
+        >
+          <div>
+            <p className={`text-[11px] font-bold ${activeTab === 'INTERNAL' ? 'text-emerald-100' : 'text-slate-500'}`}>
+              Continuous Assessment Summary
+            </p>
+            <h2 className="text-sm font-black mt-0.5">Internal Marks</h2>
+            <p className={`text-[11px] mt-0.5 ${activeTab === 'INTERNAL' ? 'text-white/80' : 'text-slate-400'}`}>
+              Semester SGPA summary, credits earned &amp; continuous assessments
+            </p>
+          </div>
+          <FileSpreadsheet className={`w-6 h-6 shrink-0 ${activeTab === 'INTERNAL' ? 'text-emerald-200' : 'text-[#085447]'}`} />
+        </button>
+      </div>
+
+      {activeTab === 'RESULTS' ? (
+        <MarksResultSheet
+          initialSemester="ALL"
+          initialSubjectId="ALL"
+          allowSubjectFilter={true}
+          allowAllSemesters={true}
+          title="Semester & Year-wise Results (CCA & ESE)"
+        />
+      ) : (
+        <>
+          <InternalMarksDetailSheet
+            initialSemester="ALL"
+            initialSubjectId="ALL"
+            allowAllSemesters={true}
+            allowSubjectFilter={true}
+            title="Semester & Subject-wise Internal Marks (Assignment + Model Exam)"
+          />
+
+          {/* Row 1: 4 Compact Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white rounded-xl border border-slate-200/80 p-3.5 shadow-2xs">
           <p className="text-[11px] font-semibold text-slate-500">Cumulative CGPA</p>
@@ -353,6 +419,8 @@ const StudentMarks = () => {
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 };

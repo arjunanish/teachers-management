@@ -1,246 +1,691 @@
-from rest_framework import viewsets, status, exceptions
-from rest_framework.decorators import action
-from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
-from rest_framework.exceptions import PermissionDenied
-from django.db.models import Q
+from datetime import date as dt_date
 from django.contrib.auth import get_user_model
+from django.db.models import Exists, OuterRef, Q
+from rest_framework import exceptions, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
 
 from accounts.models import CustomUser
+from academics.models import AcademicClass, Department, DepartmentHODAssignment
+from common.utils import ensure_hod_teacher_profile
+from faculty.models import ClassTeacherAssignment, TeacherAssignment, TeacherProfile
+from faculty.views.utils import resolve_safe_hod_department
+from students.models import StudentAcademicEnrollment
+from timetable.models import TimetableSlot
+
 from .models import Notification
 from .serializers import NotificationSerializer
-from students.models import StudentAcademicEnrollment
-from faculty.models import TeacherProfile, ClassTeacherAssignment
-from academics.models import AcademicClass
 
 User = get_user_model()
+
+
+def _format_year_label(year_num):
+    if year_num == 1:
+        return "1st Year"
+    if year_num == 2:
+        return "2nd Year"
+    if year_num == 3:
+        return "3rd Year"
+    if year_num == 4:
+        return "4th Year"
+    return f"Year {year_num}" if year_num else ""
 
 
 class NotificationViewSet(viewsets.ModelViewSet):
     serializer_class = NotificationSerializer
     permission_classes = [IsAuthenticated]
 
+    def _get_teacher_profile(self, user):
+        tp = TeacherProfile.objects.select_related('department').filter(user=user, is_active=True).first()
+        if not tp and getattr(user, 'role', '') == CustomUser.Role.HOD:
+            dept = resolve_safe_hod_department(user)
+            if dept:
+                tp = ensure_hod_teacher_profile(user, dept)
+        return tp
+
     def _get_teacher_assigned_class(self, user):
-        """ലോഗിൻ ചെയ്ത അധ്യാപകന് നൽകിയിട്ടുള്ള കൃത്യമായ ക്ലാസ്സ് കണ്ടെത്തുന്നു."""
-        # 1. ClassTeacherAssignment ടേബിൾ പരിശോധിക്കുന്നു
         ct_map = ClassTeacherAssignment.objects.filter(faculty=user).select_related('academic_class').first()
         if ct_map and ct_map.academic_class:
             return ct_map.academic_class
-
-        # 2. TeacherProfile വഴിയുള്ള അസൈൻമെന്റ് പരിശോധിക്കുന്നു
         tp = TeacherProfile.objects.filter(user=user).first()
         if tp:
             ac = AcademicClass.objects.filter(class_teacher=tp, is_active=True).first()
             if ac:
                 return ac
-
         return None
+
+    def _get_authorized_classes_for_user(self, user):
+        """
+        Returns (classes_queryset, ct_class_ids_set, department_obj) strictly scoped to the user's role.
+        """
+        role = str(getattr(user, 'role', '') or '').upper()
+        base_qs = AcademicClass.objects.filter(is_active=True).select_related(
+            'course__department', 'academic_year', 'class_teacher__user'
+        )
+
+        if role in ['ADMIN', 'PRINCIPAL'] or user.is_superuser:
+            return base_qs.order_by('course__code', 'year_number', 'id'), set(), None
+
+        if role == 'HOD':
+            dept = resolve_safe_hod_department(user)
+            if not dept:
+                return AcademicClass.objects.none(), set(), None
+            tp = self._get_teacher_profile(user)
+            ct_ids = set(
+                ClassTeacherAssignment.objects.filter(faculty=user).values_list('academic_class_id', flat=True)
+            )
+            if tp:
+                ct_ids |= set(
+                    AcademicClass.objects.filter(class_teacher=tp, is_active=True).values_list('id', flat=True)
+                )
+            return base_qs.filter(course__department=dept).order_by('year_number', 'id'), ct_ids, dept
+
+        if role == 'TEACHER':
+            tp = self._get_teacher_profile(user)
+            if not tp:
+                return AcademicClass.objects.none(), set(), None
+            ct_ids = set(
+                ClassTeacherAssignment.objects.filter(faculty=user).values_list('academic_class_id', flat=True)
+            ) | set(
+                AcademicClass.objects.filter(class_teacher=tp, is_active=True).values_list('id', flat=True)
+            )
+            taught_ids = set(
+                TeacherAssignment.objects.filter(teacher=tp, is_active=True).values_list('academic_class_id', flat=True)
+            ) | set(
+                TimetableSlot.objects.filter(substitute_teacher=tp, is_active=True).values_list('academic_class_id', flat=True)
+            )
+            allowed_ids = ct_ids | taught_ids
+            return base_qs.filter(id__in=allowed_ids).order_by('year_number', 'id'), ct_ids, tp.department
+
+        return AcademicClass.objects.none(), set(), None
 
     def get_queryset(self):
         u = self.request.user
-        scope = self.request.query_params.get('scope', None)
+        scope = str(self.request.query_params.get('scope') or '').lower()
 
-        # നോട്ടീസ് മാനേജ് ചെയ്യുന്ന പേജിൽ (Manage / Edit / Delete ചെയ്യാൻ):
-        # ലോഗിൻ ചെയ്ത അധ്യാപിക സ്വന്തമായി നിർമ്മിച്ച നോട്ടീസുകൾ മാത്രം കാണിക്കുന്നു
         if scope in ['manage', 'my_notices']:
-            return Notification.objects.filter(sender=u, recipient=u).order_by('-is_pinned', '-created_at')
+            qs = Notification.objects.filter(sender=u, recipient=u).select_related(
+                'sender', 'academic_class__course', 'department'
+            )
+        elif scope == 'inbox':
+            # Inbox shows published notices received by user plus college-wide official broadcasts not already copied
+            direct_copy = Notification.objects.filter(
+                recipient=u,
+                sender_id=OuterRef('sender_id'),
+                title=OuterRef('title'),
+            )
+            qs = (
+                Notification.objects.filter(
+                    Q(recipient=u, status='PUBLISHED') & ~Q(sender=u)
+                    | (
+                        Q(sender__role__in=[CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN], target_audience='COLLEGE_ALL', status='PUBLISHED')
+                        & ~Exists(direct_copy)
+                    )
+                )
+                .select_related('sender', 'academic_class__course', 'department')
+                .distinct()
+            )
+        else:
+            direct_copy = Notification.objects.filter(
+                recipient=u,
+                sender_id=OuterRef('sender_id'),
+                title=OuterRef('title'),
+            )
+            qs = (
+                Notification.objects.filter(
+                    Q(recipient=u, status='PUBLISHED')
+                    | Q(sender=u, recipient=u)
+                    | (
+                        Q(sender__role__in=[CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN], target_audience='COLLEGE_ALL', status='PUBLISHED')
+                        & ~Exists(direct_copy)
+                    )
+                )
+                .select_related('sender', 'academic_class__course', 'department')
+                .distinct()
+            )
 
-        # ഇൻബോക്സ് / നോട്ടീസ് ബോർഡിൽ വായിക്കാൻ ഉള്ളവ:
-        # 1. അധ്യാപിക ഉണ്ടാക്കിയ മാസ്റ്റർ കോപ്പികൾ
-        # 2. മറ്റുള്ളവർ ഈ അധ്യാപികയ്ക്ക് അയച്ച നോട്ടീസുകൾ
-        return Notification.objects.filter(
-            Q(sender=u, recipient=u) | Q(recipient=u)
-        ).distinct().order_by('-is_pinned', '-created_at')
+        ntype = self.request.query_params.get('type')
+        if ntype:
+            qs = qs.filter(notification_type=ntype.upper())
+
+        if str(self.request.query_params.get('unread_only') or '').lower() == 'true':
+            qs = qs.filter(is_read=False)
+
+        search = (self.request.query_params.get('search') or '').strip()
+        if search:
+            qs = qs.filter(
+                Q(title__icontains=search) | Q(message__icontains=search) | Q(target_summary__icontains=search)
+            )
+
+        return qs.order_by('-is_pinned', '-created_at')
+
+    @action(detail=False, methods=['get'], url_path='targeting-options')
+    def targeting_options(self, request):
+        """
+        Returns authorized Years, Semesters, Classes, and Students for Announcement creation.
+        Students receive 403 Forbidden.
+        """
+        u = request.user
+        role = str(getattr(u, 'role', '') or '').upper()
+        if role == 'STUDENT':
+            raise PermissionDenied("Students cannot create announcements.")
+
+        classes_qs, ct_ids, dept = self._get_authorized_classes_for_user(u)
+        classes_list = list(classes_qs)
+
+        class_options = []
+        years_map = {}
+        semesters_set = set()
+        class_ids = [c.id for c in classes_list]
+
+        from common.utils import get_admin_enabled_semesters_for_class
+        nt_role = None
+        if u.role == CustomUser.Role.HOD:
+            nt_role = 'HOD'
+        elif u.role == CustomUser.Role.TEACHER:
+            nt_role = 'SUBJECT_TEACHER'
+        elif u.role == CustomUser.Role.PRINCIPAL:
+            nt_role = 'PRINCIPAL'
+
+        for c in classes_list:
+            yr = c.year_number
+            sems_for_cls = get_admin_enabled_semesters_for_class(
+                c, role_key='CLASS_TEACHER' if c.id in ct_ids else nt_role
+            )
+            sem = sems_for_cls[0] if sems_for_cls else getattr(c, 'active_semester', None)
+            for s in sems_for_cls:
+                semesters_set.add(s)
+
+            if yr:
+                years_map[yr] = _format_year_label(yr)
+
+            ct_name = ""
+            if c.class_teacher and c.class_teacher.user:
+                ct_name = c.class_teacher.user.get_full_name() or c.class_teacher.user.username
+
+            class_options.append({
+                "id": c.id,
+                "name": str(c),
+                "course_code": c.course.code if c.course else "",
+                "course_name": c.course.name if c.course else "",
+                "year_number": yr,
+                "year_display": _format_year_label(yr),
+                "semester_number": sem,
+                "semesters": sorted({int(s) for s in sems_for_cls if str(s).isdigit()}),
+                "academic_year": c.academic_year.name if c.academic_year else "",
+                "class_teacher_name": ct_name,
+                "is_class_teacher": c.id in ct_ids,
+            })
+
+        students_data = []
+        if class_ids:
+            enrolls = (
+                StudentAcademicEnrollment.objects.filter(
+                    academic_class_id__in=class_ids,
+                    status__in=['ENROLLED', 'ACTIVE'],
+                )
+                .select_related('student__user', 'academic_class__course')
+                .order_by('academic_class_id', 'roll_number', 'student__user__first_name')
+            )
+            seen_uids = set()
+            for e in enrolls:
+                if not e.student or not e.student.user:
+                    continue
+                su = e.student.user
+                key = (su.id, e.academic_class_id)
+                if key in seen_uids:
+                    continue
+                seen_uids.add(key)
+                ac = e.academic_class
+                sem = getattr(ac, 'active_semester', None) or (ac.year_number * 2 - 1 if ac and ac.year_number else 1)
+                students_data.append({
+                    "id": str(su.id),
+                    "student_id": str(e.student.id),
+                    "name": su.get_full_name() or su.username,
+                    "admission_number": getattr(e.student, 'admission_number', '') or getattr(e, 'roll_number', '') or '',
+                    "roll_number": getattr(e, 'roll_number', '') or '',
+                    "academic_class_id": e.academic_class_id,
+                    "class_name": str(ac),
+                    "year_number": ac.year_number if ac else None,
+                    "semester_number": sem,
+                })
+
+        if role in ['ADMIN', 'PRINCIPAL']:
+            target_options = [
+                'COLLEGE_ALL', 'ALL_FACULTY', 'ALL_HODS',
+                'SPECIFIC_CLASS', 'SELECTED_STUDENTS', 'CLASS_TEACHER',
+            ]
+        elif role == 'HOD':
+            target_options = [
+                'DEPT_FACULTY', 'SPECIFIC_CLASS', 'DEPT_STUDENTS',
+                'CLASS_TEACHER', 'SELECTED_STUDENTS', 'PRINCIPAL',
+            ]
+        else:
+            target_options = [
+                'CLASS_STUDENTS', 'SELECTED_STUDENTS', 'CLASS_TEACHER',
+                'HOD_ONLY', 'DEPT_FACULTY',
+            ]
+
+        return Response({
+            "department": {
+                "id": dept.id,
+                "name": dept.name,
+                "code": dept.code,
+            } if dept else None,
+            "years": [{"year_number": k, "label": v} for k, v in sorted(years_map.items())],
+            "semesters": sorted(list(semesters_set)),
+            "classes": class_options,
+            "students": students_data,
+            "target_options": target_options,
+        }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'], url_path='class-students')
     def class_students(self, request):
-        ac = self._get_teacher_assigned_class(request.user)
+        u = request.user
+        if getattr(u, 'role', '') == CustomUser.Role.STUDENT:
+            raise PermissionDenied("Students cannot list class student directories.")
 
-        # ക്ലാസ് ടീച്ചർ അല്ലെങ്കിൽ കുട്ടികളുടെ ലിസ്റ്റ് നൽകേണ്ടതില്ല
-        if not ac:
+        classes_qs, ct_ids, _ = self._get_authorized_classes_for_user(u)
+        req_class_id = request.query_params.get('academic_class_id') or request.query_params.get('class_id')
+
+        if req_class_id:
+            target_ac = classes_qs.filter(id=req_class_id).first()
+            if not target_ac:
+                raise PermissionDenied("You are not authorized to access students in this class.")
+            target_class_ids = [target_ac.id]
+        else:
+            ac = self._get_teacher_assigned_class(u)
+            if ac:
+                target_class_ids = [ac.id]
+            else:
+                target_class_ids = list(classes_qs.values_list('id', flat=True))
+
+        if not target_class_ids:
             return Response([], status=status.HTTP_200_OK)
 
         enrolls = StudentAcademicEnrollment.objects.filter(
-            academic_class=ac,
-            status='ENROLLED'
-        ).select_related('student__user')
+            academic_class_id__in=target_class_ids,
+            status__in=['ENROLLED', 'ACTIVE']
+        ).select_related('student__user', 'academic_class')
 
         data = []
+        seen = set()
         for e in enrolls:
-            if e.student and e.student.user:
+            if e.student and e.student.user and e.student.user.id not in seen:
+                seen.add(e.student.user.id)
                 su = e.student.user
                 data.append({
                     'id': str(su.id),
                     'student_id': str(e.student.id),
                     'name': f"{su.first_name} {su.last_name}".strip() or su.username,
-                    'admission_number': getattr(e.student, 'admission_number', '') or getattr(e.student, 'roll_number', '') or 'BCA'
+                    'admission_number': getattr(e.student, 'admission_number', '') or getattr(e, 'roll_number', '') or '',
+                    'academic_class_id': e.academic_class_id,
+                    'class_name': str(e.academic_class) if e.academic_class else '',
                 })
         return Response(data, status=status.HTTP_200_OK)
+
+    def _resolve_hod_users_for_department(self, dept):
+        if not dept:
+            return []
+        hod_ids = set()
+        if getattr(dept, 'hod_id', None):
+            hod_ids.add(dept.hod_id)
+        hod_ids.update(
+            DepartmentHODAssignment.objects.filter(department=dept, is_active=True).values_list('hod_id', flat=True)
+        )
+        hod_ids.update(
+            TeacherProfile.objects.filter(
+                department=dept, is_active=True, user__role=CustomUser.Role.HOD
+            ).values_list('user_id', flat=True)
+        )
+        if not hod_ids:
+            return []
+        return list(User.objects.filter(id__in=hod_ids, is_active=True))
 
     @action(detail=False, methods=['post'], url_path='create-notice')
     def create_notice(self, request):
         u = request.user
-        if getattr(u, 'role', '') == CustomUser.Role.STUDENT:
-            raise PermissionDenied("Students are not permitted to publish notices.")
+        user_role = str(getattr(u, 'role', '') or '').upper()
+        if user_role in ['STUDENT', 'PARENT']:
+            raise PermissionDenied("Students and parents are not permitted to publish notices.")
 
-        target_audience = request.data.get('target_audience', 'ENTIRE_CLASS')
-        if target_audience in ['COLLEGE_ALL', 'PRINCIPAL', 'HOD_ONLY', 'DEPT_FACULTY']:
-            if getattr(u, 'role', '') not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
-                raise PermissionDenied(f"You do not have permission to broadcast notices to {target_audience}.")
-
-        title = request.data.get('title', '').strip()
-        message = request.data.get('message', '').strip()
-        status_val = request.data.get('status', 'PUBLISHED')
-        is_pinned = bool(request.data.get('is_pinned', False))
-        target_summary = request.data.get('target_summary', '')
-        scheduled_at = request.data.get('scheduled_at', None)
-        selected_student_ids = request.data.get('selected_student_ids', [])
-
+        title = str(request.data.get('title') or '').strip()
+        message = str(request.data.get('message') or '').strip()
         if not title or not message:
             return Response({'detail': 'Title and message are required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # 1. ടീച്ചറുടെ നോട്ടീസ് മാനേജ്‌മെന്റിനായി മാസ്റ്റർ കോപ്പി സേവ് ചെയ്യുന്നു
+        status_val = str(request.data.get('status') or 'PUBLISHED').upper()
+        if status_val not in ['PUBLISHED', 'DRAFT']:
+            status_val = 'PUBLISHED'
+
+        priority_val = str(request.data.get('priority') or 'NORMAL').upper()
+        if priority_val not in ['NORMAL', 'URGENT', 'EVENT']:
+            priority_val = 'NORMAL'
+
+        notif_type = str(request.data.get('notification_type') or Notification.NotificationType.ANNOUNCEMENT).upper()
+        is_pinned = bool(request.data.get('is_pinned', False))
+        scheduled_at = request.data.get('scheduled_at') or None
+        raw_due_date = request.data.get('due_date') or None
+        due_date_val = None
+        if raw_due_date:
+            try:
+                due_date_val = dt_date.fromisoformat(str(raw_due_date)[:10])
+            except ValueError:
+                return Response({'detail': 'due_date must be YYYY-MM-DD format.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Normalize single target_audience and multi-select recipient_groups
+        target_audience = str(request.data.get('target_audience') or '').upper()
+        recipient_groups = request.data.get('recipient_groups') or []
+        if isinstance(recipient_groups, str):
+            recipient_groups = [recipient_groups]
+        recipient_groups = [str(g).upper().strip() for g in recipient_groups if str(g).strip()]
+        if not recipient_groups:
+            recipient_groups = [target_audience or 'ENTIRE_CLASS']
+        if not target_audience:
+            target_audience = recipient_groups[0]
+
+        # Institutional broadcast restricted to Principal / Admin
+        if any(g in ['COLLEGE_ALL', 'ALL_FACULTY', 'ALL_HODS'] for g in recipient_groups):
+            if user_role not in ['ADMIN', 'PRINCIPAL'] and not u.is_superuser:
+                raise PermissionDenied("Only Principal or Admin can send college-wide announcements.")
+
+        classes_qs, _, user_dept = self._get_authorized_classes_for_user(u)
+        req_class_id = request.data.get('academic_class_id') or request.data.get('academic_class')
+        req_year = request.data.get('year_number')
+        req_sem = request.data.get('semester_number')
+
+        year_val = int(req_year) if req_year not in [None, '', 'ALL'] and str(req_year).isdigit() else None
+        sem_val = int(req_sem) if req_sem not in [None, '', 'ALL'] and str(req_sem).isdigit() else None
+
+        target_class = None
+        if req_class_id not in [None, '', 'ALL']:
+            target_class = classes_qs.filter(id=req_class_id).first()
+            if not target_class:
+                raise PermissionDenied("You do not have permission to target the selected academic class.")
+            user_dept = target_class.course.department if target_class.course else user_dept
+            if year_val is None:
+                year_val = target_class.year_number
+            if sem_val is None:
+                sem_val = getattr(target_class, 'active_semester', None) or (
+                    target_class.year_number * 2 - 1 if target_class.year_number else None
+                )
+
+        # Scoped classes when filtering by Year/Semester without an explicit class_id
+        matching_classes_qs = classes_qs
+        if target_class:
+            matching_classes_qs = classes_qs.filter(id=target_class.id)
+        elif year_val:
+            matching_classes_qs = matching_classes_qs.filter(year_number=year_val)
+
+        matching_classes = list(matching_classes_qs)
+        matching_class_ids = [c.id for c in matching_classes]
+
+        selected_student_ids = request.data.get('selected_student_ids') or []
+        if not isinstance(selected_student_ids, list):
+            selected_student_ids = []
+
+        # Validate selected_student_ids belong to authorized classes for TEACHER/HOD
+        verified_student_users = []
+        if 'SELECTED_STUDENTS' in recipient_groups and selected_student_ids:
+            import uuid as _uuid
+            clean_uuids = []
+            for raw_id in selected_student_ids:
+                raw_str = str(raw_id).strip()
+                if not raw_str:
+                    continue
+                try:
+                    clean_uuids.append(_uuid.UUID(raw_str))
+                except (ValueError, TypeError):
+                    raise PermissionDenied("Invalid student identifier provided.")
+
+            if clean_uuids:
+                allowed_class_ids = matching_class_ids if matching_class_ids else list(classes_qs.values_list('id', flat=True))
+                allowed_enrolls = StudentAcademicEnrollment.objects.filter(
+                    academic_class_id__in=allowed_class_ids,
+                    status__in=['ENROLLED', 'ACTIVE'],
+                ).filter(
+                    Q(student__user_id__in=clean_uuids) | Q(student_id__in=clean_uuids)
+                ).select_related('student__user')
+
+                allowed_by_uid = {}
+                allowed_by_sid = {}
+                for e in allowed_enrolls:
+                    if e.student and e.student.user:
+                        allowed_by_uid[e.student.user_id] = e.student.user
+                        allowed_by_sid[e.student_id] = e.student.user
+
+                seen_v_uids = set()
+                for parsed_id in clean_uuids:
+                    stu_user = allowed_by_uid.get(parsed_id) or allowed_by_sid.get(parsed_id)
+                    if not stu_user:
+                        raise PermissionDenied("Selected student does not belong to your authorized class(es).")
+                    if stu_user.id not in seen_v_uids:
+                        seen_v_uids.add(stu_user.id)
+                        verified_student_users.append(stu_user)
+
+        recipients = set()
+        summary_parts = []
+
+        for grp in recipient_groups:
+            if grp in ['ENTIRE_CLASS', 'CLASS_STUDENTS', 'SPECIFIC_CLASS']:
+                # Default to CT class when no explicit class/year selected
+                cls_ids_to_notify = matching_class_ids
+                if not target_class and not year_val and user_role == 'TEACHER':
+                    ct_cls = self._get_teacher_assigned_class(u)
+                    if ct_cls:
+                        cls_ids_to_notify = [ct_cls.id]
+                        target_class = ct_cls
+                if cls_ids_to_notify:
+                    enrolls = StudentAcademicEnrollment.objects.filter(
+                        academic_class_id__in=cls_ids_to_notify,
+                        status__in=['ENROLLED', 'ACTIVE'],
+                    ).select_related('student__user')
+                    for e in enrolls:
+                        if e.student and e.student.user and e.student.user != u:
+                            recipients.add(e.student.user)
+                    summary_parts.append(str(target_class) if target_class else "Class Students")
+
+            elif grp == 'SELECTED_STUDENTS':
+                for stu_user in verified_student_users:
+                    if stu_user != u:
+                        recipients.add(stu_user)
+                summary_parts.append(f"{len(verified_student_users)} Student(s)")
+
+            elif grp in ['CLASS_TEACHER', 'CLASS_TEACHERS']:
+                for c in matching_classes:
+                    if c.class_teacher and c.class_teacher.user and c.class_teacher.user != u:
+                        recipients.add(c.class_teacher.user)
+                ct_assigns = ClassTeacherAssignment.objects.filter(
+                    academic_class_id__in=matching_class_ids
+                ).select_related('faculty')
+                for ca in ct_assigns:
+                    if ca.faculty and ca.faculty != u:
+                        recipients.add(ca.faculty)
+                summary_parts.append("Class Teacher")
+
+            elif grp in ['HOD_ONLY', 'HOD']:
+                dept_to_notify = user_dept
+                if not dept_to_notify:
+                    tp = self._get_teacher_profile(u)
+                    dept_to_notify = tp.department if tp else None
+                for hu in self._resolve_hod_users_for_department(dept_to_notify):
+                    if hu != u:
+                        recipients.add(hu)
+                summary_parts.append("HOD")
+
+            elif grp in ['DEPT_FACULTY', 'FACULTY']:
+                dept_to_notify = user_dept
+                if not dept_to_notify:
+                    tp = self._get_teacher_profile(u)
+                    dept_to_notify = tp.department if tp else None
+                if target_class and user_role == 'TEACHER':
+                    # Teachers teaching this class + department faculty
+                    ta_teachers = TeacherAssignment.objects.filter(
+                        academic_class=target_class, is_active=True
+                    ).select_related('teacher__user')
+                    for ta in ta_teachers:
+                        if ta.teacher and ta.teacher.user and ta.teacher.user != u:
+                            recipients.add(ta.teacher.user)
+                if dept_to_notify:
+                    dept_fac = TeacherProfile.objects.filter(
+                        department=dept_to_notify, is_active=True
+                    ).select_related('user')
+                    for df in dept_fac:
+                        if df.user and df.user != u:
+                            recipients.add(df.user)
+                    for hu in self._resolve_hod_users_for_department(dept_to_notify):
+                        if hu != u:
+                            recipients.add(hu)
+                summary_parts.append("Department Faculty")
+
+            elif grp == 'DEPT_STUDENTS':
+                if user_role not in ['HOD', 'ADMIN', 'PRINCIPAL'] and not u.is_superuser:
+                    raise PermissionDenied("Only HOD or Admin can message all department students.")
+                dept_to_notify = user_dept or resolve_safe_hod_department(u)
+                enrolls = StudentAcademicEnrollment.objects.filter(
+                    academic_class__course__department=dept_to_notify,
+                    academic_class__is_active=True,
+                    status__in=['ENROLLED', 'ACTIVE'],
+                ).select_related('student__user')
+                for e in enrolls:
+                    if e.student and e.student.user and e.student.user != u:
+                        recipients.add(e.student.user)
+                summary_parts.append("All Department Students")
+
+            elif grp == 'PRINCIPAL':
+                for pu in User.objects.filter(role__in=['PRINCIPAL', 'ADMIN'], is_active=True):
+                    if pu != u:
+                        recipients.add(pu)
+                summary_parts.append("Principal")
+
+            elif grp == 'ALL_HODS':
+                for hu in User.objects.filter(role='HOD', is_active=True):
+                    if hu != u:
+                        recipients.add(hu)
+                summary_parts.append("All HODs")
+
+            elif grp == 'ALL_FACULTY':
+                for fu in User.objects.filter(role__in=['TEACHER', 'HOD'], is_active=True):
+                    if fu != u:
+                        recipients.add(fu)
+                summary_parts.append("All Faculty")
+
+            elif grp == 'COLLEGE_ALL':
+                for au in User.objects.filter(is_active=True):
+                    if au != u:
+                        recipients.add(au)
+                summary_parts.append("Entire Institution")
+
+        target_summary = str(request.data.get('target_summary') or '').strip()
+        if not target_summary:
+            context_bits = []
+            if target_class:
+                context_bits.append(str(target_class))
+            elif year_val:
+                context_bits.append(_format_year_label(year_val))
+            if sem_val:
+                context_bits.append(f"Sem {sem_val}")
+            if summary_parts:
+                context_bits.append(", ".join(dict.fromkeys(summary_parts)))
+            target_summary = " · ".join(context_bits)[:200] or target_audience
+
         master_notice = Notification.objects.create(
             recipient=u,
             sender=u,
             title=title,
             message=message,
-            notification_type=Notification.NotificationType.ANNOUNCEMENT,
+            notification_type=notif_type,
             is_read=True,
             status=status_val,
+            priority=priority_val,
             is_pinned=is_pinned,
             target_audience=target_audience,
             target_summary=target_summary,
-            scheduled_at=scheduled_at
+            due_date=due_date_val,
+            year_number=year_val,
+            semester_number=sem_val,
+            academic_class=target_class,
+            department=user_dept,
+            scheduled_at=scheduled_at,
         )
 
         if status_val == 'DRAFT':
             return Response(self.get_serializer(master_notice).data, status=status.HTTP_201_CREATED)
 
-        # 2. സ്വീകർത്താക്കളെ കണ്ടെത്തുന്നു
-        recipients = set()
-        tp = TeacherProfile.objects.filter(user=u).first()
-        dept = getattr(tp, 'department', None)
-
-        if target_audience == 'ENTIRE_CLASS':
-            ac = self._get_teacher_assigned_class(u)
-            if ac:
-                enrolls = StudentAcademicEnrollment.objects.filter(
-                    academic_class=ac,
-                    status='ENROLLED'
-                ).select_related('student__user')
-                for e in enrolls:
-                    if e.student and e.student.user and e.student.user != u:
-                        recipients.add(e.student.user)
-
-        elif target_audience == 'SELECTED_STUDENTS':
-            for uid in selected_student_ids:
-                user_obj = User.objects.filter(id=uid).first()
-                if user_obj and user_obj != u:
-                    recipients.add(user_obj)
-
-        elif target_audience == 'HOD_ONLY':
-            hod_users = User.objects.filter(role='HOD')
-            if dept:
-                dept_hods = hod_users.filter(teacher_profile__department=dept)
-                hod_users = dept_hods if dept_hods.exists() else hod_users
-            for hu in hod_users:
-                if hu != u:
-                    recipients.add(hu)
-
-        elif target_audience == 'DEPT_FACULTY':
-            fac_users = User.objects.filter(role__in=['TEACHER', 'HOD'])
-            if dept:
-                dept_fac = fac_users.filter(teacher_profile__department=dept)
-                fac_users = dept_fac if dept_fac.exists() else fac_users
-            for fu in fac_users:
-                if fu != u:
-                    recipients.add(fu)
-
-        elif target_audience == 'PRINCIPAL':
-            principal_users = User.objects.filter(role__in=['PRINCIPAL', 'ADMIN'])
-            for pu in principal_users:
-                if pu != u:
-                    recipients.add(pu)
-
-        elif target_audience == 'COLLEGE_ALL':
-            all_users = User.objects.filter(is_active=True).exclude(id=u.id)
-            for au in all_users:
-                recipients.add(au)
-
-        # 3. ബാച്ച് ഡിസ്പാച്ച് (മറ്റുള്ളവർക്ക് ഇൻബോക്സ് മെസ്സേജ് ആയി നൽകുന്നു)
         notifications_batch = [
             Notification(
                 recipient=target_user,
                 sender=u,
                 title=title,
                 message=message,
-                notification_type=Notification.NotificationType.ANNOUNCEMENT,
+                notification_type=notif_type,
                 is_read=False,
                 status='PUBLISHED',
+                priority=priority_val,
                 is_pinned=is_pinned,
                 target_audience=target_audience,
                 target_summary=target_summary,
-                scheduled_at=scheduled_at
+                due_date=due_date_val,
+                year_number=year_val,
+                semester_number=sem_val,
+                academic_class=target_class,
+                department=user_dept,
+                scheduled_at=scheduled_at,
             )
             for target_user in recipients
         ]
         if notifications_batch:
             Notification.objects.bulk_create(notifications_batch)
 
-        return Response(self.get_serializer(master_notice).data, status=status.HTTP_201_CREATED)
+        data = dict(self.get_serializer(master_notice).data)
+        data['recipients_count'] = len(notifications_batch)
+        return Response(data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['patch', 'post'], url_path='toggle-pin')
     def toggle_pin(self, request, pk=None):
         n = self.get_object()
-        if n.sender != request.user and request.user.role not in ['HOD', 'ADMIN']:
+        if n.sender != request.user and request.user.role not in ['HOD', 'ADMIN', 'PRINCIPAL']:
             raise exceptions.PermissionDenied("You can only pin your own notices.")
         n.is_pinned = not n.is_pinned
         n.save(update_fields=['is_pinned'])
         return Response({'is_pinned': n.is_pinned}, status=status.HTTP_200_OK)
 
-    @action(detail=True, methods=['patch'], url_path='mark-read')
+    @action(detail=True, methods=['patch', 'post'], url_path='mark-read')
     def mark_read(self, request, pk=None):
         n = self.get_object()
-        n.is_read = True
-        n.save(update_fields=['is_read'])
-        return Response({'message': 'Marked as read'}, status=status.HTTP_200_OK)
+        if n.recipient_id == request.user.id:
+            n.is_read = True
+            n.save(update_fields=['is_read'])
+        return Response({'message': 'Marked as read', 'is_read': True}, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['post'], url_path='mark-all-read')
     def mark_all_read(self, request):
-        self.get_queryset().filter(recipient=request.user, is_read=False).update(is_read=True)
+        Notification.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
         return Response({'message': 'All marked as read'}, status=status.HTTP_200_OK)
 
     def update(self, request, *args, **kwargs):
         notice = self.get_object()
-        # മറ്റൊരാൾ ഉണ്ടാക്കിയ നോട്ടീസ് എഡിറ്റ് ചെയ്യാൻ ശ്രമിച്ചാൽ തടയുന്നു
-        if notice.sender != request.user and request.user.role not in ['HOD', 'ADMIN']:
+        if notice.sender != request.user and request.user.role not in ['HOD', 'ADMIN', 'PRINCIPAL']:
             raise exceptions.PermissionDenied("You can only edit notices created by you.")
         return super().update(request, *args, **kwargs)
-
 
     def destroy(self, request, *args, **kwargs):
         notice = self.get_object()
         user = request.user
         user_role = str(getattr(user, 'role', '')).upper()
-
-        # 1. HOD അല്ലെങ്കിൽ ADMIN ആണെങ്കിൽ ഏത് നോട്ടീസും ഡിലീറ്റ് ചെയ്യാം
         is_admin_or_hod = any(r in user_role for r in ['HOD', 'ADMIN', 'PRINCIPAL'])
-
-        # 2. Sender ID താരതമ്യം ചെയ്യുന്നു (UUID string ആയി കൺവേർട്ട് ചെയ്ത് സേഫ് ചെക്ക്)
-        notice_sender_id = str(getattr(notice, 'sender_id', None) or (notice.sender.id if notice.sender else ''))
-        current_user_id = str(user.id)
-        is_owner = (notice_sender_id == current_user_id)
+        is_owner = str(notice.sender_id or '') == str(user.id)
 
         if not (is_owner or is_admin_or_hod):
             raise exceptions.PermissionDenied("You are only authorized to delete notices created by your account.")
 
-        # നോട്ടീസ് ഉണ്ടാക്കിയ ആളാണെങ്കിൽ ബാച്ച് ആയി ഡിസ്പാച്ച് ചെയ്ത മറ്റു കോപ്പികളും നീക്കം ചെയ്യുന്നു
         if is_owner:
             Notification.objects.filter(
                 sender=user,
                 title=notice.title,
-                created_at__date=notice.created_at.date()
+                created_at__date=notice.created_at.date(),
             ).delete()
         else:
             notice.delete()

@@ -158,3 +158,154 @@ class StudentMark(models.Model):
     def __str__(self):
         status_repr = "ABSENT" if self.is_absent else f"{self.marks_obtained}/{self.assessment.max_marks}"
         return f"{self.enrollment.roll_number} - {status_repr}"
+
+
+class CourseCreditConfig(models.Model):
+    """
+    Stores the FYUGP credit split and configured maximum marks per TeacherAssignment.
+    """
+    class Status(models.TextChoices):
+        DRAFT = 'DRAFT', 'Draft'
+        SUBMITTED = 'SUBMITTED', 'Submitted'
+        LOCKED = 'LOCKED', 'Locked'
+
+    assignment = models.OneToOneField(
+        TeacherAssignment,
+        on_delete=models.CASCADE,
+        related_name='fyugp_mark_config'
+    )
+    total_credits = models.PositiveSmallIntegerField(default=4)
+    theory_credits = models.PositiveSmallIntegerField(default=4)
+    practical_credits = models.PositiveSmallIntegerField(default=0)
+
+    # CCA Maximum Marks (Teacher-adjustable, auto-filled from FYUGP credit split)
+    cca_theory_fa_max = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('12.00'))
+    cca_theory_sa_max = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('12.00'))
+    cca_practical_fa_max = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('0.00'))
+    cca_practical_sa_max = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('0.00'))
+
+    # ESE Maximum Marks (Teacher-adjustable, auto-filled from FYUGP credit split)
+    ese_theory_max = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('56.00'))
+    ese_practical_program_max = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('0.00'))
+    ese_practical_output_max = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('0.00'))
+    ese_practical_viva_max = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('0.00'))
+    ese_practical_record_max = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('0.00'))
+    ese_practical_max = models.DecimalField(max_digits=6, decimal_places=2, default=Decimal('0.00'))
+
+    cca_status = models.CharField(max_length=15, choices=Status.choices, default=Status.DRAFT)
+    ese_theory_status = models.CharField(max_length=15, choices=Status.choices, default=Status.DRAFT)
+    ese_practical_status = models.CharField(max_length=15, choices=Status.choices, default=Status.DRAFT)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'FYUGP Course Credit Config'
+        verbose_name_plural = 'FYUGP Course Credit Configs'
+
+    def clean(self):
+        super().clean()
+        if (self.theory_credits or 0) + (self.practical_credits or 0) != (self.total_credits or 0):
+            raise ValidationError(
+                'Theory credits plus practical credits must equal total credits.'
+            )
+
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return (
+            f"{self.assignment.subject.code} ({self.assignment.academic_class}) - "
+            f"{self.total_credits} Cr (T:{self.theory_credits} + P:{self.practical_credits})"
+        )
+
+
+class FYUGPMarkRecord(models.Model):
+    """
+    Stores real FYUGP CCA (Theory FA/SA, Practical FA/SA) and ESE (Theory & Practical) marks
+    for a student enrollment under a specific TeacherAssignment.
+    """
+    class Status(models.TextChoices):
+        DRAFT = 'DRAFT', 'Draft'
+        SUBMITTED = 'SUBMITTED', 'Submitted'
+        LOCKED = 'LOCKED', 'Locked'
+
+    assignment = models.ForeignKey(
+        TeacherAssignment,
+        on_delete=models.CASCADE,
+        related_name='fyugp_marks'
+    )
+    enrollment = models.ForeignKey(
+        StudentAcademicEnrollment,
+        on_delete=models.PROTECT,
+        related_name='fyugp_marks'
+    )
+
+    # CCA Components
+    cca_theory_fa = models.DecimalField(
+        max_digits=6, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    cca_theory_sa = models.DecimalField(
+        max_digits=6, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    cca_practical_fa = models.DecimalField(
+        max_digits=6, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    cca_practical_sa = models.DecimalField(
+        max_digits=6, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    cca_status = models.CharField(max_length=15, choices=Status.choices, default=Status.DRAFT)
+
+    # ESE Theory Component
+    ese_theory = models.DecimalField(
+        max_digits=6, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    ese_theory_absent = models.BooleanField(default=False)
+    ese_theory_status = models.CharField(max_length=15, choices=Status.choices, default=Status.DRAFT)
+
+    # ESE Practical Components
+    ese_practical_program = models.DecimalField(
+        max_digits=6, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    ese_practical_output = models.DecimalField(
+        max_digits=6, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    ese_practical_viva = models.DecimalField(
+        max_digits=6, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    ese_practical_record = models.DecimalField(
+        max_digits=6, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    ese_practical_total = models.DecimalField(
+        max_digits=6, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))]
+    )
+    ese_practical_absent = models.BooleanField(default=False)
+    ese_practical_status = models.CharField(max_length=15, choices=Status.choices, default=Status.DRAFT)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['enrollment__roll_number']
+        verbose_name = 'FYUGP Mark Record'
+        verbose_name_plural = 'FYUGP Mark Records'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['assignment', 'enrollment'],
+                name='unique_fyugp_mark_per_assignment_enrollment'
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.enrollment.roll_number} - {self.assignment.subject.code}"

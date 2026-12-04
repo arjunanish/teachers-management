@@ -185,6 +185,11 @@ export const teacherService = {
     return res.data?.results || res.data || [];
   },
 
+  getTimetableClassDetails: async (params = {}) => {
+    const res = await apiClient.get('/timetable/slots/class-details/', { params });
+    return res.data;
+  },
+
   getDepartmentPapers: async (params = {}) => {
     const res = await apiClient.get('/academics/department-papers/', { params });
     return res.data?.papers || res.data || [];
@@ -202,6 +207,21 @@ export const teacherService = {
       : {};
     const res = await apiClient.patch('/faculty/teachers/me/', payload, config);
     return res.data;
+  },
+
+  // Class Teacher Scoped Course Notes (Read-Only)
+  getClassNotesOptions: async (params = {}) => {
+    const res = await apiClient.get('/faculty/notes/options/', {
+      params: { scope: 'class_teacher', ...params },
+    });
+    return res.data;
+  },
+
+  getClassNotes: async (params = {}) => {
+    const res = await apiClient.get('/faculty/notes/', {
+      params: { scope: 'class_teacher', ...params },
+    });
+    return Array.isArray(res.data) ? res.data : res.data?.results || [];
   },
 
   // Class Join Code & Student Management

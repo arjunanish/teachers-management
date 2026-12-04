@@ -136,7 +136,12 @@ class SubjectNote(models.Model):
         related_name='uploaded_notes'
     )
     title = models.CharField(max_length=200)
-    module = models.CharField(max_length=50, blank=True, default='')
+    module = models.CharField(max_length=100, blank=True, default='')
+    semester_number = models.PositiveSmallIntegerField(null=True, blank=True)
+    category = models.CharField(max_length=60, blank=True, default='Lecture Notes')
+    reference_type = models.CharField(max_length=60, blank=True, default='Reference Book')
+    file_type = models.CharField(max_length=20, blank=True, default='')
+    file_size = models.BigIntegerField(default=0)
     description = models.TextField(blank=True, default='')
     file = models.FileField(upload_to='subject_notes/%Y/%m/', null=True, blank=True)
     file_url = models.URLField(max_length=500, blank=True, null=True)

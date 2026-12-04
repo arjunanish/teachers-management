@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
+import MarksResultSheet from '../../../components/marks/MarksResultSheet';
 
 export default function TeacherMarks({ classId, cohortName, initialStudents = [], initialSemester = '5', onBack }) {
   const [viewMode, setViewMode] = useState('list'); // 'list' | 'drilldown'
@@ -60,10 +61,21 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
           const rosterRes = await teacherService.getClassRoster();
           currentStudents = rosterRes?.students || rosterRes?.results || [];
           if (!activeCId) activeCId = rosterRes?.class_id || rosterRes?.id;
-          if (rosterRes?.year_number && isMounted) {
-            const semNum = Number(rosterRes.year_number) * 2 - 1;
-            setAvailableSemesters([semNum]);
-            setSelectedSemester(String(semNum));
+          if (isMounted) {
+            const semList =
+              Array.isArray(rosterRes?.enabled_semesters) && rosterRes.enabled_semesters.length > 0
+                ? rosterRes.enabled_semesters.map(Number)
+                : Array.isArray(rosterRes?.semesters_available) && rosterRes.semesters_available.length > 0
+                ? rosterRes.semesters_available.map(Number)
+                : rosterRes?.year_number
+                ? [Number(rosterRes.year_number) * 2 - 1, Number(rosterRes.year_number) * 2]
+                : [];
+            if (semList.length > 0) {
+              setAvailableSemesters(semList);
+              if (!semList.includes(Number(selectedSemester))) {
+                setSelectedSemester(String(semList[0]));
+              }
+            }
           }
         }
 
@@ -81,7 +93,7 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
         }
 
         const mappedSubs = rawSubs.map((s, idx) => ({
-          id: String(s.item_id || s.basket_item_id || s.id || idx + 1),
+          id: String(s.subject_id || s.item_id || s.basket_item_id || s.id || idx + 1),
           code: s.code || s.subject_code || `BCA50${idx + 1}`,
           name: s.name || s.subject_name || `Subject ${idx + 1}`,
           max_marks: Number(s.max_marks || 80),
@@ -264,7 +276,6 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
     const studentName = drillDossier?.full_name || studentSheet?.student?.name || selectedStudent.name;
     const admissionNo = drillDossier?.admission_number || studentSheet?.student?.admission_number || selectedStudent.admission_number;
     const rollNo = studentSheet?.student?.roll_number || selectedStudent.roll_number;
-    const markRecords = studentSheet?.marks || [];
 
     return (
       <div className="space-y-6 max-w-[1600px] mx-auto pb-16 font-sans text-slate-800 animate-fadeIn">
@@ -281,7 +292,7 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
               {studentName}'s Academic Record
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Roll No: {rollNo} · Admission: {admissionNo} · {cohortName || 'BCA Cohort'}
+              Roll No: {rollNo} · Admission: {admissionNo} · {cohortName || 'Class Register'}
             </p>
           </div>
 
@@ -294,109 +305,26 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
           </button>
         </div>
 
-        {/* Identity & Status Card */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs grid grid-cols-1 sm:grid-cols-4 gap-4">
-          <div>
-            <span className="text-[11px] font-medium text-slate-400 block">Overall Percentage</span>
-            <span className="text-2xl font-black text-[#085447]">
-              {selectedStudent.overall_percentage !== null && selectedStudent.overall_percentage !== undefined
-                ? `${selectedStudent.overall_percentage}%`
-                : '—'}
-            </span>
-            <p className="text-[10px] text-slate-400">Cumulative performance</p>
-          </div>
-          <div>
-            <span className="text-[11px] font-medium text-slate-400 block">Academic Standing</span>
-            <span className="text-xs font-bold text-emerald-800 mt-1 inline-block px-3 py-1 bg-emerald-50 rounded-lg border border-emerald-200">
-              {selectedStudent.performance_tier || 'Pending Evaluation'}
-            </span>
-            <p className="text-[10px] text-slate-400 mt-0.5">Based on recorded marks</p>
-          </div>
-          <div>
-            <span className="text-[11px] font-medium text-slate-400 block">Recorded Assessments</span>
-            <span className="text-2xl font-black text-slate-900">{markRecords.length} Items</span>
-            <p className="text-[10px] text-slate-400">Evaluated terms</p>
-          </div>
-          <div>
-            <span className="text-[11px] font-medium text-slate-400 block">Current Status</span>
-            <span className="text-xs font-bold text-teal-800 mt-1 inline-block px-3 py-1 bg-teal-50 rounded-lg border border-teal-200">
-              Enrolled · Active
-            </span>
-            <p className="text-[10px] text-slate-400 mt-0.5">Verified by academic office</p>
-          </div>
-        </div>
-
-        {/* Live Assessment Marksheet */}
-        {drillLoading ? (
-          <div className="py-24 text-center text-xs text-slate-400 flex flex-col items-center justify-center gap-2">
-            <Loader2 className="w-7 h-7 text-[#085447] animate-spin" />
-            <span>Loading complete academic progression history...</span>
-          </div>
-        ) : markRecords.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-xs text-slate-400 space-y-2">
-            <BookOpen className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-            <p className="font-semibold text-slate-700">No Assessment Marks Entered Yet</p>
-            <p>Marks recorded by subject teachers for this student will appear here automatically.</p>
-          </div>
-        ) : (
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-            <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-              <h3 className="text-sm font-black text-slate-900">
-                Continuous Evaluation & Examination Marksheet
-              </h3>
-              <span className="text-xs text-slate-500 font-bold">
-                {markRecords.length} Assessments Recorded
-              </span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50/70 border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                  <tr>
-                    <th className="py-2.5 px-4">Subject / Code</th>
-                    <th className="py-2.5 px-4">Assessment Title</th>
-                    <th className="py-2.5 px-4">Faculty</th>
-                    <th className="py-2.5 px-4 text-center">Marks Obtained</th>
-                    <th className="py-2.5 px-4 text-center">Max Marks</th>
-                    <th className="py-2.5 px-4 text-center">Percentage</th>
-                    <th className="py-2.5 px-4 text-right pr-4">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
-                  {markRecords.map((rec, rIdx) => {
-                    const hasObtained = rec.marks_obtained !== null && rec.marks_obtained !== undefined;
-                    return (
-                      <tr key={rIdx} className="hover:bg-slate-50/50 transition">
-                        <td className="py-2.5 px-4">
-                          <p className="font-bold text-slate-900">{rec.subject_name}</p>
-                          <p className="font-mono text-[10px] text-slate-400">{rec.subject_code}</p>
-                        </td>
-                        <td className="py-2.5 px-4 font-semibold text-slate-800">{rec.assessment_title}</td>
-                        <td className="py-2.5 px-4 text-slate-600">{rec.faculty_name}</td>
-                        <td className="py-2.5 px-4 text-center font-mono font-bold text-slate-900">
-                          {hasObtained ? rec.marks_obtained : <span className="text-slate-400 font-normal italic">—</span>}
-                        </td>
-                        <td className="py-2.5 px-4 text-center font-mono text-slate-600">{rec.max_marks}</td>
-                        <td className="py-2.5 px-4 text-center font-mono font-bold text-teal-800">
-                          {rec.percentage !== null && rec.percentage !== undefined ? `${rec.percentage}%` : '—'}
-                        </td>
-                        <td className="py-2.5 px-4 text-right pr-4">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            rec.status === 'LOCKED' || rec.status === 'APPROVED'
-                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                              : 'bg-amber-50 text-amber-800 border border-amber-200'
-                          }`}>
-                            {rec.status}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+        {/* FYUGP Result Sheet */}
+        {drillLoading && (
+          <div className="py-4 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 text-[#085447] animate-spin" />
+            <span>Syncing student profile...</span>
           </div>
         )}
+
+        <MarksResultSheet
+          studentId={
+            selectedStudent.student_id ||
+            selectedStudent.id ||
+            selectedStudent.admission_number
+          }
+          initialSemester={selectedSemester || 'ALL'}
+          initialSubjectId="ALL"
+          allowSubjectFilter={true}
+          allowAllSemesters={true}
+          title="FYUGP Examination & Internal Result Sheet"
+        />
       </div>
     );
   }

@@ -96,18 +96,17 @@ class PeriodDefinitionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return PeriodDefinition.objects.select_related('academic_year').order_by('day_of_week', 'period_number')
 
-    def get_permissions(self):
-        if self.action in ['create', 'update', 'partial_update', 'destroy']:
-            if self.request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
-                self.permission_classes = [permissions.IsAdminUser]
-        return super().get_permissions()
-
     @action(detail=False, methods=['post'], url_path='bulk-update-timings')
     def bulk_update_timings(self, request):
         """
-        HOD/Admin-ന് മുഴുവൻ കോളേജിനുമായി പീരിയഡ് ടൈമിംഗുകൾ (Start & End Time)
-        ഒറ്റയടിക്ക് അപ്ഡേറ്റ് ചെയ്യാനുള്ള എൻഡ്പോയിന്റ്.
+        Update daily period start/end timings across schedules (HOD/Admin/Principal only).
         """
+        if request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
+            return Response(
+                {"detail": "Only HOD, Principal, or Admin can modify period timings."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
         timings_data = request.data.get('timings', [])
         if not timings_data:
             return Response({"detail": "timings list required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -147,26 +146,32 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             return TimetableSlotWriteSerializer
         return TimetableSlotReadSerializer
 
-    def get_queryset(self):
-        user = self.request.user
+    def _get_teacher_ct_class_ids(self, user, teacher_profile):
         if not user or not user.is_authenticated:
-            return TimetableSlot.objects.none()
+            return set()
+        q_filter = Q(class_teacher_mapping__faculty=user)
+        if teacher_profile:
+            q_filter = q_filter | Q(class_teacher=teacher_profile)
+        return set(
+            AcademicClass.objects.filter(q_filter, is_active=True).values_list('id', flat=True)
+        )
 
-        qs = TimetableSlot.objects.select_related(
-            'period',
-            'period__academic_year',
-            'classroom',
-            'academic_class',
-            'academic_class__course__department',
-            'teacher_assignment__teacher__user',
-            'teacher_assignment__subject',
-            'teacher_assignment__course_basket_item__course_basket'
-        ).filter(is_active=True)
+    def _parse_optional_int_param(self, raw_val, field_name='id'):
+        if raw_val is None:
+            return None
+        cleaned = str(raw_val).strip()
+        if cleaned.upper() in {'', 'ALL', 'NULL', 'UNDEFINED', 'NONE'}:
+            return None
+        try:
+            return int(cleaned)
+        except (ValueError, TypeError):
+            raise permissions.exceptions.ValidationError({
+                field_name: f"Invalid {field_name} filter value '{cleaned}'."
+            })
 
-        class_id = self.request.query_params.get('academic_class') or self.request.query_params.get('class_id')
+    def _apply_common_filters(self, qs):
         sem_param = self.request.query_params.get('semester') or self.request.query_params.get('semester_number')
-
-        if sem_param:
+        if sem_param is not None and str(sem_param).strip().upper() not in {'', 'ALL', 'NULL', 'UNDEFINED', 'NONE'}:
             try:
                 sem_num = int(sem_param)
                 qs = qs.filter(
@@ -177,70 +182,190 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             except (ValueError, TypeError):
                 pass
 
-        teacher_param = self.request.query_params.get('teacher_id') or self.request.query_params.get('teacher')
-        if teacher_param:
-            qs = qs.filter(teacher_assignment__teacher_id=teacher_param)
+        year_param = self.request.query_params.get('year') or self.request.query_params.get('year_number')
+        if year_param is not None and str(year_param).strip().upper() not in {'', 'ALL', 'NULL', 'UNDEFINED', 'NONE'}:
+            try:
+                qs = qs.filter(academic_class__year_number=int(year_param))
+            except (ValueError, TypeError):
+                pass
+
+        ay_param = self.request.query_params.get('academic_year') or self.request.query_params.get('academic_year_id')
+        if ay_param is not None and str(ay_param).strip().upper() not in {'', 'ALL', 'NULL', 'UNDEFINED', 'NONE'}:
+            try:
+                qs = qs.filter(academic_class__academic_year_id=int(ay_param))
+            except (ValueError, TypeError):
+                pass
+
+        period_id = self._parse_optional_int_param(self.request.query_params.get('period'), 'period')
+        if period_id is not None:
+            qs = qs.filter(period_id=period_id)
+
+        classroom_id = self._parse_optional_int_param(self.request.query_params.get('classroom'), 'classroom')
+        if classroom_id is not None:
+            qs = qs.filter(classroom_id=classroom_id)
+
+        slot_type_param = self.request.query_params.get('slot_type')
+        if slot_type_param and str(slot_type_param).strip().upper() not in {'', 'ALL', 'NULL', 'UNDEFINED', 'NONE'}:
+            qs = qs.filter(slot_type=str(slot_type_param).strip().upper())
+
+        cat_param = self.request.query_params.get('course_category')
+        if cat_param and str(cat_param).strip().upper() not in {'', 'ALL', 'NULL', 'UNDEFINED', 'NONE'}:
+            qs = qs.filter(course_category__iexact=str(cat_param).strip())
+
+        day_param = self.request.query_params.get('day') or self.request.query_params.get('day_of_week')
+        if day_param and str(day_param).strip().upper() not in {'', 'ALL', 'NULL', 'UNDEFINED', 'NONE'}:
+            qs = qs.filter(period__day_of_week=str(day_param).strip().upper()[:3])
+
+        return qs
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return TimetableSlot.objects.none()
+
+        qs = TimetableSlot.objects.select_related(
+            'period',
+            'period__academic_year',
+            'classroom',
+            'academic_class',
+            'academic_class__academic_year',
+            'academic_class__course__department',
+            'teacher_assignment__teacher__user',
+            'teacher_assignment__teacher__department',
+            'teacher_assignment__subject',
+            'teacher_assignment__course_basket_item__course_basket',
+            'course_basket_item__course_basket',
+            'substitute_teacher__user'
+        )
+
+        raw_class_id = self.request.query_params.get('academic_class') or self.request.query_params.get('class_id')
+        raw_teacher_param = self.request.query_params.get('teacher_id') or self.request.query_params.get('teacher')
+        class_id = self._parse_optional_int_param(raw_class_id, 'academic_class')
+        teacher_param = self._parse_optional_int_param(raw_teacher_param, 'teacher_id')
+        scope_param = str(self.request.query_params.get('scope') or '').lower()
+        mine = str(self.request.query_params.get('mine') or '').lower()
+
+        qs = self._apply_common_filters(qs)
+
+        approved_ta_q = (
+            Q(teacher_assignment__approval_status__in=['APPROVED', 'ACTIVE'])
+            | Q(teacher_assignment__approval_status__isnull=True)
+            | Q(teacher_assignment__approval_status='')
+        )
+        active_approved_q = Q(is_active=True) & (approved_ta_q | Q(substitute_teacher__isnull=False))
+
+        # Reject non-HOD/Admin users attempting to query HOD scope
+        if scope_param == 'hod' and user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
+            raise permissions.exceptions.PermissionDenied("Only HOD or Admin can access department-wide timetable view.")
 
         # 1. Admin & Principal
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
-            if class_id:
-                qs = qs.filter(academic_class_id=class_id)
-            return qs
-
-        # 2. HOD
-        if user.role == CustomUser.Role.HOD:
-            dept = resolve_safe_hod_department(user)
-            if not dept:
-                return TimetableSlot.objects.none()
-
-            qs = qs.filter(academic_class__course__department=dept)
-            if class_id:
+            qs = qs.filter(active_approved_q)
+            if teacher_param is not None:
+                qs = qs.filter(Q(teacher_assignment__teacher_id=teacher_param) | Q(substitute_teacher_id=teacher_param))
+            if class_id is not None:
                 qs = qs.filter(academic_class_id=class_id)
             return qs.order_by('period__day_of_week', 'period__period_number')
 
-        # 3. Faculty / Teacher
-        if user.role == CustomUser.Role.TEACHER:
+        # 2. HOD & Teaching Faculty (Strict Portal-Role Isolation: subject_teacher vs class_teacher vs hod)
+        if user.role in [CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
             teacher_profile = getattr(user, 'teacher_profile', None)
+            own_slots_filter = (
+                (Q(teacher_assignment__teacher=teacher_profile, teacher_assignment__is_active=True) & approved_ta_q)
+                | Q(substitute_teacher=teacher_profile)
+            ) if teacher_profile else None
+
+            # Subject Teacher Scope (Strict own active & approved assignments/substitutions only, even for HOD or CT)
+            if mine == 'true' or scope_param == 'subject_teacher' or self.action == 'my_schedule':
+                if not own_slots_filter:
+                    return TimetableSlot.objects.none()
+                qs = qs.filter(is_active=True).filter(own_slots_filter)
+                if class_id is not None:
+                    qs = qs.filter(academic_class_id=class_id)
+                return qs.order_by('period__day_of_week', 'period__period_number')
+
+            # Class Teacher Scope (Strict assigned CT class(es) only, even for HOD)
+            if scope_param == 'class_teacher':
+                qs = qs.filter(active_approved_q)
+                ct_class_ids = self._get_teacher_ct_class_ids(user, teacher_profile)
+                if class_id is not None:
+                    if class_id not in ct_class_ids:
+                        raise permissions.exceptions.PermissionDenied(
+                            "You do not have Class Teacher access to the requested academic class."
+                        )
+                    return qs.filter(academic_class_id=class_id).order_by(
+                        'period__day_of_week', 'period__period_number'
+                    )
+                if not ct_class_ids:
+                    return TimetableSlot.objects.none()
+                return qs.filter(academic_class_id__in=ct_class_ids).order_by(
+                    'period__day_of_week', 'period__period_number'
+                )
+
+            # HOD Scope (Full department timetable including pending cross-dept drafts; rejects out-of-department class queries with 403)
+            if user.role == CustomUser.Role.HOD:
+                dept = resolve_safe_hod_department(user)
+                if not dept:
+                    return TimetableSlot.objects.none()
+
+                if class_id is not None:
+                    target_cls = AcademicClass.objects.select_related('course').filter(id=class_id).first()
+                    if target_cls and (not target_cls.course or target_cls.course.department_id != dept.id):
+                        raise permissions.exceptions.PermissionDenied(
+                            "Cannot view timetable slots for classes outside your department."
+                        )
+
+                qs = qs.filter(academic_class__course__department=dept)
+                if teacher_param is not None:
+                    qs = qs.filter(active_approved_q).filter(
+                        Q(teacher_assignment__teacher_id=teacher_param) | Q(substitute_teacher_id=teacher_param)
+                    )
+                else:
+                    qs = qs.filter(
+                        active_approved_q | Q(is_active=False, teacher_assignment__approval_status='PENDING')
+                    )
+                if class_id is not None:
+                    qs = qs.filter(academic_class_id=class_id)
+                return qs.order_by('period__day_of_week', 'period__period_number')
+
+            # Default TEACHER fallback (no explicit scope param)
+            qs = qs.filter(active_approved_q)
             if not teacher_profile:
                 return TimetableSlot.objects.none()
 
-            mine = self.request.query_params.get('mine')
-            if mine == 'true' or self.action == 'my_schedule':
-                return qs.filter(
-                    teacher_assignment__teacher=teacher_profile,
-                    teacher_assignment__is_active=True
+            ct_class_ids = self._get_teacher_ct_class_ids(user, teacher_profile)
+            if class_id is not None:
+                if class_id in ct_class_ids:
+                    return qs.filter(academic_class_id=class_id).order_by(
+                        'period__day_of_week', 'period__period_number'
+                    )
+                return qs.filter(own_slots_filter, academic_class_id=class_id).order_by(
+                    'period__day_of_week', 'period__period_number'
                 )
 
-            if class_id:
-                return qs.filter(academic_class_id=class_id)
+            if ct_class_ids:
+                return qs.filter(academic_class_id__in=ct_class_ids).order_by(
+                    'period__day_of_week', 'period__period_number'
+                )
 
-            ct_class = AcademicClass.objects.filter(
-                class_teacher=teacher_profile,
-                is_active=True
-            ).first()
-            if ct_class:
-                return qs.filter(academic_class=ct_class)
+            return qs.filter(own_slots_filter).order_by('period__day_of_week', 'period__period_number')
 
-            return qs.filter(
-                teacher_assignment__teacher=teacher_profile,
-                teacher_assignment__is_active=True
-            )
-
-        # 4. Student
+        # 4. Student (Strictly own enrolled class & registered electives; active & approved slots only)
         if user.role == CustomUser.Role.STUDENT:
-            return self._get_student_schedule_queryset(user, qs)
+            qs = qs.filter(active_approved_q)
+            return self._get_student_schedule_queryset(user, qs).order_by('period__day_of_week', 'period__period_number')
 
         return TimetableSlot.objects.none()
 
     def _get_student_schedule_queryset(self, user, base_qs):
         enrolled_class_ids = StudentAcademicEnrollment.objects.filter(
             student__user=user,
-            status='ENROLLED'
+            status__in=['ENROLLED', 'ACTIVE']
         ).values_list('academic_class_id', flat=True)
 
         enrolled_basket_item_ids = StudentSubjectEnrollment.objects.filter(
             student_academic_enrollment__student__user=user,
-            status='REGISTERED',
+            status__in=['REGISTERED', 'ENROLLED', 'APPROVED'],
             course_basket_item__isnull=False
         ).values_list('course_basket_item_id', flat=True)
 
@@ -249,71 +374,355 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             Q(slot_type=TimetableSlot.SlotType.BASKET_ELECTIVE, course_basket_item_id__in=enrolled_basket_item_ids)
         ).distinct()
 
-    def perform_create(self, serializer):
-        assignment = serializer.validated_data.get('teacher_assignment')
+    def _enforce_hod_slot_department(self, user, academic_class):
+        if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            return
+        if user.role != CustomUser.Role.HOD:
+            raise permissions.exceptions.PermissionDenied("Only HOD or Admin can modify timetable slots.")
+        dept = resolve_safe_hod_department(user)
+        class_dept_id = academic_class.course.department_id if (academic_class and academic_class.course) else None
+        if not dept or class_dept_id != dept.id:
+            raise permissions.exceptions.PermissionDenied("Cannot modify timetable slots outside your department.")
+
+    def _resolve_slot_semester(self, academic_class, assignment=None, course_basket_item=None, explicit_sem=None):
+        if explicit_sem is not None:
+            try:
+                return int(explicit_sem)
+            except (ValueError, TypeError):
+                pass
+        if course_basket_item and getattr(course_basket_item, 'course_basket_id', None):
+            return getattr(course_basket_item.course_basket, 'semester_number', None)
         if assignment:
-            self._validate_assignment_approval(assignment)
-        serializer.save()
+            if getattr(assignment, 'course_basket_item', None) and getattr(assignment.course_basket_item, 'course_basket_id', None):
+                return getattr(assignment.course_basket_item.course_basket, 'semester_number', None)
+            if getattr(assignment, 'subject', None) and getattr(assignment.subject, 'semester_number', None):
+                return assignment.subject.semester_number
+        return getattr(academic_class, 'active_semester', None) if academic_class else None
+
+    def _enforce_admin_semester_enabled(self, user, academic_class, semester_num):
+        if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            return
+        from common.utils import get_admin_enabled_semesters_for_class, is_semester_enabled_by_admin
+        enabled_sems = get_admin_enabled_semesters_for_class(academic_class, role_key='HOD')
+        if not enabled_sems:
+            raise permissions.exceptions.PermissionDenied(
+                "No active semester is currently enabled by System Admin for this cohort. Timetable editing is closed."
+            )
+        if semester_num is not None and not is_semester_enabled_by_admin(academic_class, semester_num, role_key='HOD'):
+            raise permissions.exceptions.PermissionDenied(
+                f"Semester {semester_num} is currently disabled by System Admin. Timetable editing is closed."
+            )
+
+    def _archive_conflicting_slots_before_save(
+        self, period, academic_class, classroom=None, exclude_slot_id=None, replace_existing=False
+    ):
+        """
+        Archives stale disabled-semester slots occupying (period, academic_class) or (period, classroom)
+        and, when replace_existing=True, archives the active slot on (period, academic_class).
+        Preserves historical AttendanceSession FK links cleanly while satisfying DB UniqueConstraints.
+        """
+        if not period:
+            return
+        qs = TimetableSlot.objects.filter(period=period, is_active=True).select_related(
+            'academic_class__academic_year',
+            'teacher_assignment__subject',
+            'teacher_assignment__course_basket_item__course_basket',
+            'course_basket_item__course_basket',
+        )
+        if exclude_slot_id:
+            qs = qs.exclude(id=exclude_slot_id)
+
+        to_archive_ids = []
+        if academic_class:
+            for s in qs.filter(academic_class=academic_class):
+                if replace_existing or TimetableConflictService.is_stale_disabled_semester_slot(s):
+                    to_archive_ids.append(s.id)
+        if classroom:
+            for s in qs.filter(classroom=classroom):
+                if TimetableConflictService.is_stale_disabled_semester_slot(s):
+                    to_archive_ids.append(s.id)
+        if to_archive_ids:
+            TimetableSlot.objects.filter(id__in=to_archive_ids).update(is_active=False)
+
+    def perform_create(self, serializer):
+        academic_class = serializer.validated_data.get('academic_class')
+        self._enforce_hod_slot_department(self.request.user, academic_class)
+        assignment = serializer.validated_data.get('teacher_assignment')
+        basket_item = serializer.validated_data.get('course_basket_item')
+        period = serializer.validated_data.get('period')
+        classroom = serializer.validated_data.get('classroom')
+        replace_existing = bool(getattr(serializer, '_replace_existing', False))
+
+        sem_num = self._resolve_slot_semester(academic_class, assignment=assignment, course_basket_item=basket_item)
+        self._enforce_admin_semester_enabled(self.request.user, academic_class, sem_num)
+        is_pending_cross = self._validate_assignment_approval(assignment)
+
+        with transaction.atomic():
+            if not is_pending_cross:
+                self._archive_conflicting_slots_before_save(
+                    period=period,
+                    academic_class=academic_class,
+                    classroom=classroom,
+                    replace_existing=replace_existing,
+                )
+            if is_pending_cross:
+                serializer.save(is_active=False)
+            else:
+                serializer.save()
+
+        if is_pending_cross:
+            self._notify_target_hod_for_pending_assignment(assignment, self.request.user)
 
     def perform_update(self, serializer):
-        assignment = serializer.validated_data.get('teacher_assignment')
-        if assignment:
-            self._validate_assignment_approval(assignment)
-        serializer.save()
+        academic_class = serializer.validated_data.get('academic_class') or serializer.instance.academic_class
+        self._enforce_hod_slot_department(self.request.user, serializer.instance.academic_class)
+        self._enforce_hod_slot_department(self.request.user, academic_class)
+        assignment = serializer.validated_data.get('teacher_assignment') or serializer.instance.teacher_assignment
+        basket_item = serializer.validated_data.get('course_basket_item') or serializer.instance.course_basket_item
+        period = serializer.validated_data.get('period') or serializer.instance.period
+        classroom = serializer.validated_data.get('classroom') if 'classroom' in serializer.validated_data else serializer.instance.classroom
+        replace_existing = bool(getattr(serializer, '_replace_existing', False))
+
+        sem_num = self._resolve_slot_semester(academic_class, assignment=assignment, course_basket_item=basket_item)
+        self._enforce_admin_semester_enabled(self.request.user, academic_class, sem_num)
+        is_pending_cross = self._validate_assignment_approval(assignment)
+
+        with transaction.atomic():
+            if not is_pending_cross:
+                self._archive_conflicting_slots_before_save(
+                    period=period,
+                    academic_class=academic_class,
+                    classroom=classroom,
+                    exclude_slot_id=serializer.instance.pk,
+                    replace_existing=replace_existing,
+                )
+            if is_pending_cross:
+                serializer.save(is_active=False)
+            else:
+                serializer.save()
+
+        if is_pending_cross:
+            self._notify_target_hod_for_pending_assignment(assignment, self.request.user)
+
+    def perform_destroy(self, instance):
+        self._enforce_hod_slot_department(self.request.user, instance.academic_class)
+        sem_num = self._resolve_slot_semester(
+            instance.academic_class,
+            assignment=instance.teacher_assignment,
+            course_basket_item=instance.course_basket_item,
+        )
+        self._enforce_admin_semester_enabled(self.request.user, instance.academic_class, sem_num)
+        instance.delete()
+
+    def _is_cross_dept_assignment(self, assignment):
+        if not assignment:
+            return False
+        class_dept_id = (
+            assignment.academic_class.course.department_id
+            if (assignment.academic_class and hasattr(assignment.academic_class, 'course') and assignment.academic_class.course)
+            else None
+        )
+        teacher_dept_id = getattr(assignment.teacher, 'department_id', None) if assignment.teacher else None
+        return bool(class_dept_id and teacher_dept_id and class_dept_id != teacher_dept_id)
 
     def _validate_assignment_approval(self, assignment):
         """
         Cross-Department Faculty Guard:
-        Prevents scheduling if the faculty belongs to another department
-        and approval_status is not APPROVED.
+        - Returns True if cross-department assignment is still PENDING (caller saves slot as is_active=False).
+        - Raises ValidationError if cross-department assignment was REJECTED.
+        - Returns False for own-department or already-APPROVED assignments.
         """
-        if not assignment:
-            return
+        if not assignment or not self._is_cross_dept_assignment(assignment):
+            return False
 
-        class_dept_id = None
-        if assignment.academic_class and hasattr(assignment.academic_class, 'course') and assignment.academic_class.course:
-            class_dept_id = assignment.academic_class.course.department_id
-
-        teacher_dept_id = getattr(assignment.teacher, 'department_id', None)
-        is_cross = bool(class_dept_id and teacher_dept_id and class_dept_id != teacher_dept_id)
-
-        if is_cross and assignment.approval_status != 'APPROVED':
+        if assignment.approval_status == 'REJECTED':
             teacher_name = assignment.teacher.user.get_full_name() or assignment.teacher.user.username
             home_dept = assignment.teacher.department.name if assignment.teacher.department else "Home Department"
             raise permissions.exceptions.ValidationError({
                 "teacher_assignment": (
-                    f"Cannot schedule {teacher_name}. This allocation is currently '{assignment.approval_status}' "
-                    f"awaiting approval from {home_dept}."
+                    f"Cannot schedule {teacher_name}. This cross-department allocation was rejected by {home_dept}."
                 )
             })
+
+        return assignment.approval_status != 'APPROVED'
+
+    def _notify_target_hod_for_pending_assignment(self, assignment, sender_user):
+        try:
+            from academics.models import DepartmentHODAssignment
+            from notifications.models import Notification
+            target_dept = assignment.teacher.department if assignment and assignment.teacher else None
+            if not target_dept:
+                return
+            hod_ids = list(
+                DepartmentHODAssignment.objects.filter(
+                    department=target_dept, is_active=True
+                ).values_list('hod_id', flat=True)
+            )
+            if not hod_ids and getattr(target_dept, 'hod_id', None):
+                hod_ids = [target_dept.hod_id]
+            t_name = assignment.teacher.user.get_full_name() or assignment.teacher.user.username
+            sub_code = assignment.subject.code if assignment.subject else "Course"
+            for hid in hod_ids:
+                already = Notification.objects.filter(
+                    recipient_id=hid,
+                    notification_type=Notification.NotificationType.SYSTEM,
+                    is_read=False,
+                    title="Cross-Department Faculty Teaching Request",
+                    message__icontains=str(sub_code),
+                ).exists()
+                if not already:
+                    Notification.objects.create(
+                        recipient_id=hid,
+                        sender=sender_user,
+                        title="Cross-Department Faculty Teaching Request",
+                        message=(
+                            f"Cross-department timetable/teaching request for {t_name} ({target_dept.code}) "
+                            f"on {sub_code} ({assignment.academic_class}) is pending your approval."
+                        ),
+                        notification_type=Notification.NotificationType.SYSTEM,
+                        status='PUBLISHED',
+                    )
+        except Exception:
+            pass
 
     @action(detail=False, methods=['get'], url_path='class-details')
     def class_details(self, request):
         user = request.user
         teacher_profile = getattr(user, 'teacher_profile', None)
+        scope_param = str(request.query_params.get('scope') or '').lower()
+        raw_class_id = request.query_params.get('class_id') or request.query_params.get('academic_class')
+        requested_class_id = self._parse_optional_int_param(raw_class_id, 'class_id')
         target_dept = None
 
-        if user.role == CustomUser.Role.HOD:
-            target_dept = resolve_safe_hod_department(user)
-        elif teacher_profile:
-            target_dept = getattr(teacher_profile, 'department', None)
+        if scope_param == 'hod' and user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
+            return Response(
+                {"detail": "Only HOD or Admin can access department-wide class details."},
+                status=status.HTTP_403_FORBIDDEN
+            )
 
         classes_qs = AcademicClass.objects.filter(is_active=True).select_related('course__department', 'academic_year')
-        if target_dept:
-            classes_qs = classes_qs.filter(course__department=target_dept)
+
+        if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] and scope_param not in ['subject_teacher', 'class_teacher']:
+            dept_id = request.query_params.get('department')
+            if dept_id:
+                target_dept = Department.objects.filter(id=dept_id).first()
+                classes_qs = classes_qs.filter(course__department=target_dept)
+        elif user.role in [CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
+            target_dept = getattr(teacher_profile, 'department', None) if teacher_profile else None
+
+            if scope_param == 'subject_teacher':
+                if not teacher_profile:
+                    classes_qs = AcademicClass.objects.none()
+                else:
+                    assigned_class_ids = set(
+                        TeacherAssignment.objects.filter(
+                            teacher=teacher_profile, is_active=True
+                        ).filter(
+                            Q(approval_status__in=['APPROVED', 'ACTIVE'])
+                            | Q(approval_status__isnull=True)
+                            | Q(approval_status='')
+                        ).values_list('academic_class_id', flat=True)
+                    ) | set(
+                        TimetableSlot.objects.filter(
+                            substitute_teacher=teacher_profile, is_active=True
+                        ).values_list('academic_class_id', flat=True)
+                    )
+                    if requested_class_id:
+                        try:
+                            if int(requested_class_id) not in assigned_class_ids:
+                                return Response(
+                                    {"detail": "You are not assigned to the requested class."},
+                                    status=status.HTTP_403_FORBIDDEN
+                                )
+                        except (ValueError, TypeError):
+                            return Response({"detail": "Invalid class_id."}, status=status.HTTP_400_BAD_REQUEST)
+                    classes_qs = classes_qs.filter(id__in=assigned_class_ids)
+            elif scope_param == 'class_teacher':
+                ct_class_ids = self._get_teacher_ct_class_ids(user, teacher_profile)
+                if requested_class_id:
+                    try:
+                        if int(requested_class_id) not in ct_class_ids:
+                            return Response(
+                                {"detail": "You do not have Class Teacher access to the requested academic class."},
+                                status=status.HTTP_403_FORBIDDEN
+                            )
+                    except (ValueError, TypeError):
+                        return Response({"detail": "Invalid class_id."}, status=status.HTTP_400_BAD_REQUEST)
+                classes_qs = classes_qs.filter(id__in=ct_class_ids)
+            elif user.role == CustomUser.Role.HOD:
+                target_dept = resolve_safe_hod_department(user)
+                if not target_dept:
+                    classes_qs = AcademicClass.objects.none()
+                else:
+                    if requested_class_id:
+                        req_cls = AcademicClass.objects.select_related('course').filter(id=requested_class_id).first()
+                        if req_cls and (not req_cls.course or req_cls.course.department_id != target_dept.id):
+                            return Response(
+                                {"detail": "Cannot inspect classes outside your department."},
+                                status=status.HTTP_403_FORBIDDEN
+                            )
+                    classes_qs = classes_qs.filter(course__department=target_dept)
+            else:
+                if not teacher_profile:
+                    classes_qs = AcademicClass.objects.none()
+                else:
+                    ct_class_ids = self._get_teacher_ct_class_ids(user, teacher_profile)
+                    if ct_class_ids:
+                        classes_qs = classes_qs.filter(id__in=ct_class_ids)
+                    else:
+                        assigned_class_ids = set(
+                            TeacherAssignment.objects.filter(
+                                teacher=teacher_profile, is_active=True
+                            ).filter(
+                                Q(approval_status__in=['APPROVED', 'ACTIVE'])
+                                | Q(approval_status__isnull=True)
+                                | Q(approval_status='')
+                            ).values_list('academic_class_id', flat=True)
+                        ) | set(
+                            TimetableSlot.objects.filter(
+                                substitute_teacher=teacher_profile, is_active=True
+                            ).values_list('academic_class_id', flat=True)
+                        )
+                        classes_qs = classes_qs.filter(id__in=assigned_class_ids)
+        elif user.role == CustomUser.Role.STUDENT:
+            enrolled_class_ids = StudentAcademicEnrollment.objects.filter(
+                student__user=user,
+                status__in=['ENROLLED', 'ACTIVE']
+            ).values_list('academic_class_id', flat=True)
+            classes_qs = classes_qs.filter(id__in=enrolled_class_ids)
+        else:
+            classes_qs = AcademicClass.objects.none()
+
+        year_param = request.query_params.get('year') or request.query_params.get('year_number')
+        if year_param and str(year_param).upper() != 'ALL':
+            try:
+                classes_qs = classes_qs.filter(year_number=int(year_param))
+            except (ValueError, TypeError):
+                pass
+
+        classes_list_objs = list(classes_qs.order_by('year_number', 'id'))
+        class_ids = [c.id for c in classes_list_objs]
+        baskets = CourseBasket.objects.filter(
+            academic_class_id__in=class_ids,
+            is_active=True
+        ).values('academic_class_id', 'semester_number')
+        sem_map = {}
+        for b in baskets:
+            sem_map.setdefault(b['academic_class_id'], set()).add(b['semester_number'])
 
         requested_class_id = request.query_params.get('class_id') or request.query_params.get('academic_class')
         req_sem = request.query_params.get('semester')
         ct_class = None
 
         if requested_class_id:
-            ct_class = classes_qs.filter(id=requested_class_id).first()
+            ct_class = next((c for c in classes_list_objs if str(c.id) == str(requested_class_id)), None)
 
-        if not ct_class and teacher_profile and user.role == CustomUser.Role.TEACHER:
-            ct_class = classes_qs.filter(class_teacher=teacher_profile).first()
+        if not ct_class and teacher_profile and user.role in [CustomUser.Role.TEACHER, CustomUser.Role.HOD] and scope_param != 'subject_teacher':
+            ct_ids = self._get_teacher_ct_class_ids(user, teacher_profile)
+            ct_class = next((c for c in classes_list_objs if c.id in ct_ids), None)
 
-        if not ct_class:
-            ct_class = classes_qs.first()
+        if not ct_class and classes_list_objs:
+            ct_class = classes_list_objs[0]
 
         programmes = []
         if target_dept:
@@ -321,23 +730,63 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         elif ct_class and ct_class.course:
             programmes = [{"id": str(ct_class.course.id), "name": ct_class.course.name, "code": ct_class.course.code}]
 
-        all_classes = [
-            {
+        all_classes = []
+        years_set = set()
+        for c in classes_list_objs:
+            from common.utils import get_admin_enabled_semesters_for_class
+            t_role = None
+            if user.role == CustomUser.Role.STUDENT:
+                t_role = 'STUDENT'
+            elif user.role == CustomUser.Role.PARENT:
+                t_role = 'PARENT'
+            elif user.role == CustomUser.Role.HOD and scope_param not in ('subject_teacher',):
+                t_role = 'HOD'
+            elif user.role in [CustomUser.Role.TEACHER, CustomUser.Role.HOD]:
+                t_role = 'SUBJECT_TEACHER' if scope_param == 'subject_teacher' else 'CLASS_TEACHER'
+            sems = get_admin_enabled_semesters_for_class(c, role_key=t_role)
+            if sems and sem_map.get(c.id):
+                basket_sems = sem_map.get(c.id, set())
+                intersected = sorted([s for s in sems if s in basket_sems])
+                if intersected:
+                    sems = intersected
+            if c.year_number and sems:
+                years_set.add(c.year_number)
+            all_classes.append({
                 "id": str(c.id),
                 "name": str(c),
+                "course_code": c.course.code if c.course else "",
+                "course_name": c.course.name if c.course else "",
                 "year_number": c.year_number,
-                "course_name": c.course.name if c.course else ""
-            }
-            for c in classes_qs
-        ]
+                "year_display": format_year_display(c.year_number),
+                "academic_year": c.academic_year.name if c.academic_year else "",
+                "active_semester": sems[0] if sems else None,
+                "semesters": sems,
+            })
 
         year_num = getattr(ct_class, 'year_number', 1) if ct_class else 1
-        semester_val = int(req_sem) if req_sem else (year_num * 2 - 1)
+        ct_sems = []
+        if ct_class:
+            from common.utils import get_admin_enabled_semesters_for_class
+            ct_sems = get_admin_enabled_semesters_for_class(ct_class)
+        default_sem = ct_sems[0] if ct_sems else None
+        try:
+            semester_val = int(req_sem) if req_sem else default_sem
+        except (ValueError, TypeError):
+            semester_val = default_sem
         acad_year = str(ct_class.academic_year) if (ct_class and getattr(ct_class, 'academic_year', None)) else ""
 
         allocated_subjects = []
-        if ct_class:
+        if ct_class and user.role != CustomUser.Role.STUDENT:
             class_dept_id = ct_class.course.department_id if ct_class.course else None
+            ct_ids_for_user = (
+                self._get_teacher_ct_class_ids(user, teacher_profile)
+                if user.role in [CustomUser.Role.TEACHER, CustomUser.Role.HOD]
+                else set()
+            )
+            restrict_to_own_teacher = (
+                (scope_param == 'subject_teacher') or
+                (user.role == CustomUser.Role.TEACHER and ct_class.id not in ct_ids_for_user)
+            )
 
             assignments = TeacherAssignment.objects.filter(
                 academic_class=ct_class,
@@ -349,19 +798,24 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 'course_basket_item__course_basket'
             )
 
+            if restrict_to_own_teacher and teacher_profile:
+                assignments = assignments.filter(teacher=teacher_profile)
+
             if semester_val:
-                assignments = assignments.filter(course_basket_item__course_basket__semester_number=semester_val)
+                assignments = assignments.filter(
+                    Q(course_basket_item__course_basket__semester_number=semester_val) |
+                    Q(course_basket_item__isnull=True, subject__semester_number=semester_val)
+                )
 
             seen_subjects = set()
             for a in assignments:
                 sub = a.subject
-                if not sub or sub.id in seen_subjects:
+                if not sub or (sub.id, a.teacher_id) in seen_subjects:
                     continue
-                seen_subjects.add(sub.id)
+                seen_subjects.add((sub.id, a.teacher_id))
 
                 t_user = a.teacher.user if (a.teacher and a.teacher.user) else None
                 t_name = f"{t_user.first_name} {t_user.last_name}".strip() or t_user.username if t_user else "Faculty"
-
                 t_dept = a.teacher.department if (a.teacher and a.teacher.department) else None
                 is_cross = bool(class_dept_id and t_dept and t_dept.id != class_dept_id)
 
@@ -374,6 +828,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                     "teacher_name": t_name,
                     "teacher_department": t_dept.name if t_dept else "",
                     "teacher_department_code": t_dept.code if t_dept else "",
+                    "course_basket_item_id": str(a.course_basket_item_id) if a.course_basket_item_id else None,
                     "is_cross_department": is_cross,
                     "approval_status": a.approval_status or ('APPROVED' if not is_cross else 'PENDING'),
                     "is_schedulable": (not is_cross) or (a.approval_status == 'APPROVED'),
@@ -385,18 +840,22 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             "current_class": {
                 "id": str(ct_class.id) if ct_class else "",
                 "name": str(ct_class) if ct_class else "",
-                "short_name": f"{ct_class.course.code if ct_class and ct_class.course else 'BCA'} S{semester_val}",
+                "short_name": f"{ct_class.course.code if ct_class and ct_class.course else ''} S{semester_val}".strip(),
+                "course_code": ct_class.course.code if ct_class and ct_class.course else "",
                 "course_name": ct_class.course.name if ct_class and ct_class.course else "",
                 "academic_year": acad_year,
                 "year_number": year_num,
-                "semester": semester_val
-            },
+                "year_display": format_year_display(year_num),
+                "semester": semester_val,
+                "semesters": ct_sems or ([semester_val] if semester_val else [1]),
+            } if ct_class else None,
             "department": {
                 "id": str(target_dept.id) if target_dept else None,
                 "name": target_dept.name if target_dept else "",
                 "code": target_dept.code if target_dept else ""
             } if target_dept else None,
             "programmes": programmes,
+            "available_years": sorted(list(years_set)),
             "available_classes": all_classes,
             "allocated_subjects": allocated_subjects
         }, status=status.HTTP_200_OK)
@@ -417,52 +876,52 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
 
         if user.role == CustomUser.Role.HOD:
             dept = resolve_safe_hod_department(user)
-            if dept and target_class.course.department_id != dept.id:
+            if not dept or target_class.course.department_id != dept.id:
                 return Response(
                     {"detail": "Cannot configure timetable for classes outside your department."},
                     status=status.HTTP_403_FORBIDDEN
                 )
+            sem_num = self._resolve_slot_semester(target_class, explicit_sem=semester)
+            self._enforce_admin_semester_enabled(user, target_class, sem_num)
 
         class_dept_id = target_class.course.department_id
 
-        # -------------------------------------------------------------
-        # CROSS-DEPARTMENT FACULTY GUARD CHECK
-        # Verify that all assigned faculties are either own-dept or APPROVED
-        # -------------------------------------------------------------
+        # Reject slots referencing rejected cross-department allocations; keep pending cross-dept slots inactive
         assignment_ids = [
             s.get('teacher_assignment') or s.get('teacher_assignment_id')
             for s in slots_data
             if s.get('teacher_assignment') or s.get('teacher_assignment_id')
         ]
 
+        assignments_by_id = {}
         if assignment_ids:
-            blocked_assignments = TeacherAssignment.objects.filter(
-                id__in=assignment_ids
-            ).select_related('teacher__user', 'teacher__department', 'subject').exclude(
-                teacher__department_id=class_dept_id
-            ).filter(
-                ~Q(approval_status='APPROVED')
-            )
+            for ta in TeacherAssignment.objects.filter(id__in=assignment_ids).select_related(
+                'teacher__user', 'teacher__department', 'subject', 'academic_class__course'
+            ):
+                assignments_by_id[ta.id] = ta
+                is_cross = bool(ta.teacher and ta.teacher.department_id and ta.teacher.department_id != class_dept_id)
+                if is_cross and ta.approval_status == 'REJECTED':
+                    t_name = ta.teacher.user.get_full_name() or ta.teacher.user.username
+                    t_dept = ta.teacher.department.name if ta.teacher.department else "Home Department"
+                    sub_name = ta.subject.name if ta.subject else "Course"
+                    return Response({
+                        "detail": (
+                            f"Cannot schedule slot for {t_name} on {sub_name}. "
+                            f"This cross-department allocation was rejected by {t_dept}."
+                        )
+                    }, status=status.HTTP_400_BAD_REQUEST)
 
-            if blocked_assignments.exists():
-                blocked_item = blocked_assignments.first()
-                t_name = blocked_item.teacher.user.get_full_name() or blocked_item.teacher.user.username
-                t_dept = blocked_item.teacher.department.name if blocked_item.teacher.department else "Home Department"
-                sub_name = blocked_item.subject.name if blocked_item.subject else "Course"
-                return Response({
-                    "detail": (
-                        f"Cannot schedule slot for {t_name} on {sub_name}. "
-                        f"This cross-department allocation is currently '{blocked_item.approval_status}' "
-                        f"and requires approval from {t_dept}."
-                    )
-                }, status=status.HTTP_400_BAD_REQUEST)
-
+        pending_notifications = []
         with transaction.atomic():
             del_qs = TimetableSlot.objects.filter(academic_class=target_class)
             if semester:
                 try:
                     sem_num = int(semester)
-                    del_qs = del_qs.filter(teacher_assignment__course_basket_item__course_basket__semester_number=sem_num)
+                    del_qs = del_qs.filter(
+                        Q(course_basket_item__course_basket__semester_number=sem_num) |
+                        Q(teacher_assignment__course_basket_item__course_basket__semester_number=sem_num) |
+                        Q(teacher_assignment__subject__semester_number=sem_num)
+                    )
                 except ValueError:
                     pass
             del_qs.delete()
@@ -473,20 +932,35 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 assignment_id = slot_item.get('teacher_assignment') or slot_item.get('teacher_assignment_id')
                 basket_item_id = slot_item.get('course_basket_item') or slot_item.get('course_basket_item_id')
                 classroom_id = slot_item.get('classroom') or slot_item.get('classroom_id') or None
+                course_category = slot_item.get('course_category') or 'CORE'
 
                 if period_id and assignment_id:
+                    ta_obj = assignments_by_id.get(int(assignment_id))
+                    is_pending_cross = self._validate_assignment_approval(ta_obj) if ta_obj else False
+                    if not is_pending_cross:
+                        TimetableSlot.objects.filter(
+                            period_id=period_id,
+                            academic_class=target_class,
+                            is_active=True,
+                        ).update(is_active=False)
+                    if is_pending_cross and ta_obj:
+                        pending_notifications.append(ta_obj)
                     new_slots.append(TimetableSlot(
                         academic_class=target_class,
                         period_id=period_id,
                         teacher_assignment_id=assignment_id,
                         course_basket_item_id=basket_item_id,
                         classroom_id=classroom_id,
+                        course_category=course_category,
                         slot_type=slot_item.get('slot_type', TimetableSlot.SlotType.CORE),
-                        is_active=True
+                        is_active=not is_pending_cross
                     ))
 
             if new_slots:
                 TimetableSlot.objects.bulk_create(new_slots)
+
+        for ta_obj in pending_notifications:
+            self._notify_target_hod_for_pending_assignment(ta_obj, user)
 
         return Response({
             "status": "success",
@@ -495,7 +969,12 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='check-conflict')
     def check_conflict(self, request):
-        serializer = TimetableSlotWriteSerializer(data=request.data)
+        if request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
+            return Response({"detail": "Only HOD or Admin can validate scheduling conflicts."}, status=status.HTTP_403_FORBIDDEN)
+
+        slot_id = request.data.get('id')
+        instance = TimetableSlot.objects.filter(id=slot_id).first() if slot_id else None
+        serializer = TimetableSlotWriteSerializer(instance=instance, data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
@@ -517,7 +996,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             academic_class=data.get('academic_class'),
             course_basket_item=data.get('course_basket_item'),
             classroom=data.get('classroom'),
-            instance_id=request.data.get('id')
+            exclude_slot_id=slot_id
         )
 
         return Response({
@@ -534,19 +1013,50 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             'period__academic_year',
             'classroom',
             'academic_class',
+            'academic_class__academic_year',
+            'academic_class__course__department',
             'teacher_assignment__teacher__user',
-            'teacher_assignment__subject'
+            'teacher_assignment__teacher__department',
+            'teacher_assignment__subject',
+            'teacher_assignment__course_basket_item__course_basket',
+            'course_basket_item__course_basket',
+            'substitute_teacher__user'
         ).filter(is_active=True)
+
+        qs = self._apply_common_filters(qs)
 
         if user.role == CustomUser.Role.TEACHER:
             teacher_profile = getattr(user, 'teacher_profile', None)
             if teacher_profile:
                 qs = qs.filter(
-                    teacher_assignment__teacher=teacher_profile,
-                    teacher_assignment__is_active=True
+                    (
+                        Q(teacher_assignment__teacher=teacher_profile, teacher_assignment__is_active=True) &
+                        (
+                            Q(teacher_assignment__approval_status__in=['APPROVED', 'ACTIVE'])
+                            | Q(teacher_assignment__approval_status__isnull=True)
+                            | Q(teacher_assignment__approval_status='')
+                        )
+                    ) |
+                    Q(substitute_teacher=teacher_profile)
                 )
             else:
                 qs = qs.none()
+        elif user.role == CustomUser.Role.HOD:
+            teacher_profile = getattr(user, 'teacher_profile', None)
+            if teacher_profile:
+                qs = qs.filter(
+                    (
+                        Q(teacher_assignment__teacher=teacher_profile, teacher_assignment__is_active=True) &
+                        (
+                            Q(teacher_assignment__approval_status__in=['APPROVED', 'ACTIVE'])
+                            | Q(teacher_assignment__approval_status__isnull=True)
+                            | Q(teacher_assignment__approval_status='')
+                        )
+                    ) |
+                    Q(substitute_teacher=teacher_profile)
+                )
+            else:
+                qs = self.get_queryset()
         elif user.role == CustomUser.Role.STUDENT:
             qs = self._get_student_schedule_queryset(user, qs)
         else:
@@ -554,20 +1064,27 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
 
         qs = qs.order_by('period__day_of_week', 'period__period_number')
         serializer = TimetableSlotReadSerializer(qs, many=True)
+        periods = PeriodDefinitionSerializer(
+            PeriodDefinition.objects.select_related('academic_year').order_by('day_of_week', 'period_number'),
+            many=True
+        ).data
         return Response({
             'count': qs.count(),
-            'schedule': serializer.data
+            'schedule': serializer.data,
+            'periods': periods
         }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'], url_path='hod-config')
     def hod_config(self, request):
         user = request.user
-        dept = resolve_safe_hod_department(user)
+        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
+            return Response({"detail": "Only HOD or Admin can access timetable configuration."}, status=status.HTTP_403_FORBIDDEN)
 
+        dept = resolve_safe_hod_department(user)
         if not dept:
             return Response({"detail": "HOD Department not assigned."}, status=status.HTTP_403_FORBIDDEN)
 
-        # 1. HOD-യുടെ സ്വന്തം ഡിപ്പാർട്ട്മെന്റിലെ ആക്ടീവ് കോളേജ് ബാസ്കറ്റുകൾ
+        # Active course baskets in the HOD's department
         active_baskets = CourseBasket.objects.filter(
             academic_class__course__department=dept,
             is_active=True
@@ -578,7 +1095,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             if b.academic_class_id:
                 cohort_semesters_map.setdefault(b.academic_class_id, set()).add(b.semester_number)
 
-        # 2. ബാസ്കറ്റുകളിലുള്ള അക്കാദമിക് ഇയറുകൾ
+        # Academic years present in department cohorts/baskets
         years_map = {}
         for b in active_baskets:
             ay = b.academic_class.academic_year if b.academic_class else None
@@ -594,80 +1111,133 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             if ay and ay.academic_year:
                 academic_years = [{"id": str(ay.academic_year.id), "name": ay.academic_year.name, "is_current": True}]
 
-        # 3. ഡിപ്പാർട്ട്മെന്റ് പ്രോഗ്രാം (BCA)
+        # Programmes in this department
         programmes_qs = Course.objects.filter(department=dept, is_active=True)
         programmes = [
             {"id": str(c.id), "name": c.name, "code": c.code}
             for c in programmes_qs
         ]
 
-        # 4. ബാച്ചുകൾ (Cohorts)
+        # Cohorts (Active Academic Classes in non-archived AcademicYears)
         basket_classes = AcademicClass.objects.filter(
             course__department=dept,
-            is_active=True
-        ).select_related('course', 'academic_year', 'class_teacher__user').order_by('-year_number')
+            is_active=True,
+            academic_year__is_archived=False,
+        ).select_related('course', 'academic_year', 'class_teacher__user').order_by('-year_number', 'id')
+
+        from common.utils import get_admin_enabled_semesters_for_class, is_semester_enabled_by_admin
 
         classes_list = []
+        available_years_set = set()
+        preferred_default_class = None
         for c in basket_classes:
             ct_name = ""
             if c.class_teacher and c.class_teacher.user:
                 ct_name = c.class_teacher.user.get_full_name() or c.class_teacher.user.username
 
-            sems = sorted(list(cohort_semesters_map.get(c.id, [])))
-            if not sems and c.year_number:
-                sems = [c.year_number * 2 - 1]
+            sems = get_admin_enabled_semesters_for_class(c, role_key='HOD')
+            if c.year_number and sems:
+                available_years_set.add(c.year_number)
+
+            if sems and preferred_default_class is None:
+                preferred_default_class = c
 
             classes_list.append({
                 "id": str(c.id),
                 "name": str(c),
+                "course_id": str(c.course_id) if c.course_id else None,
+                "course_code": c.course.code if c.course else "",
+                "course_name": c.course.name if c.course else "",
                 "year_number": c.year_number,
                 "year_display": format_year_display(c.year_number),
                 "academic_year_id": str(c.academic_year_id) if c.academic_year_id else None,
                 "academic_year_name": str(c.academic_year.name) if c.academic_year else "",
                 "class_teacher_name": ct_name,
-                "semesters": sems
+                "active_semester": sems[0] if sems else None,
+                "semesters": sems,
+                "is_semester_enabled": bool(sems),
             })
 
-        req_class_id = request.query_params.get('class_id') or request.query_params.get('academic_class')
+        raw_class_id = request.query_params.get('class_id') or request.query_params.get('academic_class')
+        req_class_id = self._parse_optional_int_param(raw_class_id, 'academic_class')
         req_sem = request.query_params.get('semester')
 
         selected_class = None
-        if req_class_id:
+        if req_class_id is not None:
             selected_class = basket_classes.filter(id=req_class_id).first()
+            if not selected_class:
+                other_cls = AcademicClass.objects.filter(id=req_class_id).first()
+                if other_cls:
+                    return Response(
+                        {"detail": "Cannot inspect timetable configuration for classes outside your department."},
+                        status=status.HTTP_403_FORBIDDEN
+                    )
         if not selected_class:
-            selected_class = basket_classes.first()
+            selected_class = preferred_default_class or basket_classes.first()
+
+        selected_class_sems = (
+            get_admin_enabled_semesters_for_class(selected_class, role_key='HOD')
+            if selected_class else []
+        )
 
         selected_sem = None
         if selected_class:
-            available_sems = cohort_semesters_map.get(selected_class.id, set())
-            if req_sem:
+            if req_sem is not None and str(req_sem).strip().upper() not in {'', 'ALL', 'NULL', 'UNDEFINED', 'NONE'}:
                 try:
                     selected_sem = int(req_sem)
                 except ValueError:
-                    selected_sem = min(available_sems) if available_sems else 5
-            elif available_sems:
-                selected_sem = sorted(list(available_sems))[0]
-            elif selected_class.year_number:
-                selected_sem = selected_class.year_number * 2 - 1
+                    selected_sem = selected_class_sems[0] if selected_class_sems else None
+            elif selected_class_sems:
+                selected_sem = selected_class_sems[0]
 
-        # 5. ആ ബാച്ചിലും സെമസ്റ്ററിലും അലോക്കേറ്റ് ചെയ്ത മുഴുവൻ അധ്യാപകരും
-        # ഇവിടെ cross-department approval status & schedulable flag പാസ്സ് ചെയ്യുന്നു
+        is_sem_enabled = bool(
+            selected_class
+            and selected_sem is not None
+            and is_semester_enabled_by_admin(selected_class, selected_sem, role_key='HOD')
+        )
+        disabled_reason = ""
+        if selected_class and not is_sem_enabled:
+            if selected_sem:
+                disabled_reason = f"Semester {selected_sem} is currently disabled by System Admin."
+            else:
+                disabled_reason = "No semester is currently enabled by System Admin for this cohort."
+
+        # Allocated faculty-subject mappings for selected batch and semester (only when enabled by Admin)
         allocated_subjects = []
-        if selected_class and selected_sem:
+        if selected_class and selected_sem and is_sem_enabled:
             class_dept_id = selected_class.course.department_id if selected_class.course else None
 
-            assignments = TeacherAssignment.objects.filter(
-                academic_class=selected_class,
-                course_basket_item__course_basket__semester_number=selected_sem,
-                is_active=True
-            ).select_related('subject', 'teacher__user', 'teacher__department', 'course_basket_item')
+            base_ta_qs = TeacherAssignment.objects.filter(
+                Q(is_active=True) | Q(approval_status='PENDING')
+            ).exclude(
+                approval_status='REJECTED'
+            ).filter(
+                Q(course_basket_item__course_basket__semester_number=selected_sem) |
+                Q(subject__semester_number=selected_sem)
+            ).select_related(
+                'subject',
+                'teacher__user',
+                'teacher__department',
+                'course_basket_item__course_basket',
+                'academic_class'
+            )
+
+            assignments = list(base_ta_qs.filter(academic_class=selected_class))
+            if not assignments and selected_class.course_id and selected_class.academic_year_id:
+                # Fallback to sibling cohort class in the same programme & admission batch when Admin enabled the semester across batch years
+                assignments = list(
+                    base_ta_qs.filter(
+                        academic_class__course_id=selected_class.course_id,
+                        academic_class__academic_year_id=selected_class.academic_year_id,
+                    ).order_by('-academic_class__year_number', 'id')
+                )
 
             seen = set()
             for a in assignments:
                 sub = a.subject
-                if not sub or sub.id in seen:
+                if not sub or (sub.id, a.teacher_id) in seen:
                     continue
-                seen.add(sub.id)
+                seen.add((sub.id, a.teacher_id))
                 tu = a.teacher.user if (a.teacher and a.teacher.user) else None
                 t_name = f"{tu.first_name} {tu.last_name}".strip() or tu.username if tu else "Faculty Assigned"
                 t_dept = a.teacher.department if (a.teacher and a.teacher.department) else None
@@ -678,6 +1248,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 allocated_subjects.append({
                     "id": str(a.id),
                     "assignment_id": str(a.id),
+                    "assignment_class_id": str(a.academic_class_id),
                     "subject_id": str(sub.id),
                     "subject_code": sub.code,
                     "subject_name": sub.name,
@@ -685,22 +1256,38 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                     "teacher_id": str(a.teacher.id) if a.teacher else None,
                     "teacher_department": t_dept.name if t_dept else "",
                     "teacher_department_code": t_dept.code if t_dept else "",
+                    "course_basket_item_id": str(a.course_basket_item_id) if a.course_basket_item_id else None,
+                    "paper_type": a.course_basket_item.paper_type if a.course_basket_item else "CORE",
                     "is_cross_department": is_cross,
                     "approval_status": a.approval_status or ('APPROVED' if not is_cross else 'PENDING'),
                     "is_schedulable": is_approved,
                     "credits": getattr(sub, 'credits', 4)
                 })
 
+        classrooms = ClassroomSerializer(
+            Classroom.objects.filter(is_active=True).filter(
+                Q(department=dept) | Q(department__isnull=True)
+            ).order_by('room_number'),
+            many=True
+        ).data
+
         return Response({
             "department": {"id": str(dept.id), "name": dept.name, "code": dept.code},
             "academic_years": academic_years,
+            "available_years": sorted(list(available_years_set)),
             "programmes": programmes,
             "cohorts": classes_list,
-            "semesters": sorted(list(cohort_semesters_map.get(selected_class.id, [selected_sem]))) if selected_class and selected_sem else [5],
+            "classrooms": classrooms,
+            "semesters": selected_class_sems,
+            "is_semester_enabled": is_sem_enabled,
+            "disabled_reason": disabled_reason,
             "selected_class": {
                 "id": str(selected_class.id) if selected_class else "",
                 "name": str(selected_class) if selected_class else "",
-                "semester": selected_sem or 5
+                "year_number": selected_class.year_number if selected_class else 1,
+                "semester": selected_sem,
+                "semesters": selected_class_sems,
+                "is_semester_enabled": is_sem_enabled,
             },
             "allocated_subjects": allocated_subjects
         }, status=status.HTTP_200_OK)

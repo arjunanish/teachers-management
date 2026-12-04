@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
+import MarksResultSheet from '../../../components/marks/MarksResultSheet';
 
 export default function TeacherResults({ classId, initialStudents = [], initialSemester = '5', onBack }) {
   const [viewMode, setViewMode] = useState('list'); // 'list' | 'drilldown'
@@ -25,8 +26,9 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
   const [searchQuery, setSearchQuery] = useState('');
   const [outcomeFilter, setOutcomeFilter] = useState('ALL');
 
-  // Selected Student for Bottom Card
+  // Selected Student for Drilldown / Summary
   const [selectedRowStudentId, setSelectedRowStudentId] = useState(null);
+  const [classNameLabel, setClassNameLabel] = useState('');
 
   // Pagination (8 records per page)
   const [currentPage, setCurrentPage] = useState(1);
@@ -49,17 +51,36 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
           const rosterRes = await teacherService.getClassRoster();
           currStudents = rosterRes?.students || rosterRes?.results || [];
           if (!cId) cId = rosterRes?.class_id || rosterRes?.id;
-          if (rosterRes?.year_number && isMounted) {
-            const sem = Number(rosterRes.year_number) * 2 - 1;
-            setAvailableSemesters([sem]);
-            setSelectedSemester(String(sem));
+          if (rosterRes?.class_name && isMounted) {
+            setClassNameLabel(rosterRes.class_name);
+          }
+          if (isMounted) {
+            const semList =
+              Array.isArray(rosterRes?.enabled_semesters) && rosterRes.enabled_semesters.length > 0
+                ? rosterRes.enabled_semesters.map(Number)
+                : Array.isArray(rosterRes?.semesters_available) && rosterRes.semesters_available.length > 0
+                ? rosterRes.semesters_available.map(Number)
+                : rosterRes?.year_number
+                ? [Number(rosterRes.year_number) * 2 - 1, Number(rosterRes.year_number) * 2]
+                : [];
+            if (semList.length > 0) {
+              setAvailableSemesters(semList);
+              if (!semList.includes(Number(selectedSemester))) {
+                setSelectedSemester(String(semList[0]));
+              }
+            }
           }
         }
         if (cId && isMounted) setSelectedClassId(String(cId));
 
-        const auditRes = await teacherService.getCourseRegistrationAudit().catch(() => null);
-        let rawSubs = auditRes?.baskets?.[0]?.available_papers || [];
+        const [auditRes, perfRes] = await Promise.all([
+          teacherService.getCourseRegistrationAudit().catch(() => null),
+          apiClient.get('/grading/marks/class-performance/', {
+            params: { class_id: cId }
+          }).catch(() => null),
+        ]);
 
+        let rawSubs = auditRes?.baskets?.[0]?.available_papers || [];
         if (rawSubs.length === 0) {
           const subsRes = await apiClient.get('/academics/course-baskets/by-context/', {
             params: { academic_class_id: cId, semester: selectedSemester }
@@ -68,38 +89,58 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
         }
 
         const mappedSubs = rawSubs.map((s, idx) => ({
-          id: String(s.item_id || s.basket_item_id || s.id || idx + 1),
-          code: s.code || s.subject_code || `BCA50${idx + 1}`,
-          name: s.name || s.subject_name || `Subject Course ${idx + 1}`
+          id: String(s.subject_id || s.item_id || s.basket_item_id || s.id || idx + 1),
+          code: s.code || s.subject_code || `COURSE-${idx + 1}`,
+          name: s.name || s.subject_name || `Subject ${idx + 1}`,
+          credits: Number(s.credits || 4),
+          max_marks: Number(s.max_marks || (Number(s.credits || 4) * 20)),
         }));
 
+        const perfMap = {};
+        (perfRes?.data?.students || []).forEach(ps => {
+          if (ps.enrollment_id) perfMap[String(ps.enrollment_id)] = ps;
+          if (ps.student_id) perfMap[String(ps.student_id)] = ps;
+        });
+
         if (isMounted) {
+          if (perfRes?.data?.class_name) {
+            setClassNameLabel(perfRes.data.class_name);
+          }
           setSubjects(mappedSubs);
 
-          const finalStudents = currStudents.map((st, i) => {
-            const isFail = i === 3; // Haris Iqbal demo backlog
-            const sgpa = isFail ? 4.80 : Number((8.2 + ((st.id * 7 + i * 2) % 15) * 0.1).toFixed(2));
-            const cgpa = isFail ? 5.00 : Number((8.1 + ((st.id * 3 + i) % 14) * 0.1).toFixed(2));
-            const totalMarks = isFail ? 237 : (420 + (i * 7) % 50);
+          const baseList = (currStudents && currStudents.length > 0)
+            ? currStudents
+            : (perfRes?.data?.students || []);
+
+          const finalStudents = baseList.map((st, i) => {
+            const ps = perfMap[String(st.enrollment_id || st.id || '')] || perfMap[String(st.student_id || '')] || {};
+            const pct = ps.overall_percentage !== undefined ? ps.overall_percentage : null;
+            const tier = ps.performance_tier || 'Pending Evaluation';
+            const subjMarks = ps.subject_marks || {};
+            const subjGrades = ps.subject_grades || {};
+            const subjectResults = mappedSubs.map((sub) => ({
+              id: sub.id,
+              code: sub.code,
+              name: sub.name,
+              credits: sub.credits,
+              max_marks: sub.max_marks,
+              marks: subjMarks[sub.id] !== undefined ? subjMarks[sub.id] : null,
+              grade: subjGrades[sub.id] || 'Pending',
+            }));
+            const evaluatedCount = subjectResults.filter((sr) => sr.marks !== null).length;
 
             return {
-              enrollment_id: st.enrollment_id || st.id,
-              id: st.student_id || st.id,
-              student_id: st.student_id || st.id,
-              name: st.full_name || st.name,
-              admission_number: st.admission_number || st.studentId || `BCA241${String(i + 1).padStart(2, '0')}`,
-              roll_number: st.roll_number || String(i + 1).padStart(2, '0'),
-              total_marks: totalMarks,
-              sgpa: sgpa,
-              cgpa: cgpa,
-              outcome: isFail ? 'Fail - 1 backlog' : 'Pass',
-              subject_results: mappedSubs.map((sub, sIdx) => ({
-                code: sub.code,
-                name: sub.name,
-                credits: 4,
-                marks: isFail && sIdx === 2 ? 35 : (78 + (sIdx * 4 + i) % 20),
-                grade: isFail && sIdx === 2 ? 'F' : 'A+'
-              }))
+              enrollment_id: st.enrollment_id || ps.enrollment_id || st.id,
+              id: st.student_id || ps.student_id || st.id,
+              student_id: st.student_id || ps.student_id || st.id,
+              name: st.full_name || st.name || ps.name || 'Student',
+              admission_number: st.admission_number || st.studentId || ps.admission_number || '—',
+              roll_number: st.roll_number || ps.roll_number || String(i + 1).padStart(2, '0'),
+              overall_percentage: pct,
+              internal_average: ps.internal_average !== undefined ? ps.internal_average : null,
+              evaluated_count: evaluatedCount,
+              outcome: evaluatedCount === 0 ? 'Pending' : tier,
+              subject_results: subjectResults,
             };
           });
 
@@ -123,7 +164,11 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
     return students.filter(s => {
       const q = searchQuery.toLowerCase().trim();
       const matchQ = !q || s.name?.toLowerCase().includes(q) || String(s.roll_number).includes(q) || String(s.admission_number).toLowerCase().includes(q);
-      const matchOutcome = outcomeFilter === 'ALL' || (outcomeFilter === 'PASS' ? s.outcome === 'Pass' : s.outcome.includes('Fail'));
+      const matchOutcome =
+        outcomeFilter === 'ALL' ||
+        (outcomeFilter === 'PASS'
+          ? ['Pass', 'First Class', 'Distinction'].includes(s.outcome)
+          : s.outcome === 'Needs Attention' || s.outcome === 'Pending');
       return matchQ && matchOutcome;
     });
   }, [students, searchQuery, outcomeFilter]);
@@ -155,15 +200,15 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
 
   const handleExportCSV = () => {
     if (filteredStudents.length === 0) return;
-    const headers = ['Roll No', 'Student Name', 'Admission No', 'Semester', 'Total Marks / 500', 'SGPA / 10', 'CGPA / 10', 'Outcome'];
+    const headers = ['Roll No', 'Student Name', 'Admission No', 'Semester', 'Evaluated Courses', 'Overall %', 'Internal Avg', 'Standing'];
     const rows = filteredStudents.map(s => [
       s.roll_number,
       `"${s.name}"`,
       s.admission_number,
       `Semester ${selectedSemester}`,
-      `${s.total_marks} / 500`,
-      s.sgpa,
-      s.cgpa,
+      s.evaluated_count ?? 0,
+      s.overall_percentage !== null ? `${s.overall_percentage}%` : 'Pending',
+      s.internal_average !== null ? s.internal_average : 'Pending',
       s.outcome
     ]);
 
@@ -177,7 +222,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
   };
 
   // ==============================================================
-  // VIEW 2: DRILLDOWN
+  // VIEW 2: DRILLDOWN (LIVE FYUGP RESULT SHEET)
   // ==============================================================
   if (viewMode === 'drilldown' && selectedStudent) {
     const studentName = drillDossier?.full_name || selectedStudent.name;
@@ -194,10 +239,11 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
               <span>Back to Results Register</span>
             </button>
             <h1 className="text-2xl font-black text-slate-900 tracking-tight">
-              {studentName}'s Complete Grade Card & SGPA History
+              {studentName}'s Complete FYUGP Result Sheet
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
               Roll No: {selectedStudent.roll_number} · Admission: {selectedStudent.admission_number}
+              {classNameLabel ? ` · ${classNameLabel}` : ''}
             </p>
           </div>
 
@@ -209,59 +255,25 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
           </button>
         </div>
 
-        {/* CGPA Summary Banner */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div>
-            <span className="text-[11px] font-medium text-slate-400 block">Current Semester SGPA</span>
-            <span className="text-3xl font-black text-[#085447]">{selectedStudent.sgpa} / 10</span>
+        {drillLoading && (
+          <div className="py-3 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-[#085447]" />
+            <span>Syncing student profile...</span>
           </div>
-          <div>
-            <span className="text-[11px] font-medium text-slate-400 block">Cumulative CGPA</span>
-            <span className="text-3xl font-black text-slate-900">{selectedStudent.cgpa} / 10</span>
-          </div>
-          <div>
-            <span className="text-[11px] font-medium text-slate-400 block">Academic Standing</span>
-            <span className={`text-xs font-bold mt-1 inline-block px-3 py-1 rounded-lg border ${
-              selectedStudent.outcome === 'Pass' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-rose-50 text-rose-800 border-rose-200'
-            }`}>
-              {selectedStudent.outcome}
-            </span>
-          </div>
-        </div>
+        )}
 
-        {/* Table */}
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="p-4 bg-slate-50 border-b border-slate-100 font-bold text-sm text-slate-900">
-            Semester {selectedSemester} Subject Grade Statement
-          </div>
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50/70 border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-              <tr>
-                <th className="py-2.5 px-4">Subject</th>
-                <th className="py-2.5 px-4 text-center">Credits</th>
-                <th className="py-2.5 px-4 text-center">Marks / 100</th>
-                <th className="py-2.5 px-4 text-center">Grade</th>
-                <th className="py-2.5 px-4 text-right pr-4">Result</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 font-medium">
-              {(selectedStudent.subject_results || []).map((sub, idx) => (
-                <tr key={idx} className="hover:bg-slate-50/50">
-                  <td className="py-3 px-4">
-                    <p className="font-bold text-slate-900">{sub.name}</p>
-                    <p className="font-mono text-[10px] text-slate-400">{sub.code}</p>
-                  </td>
-                  <td className="py-3 px-4 text-center font-mono font-bold text-slate-700">{sub.credits}</td>
-                  <td className="py-3 px-4 text-center font-mono font-black text-slate-900 text-sm">{sub.marks}</td>
-                  <td className="py-3 px-4 text-center font-bold text-[#085447]">{sub.grade}</td>
-                  <td className="py-3 px-4 text-right pr-4 font-bold text-emerald-700">
-                    {sub.marks >= 40 ? 'Pass' : 'Fail'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <MarksResultSheet
+          studentId={
+            selectedStudent.student_id ||
+            selectedStudent.id ||
+            selectedStudent.admission_number
+          }
+          initialSemester={selectedSemester || 'ALL'}
+          initialSubjectId="ALL"
+          allowSubjectFilter={true}
+          allowAllSemesters={true}
+          title="Official FYUGP Result Sheet (CCA & ESE)"
+        />
       </div>
     );
   }
@@ -290,7 +302,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
           <span>&gt;</span>
           <span className="font-bold text-slate-700">Results</span>
         </div>
-        <span>Mon, 05 Oct 2026</span>
+        <span>Semester {selectedSemester}</span>
       </div>
 
       {/* Header Bar & Actions with Dedicated Back Button */}
@@ -339,25 +351,37 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1">
           <span className="text-[11px] font-medium text-slate-400 block">Semester {selectedSemester} results</span>
           <div className="flex items-baseline justify-between">
-            <span className="text-3xl font-black text-slate-900 leading-none">Published</span>
+            <span className="text-3xl font-black text-slate-900 leading-none">
+              {students.some((s) => s.evaluated_count > 0) ? 'Active' : 'Pending'}
+            </span>
           </div>
-          <p className="text-[10px] text-slate-400">Declared 24 Aug 2026</p>
+          <p className="text-[10px] text-slate-400">{classNameLabel || `Semester ${selectedSemester}`}</p>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1">
-          <span className="text-[11px] font-medium text-slate-400 block">Selected student CGPA</span>
+          <span className="text-[11px] font-medium text-slate-400 block">Selected student score</span>
           <div className="flex items-baseline justify-between">
-            <span className="text-3xl font-black text-slate-900 leading-none">{selectedRowStudent?.cgpa || '8.80'}</span>
+            <span className="text-3xl font-black text-slate-900 leading-none">
+              {selectedRowStudent?.overall_percentage !== null && selectedRowStudent?.overall_percentage !== undefined
+                ? `${selectedRowStudent.overall_percentage}%`
+                : '—'}
+            </span>
           </div>
-          <p className="text-[10px] text-slate-400">{selectedRowStudent?.name || 'Student'} · 40 credits earned</p>
+          <p className="text-[10px] text-slate-400">
+            {selectedRowStudent?.name || 'Student'} · {selectedRowStudent?.outcome || 'Pending'}
+          </p>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1">
-          <span className="text-[11px] font-medium text-slate-400 block">Upcoming term evaluation</span>
+          <span className="text-[11px] font-medium text-slate-400 block">Selected internal avg</span>
           <div className="flex items-baseline justify-between">
-            <span className="text-3xl font-black text-slate-400 leading-none">—</span>
+            <span className="text-3xl font-black text-slate-700 leading-none">
+              {selectedRowStudent?.internal_average !== null && selectedRowStudent?.internal_average !== undefined
+                ? `${selectedRowStudent.internal_average} / 20`
+                : '—'}
+            </span>
           </div>
-          <p className="text-[10px] text-slate-400">Ongoing · Unpublished; no grades issued</p>
+          <p className="text-[10px] text-slate-400">Live grading register average</p>
         </div>
       </div>
 
@@ -408,11 +432,11 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
                 <th className="py-3 px-4">Student / Admission no.</th>
                 <th className="py-3 px-4 text-center">Roll no.</th>
                 <th className="py-3 px-4">Semester</th>
-                <th className="py-3 px-4 text-center">Total marks / 500</th>
-                <th className="py-3 px-4 text-center">SGPA / 10</th>
-                <th className="py-3 px-4 text-center">CGPA / 10</th>
-                <th className="py-3 px-4 text-center">Semester outcome</th>
-                <th className="py-3 px-4 text-right pr-4">Action</th>
+                <th className="py-3 px-4 text-center">Evaluated Courses</th>
+                <th className="py-3 px-4 text-center">Internal Avg</th>
+                <th className="py-3 px-4 text-center">Overall %</th>
+                <th className="py-3 px-4 text-center">Academic Standing</th>
+                <th className="py-3 px-4 text-right pr-4">Result Sheet</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium">
@@ -426,7 +450,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
               ) : (
                 paginatedStudents.map((s) => {
                   const isSelected = String(s.enrollment_id || s.id) === String(selectedRowStudentId);
-                  const isPass = s.outcome === 'Pass';
+                  const isPass = ['Pass', 'First Class', 'Distinction'].includes(s.outcome);
 
                   return (
                     <tr
@@ -439,13 +463,21 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
                         <div className="text-[10px] font-mono text-slate-400">{s.admission_number}</div>
                       </td>
                       <td className="py-3 px-4 text-center font-mono font-bold text-slate-700">{s.roll_number}</td>
-                      <td className="py-3 px-4 text-slate-600 font-bold">S{selectedSemester}A</td>
-                      <td className="py-3 px-4 text-center font-mono font-bold text-slate-800">{s.total_marks} / 500</td>
-                      <td className="py-3 px-4 text-center font-mono font-bold text-[#085447]">{s.sgpa}</td>
-                      <td className="py-3 px-4 text-center font-mono font-bold text-slate-700">{s.cgpa}</td>
+                      <td className="py-3 px-4 text-slate-600 font-bold">Sem {selectedSemester}</td>
+                      <td className="py-3 px-4 text-center font-mono font-bold text-slate-800">{s.evaluated_count ?? 0}</td>
+                      <td className="py-3 px-4 text-center font-mono font-bold text-[#085447]">
+                        {s.internal_average !== null ? `${s.internal_average} / 20` : '—'}
+                      </td>
+                      <td className="py-3 px-4 text-center font-mono font-bold text-slate-700">
+                        {s.overall_percentage !== null ? `${s.overall_percentage}%` : '—'}
+                      </td>
                       <td className="py-3 px-4 text-center">
                         <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                          isPass ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-rose-50 text-rose-800 border border-rose-200'
+                          isPass
+                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                            : s.outcome === 'Pending'
+                            ? 'bg-slate-50 text-slate-500 border border-slate-200'
+                            : 'bg-rose-50 text-rose-800 border border-rose-200'
                         }`}>
                           {s.outcome}
                         </span>
@@ -454,10 +486,11 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
                         <button
                           type="button"
                           onClick={(e) => { e.stopPropagation(); handleSelectStudent(s); }}
-                          className="p-1 text-slate-400 hover:text-[#085447] cursor-pointer"
-                          title="View grade card"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#085447] text-[11px] font-bold border border-teal-200 cursor-pointer"
+                          title="View FYUGP Result Sheet"
                         >
-                          <ChevronRight className="w-4 h-4" />
+                          <span>View Result</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
                         </button>
                       </td>
                     </tr>
@@ -509,7 +542,7 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
               {selectedRowStudent.name} · Semester {selectedSemester} subject results
             </h3>
             <span className="text-xs text-slate-400 font-medium">
-              {selectedRowStudent.admission_number} · Roll {selectedRowStudent.roll_number} · Published 24 Aug 2026
+              {selectedRowStudent.admission_number} · Roll {selectedRowStudent.roll_number}
             </span>
           </div>
 
@@ -518,16 +551,21 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
               <div key={sIdx} className="p-3.5 rounded-xl border border-slate-100 bg-slate-50/60 space-y-1">
                 <span className="font-mono text-[10px] font-black text-teal-800">{sub.code} · {sub.credits} credits</span>
                 <h4 className="font-bold text-xs text-slate-900 line-clamp-1">{sub.name}</h4>
-                <div className="text-xl font-black text-slate-900">{sub.marks}/100</div>
-                <p className="text-[10px] text-slate-400">Pass · Credits earned: 4</p>
+                <div className="text-xl font-black text-slate-900">
+                  {sub.marks !== null ? `${sub.marks}/${sub.max_marks}` : '—'}
+                </div>
+                <p className="text-[10px] text-slate-400">{sub.grade}</p>
               </div>
             ))}
           </div>
 
           <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-400 flex items-center justify-between">
-            <span>SGPA = {selectedRowStudent.sgpa} · CGPA = {selectedRowStudent.cgpa}. Term verified and archived.</span>
+            <span>
+              Standing: {selectedRowStudent.outcome}
+              {selectedRowStudent.overall_percentage !== null ? ` · Overall ${selectedRowStudent.overall_percentage}%` : ''}
+            </span>
             <span className="font-bold text-[#085447] cursor-pointer hover:underline" onClick={() => handleSelectStudent(selectedRowStudent)}>
-              View full grade card &rarr;
+              View complete FYUGP result sheet &rarr;
             </span>
           </div>
         </div>

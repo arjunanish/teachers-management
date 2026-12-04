@@ -1,4 +1,4 @@
-import apiClient from './client';
+import apiClient from "./client";
 
 const normalizeList = (data) => (Array.isArray(data) ? data : data?.results || []);
 
@@ -15,6 +15,14 @@ export const subjectTeacherService = {
     return res.data;
   },
 
+  updateMyProfile: async (payload) => {
+    const isFormData = payload instanceof FormData;
+    const res = await apiClient.patch('/faculty/teachers/me/', payload, isFormData ? {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    } : undefined);
+    return res.data;
+  },
+
   // Assigned subjects & classes for this teacher
   getMySubjectClasses: async () => {
     const res = await apiClient.get('/faculty/assignments/my-subject-classes/');
@@ -28,8 +36,10 @@ export const subjectTeacherService = {
   },
 
   // Cascading Year -> Semester -> Subject options from HOD allocations
-  getSubjectOptions: async () => {
-    const res = await apiClient.get('/attendance/sessions/subject-options/');
+  getSubjectOptions: async (params = {}) => {
+    const res = await apiClient.get('/attendance/sessions/subject-options/', {
+      params: { scope: 'subject_teacher', ...params },
+    });
     return res.data;
   },
 
@@ -81,7 +91,6 @@ export const subjectTeacherService = {
   },
 
   // My Classes Hub: Internal Marks
- // My Classes Hub: Internal Marks
   getInternalMarks: async (assignmentId) => {
     try {
       const res = await apiClient.get('/marks/internal/', {
@@ -101,6 +110,13 @@ export const subjectTeacherService = {
     return res.data;
   },
 
+  clearInternalMarks: async (assignmentId) => {
+    const res = await apiClient.post('/marks/internal/clear-all/', {
+      assignment_id: assignmentId,
+    });
+    return res.data;
+  },
+
   // My Classes Hub: Assignment Management
   getSubjectAssignments: async (assignmentId) => {
     const res = await apiClient.get('/academics/assignments/', {
@@ -114,7 +130,14 @@ export const subjectTeacherService = {
     return res.data;
   },
 
-  // My Classes Hub: Term Exam Results
+  clearSubjectAssignment: async (assignmentId) => {
+    const res = await apiClient.post('/academics/assignments/clear-all/', {
+      assignment_id: assignmentId,
+    });
+    return res.data;
+  },
+
+  // My Classes Hub: Term Exam Results & University Practical (ESE)
   getTermResults: async (assignmentId) => {
     const res = await apiClient.get('/marks/term-results/', {
       params: { assignment_id: assignmentId },
@@ -127,10 +150,20 @@ export const subjectTeacherService = {
     return res.data;
   },
 
+  clearTermResults: async (payload) => {
+    const res = await apiClient.post('/marks/term-results/clear-all/', payload);
+    return res.data;
+  },
+
   // My Classes Hub: Course Notes & Materials
+  getCourseNotesOptions: async (params = {}) => {
+    const res = await apiClient.get('/academics/course-notes/options/', { params });
+    return res.data;
+  },
+
   getCourseNotes: async (assignmentId) => {
     const res = await apiClient.get('/academics/course-notes/', {
-      params: { assignment_id: assignmentId },
+      params: { assignment_id: assignmentId, scope: 'subject_teacher' },
     });
     return normalizeList(res.data);
   },
@@ -142,10 +175,169 @@ export const subjectTeacherService = {
     return res.data;
   },
 
-  // Notices / notifications
+  deleteCourseNote: async (noteId) => {
+    const res = await apiClient.delete(`/academics/course-notes/${noteId}/`);
+    return res.data;
+  },
+
+  // Leave Management & Substitution Arrangement (Faculty)
+  getLeaveBalance: async () => {
+    try {
+      const res = await apiClient.get('/faculty/leaves/my-balance/');
+      return res.data;
+    } catch (err) {
+      if (err?.response?.status === 404) return null;
+      throw err;
+    }
+  },
+
+  getLeaveHistory: async (params = {}) => {
+    try {
+      const res = await apiClient.get('/faculty/leaves/my-requests/', { params });
+      return normalizeList(res.data);
+    } catch (err) {
+      if (err?.response?.status === 404) return [];
+      throw err;
+    }
+  },
+
+  getLeavePeriodsForRange: async ({ from_date, to_date }) => {
+    try {
+      const res = await apiClient.get('/faculty/leaves/affected-periods/', {
+        params: { from_date, to_date },
+      });
+      return res.data;
+    } catch (err) {
+      if (err?.response?.status === 404) return { periods: [] };
+      throw err;
+    }
+  },
+
+  submitLeaveRequest: async (payload) => {
+    const res = await apiClient.post('/faculty/leaves/', payload);
+    return res.data;
+  },
+
+  // Leave Approvals (HOD & Principal)
+  getHodLeaveRequests: async (filterOrStatus = '') => {
+    const params =
+      typeof filterOrStatus === 'string'
+        ? filterOrStatus
+          ? { status: filterOrStatus }
+          : {}
+        : { ...(filterOrStatus || {}) };
+    const res = await apiClient.get('/faculty/leaves/hod-requests/', { params });
+    return normalizeList(res.data);
+  },
+
+  getHodLeaveSummary: async (params = {}) => {
+    const res = await apiClient.get('/faculty/leaves/hod-summary/', { params });
+    return res.data;
+  },
+
+  getLeaveQuotas: async () => {
+    const res = await apiClient.get('/faculty/leaves/quotas/');
+    return normalizeList(res.data);
+  },
+
+  saveLeaveQuotas: async (quotas) => {
+    const res = await apiClient.post('/faculty/leaves/quotas/', { quotas });
+    return res.data;
+  },
+
+  hodReviewLeave: async (leaveId, decision) => {
+    const res = await apiClient.post(`/faculty/leaves/${leaveId}/hod-approve/`, {
+      decision,
+    });
+    return res.data;
+  },
+
+  updateLeaveSubstitutions: async (leaveId, substitutions) => {
+    const res = await apiClient.post(`/faculty/leaves/${leaveId}/substitutions/`, {
+      substitutions,
+    });
+    return res.data;
+  },
+
+  getPrincipalLeaveRequests: async (status = '') => {
+    const params = status ? { status } : {};
+    const res = await apiClient.get('/faculty/leaves/principal-requests/', { params });
+    return normalizeList(res.data);
+  },
+
+  principalReviewLeave: async (leaveId, decision) => {
+    const res = await apiClient.post(`/faculty/leaves/${leaveId}/principal-approve/`, {
+      decision,
+    });
+    return res.data;
+  },
+
+  // Timetable (Strictly scoped to logged-in teacher)
+  getMyTimetable: async (params = {}) => {
+    const res = await apiClient.get('/timetable/slots/', {
+      params: { mine: true, scope: 'subject_teacher', ...params },
+    });
+    return normalizeList(res.data);
+  },
+
+  getTimetablePeriods: async (params = {}) => {
+    const res = await apiClient.get('/timetable/periods/', { params });
+    return normalizeList(res.data);
+  },
+
+  getTimetableClassDetails: async (params = {}) => {
+    const res = await apiClient.get('/timetable/slots/class-details/', {
+      params: { scope: 'subject_teacher', ...params },
+    });
+    return res.data;
+  },
+
+  // Notices / Announcements
   getNotices: async (params = {}) => {
     const res = await apiClient.get('/notifications/', { params });
     return normalizeList(res.data);
+  },
+
+  getNoticeTargetingOptions: async () => {
+    const res = await apiClient.get('/notifications/targeting-options/');
+    return res.data;
+  },
+
+  getNoticeClassStudents: async (classId, semesterNumber = '') => {
+    const params = { class_id: classId };
+    if (semesterNumber) params.semester_number = semesterNumber;
+    const res = await apiClient.get('/notifications/class-students/', { params });
+    return res.data;
+  },
+
+  createNotice: async (payload) => {
+    const res = await apiClient.post('/notifications/create-notice/', payload);
+    return res.data;
+  },
+
+  updateNotice: async (id, payload) => {
+    const res = await apiClient.patch(`/notifications/${id}/`, payload);
+    return res.data;
+  },
+
+  deleteNotice: async (id) => {
+    const res = await apiClient.delete(`/notifications/${id}/`);
+    return res.data;
+  },
+
+  togglePinNotice: async (id) => {
+    const res = await apiClient.patch(`/notifications/${id}/toggle-pin/`);
+    return res.data;
+  },
+
+  markNoticeRead: async (id) => {
+    const res = await apiClient.post(`/notifications/${id}/mark-read/`);
+    return res.data;
+  },
+
+  markAllNoticesRead: async () => {
+    const res = await apiClient.post('/notifications/mark-all-read/');
+    return res.data;
   },
 };
 

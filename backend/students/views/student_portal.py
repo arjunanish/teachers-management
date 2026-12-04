@@ -15,6 +15,7 @@ from academics.models import CourseBasket, CourseBasketItem, Department, Subject
 from attendance.models import AttendanceRecord
 from faculty.models import TeacherAssignment, ClassTeacherAssignment
 from notifications.models import Notification
+from timetable.models import TimetableSlot
 
 from ..models import (
     StudentMaster,
@@ -156,18 +157,38 @@ class StudentSelfDashboardView(APIView):
         unpaid_fines = StudentFine.objects.filter(enrollment__student=student, status__in=['PENDING', 'UNPAID'])
         disciplinary_clear = (unpaid_fines.count() == 0)
 
-        # 6. Notices / Notifications
-        user_notices = Notification.objects.filter(
-            Q(recipient=user) | Q(target_audience__in=['ALL', 'STUDENTS', 'ENTIRE_CLASS'])
-        ).order_by('-created_at')[:4]
+        # 6. Notices / Notifications (Strictly targeted to this student or institutional broadcasts)
+        user_notices = (
+            Notification.objects.filter(
+                status='PUBLISHED'
+            )
+            .filter(
+                Q(recipient=user)
+                | Q(sender__role__in=[CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN], target_audience='COLLEGE_ALL')
+            )
+            .select_related('sender')
+            .order_by('-is_pinned', '-created_at')[:6]
+        )
 
         recent_notices = []
+        seen_stu_notices = set()
         for n in user_notices:
-            sender_name = n.sender.get_full_name() if n.sender else "Academic Office"
+            dedup_key = (n.title, n.sender_id)
+            if dedup_key in seen_stu_notices and n.recipient_id != user.id:
+                continue
+            seen_stu_notices.add(dedup_key)
+            sender_name = (
+                f"{n.sender.first_name} {n.sender.last_name}".strip() or n.sender.username
+                if n.sender
+                else "Academic Office"
+            )
             recent_notices.append({
                 "id": n.id,
                 "title": n.title,
                 "detail": n.message,
+                "due_date": n.due_date.isoformat() if getattr(n, 'due_date', None) else None,
+                "priority": getattr(n, 'priority', 'NORMAL'),
+                "target_summary": getattr(n, 'target_summary', ''),
                 "date": n.created_at.strftime('%d %b') if hasattr(n, 'created_at') and n.created_at else "Recent",
                 "source": sender_name
             })
@@ -176,6 +197,62 @@ class StudentSelfDashboardView(APIView):
         adm_no = student.admission_number or ""
         roll_no = enrollment.roll_number if (enrollment and enrollment.roll_number) else ""
         dept_name = student.department.name if student.department else (academic_class.course.department.name if academic_class and academic_class.course and academic_class.course.department else "")
+
+        # 7. Student Timetable (strictly scoped to student's enrolled class + registered electives)
+        day_map = {0: 'MON', 1: 'TUE', 2: 'WED', 3: 'THU', 4: 'FRI', 5: 'SAT', 6: 'SUN'}
+        today_code = day_map.get(timezone.localdate().weekday(), 'MON')
+        display_day_code = today_code if today_code != 'SUN' else 'MON'
+
+        registered_basket_ids = [
+            r.course_basket_item_id for r in registered_regs if r.course_basket_item_id
+        ]
+        student_slots_qs = TimetableSlot.objects.none()
+        if academic_class or registered_basket_ids:
+            slot_filter = Q()
+            if academic_class:
+                slot_filter |= Q(slot_type=TimetableSlot.SlotType.CORE, academic_class=academic_class)
+            if registered_basket_ids:
+                slot_filter |= Q(
+                    slot_type=TimetableSlot.SlotType.BASKET_ELECTIVE,
+                    course_basket_item_id__in=registered_basket_ids
+                )
+            student_slots_qs = TimetableSlot.objects.filter(
+                is_active=True
+            ).filter(slot_filter).select_related(
+                'period',
+                'academic_class__course',
+                'teacher_assignment__subject',
+                'teacher_assignment__teacher__user',
+                'substitute_teacher__user',
+                'classroom'
+            ).distinct().order_by('period__day_of_week', 'period__period_number')
+
+        today_timetable = []
+        weekly_timetable_count = 0
+        seen_today = set()
+        for sl in student_slots_qs:
+            weekly_timetable_count += 1
+            if not sl.period or sl.period.day_of_week != display_day_code:
+                continue
+            if sl.id in seen_today:
+                continue
+            seen_today.add(sl.id)
+            sub = sl.teacher_assignment.subject if (sl.teacher_assignment and sl.teacher_assignment.subject) else None
+            fac = sl.substitute_teacher or (sl.teacher_assignment.teacher if sl.teacher_assignment else None)
+            fac_name = (fac.user.get_full_name() or fac.user.username) if (fac and fac.user) else "Faculty"
+            start_str = sl.period.start_time.strftime('%H:%M') if sl.period.start_time else ''
+            end_str = sl.period.end_time.strftime('%H:%M') if sl.period.end_time else ''
+            today_timetable.append({
+                "slot_id": sl.id,
+                "day_of_week": sl.period.day_of_week,
+                "period_number": sl.period.period_number,
+                "time_range": f"{start_str}–{end_str}" if (start_str and end_str) else f"Period {sl.period.period_number}",
+                "subject_code": sub.code if sub else "",
+                "subject_name": sub.name if sub else "Subject",
+                "faculty_name": fac_name,
+                "class_label": str(sl.academic_class) if sl.academic_class else class_display,
+                "classroom": sl.classroom.room_number if sl.classroom else "",
+            })
 
         return Response({
             "student": {
@@ -186,6 +263,7 @@ class StudentSelfDashboardView(APIView):
                 "photo": getattr(student, 'photo', None) or ""
             },
             "class_info": {
+                "id": academic_class.id if academic_class else None,
                 "name": class_display,
                 "section": class_section if class_section else None,
                 "year_number": academic_class.year_number if academic_class else 1,
@@ -211,7 +289,12 @@ class StudentSelfDashboardView(APIView):
             "latest_marks": latest_marks,
             "pending_items": pending_items,
             "disciplinary_clear": disciplinary_clear,
-            "recent_notices": recent_notices
+            "recent_notices": recent_notices,
+            "today_timetable": {
+                "day_code": display_day_code,
+                "weekly_count": weekly_timetable_count,
+                "slots": today_timetable,
+            },
         }, status=status.HTTP_200_OK)
 
 
@@ -396,6 +479,30 @@ class StudentSelfMarksView(APIView):
         ).select_related('course_basket_item__subject')
         registered_regs = [r for r in subject_regs if r.status in ['REGISTERED', 'ENROLLED', 'APPROVED']]
 
+        from grading.models import FYUGPMarkRecord, Assessment
+        from grading.fyugp import compute_subject_result_row
+        from grading.internals import compute_subject_internal_breakdown
+
+        fyugp_by_subj = {}
+        marks_by_subj = {}
+        assessments_by_subj = {}
+        if enrollment:
+            for fr in FYUGPMarkRecord.objects.filter(enrollment=enrollment).select_related(
+                'assignment__subject', 'assignment__fyugp_mark_config'
+            ):
+                if fr.assignment and fr.assignment.subject_id:
+                    fyugp_by_subj[fr.assignment.subject_id] = fr
+            if MarkModel:
+                for mr in MarkModel.objects.filter(enrollment=enrollment).select_related('assessment__assignment__subject'):
+                    ta = getattr(getattr(mr, 'assessment', None), 'assignment', None)
+                    if ta and ta.subject_id:
+                        marks_by_subj.setdefault(ta.subject_id, []).append(mr)
+            if academic_class:
+                for ass in Assessment.objects.filter(assignment__academic_class=academic_class).select_related('assignment'):
+                    ta = getattr(ass, 'assignment', None)
+                    if ta and ta.subject_id:
+                        assessments_by_subj.setdefault(ta.subject_id, []).append(ass)
+
         curr_internal_total = 0
         curr_internal_max = 0
         current_courses = []
@@ -407,14 +514,41 @@ class StudentSelfMarksView(APIView):
             sub_credits = getattr(sub, 'credits', 4) or 4
             marks_obt = getattr(r, 'internal_marks', None)
             max_m = 25
-            if marks_obt is None and MarkModel and enrollment:
-                try:
-                    m_rec = MarkModel.objects.filter(enrollment=enrollment, assessment__assignment__subject=sub).first()
-                    if m_rec:
-                        marks_obt = float(m_rec.marks_obtained) if m_rec.marks_obtained is not None else None
-                        max_m = float(m_rec.assessment.max_marks) if getattr(m_rec, 'assessment', None) and getattr(m_rec.assessment, 'max_marks', None) else 25
-                except Exception:
-                    pass
+            ese_obt = None
+            ese_max = 75
+            tot_scored = marks_obt
+            tot_max = 100
+            grade_lbl = "Ongoing"
+
+            breakdown = compute_subject_internal_breakdown(
+                subject=sub,
+                student_marks=marks_by_subj.get(sub.id, []),
+                subject_assessments=assessments_by_subj.get(sub.id, []),
+                semester_number=current_sem,
+            )
+
+            fr = fyugp_by_subj.get(sub.id)
+            if fr:
+                cfg = getattr(fr.assignment, 'fyugp_mark_config', None)
+                row = compute_subject_result_row(sub, cfg, fr)
+                if row.get('cca_total') is not None:
+                    marks_obt = float(row['cca_total'])
+                    max_m = float(row.get('cca_max') or 24)
+                else:
+                    max_m = float(row.get('cca_max') or 24)
+                ese_obt = row.get('ese_total')
+                ese_max = float(row.get('ese_max') or 56)
+                tot_scored = row.get('course_total') if row.get('course_total') is not None else marks_obt
+                tot_max = float(row.get('grand_max') or (sub_credits * 20))
+                grade_lbl = row.get('grade') or "Ongoing"
+
+            if breakdown["internal_total"] is not None:
+                marks_obt = breakdown["internal_total"]
+                max_m = breakdown["internal_max"] or max_m
+                tot_scored = breakdown["internal_total"] if tot_scored is None else tot_scored
+                grade_lbl = breakdown["grade"] if grade_lbl == "Ongoing" else grade_lbl
+            elif marks_obt is None and breakdown["internal_max"]:
+                max_m = breakdown["internal_max"]
 
             if marks_obt is not None:
                 curr_internal_total += marks_obt
@@ -424,13 +558,17 @@ class StudentSelfMarksView(APIView):
                 "code": sub.code,
                 "name": sub.name,
                 "credits": sub_credits,
+                "assignment_obtained": breakdown["assignment_obtained"],
+                "assignment_max": breakdown["assignment_max"],
+                "model_exam_obtained": breakdown["model_exam_obtained"],
+                "model_exam_max": breakdown["model_exam_max"],
                 "internal_scored": marks_obt,
                 "internal_max": max_m,
-                "ese_scored": None,
-                "ese_max": 75,
-                "total_scored": marks_obt,
-                "total_max": 100,
-                "grade": "Ongoing"
+                "ese_scored": ese_obt,
+                "ese_max": ese_max,
+                "total_scored": tot_scored,
+                "total_max": tot_max,
+                "grade": grade_lbl,
             })
 
         semester_statements = []

@@ -16,17 +16,7 @@ def resolve_safe_hod_department(user):
     if assignment and assignment.department and getattr(assignment.department, 'is_active', True):
         return assignment.department
 
-    dept = (
-        Department.objects.filter(
-            Q(hod=user) | Q(headed_departments=user),
-            is_active=True
-        ).first()
-        if hasattr(Department, 'hod')
-        else Department.objects.filter(
-            headed_departments=user,
-            is_active=True
-        ).first()
-    )
+    dept = Department.objects.filter(hod=user, is_active=True).first()
     if dept:
         return dept
 

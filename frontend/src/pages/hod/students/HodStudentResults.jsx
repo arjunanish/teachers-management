@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
+import MarksResultSheet from '../../../components/marks/MarksResultSheet';
 
 export default function HodStudentResults() {
   const navigate = useNavigate();
@@ -38,9 +39,6 @@ export default function HodStudentResults() {
 
   const [students, setStudents] = useState([]);
   const [selectedStudent, setSelectedStudent] = useState(location.state?.student || null);
-
-  const [liveResultData, setLiveResultData] = useState(null);
-  const [resultsLoading, setResultsLoading] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -233,47 +231,11 @@ export default function HodStudentResults() {
     };
   }, [currentCohort?.class_id, currentCohort?.course_code, selectedResultSemester]);
 
-  const selectedStudentTargetId = selectedStudent?.id || selectedStudent?.studentId;
-
-  // Fetch Real Published Results Only (Zero Fabricated/Dummy Grades)
-  useEffect(() => {
-    if (!selectedStudentTargetId || !selectedResultSemester) {
-      setLiveResultData(null);
-      return;
-    }
-
-    let isMounted = true;
-    setResultsLoading(true);
-
-    const loadRealResults = async () => {
-      try {
-        let resultRes = null;
-        if (typeof hodService.getStudentSemesterResults === 'function') {
-          resultRes = await hodService.getStudentSemesterResults(
-            selectedStudentTargetId,
-            selectedResultSemester
-          );
-        }
-        if (isMounted) {
-          setLiveResultData(
-            resultRes && Array.isArray(resultRes.courses) && resultRes.courses.length > 0
-              ? resultRes
-              : null
-          );
-        }
-      } catch (err) {
-        console.error('Failed to load real results:', err);
-        if (isMounted) setLiveResultData(null);
-      } finally {
-        if (isMounted) setResultsLoading(false);
-      }
-    };
-
-    loadRealResults();
-    return () => {
-      isMounted = false;
-    };
-  }, [selectedStudentTargetId, selectedResultSemester]);
+  const selectedStudentTargetId =
+    selectedStudent?.student_id ||
+    selectedStudent?.uuid ||
+    selectedStudent?.id ||
+    selectedStudent?.studentId;
 
   const filteredStudents = useMemo(() => {
     return students.filter((s) => {
@@ -455,140 +417,13 @@ export default function HodStudentResults() {
             </div>
           </div>
 
-          {resultsLoading ? (
-            <div className="py-20 flex flex-col items-center justify-center space-y-2 text-slate-500 text-xs">
-              <Loader2 className="w-6 h-6 animate-spin text-teal-700" />
-              <span>Checking published semester results...</span>
-            </div>
-          ) : !liveResultData ? (
-            <div className="bg-white rounded-2xl p-8 sm:p-12 border border-slate-100 shadow-2xs text-center space-y-2">
-              <AlertCircle className="w-8 h-8 text-amber-500 mx-auto" />
-              <h3 className="text-sm font-bold text-slate-900">
-                Results Not Published Yet for Semester {selectedResultSemester}
-              </h3>
-              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                No official examination grades or SGPA records have been published for{' '}
-                <strong>{selectedStudent.name}</strong> ({selectedBatch}) in Semester{' '}
-                {selectedResultSemester} yet.
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
-                <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-                  <span className="text-[11px] font-medium text-slate-400 block">Semester GPA</span>
-                  <h3 className="text-3xl font-black text-[#0f766e] leading-none">
-                    {liveResultData.summary?.gpa || '0.00'} / 10
-                  </h3>
-                  <p className="text-[10px] text-slate-400">Credit-weighted GPA</p>
-                </div>
-
-                <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-                  <span className="text-[11px] font-medium text-slate-400 block">
-                    Courses passed
-                  </span>
-                  <h3 className="text-3xl font-black text-slate-900 leading-none">
-                    {liveResultData.summary?.courses_passed || 0} /{' '}
-                    {liveResultData.summary?.total_courses || 0}
-                  </h3>
-                  <p className="text-[10px] text-slate-400">Papers cleared</p>
-                </div>
-
-                <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-                  <span className="text-[11px] font-medium text-slate-400 block">
-                    Credits registered
-                  </span>
-                  <h3 className="text-3xl font-black text-slate-900 leading-none">
-                    {liveResultData.summary?.total_credits || 0}
-                  </h3>
-                  <p className="text-[10px] text-slate-400">Total earned credits</p>
-                </div>
-
-                <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-2xs space-y-1">
-                  <span className="text-[11px] font-medium text-slate-400 block">
-                    Overall outcome
-                  </span>
-                  <h3 className="text-3xl font-black text-emerald-600 leading-none">
-                    {liveResultData.summary?.overall_outcome || 'Pending'}
-                  </h3>
-                  <p className="text-[10px] text-slate-400">Department {deptCode}</p>
-                </div>
-              </div>
-
-              <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-2xs space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Semester {selectedResultSemester} course results
-                    </h3>
-                    <p className="text-[11px] text-slate-400">
-                      Official examination mark breakdown
-                    </p>
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs table-auto">
-                    <thead>
-                      <tr className="text-[10px] font-bold text-slate-400 border-b border-slate-100 uppercase">
-                        <th className="pb-2.5 px-3">Course / Code</th>
-                        <th className="pb-2.5 px-3">Credits</th>
-                        <th className="pb-2.5 px-3">Internal / 20</th>
-                        <th className="pb-2.5 px-3">Total / 100</th>
-                        <th className="pb-2.5 px-3">Grade / Points</th>
-                        <th className="pb-2.5 px-3 text-right pr-3">Result</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 font-medium">
-                      {liveResultData.courses.map((c) => (
-                        <tr key={c.code} className="hover:bg-slate-50/60 transition">
-                          <td className="py-2.5 px-3">
-                            <p className="font-bold text-slate-800">{c.name}</p>
-                            <p className="font-mono text-[10px] text-slate-400 font-bold">
-                              {c.code}
-                            </p>
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-700 font-semibold">{c.credits}</td>
-                          <td className="py-2.5 px-3 text-slate-700 font-mono font-semibold">
-                            {c.internal}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
-                            {c.total}
-                          </td>
-                          <td className="py-2.5 px-3 font-semibold text-slate-800">
-                            {c.gradePoint}
-                          </td>
-                          <td className="py-2.5 px-3 text-right pr-3">
-                            <span
-                              className={`font-bold ${
-                                c.result === 'Pass' ? 'text-emerald-600' : 'text-rose-600'
-                              }`}
-                            >
-                              {c.result}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="pt-3 border-t border-slate-200/80 flex flex-col sm:flex-row items-start sm:items-center justify-between text-xs font-bold text-slate-700 gap-2">
-                  <span>
-                    Total marks:{' '}
-                    <strong className="text-slate-900">
-                      {liveResultData.summary?.total_marks || 0} /{' '}
-                      {liveResultData.summary?.max_marks || 0}
-                    </strong>{' '}
-                    - {liveResultData.summary?.percentage || '0.00'}%
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-500">
-                    GPA = <strong className="text-slate-900">{liveResultData.summary?.gpa}</strong>
-                  </span>
-                </div>
-              </div>
-            </>
-          )}
+          <MarksResultSheet
+            studentId={selectedStudentTargetId}
+            initialSemester={selectedResultSemester || ''}
+            initialSubjectId="ALL"
+            allowSubjectFilter={true}
+            title={`Semester ${selectedResultSemester || ''} Official FYUGP Marks (CCA & ESE)`}
+          />
         </div>
       ) : (
         <div className="space-y-4">

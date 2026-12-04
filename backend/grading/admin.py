@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Assessment, StudentMark
+from .models import Assessment, StudentMark, CourseCreditConfig, FYUGPMarkRecord
 
 class StudentMarkInline(admin.TabularInline):
     model = StudentMark
@@ -19,3 +19,16 @@ class StudentMarkAdmin(admin.ModelAdmin):
     list_display = ('assessment', 'enrollment', 'marks_obtained', 'is_absent', 'updated_at')
     list_filter = ('is_absent', 'assessment__status')
     search_fields = ('enrollment__roll_number', 'enrollment__student__user__username')
+
+
+@admin.register(CourseCreditConfig)
+class CourseCreditConfigAdmin(admin.ModelAdmin):
+    list_display = ('assignment', 'total_credits', 'theory_credits', 'practical_credits', 'cca_status', 'ese_theory_status', 'ese_practical_status')
+    search_fields = ('assignment__subject__code', 'assignment__subject__name')
+
+
+@admin.register(FYUGPMarkRecord)
+class FYUGPMarkRecordAdmin(admin.ModelAdmin):
+    list_display = ('assignment', 'enrollment', 'cca_status', 'ese_theory_status', 'ese_practical_status', 'updated_at')
+    list_filter = ('cca_status', 'ese_theory_status', 'ese_practical_status')
+    search_fields = ('enrollment__roll_number', 'assignment__subject__code')
