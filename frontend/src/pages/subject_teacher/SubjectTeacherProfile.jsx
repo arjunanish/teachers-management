@@ -8,10 +8,16 @@ import {
   Camera,
   Check,
   Clock,
+  Droplets,
   Edit3,
+  Eye,
+  EyeOff,
+  FileBadge2,
   History,
   IdCard,
+  KeyRound,
   Loader2,
+  Lock,
   Mail,
   MapPin,
   Phone,
@@ -23,6 +29,8 @@ import {
 } from 'lucide-react';
 import subjectTeacherService from '../../api/subjectTeacher';
 
+const BLOOD_GROUP_OPTIONS = ['', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+
 export default function SubjectTeacherProfile() {
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -30,17 +38,32 @@ export default function SubjectTeacherProfile() {
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState({ type: '', text: '' });
 
-  // Edit mode state for allowed contact/academic fields
+  // Edit mode state for allowed contact/academic fields (Email & Username remain locked)
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({
     first_name: '',
     last_name: '',
     phone_number: '',
+    employee_id: '',
+    date_of_birth: '',
+    blood_group: '',
     qualification: '',
     specialization: '',
     designation: '',
     office_location: '',
+    certificates: '',
+    bio: '',
   });
+
+  // Password Change State
+  const [pwdForm, setPwdForm] = useState({
+    old_password: '',
+    new_password: '',
+    confirm_password: '',
+  });
+  const [showPwd, setShowPwd] = useState({ old: false, next: false, confirm: false });
+  const [pwdSaving, setPwdSaving] = useState(false);
+  const [pwdFeedback, setPwdFeedback] = useState({ type: '', text: '' });
 
   // Teaching assignment filters
   const [subjectTab, setSubjectTab] = useState('current'); // 'current' | 'historical' | 'all'
@@ -57,10 +80,15 @@ export default function SubjectTeacherProfile() {
       first_name: data?.first_name ?? u.first_name ?? '',
       last_name: data?.last_name ?? u.last_name ?? '',
       phone_number: data?.phone_number ?? u.phone_number ?? '',
+      employee_id: data?.employee_id ?? '',
+      date_of_birth: data?.date_of_birth ?? '',
+      blood_group: data?.blood_group ?? '',
       qualification: data?.qualification ?? '',
       specialization: data?.specialization ?? '',
       designation: data?.designation ?? '',
       office_location: data?.office_location ?? '',
+      certificates: data?.certificates ?? '',
+      bio: data?.bio ?? '',
     });
   };
 
@@ -93,12 +121,53 @@ export default function SubjectTeacherProfile() {
       setEditing(false);
       setFeedback({ type: 'success', text: 'Profile updated successfully.' });
     } catch (err) {
+      const data = err?.response?.data;
+      const msg =
+        data?.detail ||
+        data?.phone_number ||
+        data?.employee_id ||
+        data?.date_of_birth ||
+        'Failed to save profile changes.';
       setFeedback({
         type: 'error',
-        text: err?.response?.data?.detail || 'Failed to save profile changes.',
+        text: Array.isArray(msg) ? msg.join(' ') : String(msg),
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    setPwdFeedback({ type: '', text: '' });
+
+    if (!pwdForm.old_password || !pwdForm.new_password) {
+      setPwdFeedback({ type: 'error', text: 'Current password and new password are required.' });
+      return;
+    }
+    if (pwdForm.new_password.length < 8) {
+      setPwdFeedback({ type: 'error', text: 'New password must be at least 8 characters long.' });
+      return;
+    }
+    if (pwdForm.new_password !== pwdForm.confirm_password) {
+      setPwdFeedback({ type: 'error', text: 'New password and confirm password do not match.' });
+      return;
+    }
+
+    try {
+      setPwdSaving(true);
+      const res = await subjectTeacherService.changePassword(pwdForm);
+      setPwdForm({ old_password: '', new_password: '', confirm_password: '' });
+      setPwdFeedback({ type: 'success', text: res?.message || 'Password updated successfully.' });
+    } catch (err) {
+      const data = err?.response?.data;
+      const raw = data?.detail || data?.error || 'Failed to update password.';
+      setPwdFeedback({
+        type: 'error',
+        text: Array.isArray(raw) ? raw.join(' ') : String(raw),
+      });
+    } finally {
+      setPwdSaving(false);
     }
   };
 
@@ -215,6 +284,8 @@ export default function SubjectTeacherProfile() {
   }
 
   const userObj = profile?.user || {};
+  const isHodFacultyMode = (profile?.role || userObj.role) === 'HOD';
+  const usernameVal = profile?.username ?? userObj.username ?? '—';
   const fullName =
     profile?.full_name ||
     `${profile?.first_name ?? userObj.first_name ?? ''} ${profile?.last_name ?? userObj.last_name ?? ''}`.trim() ||
@@ -273,8 +344,13 @@ export default function SubjectTeacherProfile() {
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-bold text-slate-900 truncate">{fullName}</h1>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#085447]/10 text-[#085447] border border-[#085447]/20">
-                  {profile?.designation || 'Subject Teacher'}
+                  {profile?.designation || (isHodFacultyMode ? 'HOD · Faculty Teaching Mode' : 'Subject Teacher')}
                 </span>
+                {isHodFacultyMode && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    HOD Faculty Mode
+                  </span>
+                )}
                 {profile?.is_class_teacher && ctClasses.length > 0 && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
                     Class Teacher · {ctClasses.map((c) => c.name).join(', ')}
@@ -443,6 +519,62 @@ export default function SubjectTeacherProfile() {
               />
             </div>
             <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1 flex items-center gap-1">
+                <Lock className="w-3 h-3 text-slate-400" /> Email Address (Locked)
+              </label>
+              <input
+                type="email"
+                value={email}
+                disabled
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-100 text-slate-500 text-xs cursor-not-allowed"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-500 mb-1 flex items-center gap-1">
+                <Lock className="w-3 h-3 text-slate-400" /> Username (Locked)
+              </label>
+              <input
+                type="text"
+                value={usernameVal}
+                disabled
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-100 text-slate-500 text-xs cursor-not-allowed"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Employee / Faculty ID</label>
+              <input
+                type="text"
+                value={form.employee_id}
+                onChange={(e) => setForm((f) => ({ ...f, employee_id: e.target.value }))}
+                placeholder="e.g. FAC-104"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#085447]/30"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Date of Birth</label>
+              <input
+                type="date"
+                value={form.date_of_birth}
+                onChange={(e) => setForm((f) => ({ ...f, date_of_birth: e.target.value }))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-[#085447]/30"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Blood Group</label>
+              <select
+                value={form.blood_group}
+                onChange={(e) => setForm((f) => ({ ...f, blood_group: e.target.value }))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#085447]/30"
+              >
+                <option value="">Select Blood Group</option>
+                {BLOOD_GROUP_OPTIONS.filter(Boolean).map((bg) => (
+                  <option key={bg} value={bg}>
+                    {bg}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
               <label className="block text-[11px] font-bold text-slate-600 mb-1">Designation</label>
               <input
                 type="text"
@@ -478,6 +610,26 @@ export default function SubjectTeacherProfile() {
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-[#085447]/30"
               />
             </div>
+            <div className="sm:col-span-2 lg:col-span-3">
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Certificates &amp; Credentials</label>
+              <textarea
+                rows={2}
+                placeholder="e.g. UGC NET, NPTEL Cloud Computing, PhD Fellowship"
+                value={form.certificates}
+                onChange={(e) => setForm((f) => ({ ...f, certificates: e.target.value }))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-[#085447]/30"
+              />
+            </div>
+            <div className="sm:col-span-2 lg:col-span-3">
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Bio / Teaching Summary</label>
+              <textarea
+                rows={2}
+                placeholder="Brief academic bio and teaching interests..."
+                value={form.bio}
+                onChange={(e) => setForm((f) => ({ ...f, bio: e.target.value }))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-[#085447]/30"
+              />
+            </div>
 
             <div className="sm:col-span-2 lg:col-span-3 flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button
@@ -503,9 +655,16 @@ export default function SubjectTeacherProfile() {
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
             <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-100 flex items-start gap-2.5">
+              <Lock className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Username (Locked)</p>
+                <p className="font-semibold text-slate-800 truncate">{usernameVal}</p>
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-100 flex items-start gap-2.5">
               <Mail className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
               <div className="min-w-0">
-                <p className="text-[10px] font-bold uppercase text-slate-400">Email</p>
+                <p className="text-[10px] font-bold uppercase text-slate-400">Email (Locked)</p>
                 <p className="font-semibold text-slate-800 truncate">{email}</p>
               </div>
             </div>
@@ -514,6 +673,27 @@ export default function SubjectTeacherProfile() {
               <div className="min-w-0">
                 <p className="text-[10px] font-bold uppercase text-slate-400">Phone</p>
                 <p className="font-semibold text-slate-800">{phone || '—'}</p>
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-100 flex items-start gap-2.5">
+              <IdCard className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Employee / Faculty ID</p>
+                <p className="font-semibold text-slate-800 font-mono">{profile?.employee_id || '—'}</p>
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-100 flex items-start gap-2.5">
+              <Calendar className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Date of Birth</p>
+                <p className="font-semibold text-slate-800">{profile?.date_of_birth || '—'}</p>
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-100 flex items-start gap-2.5">
+              <Droplets className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Blood Group</p>
+                <p className="font-semibold text-slate-800">{profile?.blood_group || '—'}</p>
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-100 flex items-start gap-2.5">
@@ -544,8 +724,129 @@ export default function SubjectTeacherProfile() {
                 <p className="font-semibold text-slate-800">{profile?.joining_date || '—'}</p>
               </div>
             </div>
+            <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-100 flex items-start gap-2.5 sm:col-span-2">
+              <FileBadge2 className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Certificates &amp; Credentials</p>
+                <p className="font-semibold text-slate-800 whitespace-pre-line">{profile?.certificates || '—'}</p>
+              </div>
+            </div>
+            {profile?.bio && (
+              <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-100 sm:col-span-2 lg:col-span-3">
+                <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">Bio</p>
+                <p className="font-medium text-slate-700 whitespace-pre-line">{profile.bio}</p>
+              </div>
+            )}
           </div>
         )}
+      </div>
+
+      {/* Security & Change Password */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[#085447]" />
+              Account Security &amp; Password
+            </h2>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Update your login password. Your email and username remain locked for account integrity.
+            </p>
+          </div>
+        </div>
+
+        {pwdFeedback.text && (
+          <div
+            className={`px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-between ${
+              pwdFeedback.type === 'success'
+                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                : 'bg-rose-50 text-rose-800 border border-rose-200'
+            }`}
+          >
+            <span>{pwdFeedback.text}</span>
+            <button type="button" onClick={() => setPwdFeedback({ type: '', text: '' })} className="cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        <form onSubmit={handleChangePassword} className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">Current Password</label>
+            <div className="relative">
+              <input
+                type={showPwd.old ? 'text' : 'password'}
+                required
+                value={pwdForm.old_password}
+                onChange={(e) => setPwdForm((p) => ({ ...p, old_password: e.target.value }))}
+                placeholder="Enter current password"
+                className="w-full px-3 py-2 pr-8 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#085447]/30"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPwd((s) => ({ ...s, old: !s.old }))}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                {showPwd.old ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">New Password</label>
+            <div className="relative">
+              <input
+                type={showPwd.next ? 'text' : 'password'}
+                required
+                minLength={8}
+                value={pwdForm.new_password}
+                onChange={(e) => setPwdForm((p) => ({ ...p, new_password: e.target.value }))}
+                placeholder="Minimum 8 characters"
+                className="w-full px-3 py-2 pr-8 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#085447]/30"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPwd((s) => ({ ...s, next: !s.next }))}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                {showPwd.next ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">Confirm New Password</label>
+            <div className="relative">
+              <input
+                type={showPwd.confirm ? 'text' : 'password'}
+                required
+                minLength={8}
+                value={pwdForm.confirm_password}
+                onChange={(e) => setPwdForm((p) => ({ ...p, confirm_password: e.target.value }))}
+                placeholder="Re-enter new password"
+                className="w-full px-3 py-2 pr-8 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#085447]/30"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPwd((s) => ({ ...s, confirm: !s.confirm }))}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                {showPwd.confirm ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          <div className="sm:col-span-3 flex justify-end">
+            <button
+              type="submit"
+              disabled={pwdSaving}
+              className="px-4 py-2 rounded-lg bg-[#085447] hover:bg-[#064238] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {pwdSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
+              <span>Update Password</span>
+            </button>
+          </div>
+        </form>
       </div>
 
       {/* Subjects Taught (Current Semester vs Historical / Completed Semesters) */}

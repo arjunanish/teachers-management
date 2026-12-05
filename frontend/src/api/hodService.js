@@ -96,8 +96,18 @@ export const hodService = {
     return res.data;
   },
 
-  getFacultyWorkloadDetail: async (teacherId) => {
-    const res = await apiClient.get(`/faculty/teachers/${teacherId}/workload/`);
+  addFacultyDirect: async (payload) => {
+    const res = await apiClient.post('/faculty/hod/teachers/add-faculty/', payload);
+    return res.data;
+  },
+
+  getFacultyWorkloadDetail: async (teacherId, params = {}) => {
+    const res = await apiClient.get(`/faculty/teachers/${teacherId}/workload/`, { params });
+    return res.data;
+  },
+
+  getHodLeaveWorkloadSummary: async (params = {}) => {
+    const res = await apiClient.get('/faculty/leaves/hod-summary/', { params });
     return res.data;
   },
 
@@ -492,8 +502,8 @@ export const hodService = {
     return res.data;
   },
   // Class Teacher Assignment APIs
-  getClassTeacherAssignments: () => {
-    return apiClient.get('/faculty/class-teacher-assignments/');
+  getClassTeacherAssignments: (params = {}) => {
+    return apiClient.get('/faculty/class-teacher-assignments/', { params });
   },
 
   assignClassTeacher: (academicClassId, facultyId) => {
@@ -545,7 +555,6 @@ export const hodService = {
     return res.data;
   },
   // Admin-Enabled Batches & Semesters for HOD Governance
-  // Admin-Enabled Batches & Semesters for HOD Governance
   getHodEnabledGovernance: async () => {
     try {
       const res = await apiClient.get('/academics/course-baskets/hod-enabled-governance/');
@@ -553,6 +562,27 @@ export const hodService = {
     } catch {
       return [];
     }
+  },
+  // Student count helper for Class Teacher Assignment via existing class roster endpoint
+  getClassTeacherStudentCounts: async (params = {}) => {
+    const res = await hodService.getStudents(params);
+    return Array.isArray(res) ? res : res?.results || res?.students || [];
+  },
+
+  // Period Attendance Sessions & 24h Lock / Unlock Governance
+  getDepartmentAttendanceSessions: async (params = {}) => {
+    const res = await apiClient.get('/attendance/sessions/department-sessions/', { params });
+    return Array.isArray(res.data) ? res.data : res.data?.results || [];
+  },
+
+  unlockAttendanceSession: async (sessionId) => {
+    const res = await apiClient.post(`/attendance/sessions/${sessionId}/unlock/`);
+    return res.data;
+  },
+
+  lockAttendanceSession: async (sessionId) => {
+    const res = await apiClient.patch(`/attendance/sessions/${sessionId}/lock/`);
+    return res.data;
   },
 };
 

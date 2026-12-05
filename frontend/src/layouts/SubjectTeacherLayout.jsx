@@ -9,6 +9,7 @@ import {
   Calendar,
   Bell,
   CalendarOff,
+  Repeat,
   UserCircle,
   Settings,
   ArrowLeftRight,
@@ -16,19 +17,23 @@ import {
   Menu,
   X,
   GraduationCap,
+  FileText,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { subjectTeacherService } from '../api/subjectTeacher';
+import AdminSemesterPopup from '../components/AdminSemesterPopup';
 
 const NAV_ITEMS = [
   { label: 'Dashboard', to: '/subject-teacher/dashboard', icon: LayoutDashboard },
   { label: 'Students', to: '/subject-teacher/students', icon: Users },
   { label: 'My Classes', to: '/subject-teacher/classes', icon: BookOpen },
   { label: 'Attendance', to: '/subject-teacher/attendance', icon: ClipboardCheck },
+  { label: 'Log Book', to: '/subject-teacher/log-book', icon: FileText },
   { label: 'Marks', to: '/subject-teacher/marks', icon: FileSpreadsheet },
   { label: 'Timetable', to: '/subject-teacher/timetable', icon: Calendar },
   { label: 'Notices', to: '/subject-teacher/notices', icon: Bell },
   { label: 'Leave Request', to: '/subject-teacher/leave-request', icon: CalendarOff },
+  { label: 'Substitutions', to: '/subject-teacher/substitutions', icon: Repeat },
   { label: 'Profile', to: '/subject-teacher/profile', icon: UserCircle },
   { label: 'Settings', to: '/subject-teacher/settings', icon: Settings },
 ];
@@ -234,6 +239,7 @@ export default function SubjectTeacherLayout({ children }) {
         <main className="flex-1 p-3.5 sm:p-4 max-w-[1520px] w-full mx-auto">
           {children || <Outlet />}
         </main>
+        <AdminSemesterPopup />
       </div>
     </div>
   );

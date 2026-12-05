@@ -10,6 +10,10 @@ import {
   RefreshCw,
   Layers,
   BookOpen,
+  Lock,
+  Unlock,
+  Clock,
+  UserCheck,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 
@@ -29,6 +33,13 @@ export default function HodStudentAttendance() {
   ];
 
   const [activeTab, setActiveTab] = useState('Attendance');
+  const [attendanceView, setAttendanceView] = useState('register'); // 'register' | 'sessions'
+  const [deptSessions, setDeptSessions] = useState([]);
+  const [loadingDeptSessions, setLoadingDeptSessions] = useState(false);
+  const [sessionFilterDate, setSessionFilterDate] = useState('');
+  const [sessionLockFilter, setSessionLockFilter] = useState('ALL');
+  const [togglingSessionId, setTogglingSessionId] = useState(null);
+  const [sessionNotice, setSessionNotice] = useState(null);
   const [cohorts, setCohorts] = useState([]);
   const [selectedBatch, setSelectedBatch] = useState(
     searchParams.get('batch') || location.state?.batch || ''
@@ -316,6 +327,57 @@ export default function HodStudentAttendance() {
     }
   };
 
+  const fetchDeptSessions = useCallback(async () => {
+    try {
+      setLoadingDeptSessions(true);
+      const params = {};
+      if (sessionFilterDate) params.date = sessionFilterDate;
+      if (sessionLockFilter && sessionLockFilter !== 'ALL') params.lock_status = sessionLockFilter;
+      if (selectedClassId) params.academic_class_id = selectedClassId;
+      const rows = await hodService.getDepartmentAttendanceSessions(params);
+      setDeptSessions(rows);
+    } catch (err) {
+      console.error('Failed to load department sessions:', err);
+      setDeptSessions([]);
+    } finally {
+      setLoadingDeptSessions(false);
+    }
+  }, [sessionFilterDate, sessionLockFilter, selectedClassId]);
+
+  useEffect(() => {
+    if (attendanceView === 'sessions') {
+      fetchDeptSessions();
+    }
+  }, [attendanceView, fetchDeptSessions]);
+
+  const handleToggleSessionLock = async (sess) => {
+    try {
+      setTogglingSessionId(sess.id);
+      setSessionNotice(null);
+      if (sess.is_locked) {
+        const res = await hodService.unlockAttendanceSession(sess.id);
+        setSessionNotice({
+          type: 'success',
+          message: res?.message || 'Session unlocked for teacher editing (24h window reopened).',
+        });
+      } else {
+        const res = await hodService.lockAttendanceSession(sess.id);
+        setSessionNotice({
+          type: 'success',
+          message: res?.message || 'Attendance session locked.',
+        });
+      }
+      await fetchDeptSessions();
+    } catch (err) {
+      setSessionNotice({
+        type: 'error',
+        message: err?.response?.data?.detail || err?.message || 'Failed to update lock status.',
+      });
+    } finally {
+      setTogglingSessionId(null);
+    }
+  };
+
   const handleExportCSV = () => {
     if (filteredStudents.length === 0) return;
     const headers = [
@@ -470,7 +532,202 @@ export default function HodStudentAttendance() {
         </div>
       </div>
 
-      {selectedStudent ? (
+      {!selectedStudent && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-2xl border border-slate-200/80 p-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setAttendanceView('register')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                attendanceView === 'register'
+                  ? 'bg-[#085447] text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              Daily Student Register
+            </button>
+            <button
+              type="button"
+              onClick={() => setAttendanceView('sessions')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                attendanceView === 'sessions'
+                  ? 'bg-[#085447] text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Period Sessions &amp; 24h Lock Control</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/hod/faculty/log-book')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold cursor-pointer"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Open Department Log Book</span>
+          </button>
+        </div>
+      )}
+
+      {!selectedStudent && attendanceView === 'sessions' ? (
+        <div className="space-y-4 animate-fadeIn">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Department Period Attendance Lock &amp; Unlock Control
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Sessions lock automatically 24 hours after submission. Unlock a session to reopen a 24-hour teacher edit window or lock it immediately.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="date"
+                value={sessionFilterDate}
+                onChange={(e) => setSessionFilterDate(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800"
+              />
+              {sessionFilterDate && (
+                <button
+                  type="button"
+                  onClick={() => setSessionFilterDate('')}
+                  className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  All Dates
+                </button>
+              )}
+              <select
+                value={sessionLockFilter}
+                onChange={(e) => setSessionLockFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 bg-white"
+              >
+                <option value="ALL">All Status</option>
+                <option value="LOCKED">Locked / 24h Expired</option>
+                <option value="UNLOCKED">Editable / Unlocked</option>
+              </select>
+              <button
+                type="button"
+                onClick={fetchDeptSessions}
+                disabled={loadingDeptSessions}
+                className="p-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer"
+                title="Refresh sessions"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingDeptSessions ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          {sessionNotice && (
+            <div
+              className={`p-3 rounded-xl border text-xs font-semibold ${
+                sessionNotice.type === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
+            >
+              {sessionNotice.message}
+            </div>
+          )}
+
+          <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden">
+            {loadingDeptSessions ? (
+              <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-500">
+                <Loader2 className="w-4 h-4 animate-spin text-[#085447]" />
+                <span>Loading department attendance sessions...</span>
+              </div>
+            ) : deptSessions.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-400">
+                No period attendance sessions match the selected filters.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse min-w-[760px]">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider text-slate-400 bg-slate-50/50">
+                      <th className="py-3 pl-4 pr-3">Date &amp; Period</th>
+                      <th className="py-3 px-3">Subject &amp; Class</th>
+                      <th className="py-3 px-3">Conducted By</th>
+                      <th className="py-3 px-3">Counts (P/A/L)</th>
+                      <th className="py-3 px-3">Edit Window Status</th>
+                      <th className="py-3 pl-3 pr-4 text-right">HOD Control</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {deptSessions.map((sess) => (
+                      <tr key={sess.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 pl-4 pr-3">
+                          <div className="font-bold text-slate-900">{sess.session_date}</div>
+                          <div className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
+                            <Clock className="w-3 h-3" />
+                            <span>P{sess.period_number} {sess.period_timing ? `· ${sess.period_timing}` : ''}</span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="font-bold text-slate-900">
+                            {sess.subject_code} · {sess.subject_name}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {sess.class_name} {sess.semester_number ? `· Sem ${sess.semester_number}` : ''}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="font-semibold text-slate-800">{sess.faculty_name}</div>
+                          {sess.is_substitution && (
+                            <span className="inline-flex items-center gap-1 mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
+                              <UserCheck className="w-3 h-3" />
+                              Sub for {sess.absent_faculty_name || 'Faculty'} (Leave)
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 font-semibold text-slate-700">
+                          <span className="text-emerald-700">{sess.present_count}</span> /{' '}
+                          <span className="text-rose-600">{sess.absent_count}</span> /{' '}
+                          <span className="text-amber-600">{sess.late_count}</span>
+                        </td>
+                        <td className="py-3 px-3">
+                          {sess.is_locked ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                              <Lock className="w-3 h-3" />
+                              <span>{sess.expired_24h ? '24h Auto-Locked' : 'Locked by HOD'}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              <Unlock className="w-3 h-3" />
+                              <span>{sess.unlocked_at ? 'HOD Unlocked (24h)' : 'Editable (24h)'}</span>
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={togglingSessionId === sess.id}
+                            onClick={() => handleToggleSessionLock(sess)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer disabled:opacity-50 ${
+                              sess.is_locked
+                                ? 'bg-[#085447] hover:bg-[#064238] text-white'
+                                : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
+                            }`}
+                          >
+                            {togglingSessionId === sess.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : sess.is_locked ? (
+                              <Unlock className="w-3.5 h-3.5" />
+                            ) : (
+                              <Lock className="w-3.5 h-3.5" />
+                            )}
+                            <span>{sess.is_locked ? 'Unlock' : 'Lock'}</span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : selectedStudent ? (
         <div className="space-y-4 animate-fadeIn">
           <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">

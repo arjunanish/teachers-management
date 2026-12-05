@@ -14,6 +14,7 @@ import {
   Users,
   Clock,
   Sliders,
+  Pencil,
   X,
 } from 'lucide-react';
 import { subjectTeacherService } from '../../api/subjectTeacher';
@@ -37,6 +38,8 @@ export default function LeaveManagement() {
   const [actionId, setActionId] = useState(null);
   const [savingSubsId, setSavingSubsId] = useState(null);
   const [draftSubs, setDraftSubs] = useState({});
+  const [editingLeaveSubs, setEditingLeaveSubs] = useState(() => new Set());
+  const [savedLeaveSubs, setSavedLeaveSubs] = useState(() => new Set());
   const [feedback, setFeedback] = useState({ type: '', message: '' });
 
   // Leave quota modal state
@@ -195,9 +198,19 @@ export default function LeaveManagement() {
     try {
       const updated = await persistSubstitutions(lr);
       setRequests((prev) => prev.map((item) => (item.id === lr.id ? updated : item)));
+      setSavedLeaveSubs((prev) => {
+        const next = new Set(prev);
+        next.add(lr.id);
+        return next;
+      });
+      setEditingLeaveSubs((prev) => {
+        const next = new Set(prev);
+        next.delete(lr.id);
+        return next;
+      });
       setFeedback({
         type: 'success',
-        message: `Substitute assignments updated for ${lr.requester_name}.`,
+        message: `Substitute assignments saved for ${lr.requester_name}. Click Edit to modify.`,
       });
       await loadLeaveData();
     } catch (err) {
@@ -265,6 +278,15 @@ export default function LeaveManagement() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('/hod/faculty/substitutions')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-bold text-slate-700 cursor-pointer"
+          >
+            <Repeat className="w-3.5 h-3.5 text-teal-700" />
+            <span>Substitutions View</span>
+          </button>
+
           <button
             type="button"
             onClick={handleOpenQuotaModal}
@@ -541,27 +563,80 @@ export default function LeaveManagement() {
                   </div>
                 </div>
 
-                {Array.isArray(lr.substitutes) && lr.substitutes.length > 0 && (
+                {Array.isArray(lr.substitutes) && lr.substitutes.length > 0 && (() => {
+                  const hasSavedSubs =
+                    savedLeaveSubs.has(lr.id) ||
+                    lr.substitutes.some((s) => Boolean(s.substitute_teacher_id));
+                  const isEditingSubs = editingLeaveSubs.has(lr.id);
+                  const isSubsLocked = hasSavedSubs && !isEditingSubs;
+
+                  return (
                   <div className="pt-3 border-t border-slate-100 space-y-2.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                         <Repeat className="w-3.5 h-3.5 text-teal-700" />
                         Assigned Timetable &amp; Substitute Teachers
                       </span>
                       {lr.hod_status !== 'REJECTED' && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleSaveSubstitutionsOnly(lr)}
-                          className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold border border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100 cursor-pointer disabled:opacity-50"
-                        >
-                          {savingSubsId === lr.id ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
+                        <div className="inline-flex items-center gap-1.5">
+                          {isSubsLocked ? (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                setEditingLeaveSubs((prev) => {
+                                  const next = new Set(prev);
+                                  next.add(lr.id);
+                                  return next;
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
                           ) : (
-                            <Save className="w-3 h-3" />
+                            hasSavedSubs && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  const resetMap = {};
+                                  lr.substitutes.forEach((s) => {
+                                    resetMap[s.id] = s.substitute_teacher_id ?? '';
+                                  });
+                                  setDraftSubs((prev) => ({ ...prev, [lr.id]: resetMap }));
+                                  setEditingLeaveSubs((prev) => {
+                                    const next = new Set(prev);
+                                    next.delete(lr.id);
+                                    return next;
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                                <span>Cancel</span>
+                              </button>
+                            )
                           )}
-                          <span>Save Substitutes</span>
-                        </button>
+                          <button
+                            type="button"
+                            disabled={isBusy || isSubsLocked}
+                            onClick={() => handleSaveSubstitutionsOnly(lr)}
+                            className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold border transition ${
+                              isSubsLocked
+                                ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                                : 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100 cursor-pointer disabled:opacity-50'
+                            }`}
+                          >
+                            {savingSubsId === lr.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Save className="w-3 h-3" />
+                            )}
+                            <span>{isSubsLocked ? 'Saved' : 'Save Substitutes'}</span>
+                          </button>
+                        </div>
                       )}
                     </div>
 
@@ -588,48 +663,73 @@ export default function LeaveManagement() {
                               optionsMap.set(sub.substitute_teacher_id, {
                                 id: sub.substitute_teacher_id,
                                 full_name: sub.teacher_name,
+                                context_subjects_label: '',
                               });
                             }
                             (sub.free_teachers || []).forEach((ft) => {
                               optionsMap.set(ft.id, ft);
                             });
                             const teacherOptions = Array.from(optionsMap.values());
+                            const chosenTeacher = teacherOptions.find(
+                              (t) => String(t.id) === String(selectedVal)
+                            );
 
                             return (
-                              <tr key={sub.id}>
-                                <td className="py-2.5 px-3 font-semibold text-slate-800">
+                              <tr key={sub.id} className="align-top">
+                                <td className="py-2.5 px-3 font-semibold text-slate-800 whitespace-nowrap">
                                   {sub.date}{sub.day_name ? ` (${sub.day_name})` : ''}
                                 </td>
-                                <td className="py-2.5 px-3 font-mono font-bold text-slate-700">
+                                <td className="py-2.5 px-3 font-mono font-bold text-slate-700 whitespace-nowrap">
                                   P{sub.period}
                                 </td>
                                 <td className="py-2.5 px-3 text-slate-700">
-                                  {sub.class_name || 'Class'}{' '}
-                                  {sub.subject_name ? `· ${sub.subject_name}` : ''}
+                                  <p className="font-semibold text-slate-800">
+                                    {sub.subject_name || 'Class'}
+                                    {sub.subject_code ? ` (${sub.subject_code})` : ''}
+                                  </p>
+                                  <p className="text-[10.5px] text-slate-400">
+                                    {[sub.year_semester_label, sub.class_name].filter(Boolean).join(' · ') || '—'}
+                                  </p>
                                 </td>
                                 <td className="py-2.5 px-3">
                                   {lr.hod_status !== 'REJECTED' ? (
-                                    <select
-                                      value={selectedVal}
-                                      onChange={(e) =>
-                                        handleSubChange(lr.id, sub.id, e.target.value)
-                                      }
-                                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-teal-600"
-                                    >
-                                      <option value="">— Select Free Teacher —</option>
-                                      {teacherOptions.map((t) => (
-                                        <option key={t.id} value={t.id}>
-                                          {t.full_name}
-                                        </option>
-                                      ))}
-                                    </select>
+                                    <div className="space-y-1 max-w-[260px]">
+                                      <select
+                                        value={selectedVal}
+                                        disabled={isSubsLocked || isBusy}
+                                        onChange={(e) =>
+                                          handleSubChange(lr.id, sub.id, e.target.value)
+                                        }
+                                        className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-semibold focus:outline-none ${
+                                          isSubsLocked
+                                            ? 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
+                                            : 'border-slate-300 bg-white text-slate-800 focus:border-teal-600'
+                                        }`}
+                                      >
+                                        <option value="">— Select Free Teacher —</option>
+                                        {teacherOptions.map((t) => (
+                                          <option key={t.id} value={t.id}>
+                                            {t.full_name}
+                                            {t.context_subjects_label
+                                              ? ` — ${t.context_subjects_label}`
+                                              : ''}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      {chosenTeacher?.context_subjects_label && (
+                                        <p className="text-[10px] font-medium text-teal-800">
+                                          {sub.semester_number ? `Sem ${sub.semester_number}` : 'Context'} subjects:{' '}
+                                          {chosenTeacher.context_subjects_label}
+                                        </p>
+                                      )}
+                                    </div>
                                   ) : (
                                     <span className="font-semibold text-slate-900">
                                       {sub.teacher_name || 'Unassigned'}
                                     </span>
                                   )}
                                 </td>
-                                <td className="py-2.5 px-3">
+                                <td className="py-2.5 px-3 whitespace-nowrap">
                                   {sub.timetable_synced ? (
                                     <span className="text-emerald-700 font-bold">Synced</span>
                                   ) : (
@@ -643,7 +743,8 @@ export default function LeaveManagement() {
                       </table>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {isPendingHod && (
                   <div className="pt-3 border-t border-slate-100 flex justify-end gap-2.5">

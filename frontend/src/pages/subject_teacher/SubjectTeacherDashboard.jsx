@@ -92,6 +92,9 @@ export default function SubjectTeacherDashboard() {
     : [];
   const notices = Array.isArray(dashboard?.notices) ? dashboard.notices : [];
   const workingHours = dashboard?.working_hours || {};
+  const activeLeaves = Array.isArray(dashboard?.active_leaves)
+    ? dashboard.active_leaves
+    : [];
   const substitutionAlerts = Array.isArray(dashboard?.substitution_alerts)
     ? dashboard.substitution_alerts
     : [];
@@ -211,6 +214,18 @@ export default function SubjectTeacherDashboard() {
           </p>
         </div>
       </div>
+
+      {activeLeaves.length > 0 && (
+        <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+          <div className="font-semibold">
+            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px] mr-2">
+              Leave Active Today
+            </span>
+            Approved {activeLeaves[0].leave_type_label} ({activeLeaves[0].from_date} to{' '}
+            {activeLeaves[0].to_date}) — Attendance marking is locked for your classes today.
+          </div>
+        </div>
+      )}
 
       {substitutionAlerts.length > 0 && (
         <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3.5 space-y-2">

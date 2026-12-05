@@ -474,38 +474,49 @@ export default function LeaveRequest() {
                     {affectedPeriods.map((p) => {
                       const slotKey = String(p.slot_key ?? p.id ?? `${p.date}-${p.period}`);
                       const freeList = freeTeachersByPeriod[slotKey] || [];
+                      const selectedSubObj = freeList.find(
+                        (ft) => String(ft.id ?? ft.teacher_id) === String(selectedSubstitutes[slotKey] || '')
+                      );
                       return (
                         <div
                           key={slotKey}
-                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white p-2.5 rounded-xl border border-slate-200/75 text-xs"
+                          className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 bg-white p-2.5 rounded-xl border border-slate-200/75 text-xs"
                         >
                           <div className="min-w-0">
                             <p className="font-bold text-slate-900 truncate">
                               {p.date ? `${p.date}${p.day_name ? ` (${p.day_name})` : ''} · ` : ''}Period {p.period}:{' '}
-                              {p.class_name ? `${p.class_name} - ` : ''}
                               {p.subject_code ? `[${p.subject_code}] ` : ''}
                               {p.subject_name || 'Class'}
                             </p>
-                            {(p.time_label || p.classroom) && (
-                              <p className="text-[10.5px] text-slate-500">
-                                {[p.time_label, p.classroom ? `Room: ${p.classroom}` : ''].filter(Boolean).join(' · ')}
+                            <p className="text-[10.5px] text-slate-500">
+                              {[p.year_semester_label, p.class_name, p.time_label, p.classroom ? `Room: ${p.classroom}` : '']
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </div>
+
+                          <div className="sm:w-64 space-y-1">
+                            <select
+                              value={selectedSubstitutes[slotKey] || ''}
+                              onChange={(e) => handleSubstituteChange(slotKey, e.target.value)}
+                              aria-label={`Substitute for Period ${p.period}`}
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
+                            >
+                              <option value="">None (Free Hour)</option>
+                              {freeList.map((ft) => (
+                                <option key={ft.id ?? ft.teacher_id} value={String(ft.id ?? ft.teacher_id)}>
+                                  {ft.full_name || ft.name || ft.username}
+                                  {ft.context_subjects_label ? ` — ${ft.context_subjects_label}` : ''}
+                                </option>
+                              ))}
+                            </select>
+                            {selectedSubObj?.context_subjects_label && (
+                              <p className="text-[10px] font-medium text-teal-800">
+                                {p.semester_number ? `Sem ${p.semester_number}` : 'Context'} subjects:{' '}
+                                {selectedSubObj.context_subjects_label}
                               </p>
                             )}
                           </div>
-
-                          <select
-                            value={selectedSubstitutes[slotKey] || ''}
-                            onChange={(e) => handleSubstituteChange(slotKey, e.target.value)}
-                            aria-label={`Substitute for Period ${p.period}`}
-                            className="sm:w-48 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
-                          >
-                            <option value="">None (Free Hour)</option>
-                            {freeList.map((ft) => (
-                              <option key={ft.id ?? ft.teacher_id} value={String(ft.id ?? ft.teacher_id)}>
-                                {ft.full_name || ft.name || ft.username}
-                              </option>
-                            ))}
-                          </select>
                         </div>
                       );
                     })}

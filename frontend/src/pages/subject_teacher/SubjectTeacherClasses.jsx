@@ -13,16 +13,7 @@ import {
 import { subjectTeacherService } from '../../api/subjectTeacher';
 
 const HUB_CARDS = [
-  {
-    key: 'CLASS_LIST',
-    title: 'Class List & Overview',
-    subtitle: 'View all students in this class, their details, and overall class stats.',
-    icon: Users,
-    to: '/subject-teacher/students/class-list',
-    iconBg: 'bg-blue-50 text-blue-600 border-blue-100',
-    badgeBg: 'bg-blue-50 text-blue-700 border-blue-200',
-    badgeType: 'SEM',
-  },
+  
   {
     key: 'INTERNAL_MARKS',
     title: 'CCA MARKS',
@@ -313,11 +304,30 @@ export default function SubjectTeacherClasses() {
               {availableSubjects.map((sub) => (
                 <option key={sub.assignment_id} value={String(sub.assignment_id)}>
                   {sub.subject_name} ({sub.subject_code})
+                  {sub.is_shared_subject ? (sub.is_primary ? ' · Primary' : ' · Co-Teacher') : ''}
                 </option>
               ))}
             </select>
           </div>
         </div>
+
+        {activeSubject && activeSubject.is_shared_subject && (
+          <div
+            className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              activeSubject.is_primary
+                ? 'bg-teal-50/70 border-teal-200 text-teal-900'
+                : 'bg-amber-50/80 border-amber-200 text-amber-900'
+            }`}
+          >
+            <span className="font-semibold">
+              {activeSubject.is_primary
+                ? 'Shared Subject (Mix) · You are the designated Primary faculty (Attendance, Log Book & Marks Entry enabled).'
+                : `Shared Subject (Mix) · Co-Teacher Mode — Marks Entry is restricted to Primary faculty${
+                    activeSubject.primary_teacher_name ? ` (${activeSubject.primary_teacher_name})` : ''
+                  }. Attendance & Log Book remain enabled for your periods.`}
+            </span>
+          </div>
+        )}
 
         {subjects.length === 0 ? (
           <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-900 space-y-1.5">

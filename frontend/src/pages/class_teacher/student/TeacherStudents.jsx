@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import StudentDirectory from './StudentDirectory';
 import StudentProfileDetail from './StudentProfileDetail';
 import CourseRegistration from './CourseRegistration';
-import TeacherMarks from './TeacherMarks';
+
 import TeacherInternalMarks from './TeacherInternalMarks';
 import TeacherResults from './TeacherResults';
 import TeacherDisciplinary from './TeacherDisciplinary';
@@ -299,17 +299,7 @@ export default function TeacherStudents() {
     );
   }
 
-  if (viewMode === 'marks') {
-    return (
-      <TeacherMarks
-        classId={data?.class_id || data?.id}
-        cohortName={data?.class_name}
-        initialStudents={data?.students || []}
-        initialSemester={activeSemProp}
-        onBack={() => setViewMode('hub')}
-      />
-    );
-  }
+  
 
   if (viewMode === 'internals') {
     return (
@@ -413,16 +403,7 @@ export default function TeacherStudents() {
       badgeStyle: 'text-indigo-600 bg-indigo-50',
       hoverBtn: 'hover:bg-indigo-50 hover:text-indigo-800',
     },
-    {
-      key: 'marks',
-      title: 'Marks',
-      desc: 'Examination scores, breakdown and academic records.',
-      badge: `Sem ${activeSemProp}`,
-      icon: Award,
-      iconBg: 'bg-purple-50 text-purple-600',
-      badgeStyle: 'text-purple-600 bg-purple-50',
-      hoverBtn: 'hover:bg-purple-50 hover:text-purple-800',
-    },
+   
     {
       key: 'internals',
       title: 'Internal Marks',

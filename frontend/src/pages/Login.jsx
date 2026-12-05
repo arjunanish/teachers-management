@@ -240,7 +240,7 @@ export default function Login() {
               {/* Email / username */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Email or username
+                  Email, phone number, or username
                 </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -251,7 +251,7 @@ export default function Login() {
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
-                    placeholder="name@chmm.edu or username"
+                    placeholder="name@chmm.edu, phone number, or username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-[#0D5C46] focus:ring-2 focus:ring-[#0D5C46]/10 transition shadow-sm"

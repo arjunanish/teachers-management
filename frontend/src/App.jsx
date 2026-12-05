@@ -31,16 +31,13 @@ import StudentNotices from './pages/students/StudentNotices';
 // HOD Layout & Main Hub
 import HodLayout from './layouts/HodLayout';
 import HodDashboard from './pages/hod/HodDashboard';
+import HodProfile from './pages/hod/HodProfile';
 import HodRoleChooser from './pages/hod/HodRoleChooser';
 import HodCollegeBasket from './pages/hod/HodCollegeBasket';
 import HodCourseBasket from './pages/hod/curriculum/HodCourseBasket';
 import HodPendingApprovals from './pages/hod/HodPendingApprovals';
 import HodAnnouncements from './pages/hod/HodAnnouncements';
 import HodTimetable from './pages/hod/HodTimetable';
-
-// Language HOD Module Pages (src/pages/hod/lang_of_hod/)
-import LanguageHodTimetable from './pages/hod/lang_of_hod/LanguageHodTimetable';
-import LanguageCrossAllocation from './pages/hod/lang_of_hod/LanguageCrossAllocation';
 
 // Modular HOD Students Pages
 import HodStudents from './pages/hod/students/HodStudents';
@@ -104,26 +101,10 @@ import PrincipalLayout from './layouts/PrincipalLayout';
 import PrincipalDashboard from './pages/principal/PrincipalDashboard';
 import PrincipalHODs from './pages/principal/PrincipalHODs';
 
-function useIsLanguageHod() {
-  const { user } = useAuth();
-  return Boolean(
-    user?.department?.is_language_department ||
-      user?.is_language_department ||
-      user?.department?.code?.toUpperCase() === 'LANG' ||
-      user?.department_code?.toUpperCase() === 'LANG' ||
-      (user?.department?.name && user.department.name.toLowerCase().includes('language'))
-  );
-}
-
-function HodTimetableRouter() {
-  const isLanguageDepartment = useIsLanguageHod();
-  return isLanguageDepartment ? <LanguageHodTimetable /> : <HodTimetable />;
-}
-
-function HodSubjectAllocationRouter() {
-  const isLanguageDepartment = useIsLanguageHod();
-  return isLanguageDepartment ? <LanguageCrossAllocation /> : <HodSubjectAllocation />;
-}
+// Shared Role-Driven Substitutions View
+// Shared Substitution & Log Book Component (Explicit Role Props)
+import SubstitutionsView from './components/substitutions/SubstitutionsView';
+import DigitalLogBookView from './components/logbook/DigitalLogBookView';
 
 export default function App() {
   return (
@@ -161,10 +142,6 @@ export default function App() {
 
               <Route path="faculty/class-teacher" element={<ClassTeacherAssignment />} />
 
-              {/* Dedicated Language HOD Cross-Allocation Routes */}
-              <Route path="language/cross-allocation" element={<LanguageCrossAllocation />} />
-              <Route path="lang/cross-allocation" element={<Navigate to="/hod/language/cross-allocation" replace />} />
-
               {/* Modular HOD Students Section */}
               <Route path="students" element={<HodStudents />} />
               <Route path="inter-dept-students" element={<HodInterDeptStudents />} />
@@ -182,16 +159,21 @@ export default function App() {
                 <Route index element={<FacultyManagementHub />} />
                 <Route path="profiles" element={<TeachersProfiles />} />
                 <Route path="workload" element={<WorkloadManagement />} />
-                <Route path="subject-allocation" element={<HodSubjectAllocationRouter />} />
+                <Route path="subject-allocation" element={<HodSubjectAllocation />} />
                 <Route path="class-teacher" element={<ClassTeacherAssignment />} />
                 <Route path="leave" element={<LeaveManagement />} />
                 <Route path="leaves" element={<Navigate to="/hod/faculty/leave" replace />} />
+                <Route path="substitutions" element={<SubstitutionsView role="HOD" />} />
+                <Route path="log-book" element={<DigitalLogBookView role="HOD" />} />
               </Route>
 
               <Route path="pending-approvals" element={<HodPendingApprovals />} />
               <Route path="announcements" element={<HodAnnouncements />} />
-              <Route path="timetable" element={<HodTimetableRouter />} />
+              <Route path="profile" element={<HodProfile />} />
+              <Route path="timetable" element={<HodTimetable />} />
               <Route path="leave" element={<LeaveManagement />} />
+              <Route path="substitutions" element={<SubstitutionsView role="HOD" />} />
+              <Route path="log-book" element={<DigitalLogBookView role="HOD" />} />
             </Route>
           </Route>
 
@@ -205,6 +187,8 @@ export default function App() {
               <Route path="my-subject-classes" element={<MySubjectClasses />} />
               <Route path="approvals" element={<TeacherApprovals />} />
               <Route path="timetable" element={<TeacherTimetable />} />
+              <Route path="substitutions" element={<SubstitutionsView role="CLASS_TEACHER" />} />
+              <Route path="log-book" element={<DigitalLogBookView role="CLASS_TEACHER" />} />
               <Route path="notices" element={<TeacherNotices />} />
               <Route path="profile" element={<TeacherProfile />} />
               <Route path="settings" element={<TeacherSettings />} />
@@ -226,10 +210,13 @@ export default function App() {
               <Route path="dashboard" element={<SubjectTeacherDashboard />} />
               <Route path="classes" element={<SubjectTeacherClasses />} />
               <Route path="attendance" element={<SubjectTeacherAttendance />} />
+              <Route path="log-book" element={<DigitalLogBookView role="SUBJECT_TEACHER" />} />
               <Route path="timetable" element={<SubjectTeacherTimetable />} />
               <Route path="leave-request" element={<SubjectTeacherLeaveRequest />} />
+              <Route path="substitutions" element={<SubstitutionsView role="SUBJECT_TEACHER" />} />
               <Route path="notices" element={<SubjectTeacherNotices />} />
               <Route path="profile" element={<SubjectTeacherProfile />} />
+              <Route path="settings" element={<SubjectTeacherProfile />} />
 
               {/* Subject Teacher Modular Students Sub-Routes */}
               <Route path="students" element={<SubjectTeacherClassList />} />
@@ -250,6 +237,7 @@ export default function App() {
               <Route index element={<Navigate to="/principal/dashboard" replace />} />
               <Route path="dashboard" element={<PrincipalDashboard />} />
               <Route path="hods" element={<PrincipalHODs />} />
+              <Route path="substitutions" element={<SubstitutionsView role="PRINCIPAL" />} />
             </Route>
           </Route>
 
@@ -259,6 +247,7 @@ export default function App() {
               <Route index element={<Navigate to="/student/dashboard" replace />} />
               <Route path="dashboard" element={<StudentDashboard />} />
               <Route path="attendance" element={<StudentAttendance />} />
+              <Route path="log-book" element={<DigitalLogBookView role="STUDENT" />} />
               <Route path="marks" element={<StudentMarks />} />
               <Route path="timetable" element={<StudentTimetable />} />
               <Route path="course-registration" element={<StudentCourseRegistration />} />

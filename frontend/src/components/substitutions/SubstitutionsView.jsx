@@ -1,0 +1,996 @@
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  Repeat,
+  Search,
+  RefreshCw,
+  Loader2,
+  CheckCircle2,
+  XCircle,
+  AlertCircle,
+  Calendar,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Save,
+  Pencil,
+  X,
+  Building2,
+  BookOpen,
+} from 'lucide-react';
+import { subjectTeacherService } from '../../api/subjectTeacher';
+
+const ROLE_CONFIG = {
+  SUBJECT_TEACHER: {
+    title: 'Substitutions',
+    subtitle: 'Review substitutions assigned to you and substitutions arranged for your leave requests.',
+    showDirectionCards: true,
+    showStatsStrip: false,
+    showDepartmentFilter: false,
+    showFacultyFilter: false,
+    showYearSemesterFilter: true,
+    showDateFilter: false,
+    showStatusFilter: false,
+    showClassFilter: false,
+    showHodActions: false,
+    showDepartmentColumn: false,
+  },
+  CLASS_TEACHER: {
+    title: 'Class Substitutions',
+    subtitle: 'View faculty substitution arrangements occurring in your assigned class.',
+    showDirectionCards: false,
+    showStatsStrip: false,
+    showDepartmentFilter: false,
+    showFacultyFilter: false,
+    showYearSemesterFilter: true,
+    showDateFilter: true,
+    showStatusFilter: false,
+    showClassFilter: true,
+    showHodActions: false,
+    showDepartmentColumn: false,
+  },
+  HOD: {
+    title: 'Department Substitutions',
+    subtitle: 'Filter substitutions by faculty, Admin-enabled Year & Semester, or date, and reassign or review arrangements.',
+    showDirectionCards: false,
+    showStatsStrip: true,
+    showDepartmentFilter: false,
+    showFacultyFilter: true,
+    showYearSemesterFilter: true,
+    showDateFilter: true,
+    showStatusFilter: true,
+    showClassFilter: false,
+    showHodActions: true,
+    showDepartmentColumn: false,
+  },
+  PRINCIPAL: {
+    title: 'Institutional Substitutions',
+    subtitle: 'College-wide substitution oversight across departments, Year & Semester, and date.',
+    showDirectionCards: false,
+    showStatsStrip: true,
+    showDepartmentFilter: true,
+    showFacultyFilter: false,
+    showYearSemesterFilter: true,
+    showDateFilter: true,
+    showStatusFilter: true,
+    showClassFilter: false,
+    showHodActions: false,
+    showDepartmentColumn: true,
+  },
+};
+
+export default function SubstitutionsView({ role = 'SUBJECT_TEACHER', config = {} }) {
+  const navigate = useNavigate();
+  const normalizedRole = ROLE_CONFIG[role] ? role : 'SUBJECT_TEACHER';
+  const cfg = useMemo(
+    () => ({ ...ROLE_CONFIG[normalizedRole], ...(config || {}) }),
+    [normalizedRole, config]
+  );
+
+  // Direction state for Subject Teacher ('RECEIVED' | 'SENT')
+  const [activeDirection, setActiveDirection] = useState('RECEIVED');
+
+  // Filter states
+  const [selectedYearSemester, setSelectedYearSemester] = useState('');
+  const [selectedFacultyId, setSelectedFacultyId] = useState('');
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState('');
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [selectedDate, setSelectedDate] = useState('');
+  const [selectedStatus, setSelectedStatus] = useState('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Data states
+  const [items, setItems] = useState([]);
+  const [counts, setCounts] = useState({
+    total: 0,
+    received: 0,
+    sent: 0,
+    approved: 0,
+    pending: 0,
+    unassigned: 0,
+  });
+  const [enabledYearSemesters, setEnabledYearSemesters] = useState([]);
+  const [facultyOptions, setFacultyOptions] = useState([]);
+  const [departments, setDepartments] = useState([]);
+  const [classTeacherClasses, setClassTeacherClasses] = useState([]);
+
+  // Draft substitute selections, explicit edit-lock state, and row action states for HOD
+  const [draftSubs, setDraftSubs] = useState({});
+  const [editingRowIds, setEditingRowIds] = useState(() => new Set());
+  const [savedLockIds, setSavedLockIds] = useState(() => new Set());
+  const [savingRowId, setSavingRowId] = useState(null);
+  const [reviewingLeaveId, setReviewingLeaveId] = useState(null);
+
+  const [loading, setLoading] = useState(true);
+  const [feedback, setFeedback] = useState({ type: '', message: '' });
+
+  const loadSubstitutions = useCallback(async () => {
+    setLoading(true);
+    setFeedback({ type: '', message: '' });
+    try {
+      const params = { scope: normalizedRole };
+
+      if (cfg.showDirectionCards) {
+        params.direction = activeDirection;
+      }
+      if (selectedYearSemester) {
+        params.year_semester = selectedYearSemester;
+      }
+      if (cfg.showFacultyFilter && selectedFacultyId) {
+        params.faculty_id = selectedFacultyId;
+      }
+      if (cfg.showDepartmentFilter && selectedDepartmentId) {
+        params.department_id = selectedDepartmentId;
+      }
+      if (cfg.showClassFilter && selectedClassId) {
+        params.academic_class_id = selectedClassId;
+      }
+      if (cfg.showDateFilter && selectedDate) {
+        params.date = selectedDate;
+      }
+      if (cfg.showStatusFilter && selectedStatus && selectedStatus !== 'ALL') {
+        params.status = selectedStatus;
+      }
+      if (searchQuery.trim()) {
+        params.search = searchQuery.trim();
+      }
+
+      const data = await subjectTeacherService.getSubstitutions(params);
+      const rawList = Array.isArray(data?.items) ? data.items : [];
+
+      // Deduplicate defensively by substitution id
+      const seenIds = new Set();
+      const deduped = rawList.filter((it) => {
+        if (!it || seenIds.has(it.id)) return false;
+        seenIds.add(it.id);
+        return true;
+      });
+
+      setItems(deduped);
+      setCounts(
+        data?.counts || {
+          total: deduped.length,
+          received: 0,
+          sent: 0,
+          approved: 0,
+          pending: 0,
+          unassigned: 0,
+        }
+      );
+      setEnabledYearSemesters(
+        Array.isArray(data?.enabled_year_semesters) ? data.enabled_year_semesters : []
+      );
+      if (Array.isArray(data?.faculty_options)) {
+        setFacultyOptions(data.faculty_options);
+      }
+      if (Array.isArray(data?.departments)) {
+        setDepartments(data.departments);
+      }
+      if (Array.isArray(data?.class_teacher_classes)) {
+        setClassTeacherClasses(data.class_teacher_classes);
+      }
+
+      const nextDrafts = {};
+      deduped.forEach((it) => {
+        nextDrafts[it.id] = it.substitute_teacher_id ?? '';
+      });
+      setDraftSubs(nextDrafts);
+    } catch (err) {
+      setItems([]);
+      setFeedback({
+        type: 'error',
+        message:
+          err?.userMessage ||
+          err?.response?.data?.detail ||
+          'Unable to load substitution records.',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    normalizedRole,
+    cfg.showDirectionCards,
+    cfg.showFacultyFilter,
+    cfg.showDepartmentFilter,
+    cfg.showClassFilter,
+    cfg.showDateFilter,
+    cfg.showStatusFilter,
+    activeDirection,
+    selectedYearSemester,
+    selectedFacultyId,
+    selectedDepartmentId,
+    selectedClassId,
+    selectedDate,
+    selectedStatus,
+    searchQuery,
+  ]);
+
+  useEffect(() => {
+    loadSubstitutions();
+  }, [loadSubstitutions]);
+
+  // Selected faculty member's assigned subjects filtered strictly to the selected Year & Semester context
+  const selectedFilterFaculty = useMemo(() => {
+    if (!selectedFacultyId) return null;
+    return facultyOptions.find((f) => String(f.id) === String(selectedFacultyId)) || null;
+  }, [facultyOptions, selectedFacultyId]);
+
+  const selectedFilterFacultySubjects = useMemo(() => {
+    if (!selectedFilterFaculty) return [];
+    const list = Array.isArray(selectedFilterFaculty.assigned_subjects)
+      ? selectedFilterFaculty.assigned_subjects
+      : [];
+    if (!selectedYearSemester) return list;
+    const [, semPart] = selectedYearSemester.split('-');
+    if (!semPart) return list;
+    return list.filter((s) => String(s.semester_number) === String(semPart));
+  }, [selectedFilterFaculty, selectedYearSemester]);
+
+  const handleResetFilters = () => {
+    setSelectedYearSemester('');
+    setSelectedFacultyId('');
+    setSelectedDepartmentId('');
+    setSelectedClassId('');
+    setSelectedDate('');
+    setSelectedStatus('ALL');
+    setSearchQuery('');
+  };
+
+  const handleEnterEditMode = (item) => {
+    setDraftSubs((prev) => ({
+      ...prev,
+      [item.id]: item.substitute_teacher_id ?? '',
+    }));
+    setEditingRowIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
+  };
+
+  const handleCancelEditMode = (item) => {
+    setDraftSubs((prev) => ({
+      ...prev,
+      [item.id]: item.substitute_teacher_id ?? '',
+    }));
+    setEditingRowIds((prev) => {
+      const next = new Set(prev);
+      next.delete(item.id);
+      return next;
+    });
+  };
+
+  const handleSaveSubTeacher = async (item) => {
+    setSavingRowId(item.id);
+    setFeedback({ type: '', message: '' });
+    try {
+      const chosen = Object.prototype.hasOwnProperty.call(draftSubs, item.id)
+        ? draftSubs[item.id]
+        : item.substitute_teacher_id;
+      await subjectTeacherService.updateLeaveSubstitutions(item.leave_request_id, [
+        {
+          id: item.id,
+          date: item.date,
+          period: item.period,
+          substitute_teacher_id: chosen === '' || chosen === null ? null : Number(chosen),
+        },
+      ]);
+      // Lock dropdown and disable Save button after saving until HOD explicitly clicks Edit
+      setSavedLockIds((prev) => {
+        const next = new Set(prev);
+        next.add(item.id);
+        return next;
+      });
+      setEditingRowIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+      await loadSubstitutions();
+      setFeedback({
+        type: 'success',
+        message: `Substitute teacher saved for ${item.date} (Period ${item.period}). Click Edit to modify.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err?.userMessage ||
+          err?.response?.data?.detail ||
+          'Failed to save substitute teacher.',
+      });
+    } finally {
+      setSavingRowId(null);
+    }
+  };
+
+  const handleHodDecision = async (item, decision) => {
+    setReviewingLeaveId(item.leave_request_id);
+    setFeedback({ type: '', message: '' });
+    try {
+      if (decision === 'APPROVED') {
+        const chosen = Object.prototype.hasOwnProperty.call(draftSubs, item.id)
+          ? draftSubs[item.id]
+          : item.substitute_teacher_id;
+        if (chosen !== (item.substitute_teacher_id ?? '')) {
+          await subjectTeacherService.updateLeaveSubstitutions(item.leave_request_id, [
+            {
+              id: item.id,
+              date: item.date,
+              period: item.period,
+              substitute_teacher_id: chosen === '' || chosen === null ? null : Number(chosen),
+            },
+          ]);
+        }
+      }
+      await subjectTeacherService.hodReviewLeave(item.leave_request_id, decision);
+      window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
+      setEditingRowIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+      await loadSubstitutions();
+      setFeedback({
+        type: 'success',
+        message:
+          decision === 'APPROVED'
+            ? `Substitution & leave approved for ${item.absent_faculty_name}.`
+            : `Leave & substitution declined for ${item.absent_faculty_name}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err?.userMessage ||
+          err?.response?.data?.detail ||
+          'Failed to process approval decision.',
+      });
+    } finally {
+      setReviewingLeaveId(null);
+    }
+  };
+
+  const getStatusBadge = (item) => {
+    const label = item.status_label || 'Pending';
+    if (label === 'Approved') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-[#e4f7f4] text-[#085447] border border-teal-200 whitespace-nowrap">
+          <span className="w-1.5 h-1.5 rounded-full bg-[#107b70]" />
+          Approved
+        </span>
+      );
+    }
+    if (label === 'Rejected') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap">
+          <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+          Rejected
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+        Pending HOD
+      </span>
+    );
+  };
+
+  const isSubjectReceived = normalizedRole === 'SUBJECT_TEACHER' && activeDirection === 'RECEIVED';
+  const isSubjectSent = normalizedRole === 'SUBJECT_TEACHER' && activeDirection === 'SENT';
+
+  return (
+    <div className="w-full max-w-[1550px] mx-auto space-y-5 pb-14 animate-fadeIn font-sans text-slate-800">
+      {/* Header Banner */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs">
+        <div className="min-w-0">
+          <p className="text-[10.5px] font-bold text-teal-700 uppercase tracking-wider flex items-center gap-1.5">
+            <Repeat className="w-3.5 h-3.5" />
+            {normalizedRole === 'SUBJECT_TEACHER'
+              ? 'Subject Teacher Portal'
+              : normalizedRole === 'CLASS_TEACHER'
+              ? 'Class Teacher Portal'
+              : normalizedRole === 'HOD'
+              ? 'Department Administration'
+              : 'Principal Oversight'}
+          </p>
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight mt-0.5">
+            {cfg.title}
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">{cfg.subtitle}</p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {normalizedRole === 'SUBJECT_TEACHER' && (
+            <button
+              type="button"
+              onClick={() => navigate('/subject-teacher/leave-request')}
+              className="px-3.5 py-2 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer"
+            >
+              Request Leave &amp; Substitute
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={loadSubstitutions}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-bold text-slate-700 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {feedback.message && (
+        <div
+          className={`p-3.5 rounded-2xl text-xs font-bold flex items-center gap-2 border ${
+            feedback.type === 'error'
+              ? 'bg-rose-50 text-rose-800 border-rose-200'
+              : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+          }`}
+        >
+          {feedback.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+          )}
+          <span>{feedback.message}</span>
+        </div>
+      )}
+
+      {/* Subject Teacher Summary / Selector Cards */}
+      {cfg.showDirectionCards && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <button
+            type="button"
+            onClick={() => setActiveDirection('RECEIVED')}
+            className={`text-left rounded-2xl p-5 border transition cursor-pointer flex items-center justify-between gap-4 ${
+              activeDirection === 'RECEIVED'
+                ? 'bg-[#e4f7f4]/70 border-[#107b70] ring-1 ring-[#107b70] shadow-xs'
+                : 'bg-white border-slate-200 hover:border-teal-300'
+            }`}
+          >
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-[#085447] text-white flex items-center justify-center shrink-0">
+                  <ArrowDownLeft className="w-4 h-4" />
+                </span>
+                <span className="text-sm font-black text-slate-900">Substitution Received</span>
+              </div>
+              <p className="text-xs text-slate-500">
+                Periods assigned to you as substitute faculty (approved and managed by HOD).
+              </p>
+            </div>
+            <div className="text-right shrink-0">
+              <span className="text-2xl font-black text-[#085447]">{counts.received ?? 0}</span>
+              <p className="text-[10px] font-bold uppercase text-teal-700 tracking-wider">Assigned</p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveDirection('SENT')}
+            className={`text-left rounded-2xl p-5 border transition cursor-pointer flex items-center justify-between gap-4 ${
+              activeDirection === 'SENT'
+                ? 'bg-[#e4f7f4]/70 border-[#107b70] ring-1 ring-[#107b70] shadow-xs'
+                : 'bg-white border-slate-200 hover:border-teal-300'
+            }`}
+          >
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-teal-100 text-[#085447] flex items-center justify-center shrink-0">
+                  <ArrowUpRight className="w-4 h-4" />
+                </span>
+                <span className="text-sm font-black text-slate-900">Substitution Sent</span>
+              </div>
+              <p className="text-xs text-slate-500">
+                Substitutions arranged for your submitted leave requests and their approval status.
+              </p>
+            </div>
+            <div className="text-right shrink-0">
+              <span className="text-2xl font-black text-slate-900">{counts.sent ?? 0}</span>
+              <p className="text-[10px] font-bold uppercase text-slate-500 tracking-wider">Sent</p>
+            </div>
+          </button>
+        </div>
+      )}
+
+      {/* HOD / Principal Summary Strip */}
+      {cfg.showStatsStrip && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="bg-white rounded-2xl p-4 border border-slate-200">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total Substitutions</p>
+            <p className="text-2xl font-black text-slate-900 mt-1">{counts.total ?? 0}</p>
+          </div>
+          <div className="bg-white rounded-2xl p-4 border border-slate-200">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Approved</p>
+            <p className="text-2xl font-black text-[#085447] mt-1">{counts.approved ?? 0}</p>
+          </div>
+          <div className="bg-white rounded-2xl p-4 border border-slate-200">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Pending Review</p>
+            <p className="text-2xl font-black text-amber-700 mt-1">{counts.pending ?? 0}</p>
+          </div>
+          <div className="bg-white rounded-2xl p-4 border border-slate-200">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Unassigned Teacher</p>
+            <p className="text-2xl font-black text-rose-700 mt-1">{counts.unassigned ?? 0}</p>
+          </div>
+        </div>
+      )}
+
+      {/* Filter Bar + Table Card */}
+      <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-2xs space-y-4">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Search */}
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search faculty, subject, or class..."
+              className="w-full pl-10 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-700 outline-none focus:border-teal-600 focus:bg-white transition"
+            />
+          </div>
+
+          {/* Class Teacher Class Selector */}
+          {cfg.showClassFilter && classTeacherClasses.length > 1 && (
+            <select
+              value={selectedClassId}
+              onChange={(e) => setSelectedClassId(e.target.value)}
+              className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-teal-600 cursor-pointer"
+            >
+              <option value="">All My Classes ({classTeacherClasses.length})</option>
+              {classTeacherClasses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {/* Principal Department Filter */}
+          {cfg.showDepartmentFilter && (
+            <select
+              value={selectedDepartmentId}
+              onChange={(e) => {
+                setSelectedDepartmentId(e.target.value);
+                setSelectedYearSemester('');
+              }}
+              className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-teal-600 cursor-pointer"
+            >
+              <option value="">All Departments</option>
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} ({d.code})
+                </option>
+              ))}
+            </select>
+          )}
+
+          {/* HOD Faculty Filter */}
+          {cfg.showFacultyFilter && (
+            <select
+              value={selectedFacultyId}
+              onChange={(e) => setSelectedFacultyId(e.target.value)}
+              className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-teal-600 cursor-pointer"
+            >
+              <option value="">All Faculty ({facultyOptions.length})</option>
+              {facultyOptions.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.full_name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {/* Admin-Enabled Year & Semester Filter */}
+          {cfg.showYearSemesterFilter && (
+            <select
+              value={selectedYearSemester}
+              onChange={(e) => setSelectedYearSemester(e.target.value)}
+              className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-teal-600 cursor-pointer"
+            >
+              <option value="">All Years &amp; Semesters</option>
+              {enabledYearSemesters.map((ys) => (
+                <option key={ys.key} value={ys.key}>
+                  {ys.label}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {/* Date Filter */}
+          {cfg.showDateFilter && (
+            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="bg-transparent text-xs font-bold text-slate-700 outline-none cursor-pointer"
+              />
+            </div>
+          )}
+
+          {/* Status Filter */}
+          {cfg.showStatusFilter && (
+            <select
+              value={selectedStatus}
+              onChange={(e) => setSelectedStatus(e.target.value)}
+              className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-teal-600 cursor-pointer"
+            >
+              <option value="ALL">Status: All</option>
+              <option value="PENDING">Pending HOD</option>
+              <option value="APPROVED">Approved</option>
+              <option value="REJECTED">Rejected</option>
+            </select>
+          )}
+
+          {(selectedYearSemester ||
+            selectedFacultyId ||
+            selectedDepartmentId ||
+            selectedClassId ||
+            selectedDate ||
+            selectedStatus !== 'ALL' ||
+            searchQuery) && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="px-3 py-2 text-xs font-bold text-teal-700 hover:bg-teal-50 rounded-xl cursor-pointer transition"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+
+        {/* Context Subjects Panel when HOD selects a faculty member */}
+        {cfg.showFacultyFilter && selectedFilterFaculty && (
+          <div className="rounded-2xl border border-teal-200 bg-teal-50/60 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-black text-[#085447]">
+                {selectedFilterFaculty.full_name} — Assigned Subjects
+                {selectedYearSemester
+                  ? ` (${
+                      enabledYearSemesters.find((y) => y.key === selectedYearSemester)?.label ||
+                      'Selected Semester'
+                    })`
+                  : ''}
+                :
+              </span>
+              {selectedFilterFacultySubjects.length === 0 ? (
+                <span className="text-slate-500 italic">
+                  No subjects assigned for this context.
+                </span>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedFilterFacultySubjects.map((s, idx) => (
+                    <span
+                      key={`fac-ctx-sub-${s.subject_id || idx}-${s.semester_number || idx}`}
+                      className="px-2.5 py-0.5 rounded-full bg-white border border-teal-200 text-teal-900 font-bold text-[11px]"
+                    >
+                      {s.subject_name}
+                      {s.subject_code ? ` (${s.subject_code})` : ''}
+                      {!selectedYearSemester && s.year_semester_label
+                        ? ` · ${s.year_semester_label}`
+                        : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Table Content */}
+        <div className="overflow-x-auto w-full">
+          <table className="w-full text-left text-xs min-w-[820px]">
+            <thead>
+              <tr className="text-[10px] uppercase font-bold text-slate-400 border-b border-slate-100">
+                <th className="py-2.5 px-3">{isSubjectSent ? 'Leave Dates' : 'Date'}</th>
+                <th className="py-2.5 px-3">Period</th>
+                {cfg.showDepartmentColumn && <th className="py-2.5 px-3">Department</th>}
+                <th className="py-2.5 px-3">Year &amp; Semester</th>
+                {!isSubjectSent && <th className="py-2.5 px-3">Absent Faculty</th>}
+                {!isSubjectReceived && <th className="py-2.5 px-3">Substitute Faculty</th>}
+                <th className="py-2.5 px-3">Subject</th>
+                <th className="py-2.5 px-3">Status</th>
+                {cfg.showHodActions && <th className="py-2.5 px-3 text-right">Actions</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loading ? (
+                <tr>
+                  <td colSpan={10} className="py-14 text-center text-slate-400">
+                    <Loader2 className="w-6 h-6 animate-spin text-teal-700 mx-auto mb-2" />
+                    <span>Loading substitution records...</span>
+                  </td>
+                </tr>
+              ) : items.length === 0 ? (
+                <tr>
+                  <td colSpan={10} className="py-14 text-center text-slate-400 space-y-1">
+                    <p className="font-bold text-slate-600">No substitutions found</p>
+                    <p className="text-[11px]">
+                      {normalizedRole === 'SUBJECT_TEACHER'
+                        ? isSubjectReceived
+                          ? 'No substitution duties have been assigned to you.'
+                          : 'You have not arranged any substitutions via leave requests yet.'
+                        : 'No substitution records matched the selected filters.'}
+                    </p>
+                  </td>
+                </tr>
+              ) : (
+                items.map((item) => {
+                  const selectedDraftVal = Object.prototype.hasOwnProperty.call(draftSubs, item.id)
+                    ? draftSubs[item.id] ?? ''
+                    : item.substitute_teacher_id ?? '';
+
+                  const teacherOptionsMap = new Map();
+                  if (item.substitute_teacher_id && item.substitute_teacher_name) {
+                    teacherOptionsMap.set(item.substitute_teacher_id, {
+                      id: item.substitute_teacher_id,
+                      full_name: item.substitute_teacher_name,
+                      context_subjects_label: '',
+                    });
+                  }
+                  (item.free_teachers || []).forEach((ft) => {
+                    teacherOptionsMap.set(ft.id, ft);
+                  });
+                  const teacherOptions = Array.from(teacherOptionsMap.values());
+                  const selectedTeacherOption = teacherOptions.find(
+                    (t) => String(t.id) === String(selectedDraftVal)
+                  );
+
+                  const isBusy = savingRowId === item.id || reviewingLeaveId === item.leave_request_id;
+                  const canHodModify = cfg.showHodActions && item.hod_status !== 'REJECTED';
+                  const hasSavedAssignment =
+                    Boolean(item.substitute_teacher_id) || savedLockIds.has(item.id);
+                  const isEditing = editingRowIds.has(item.id);
+                  const isLocked = hasSavedAssignment && !isEditing;
+                  const isDirty =
+                    String(selectedDraftVal ?? '') !== String(item.substitute_teacher_id ?? '');
+
+                  return (
+                    <tr key={`sub-row-${item.id}`} className="hover:bg-slate-50/70 transition align-top">
+                      {/* Date / From-To Dates */}
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        {isSubjectSent ? (
+                          <div>
+                            <p className="font-bold text-slate-800">
+                              {item.from_date === item.to_date
+                                ? item.from_date
+                                : `${item.from_date} to ${item.to_date}`}
+                            </p>
+                            <p className="text-[10.5px] text-slate-400">
+                              Slot: {item.date}{item.day_name ? ` (${item.day_name})` : ''}
+                            </p>
+                          </div>
+                        ) : (
+                          <div>
+                            <p className="font-bold text-slate-800">{item.date || '—'}</p>
+                            {item.day_name && (
+                              <p className="text-[10.5px] text-slate-400">{item.day_name}</p>
+                            )}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Period */}
+                      <td className="py-3 px-3 font-mono font-bold text-teal-800 whitespace-nowrap">
+                        P{item.period}
+                      </td>
+
+                      {/* Principal Department Column */}
+                      {cfg.showDepartmentColumn && (
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                            <Building2 className="w-3 h-3 text-slate-400" />
+                            {item.department_code || item.department_name || '—'}
+                          </span>
+                        </td>
+                      )}
+
+                      {/* Year & Semester */}
+                      <td className="py-3 px-3">
+                        <p className="font-semibold text-slate-800 whitespace-nowrap">
+                          {item.year_semester_label || '—'}
+                        </p>
+                        {item.class_name && (
+                          <p className="text-[10.5px] text-slate-400 truncate max-w-[180px]">
+                            {item.class_name}
+                          </p>
+                        )}
+                      </td>
+
+                      {/* Absent Faculty */}
+                      {!isSubjectSent && (
+                        <td className="py-3 px-3 font-bold text-slate-900 whitespace-nowrap">
+                          {item.absent_faculty_name || '—'}
+                        </td>
+                      )}
+
+                      {/* Substitute Faculty (with Save Lock & Context Subjects Display) */}
+                      {!isSubjectReceived && (
+                        <td className="py-3 px-3">
+                          {canHodModify ? (
+                            <div className="space-y-1 max-w-[240px]">
+                              <select
+                                value={selectedDraftVal}
+                                disabled={isLocked || isBusy}
+                                onChange={(e) =>
+                                  setDraftSubs((prev) => ({
+                                    ...prev,
+                                    [item.id]: e.target.value === '' ? '' : Number(e.target.value),
+                                  }))
+                                }
+                                className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-semibold focus:outline-none ${
+                                  isLocked
+                                    ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                                    : 'bg-white border-slate-300 text-slate-800 focus:border-teal-600'
+                                }`}
+                              >
+                                <option value="">— Select Substitute —</option>
+                                {teacherOptions.map((t) => (
+                                  <option key={t.id} value={t.id}>
+                                    {t.full_name}
+                                    {t.context_subjects_label ? ` — ${t.context_subjects_label}` : ''}
+                                  </option>
+                                ))}
+                              </select>
+                              {selectedTeacherOption && (
+                                <p className="text-[10px] font-medium text-teal-800 leading-snug">
+                                  {selectedTeacherOption.context_subjects_label
+                                    ? `${
+                                        item.semester_number ? `Sem ${item.semester_number}` : 'Context'
+                                      } subjects: ${selectedTeacherOption.context_subjects_label}`
+                                    : item.semester_number
+                                    ? `No subjects assigned in Sem ${item.semester_number}`
+                                    : ''}
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="font-semibold text-slate-800 whitespace-nowrap">
+                              {item.substitute_teacher_name || (
+                                <span className="text-amber-700 italic">Unassigned</span>
+                              )}
+                            </span>
+                          )}
+                        </td>
+                      )}
+
+                      {/* Subject */}
+                      <td className="py-3 px-3">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <BookOpen className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                          <span className="font-semibold text-slate-800 truncate max-w-[200px]">
+                            {item.subject_name || '—'}
+                            {item.subject_code ? ` (${item.subject_code})` : ''}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Status */}
+                      <td className="py-3 px-3">
+                        <div className="space-y-1">
+                          {getStatusBadge(item)}
+                          {normalizedRole === 'PRINCIPAL' && (
+                            <p className="text-[10px] text-slate-400">
+                              Principal: {item.principal_status}
+                            </p>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* HOD Actions: Save Lock + Explicit Edit Toggle + Approve/Reject */}
+                      {cfg.showHodActions && (
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {canHodModify && (
+                              <>
+                                {isLocked ? (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleEnterEditMode(item)}
+                                    title="Unlock to modify substitute teacher"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    <span>Edit</span>
+                                  </button>
+                                ) : (
+                                  hasSavedAssignment && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleCancelEditMode(item)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-white text-slate-500 border border-slate-200 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                                    >
+                                      <X className="w-3 h-3" />
+                                      <span>Cancel</span>
+                                    </button>
+                                  )
+                                )}
+
+                                <button
+                                  type="button"
+                                  disabled={isLocked || isBusy || (hasSavedAssignment && !isDirty)}
+                                  onClick={() => handleSaveSubTeacher(item)}
+                                  title={isLocked ? 'Saved — click Edit to modify' : 'Save substitute teacher'}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                                    isLocked || (hasSavedAssignment && !isDirty)
+                                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                      : 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100 cursor-pointer'
+                                  }`}
+                                >
+                                  {savingRowId === item.id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Save className="w-3 h-3" />
+                                  )}
+                                  <span>{isLocked ? 'Saved' : 'Save'}</span>
+                                </button>
+                              </>
+                            )}
+
+                            {item.hod_status === 'PENDING' && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleHodDecision(item, 'APPROVED')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#107b70] hover:bg-[#0d685f] text-white cursor-pointer disabled:opacity-50"
+                                >
+                                  {reviewingLeaveId === item.leave_request_id ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3 h-3" />
+                                  )}
+                                  <span>Approve</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleHodDecision(item, 'REJECTED')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer disabled:opacity-50"
+                                >
+                                  <XCircle className="w-3 h-3" />
+                                  <span>Reject</span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

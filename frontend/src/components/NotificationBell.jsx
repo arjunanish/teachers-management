@@ -22,6 +22,9 @@ export default function NotificationBell() {
 
   useEffect(() => {
     fetchNotifications();
+    const handleRefresh = () => fetchNotifications();
+    window.addEventListener('notifications-updated', handleRefresh);
+    return () => window.removeEventListener('notifications-updated', handleRefresh);
   }, []);
 
   // Close dropdown on outside click

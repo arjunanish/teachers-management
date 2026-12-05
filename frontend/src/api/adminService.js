@@ -44,6 +44,13 @@ export const adminService = {
     return res.data;
   },
 
+  deleteSemesterPool: async (batchId, semesterNumber) => {
+    const res = await apiClient.post(`/academics/admin-batches/${batchId}/delete-semester-pool/`, {
+      semester_number: semesterNumber,
+    });
+    return res.data;
+  },
+
   getBatchDeleteImpact: async (batchId) => {
     const res = await apiClient.get(`/academics/admin-batches/${batchId}/delete-impact/`);
     return res.data;

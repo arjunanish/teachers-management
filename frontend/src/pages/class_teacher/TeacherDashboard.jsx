@@ -3,7 +3,6 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Users,
-  Calendar,
   BookOpen,
   ArrowRight,
   RefreshCw,
@@ -15,12 +14,12 @@ import {
   MapPin,
   KeyRound,
   Copy,
-  Check
+  Check,
+  BookMarked
 } from 'lucide-react';
 import { teacherService } from '../../api/teacherService';
 import apiClient from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
-import { getSlotTone } from '../../components/timetable/SquareTimetableGrid';
 
 const WEEK_DAYS = [
   { code: 'MON', label: 'Monday', short: 'Mon' },
@@ -97,10 +96,12 @@ export default function TeacherDashboard() {
         setJoinCode(codeRes.value.join_code);
       }
 
+      let resolvedSummaryClassId = null;
       if (summaryRes.status === 'fulfilled') {
-        const payload = summaryRes.value?.class_summary !== undefined 
-          ? summaryRes.value 
+        const payload = summaryRes.value?.class_summary !== undefined
+          ? summaryRes.value
           : (summaryRes.value?.data || summaryRes.value);
+        resolvedSummaryClassId = payload?.class_summary?.class_id || null;
         setData(payload);
       }
 
@@ -112,7 +113,6 @@ export default function TeacherDashboard() {
       if (assignRes.status === 'fulfilled') {
         const rawAssignments = assignRes.value?.data?.results || assignRes.value?.data || [];
         if (Array.isArray(rawAssignments) && rawAssignments.length > 0) {
-          
           const targetIds = [
             user?.id,
             user?.user_id,
@@ -123,33 +123,35 @@ export default function TeacherDashboard() {
           const currentUsername = (user?.username || '').toLowerCase().trim();
           const currentUserFirstName = (user?.first_name || '').toLowerCase().trim();
 
-          const myAssignment = rawAssignments.find(a => {
+          const myAssignments = rawAssignments.filter(a => {
             const facId = String(a.faculty_id || a.faculty || a.teacher_id || a.teacher || '');
             const facName = (a.faculty_name || a.teacher_name || '').toLowerCase();
-            
             const matchesId = targetIds.length > 0 && targetIds.includes(facId);
             const matchesName = (currentUsername && facName.includes(currentUsername)) ||
                                 (currentUserFirstName && facName.includes(currentUserFirstName));
-            
             return matchesId || matchesName;
           });
 
+          const myAssignment =
+            (resolvedSummaryClassId &&
+              myAssignments.find(a => String(a.academic_class) === String(resolvedSummaryClassId))) ||
+            myAssignments[0];
+
           if (myAssignment) {
-            const semNumber = myAssignment.semester || myAssignment.semester_number || myAssignment.current_semester;
+            const semNumber = myAssignment.semester || myAssignment.semester_number || myAssignment.current_semester || myAssignment.active_semester;
             const semDisplay = semNumber ? `S${semNumber}` : '';
-            const batchDisplay = myAssignment.admission_batch || myAssignment.batch || myAssignment.academic_year || '';
-            const courseName = myAssignment.course_name || myAssignment.course || 'BCA';
+            const batchDisplay = myAssignment.admission_batch || myAssignment.batch || myAssignment.academic_year_name || myAssignment.academic_year || '';
+            const courseName = myAssignment.course_code || myAssignment.course_name || myAssignment.course || 'BCA';
 
             let finalClassName = myAssignment.class_name || myAssignment.name || myAssignment.academic_class_name;
-            
             if (semDisplay || batchDisplay) {
               finalClassName = `${courseName} ${semDisplay} ${batchDisplay ? `· ${batchDisplay}` : ''}`.trim();
             }
 
             setAssignedClassInfo({
               className: finalClassName,
-              totalStudents: myAssignment.student_count ?? myAssignment.total_students,
-              academicYear: myAssignment.academic_year || myAssignment.academic_year_name,
+              totalStudents: myAssignment.student_count ?? myAssignment.total_students ?? myAssignment.students_count,
+              academicYear: myAssignment.academic_year_name || myAssignment.academic_year,
               semester: semNumber
             });
           }
@@ -175,7 +177,6 @@ export default function TeacherDashboard() {
     recent_notices = []
   } = data || {};
 
-  // Unified Pending Approvals List (Registered Students + Leave Requests + Course Approvals)
   const combinedPendingItems = useMemo(() => {
     if (approvalsData) {
       const regItems = (approvalsData.registered_students || []).map((st) => ({
@@ -222,21 +223,19 @@ export default function TeacherDashboard() {
   ].filter(Boolean).join(' ') || teacherFirstName;
 
   const assignedClassName =
-    assignedClassInfo?.className ||
     class_summary?.class_name ||
+    assignedClassInfo?.className ||
     'Assigned Class';
 
-  const totalStudentsCount = assignedClassInfo?.totalStudents ?? class_summary?.total_students ?? 0;
+  const totalStudentsCount = class_summary?.total_students ?? assignedClassInfo?.totalStudents ?? 0;
   const departmentName = teacher_profile?.department || teacher_profile?.department_name || user?.department_name || '';
-  const academicYear = assignedClassInfo?.academicYear || class_summary?.academic_year || '';
+  const academicYear = class_summary?.academic_year || assignedClassInfo?.academicYear || '';
 
-  // Attendance metrics circle calculation
   const monthlyPct = class_summary?.monthly_attendance_percentage ?? 0;
   const radius = 34;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - ((monthlyPct || 0) / 100) * circumference;
 
-  // Process & Normalise Live Timetable Slots for Weekdays
   const parsedSlots = useMemo(() => {
     if (timetableSlots.length > 0) {
       return timetableSlots.map(s => {
@@ -295,12 +294,12 @@ export default function TeacherDashboard() {
   }
 
   return (
-    <div className="w-full max-w-[1550px] mx-auto space-y-4 sm:space-y-5 pb-10 sm:pb-12 px-1 sm:px-0 font-sans text-slate-800 select-none overflow-x-hidden">
-      
+    <div className="w-full max-w-[1550px] mx-auto space-y-4 sm:space-y-5 pb-10 sm:pb-12 px-2 sm:px-4 lg:px-0 font-sans text-slate-800 overflow-x-hidden">
+
       {/* 1. Header Banner & Class Report */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight capitalize leading-snug">
+          <h1 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight capitalize leading-snug">
             Hello {teacherFirstName}, your class dashboard
           </h1>
           <p className="text-xs text-slate-500 mt-1 leading-relaxed">
@@ -311,6 +310,7 @@ export default function TeacherDashboard() {
         </div>
 
         <button
+          type="button"
           onClick={() => navigate('/teacher/students')}
           className="w-full sm:w-auto justify-center sm:justify-start flex items-center gap-1.5 px-4 py-2.5 sm:py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 active:bg-slate-100 text-xs font-semibold rounded-xl shadow-xs transition cursor-pointer shrink-0"
         >
@@ -319,11 +319,83 @@ export default function TeacherDashboard() {
         </button>
       </div>
 
+      {/* 2. Compact Quick Actions Bar (Top of Dashboard) */}
+      <div className="bg-white rounded-xl px-3 sm:px-3.5 py-2.5 border border-slate-200/80 shadow-xs">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[10.5px] font-extrabold text-teal-800 uppercase tracking-wider">
+              Quick Actions
+            </span>
+            <span className="text-[11px] text-slate-400 font-medium hidden xl:inline">
+              · Class Teacher Workflows
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:flex md:flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigate('/teacher/attendance')}
+              className="justify-center flex items-center gap-1.5 px-3 py-1.5 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white text-[11.5px] font-bold rounded-lg shadow-2xs transition cursor-pointer"
+            >
+              <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+              <span>Daily Attendance</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/teacher/students')}
+              className="justify-center flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-teal-50/70 border border-slate-200/90 hover:border-teal-200 text-slate-700 hover:text-teal-900 text-[11.5px] font-semibold rounded-lg transition cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span className="truncate">Class Roster / Add Student</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/teacher/course-registration')}
+              className="justify-center flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-teal-50/70 border border-slate-200/90 hover:border-teal-200 text-slate-700 hover:text-teal-900 text-[11.5px] font-semibold rounded-lg transition cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span className="truncate">Course Registration Audit</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/teacher/log-book')}
+              className="justify-center flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-teal-50/70 border border-slate-200/90 hover:border-teal-200 text-slate-700 hover:text-teal-900 text-[11.5px] font-semibold rounded-lg transition cursor-pointer"
+            >
+              <BookMarked className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span className="truncate">Class Log Book</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                navigate(
+                  registeredStudentsPendingCount > 0
+                    ? '/teacher/approvals?tab=REGISTERED_STUDENTS'
+                    : '/teacher/approvals'
+                )
+              }
+              className="justify-center flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-teal-50/70 border border-slate-200/90 hover:border-teal-200 text-slate-700 hover:text-teal-900 text-[11.5px] font-semibold rounded-lg transition cursor-pointer"
+            >
+              <Award className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span className="truncate">Leave / Approval Requests</span>
+              {totalPendingCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                  {totalPendingCount}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* Class Join Code Card */}
       <div className="bg-gradient-to-r from-[#0D5C46] via-[#094A38] to-[#063326] rounded-2xl p-4 sm:p-5 text-white shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 border border-emerald-900/40">
         <div className="flex items-center gap-3.5 min-w-0">
-          <div className="w-12 h-12 rounded-xl bg-white/15 backdrop-blur-md border border-white/20 flex items-center justify-center shrink-0 shadow-inner">
-            <KeyRound className="w-6 h-6 text-emerald-200" />
+          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-white/15 backdrop-blur-md border border-white/20 flex items-center justify-center shrink-0 shadow-inner">
+            <KeyRound className="w-5 h-5 sm:w-6 sm:h-6 text-emerald-200" />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -334,8 +406,8 @@ export default function TeacherDashboard() {
                 {assignedClassName} · {academicYear}
               </span>
             </div>
-            <div className="flex items-center gap-3 mt-1.5 flex-wrap">
-              <span className="text-2xl sm:text-3xl font-black font-mono tracking-wider text-white select-all">
+            <div className="flex items-center gap-2.5 sm:gap-3 mt-1.5 flex-wrap">
+              <span className="text-xl sm:text-3xl font-black font-mono tracking-wider text-white select-all">
                 {joinCode || (loading ? 'Loading...' : '—')}
               </span>
               <button
@@ -351,12 +423,12 @@ export default function TeacherDashboard() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap sm:self-end md:self-center">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-2.5 w-full md:w-auto">
           <button
             type="button"
             onClick={handleRegenerateJoinCode}
             disabled={regeneratingCode}
-            className="px-3.5 py-2 bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold rounded-xl transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 shadow-xs"
+            className="justify-center px-3.5 py-2 bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold rounded-xl transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 shadow-xs"
             title="Generate a fresh unique join code for your cohort"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${regeneratingCode ? 'animate-spin' : ''}`} />
@@ -371,7 +443,7 @@ export default function TeacherDashboard() {
                   : '/teacher/approvals'
               )
             }
-            className="px-3.5 py-2 bg-white text-[#0D5C46] hover:bg-emerald-50 text-xs font-bold rounded-xl transition shadow-sm flex items-center gap-2 cursor-pointer active:scale-95"
+            className="justify-center px-3.5 py-2 bg-white text-[#0D5C46] hover:bg-emerald-50 text-xs font-bold rounded-xl transition shadow-sm flex items-center gap-2 cursor-pointer active:scale-95"
           >
             <span>Pending Approvals</span>
             <span className="px-1.5 min-w-[20px] h-5 rounded-full bg-[#0D5C46] text-white text-[10px] flex items-center justify-center font-bold">
@@ -382,8 +454,7 @@ export default function TeacherDashboard() {
       </div>
 
       {/* 2. Four Primary Stat Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        {/* Total Students */}
+      <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
           <div className="text-[11px] font-semibold text-slate-500 truncate">Total Students</div>
           <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5 sm:mt-2">
@@ -394,7 +465,6 @@ export default function TeacherDashboard() {
           </div>
         </div>
 
-        {/* Present Students Today */}
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
           <div className="text-[11px] font-semibold text-slate-500 truncate">Present Students</div>
           <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5 sm:mt-2">
@@ -409,7 +479,6 @@ export default function TeacherDashboard() {
           </div>
         </div>
 
-        {/* Absent Students Today */}
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
           <div className="text-[11px] font-semibold text-slate-500 truncate">Absent Students</div>
           <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5 sm:mt-2">
@@ -420,7 +489,6 @@ export default function TeacherDashboard() {
           </div>
         </div>
 
-        {/* Pending Approvals */}
         <div
           onClick={() =>
             navigate(
@@ -431,10 +499,10 @@ export default function TeacherDashboard() {
           }
           className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0 cursor-pointer hover:border-teal-600/40 transition"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-1">
             <span className="text-[11px] font-semibold text-slate-500 truncate">Pending Actions</span>
             {registeredStudentsPendingCount > 0 && (
-              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[9px] font-extrabold">
+              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[9px] font-extrabold shrink-0">
                 {registeredStudentsPendingCount} New Student{registeredStudentsPendingCount > 1 ? 's' : ''}
               </span>
             )}
@@ -452,7 +520,7 @@ export default function TeacherDashboard() {
 
       {/* 3. Middle Triple Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-        
+
         {/* Notice Board */}
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
           <div>
@@ -491,6 +559,7 @@ export default function TeacherDashboard() {
 
           <div className="pt-4 mt-2">
             <button
+              type="button"
               onClick={() => navigate('/teacher/notices')}
               className="text-xs font-bold text-teal-700 hover:text-teal-800 inline-flex items-center gap-1 transition cursor-pointer"
             >
@@ -597,7 +666,7 @@ export default function TeacherDashboard() {
           </div>
         </div>
 
-        {/* Pending Approvals (Includes New Registered Students, Leave & Course Requests) */}
+        {/* Pending Approvals */}
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between md:col-span-2 lg:col-span-1 min-w-0">
           <div>
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 gap-2">
@@ -615,6 +684,7 @@ export default function TeacherDashboard() {
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() =>
                   navigate(
                     registeredStudentsPendingCount > 0
@@ -650,6 +720,7 @@ export default function TeacherDashboard() {
                       </div>
                     </div>
                     <button
+                      type="button"
                       onClick={() => navigate(`/teacher/approvals?tab=${req.category || 'HUB'}`)}
                       className="px-3 py-1.5 bg-white hover:bg-teal-50 text-teal-800 border border-slate-200 hover:border-teal-300 text-xs font-semibold rounded-lg shadow-2xs transition cursor-pointer shrink-0"
                     >
@@ -670,10 +741,10 @@ export default function TeacherDashboard() {
 
       {/* 4. Bottom Grid: Daily Interactive Timetable */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
-        
+
         {/* Class Timetable */}
         <div className="lg:col-span-2 bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-xs flex flex-col justify-between min-w-0">
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-100 gap-3">
               <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900">Class Timetable</h3>
@@ -682,16 +753,17 @@ export default function TeacherDashboard() {
                 </p>
               </div>
 
-              <div className="flex items-center justify-between sm:justify-start gap-1 bg-slate-100 p-1 rounded-xl overflow-x-auto w-full sm:w-auto">
+              <div className="grid grid-cols-5 sm:flex items-center gap-1 bg-slate-100 p-1 rounded-xl w-full sm:w-auto shrink-0">
                 {WEEK_DAYS.map(day => {
                   const isActive = selectedDay === day.code;
                   return (
                     <button
                       key={day.code}
+                      type="button"
                       onClick={() => setSelectedDay(day.code)}
-                      className={`flex-1 sm:flex-initial px-3 py-1.5 sm:py-1 text-xs font-bold rounded-lg transition-all cursor-pointer relative text-center whitespace-nowrap ${
-                        isActive 
-                          ? 'bg-teal-700 text-white shadow-2xs' 
+                      className={`px-2.5 sm:px-3 py-1.5 sm:py-1 text-xs font-bold rounded-lg transition-all cursor-pointer relative text-center whitespace-nowrap ${
+                        isActive
+                          ? 'bg-teal-700 text-white shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
                       }`}
                     >
@@ -712,51 +784,49 @@ export default function TeacherDashboard() {
                 <p className="text-[11px]">Timetable slots configured by HOD will automatically reflect here.</p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2.5 mt-3">
-                {activeDaySlots.map((slot) => {
-                  const tone = getSlotTone(slot.subject_code || slot.subject);
-                  return (
-                    <div
-                      key={slot.id}
-                      className={`rounded-xl border ${tone.border} ${tone.bg} p-3 flex flex-col justify-between min-h-[122px]`}
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between gap-1">
-                          <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-mono font-bold ${tone.codeBg}`}>
-                            {slot.subject_code || `P${slot.periodNum}`}
-                          </span>
-                          <span className="text-[9.5px] font-mono font-bold text-slate-600">
-                            P{slot.periodNum} · {slot.time}
-                          </span>
-                        </div>
-                        <p className="text-xs font-bold text-slate-900 leading-snug line-clamp-2">
-                          {slot.subject}
-                        </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5 gap-2.5 mt-3">
+                {activeDaySlots.map((slot) => (
+                  <div
+                    key={slot.id}
+                    className="rounded-xl border border-emerald-200/90 bg-emerald-50/75 p-3 flex flex-col justify-between min-h-[126px] min-w-0 overflow-hidden shadow-2xs"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                        <span className="px-1.5 py-0.5 rounded border border-emerald-200 bg-emerald-100/80 text-emerald-950 text-[9.5px] font-mono font-bold leading-tight truncate max-w-[115px]">
+                          {slot.subject_code || `P${slot.periodNum}`}
+                        </span>
+                        <span className="text-[9.5px] font-mono font-semibold text-emerald-900/85 leading-tight whitespace-nowrap">
+                          P{slot.periodNum} · {slot.time}
+                        </span>
                       </div>
-
-                      <div className="pt-1.5 border-t border-black/5 space-y-0.5 text-[10.5px] text-slate-700">
-                        {slot.faculty && (
-                          <p className="font-medium truncate">{slot.faculty}</p>
-                        )}
-                        {slot.room && (
-                          <span className="inline-flex items-center gap-1 text-[9.5px] font-mono font-bold text-slate-700">
-                            <MapPin className="w-2.5 h-2.5 text-[#085447] shrink-0" />
-                            {slot.room}
-                          </span>
-                        )}
-                      </div>
+                      <p className="text-xs font-bold text-slate-900 leading-snug line-clamp-2 pt-0.5 break-words">
+                        {slot.subject}
+                      </p>
                     </div>
-                  );
-                })}
+
+                    <div className="pt-2 mt-2 border-t border-emerald-200/70 space-y-0.5 text-[10.5px] text-slate-700 min-w-0">
+                      {slot.faculty && (
+                        <p className="font-medium truncate">{slot.faculty}</p>
+                      )}
+                      {slot.room && (
+                        <span className="inline-flex items-center gap-1 text-[9.5px] font-mono font-bold text-emerald-900 truncate max-w-full">
+                          <MapPin className="w-2.5 h-2.5 text-emerald-700 shrink-0" />
+                          <span className="truncate">{slot.room}</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>
 
-          <div className="pt-3 border-t border-slate-100 mt-3 flex flex-col xs:flex-row sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
+          <div className="pt-3 border-t border-slate-100 mt-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
             <span className="text-[11px] text-slate-400">
               {isTodayActive ? '● Showing live schedule for today' : `Viewing ${activeDayObj.label} schedule`}
             </span>
             <button
+              type="button"
               onClick={() => navigate('/teacher/timetable')}
               className="font-bold text-teal-700 hover:text-teal-800 inline-flex items-center gap-1 cursor-pointer"
             >
@@ -797,62 +867,7 @@ export default function TeacherDashboard() {
 
       </div>
 
-      {/* 5. Quick Actions Row */}
-      <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-xs">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-slate-900 uppercase tracking-wider">Quick Actions:</span>
-            <span className="text-[11px] text-slate-400 font-medium hidden sm:inline">Direct shortcuts for class teachers</span>
-          </div>
-
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
-            <button
-              onClick={() => navigate('/teacher/attendance')}
-              className="col-span-2 sm:col-span-1 justify-center flex items-center gap-1.5 px-4 py-2.5 sm:py-2 bg-teal-700 hover:bg-teal-800 active:bg-teal-900 text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer"
-            >
-              <CheckSquare className="w-3.5 h-3.5 shrink-0" />
-              <span>Mark Attendance Today</span>
-            </button>
-
-            <button
-              onClick={() => navigate('/teacher/course-registration')}
-              className="justify-center flex items-center gap-1.5 px-3 py-2.5 sm:py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
-            >
-              <BookOpen className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-              <span className="truncate">Course Registration</span>
-            </button>
-
-            <button
-              onClick={() => navigate('/teacher/students')}
-              className="justify-center flex items-center gap-1.5 px-3 py-2.5 sm:py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
-            >
-              <Users className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <span className="truncate">View Students</span>
-            </button>
-
-            <button
-              onClick={() =>
-                navigate(
-                  registeredStudentsPendingCount > 0
-                    ? '/teacher/approvals?tab=REGISTERED_STUDENTS'
-                    : '/teacher/approvals'
-                )
-              }
-              className="col-span-2 sm:col-span-1 justify-center flex items-center gap-1.5 px-3 py-2.5 sm:py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold rounded-xl shadow-2xs transition cursor-pointer"
-            >
-              <Award className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span className="truncate">Approvals</span>
-              {totalPendingCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold">
-                  {totalPendingCount}
-                </span>
-              )}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* 6. Footer Line */}
+      {/* Footer Line */}
       <div className="pt-2 border-t border-slate-200/60 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 text-[11px] text-slate-400">
         <div className="truncate">
           CHMM College{departmentName ? ` · Department of ${departmentName}` : ''}{assignedClassName ? ` · ${assignedClassName}` : ''}

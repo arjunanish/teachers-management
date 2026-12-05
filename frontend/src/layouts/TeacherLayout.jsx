@@ -5,6 +5,7 @@ import {
   Users,
   CheckSquare,
   Calendar,
+  Repeat,
   CheckCheck,
   Megaphone,
   Receipt,
@@ -15,10 +16,12 @@ import {
   Menu,
   X,
   ArrowLeftRight,
+  FileText,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { teacherService } from '../api/teacherService';
 import apiClient from '../api/client';
+import AdminSemesterPopup from '../components/AdminSemesterPopup';
 
 export default function TeacherLayout() {
   const { user, logout } = useAuth();
@@ -220,6 +223,7 @@ export default function TeacherLayout() {
   const navItems = [
     { name: 'Dashboard', path: '/teacher/dashboard', icon: LayoutDashboard },
     { name: 'Attendance', path: '/teacher/attendance', icon: CheckSquare },
+    { name: 'Class Log Book', path: '/teacher/log-book', icon: FileText },
     {
       name: 'Students',
       path: '/teacher/students',
@@ -227,6 +231,7 @@ export default function TeacherLayout() {
       badge: meta.isClassTeacher && meta.totalStudents > 0 ? meta.totalStudents : null
     },
     { name: 'Timetable', path: '/teacher/timetable', icon: Calendar },
+    { name: 'Substitutions', path: '/teacher/substitutions', icon: Repeat },
     {
       name: 'Pending Approvals',
       path: '/teacher/approvals',
@@ -445,6 +450,7 @@ export default function TeacherLayout() {
         <main className="flex-1 overflow-y-auto px-5 sm:px-8 py-6 pb-20">
           <Outlet />
         </main>
+        <AdminSemesterPopup />
       </div>
     </div>
   );

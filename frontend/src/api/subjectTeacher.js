@@ -17,9 +17,16 @@ export const subjectTeacherService = {
 
   updateMyProfile: async (payload) => {
     const isFormData = payload instanceof FormData;
-    const res = await apiClient.patch('/faculty/teachers/me/', payload, isFormData ? {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    } : undefined);
+    const headers = { 'X-Portal-Mode': 'FACULTY' };
+    if (isFormData) {
+      headers['Content-Type'] = 'multipart/form-data';
+    }
+    const res = await apiClient.patch('/faculty/teachers/me/', payload, { headers });
+    return res.data;
+  },
+
+  changePassword: async (payload) => {
+    const res = await apiClient.post('/auth/change-password/', payload);
     return res.data;
   },
 
@@ -43,12 +50,14 @@ export const subjectTeacherService = {
     return res.data;
   },
 
-  // Roster & existing records for a subject assignment / date / session
-  getSubjectRoster: async ({ assignmentId, date, sessionId } = {}) => {
+  // Roster & existing records for a subject assignment / date / session / substitution
+  getSubjectRoster: async ({ assignmentId, date, sessionId, periodNumber, substitutionId } = {}) => {
     const params = {};
     if (assignmentId) params.assignment_id = assignmentId;
     if (date) params.date = date;
     if (sessionId) params.session_id = sessionId;
+    if (periodNumber) params.period_number = periodNumber;
+    if (substitutionId) params.substitution_id = substitutionId;
     const res = await apiClient.get('/attendance/sessions/subject-roster/', { params });
     return res.data;
   },
@@ -256,6 +265,11 @@ export const subjectTeacherService = {
     const res = await apiClient.post(`/faculty/leaves/${leaveId}/substitutions/`, {
       substitutions,
     });
+    return res.data;
+  },
+
+  getSubstitutions: async (params = {}) => {
+    const res = await apiClient.get('/faculty/substitutions/', { params });
     return res.data;
   },
 

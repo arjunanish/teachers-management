@@ -27,9 +27,9 @@ import ConfirmClearMarksModal from '../../../components/marks/ConfirmClearMarksM
 const SUB_NAV_TABS = [
   { key: 'STUDENTS', label: 'Students', icon: Users, route: '/subject-teacher/students/class-list' },
   { key: 'INTERNAL_MARKS', label: 'CCA MARKS', icon: FileSpreadsheet, route: '/subject-teacher/students/internal-marks' },
+  { key: 'UNIVERSITY_PRACTICAL', label: 'ESE Marks', icon: Award, route: '/subject-teacher/students/university-practical' },
   { key: 'ASSIGNMENTS', label: 'Assignments', icon: ClipboardList, route: '/subject-teacher/students/assignments' },
   { key: 'MODEL_EXAM', label: 'Model Exam', icon: Award, route: '/subject-teacher/students/term-results' },
-  { key: 'UNIVERSITY_PRACTICAL', label: 'ESE Marks', icon: Award, route: '/subject-teacher/students/university-practical' },
   { key: 'NOTES', label: 'Notes', icon: FileText, route: '/subject-teacher/students/course-notes' },
 ];
 
@@ -201,6 +201,12 @@ export default function UniversityPractical() {
       null,
     [subjects, selectedAssignmentId, navState.subject]
   );
+
+  const canEditMarks = useMemo(() => {
+    if (workspaceData && workspaceData.can_edit_marks === false) return false;
+    if (activeSubject && activeSubject.is_primary === false) return false;
+    return true;
+  }, [workspaceData, activeSubject]);
 
   const handleYearChange = (yr) => {
     setSelectedYear(yr);
@@ -892,7 +898,7 @@ export default function UniversityPractical() {
 
           <button
             type="button"
-            disabled={Boolean(savingMode) || clearing || roster.length === 0}
+            disabled={!canEditMarks || Boolean(savingMode) || clearing || roster.length === 0}
             onClick={() => setShowClearConfirm(true)}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-bold text-rose-700 disabled:opacity-50 cursor-pointer"
           >
@@ -902,7 +908,7 @@ export default function UniversityPractical() {
 
           <button
             type="button"
-            disabled={Boolean(savingMode) || roster.length === 0}
+            disabled={!canEditMarks || Boolean(savingMode) || roster.length === 0}
             onClick={() => handleSaveMarks('DRAFT')}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-800 disabled:opacity-50 cursor-pointer"
           >
@@ -916,7 +922,7 @@ export default function UniversityPractical() {
 
           <button
             type="button"
-            disabled={Boolean(savingMode) || roster.length === 0}
+            disabled={!canEditMarks || Boolean(savingMode) || roster.length === 0}
             onClick={() => handleSaveMarks('SUBMITTED')}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#085447] hover:bg-[#064238] text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer"
           >
@@ -929,6 +935,15 @@ export default function UniversityPractical() {
           </button>
         </div>
       </div>
+
+      {!canEditMarks && (
+        <div className="px-3.5 py-2.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs font-semibold">
+          Read-Only Co-Teacher View: Marks entry is restricted to the designated Primary faculty member
+          {activeSubject?.primary_teacher_name || workspaceData?.primary_teacher_name
+            ? ` (${activeSubject?.primary_teacher_name || workspaceData?.primary_teacher_name})`
+            : ''}.
+        </div>
+      )}
 
       {statusMessage?.text && (
         <div

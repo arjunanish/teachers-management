@@ -1,15 +1,17 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Users, CheckCircle2, XCircle, AlertTriangle, Calendar,
   Save, BarChart2, ChevronLeft, ChevronRight,
   Check, X, Ban, Clock, Info,
-  BookOpen, CheckSquare, Search, Layers
+  BookOpen, CheckSquare, Search, Layers, FileText
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
 import { useAuth } from '../../../context/AuthContext';
 
 export default function TeacherAttendance() {
+  const navigate = useNavigate();
   const { user } = useAuth();
 
   // Top Level Attendance Mode: 'daily' (Class Teacher Roll Call) vs 'lecture' (Subject Period Lecture)
@@ -20,6 +22,7 @@ export default function TeacherAttendance() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
+  const [showLogBookShortcut, setShowLogBookShortcut] = useState(false);
 
   const getTodayISO = () => {
     const d = new Date();
@@ -466,8 +469,12 @@ export default function TeacherAttendance() {
         records: recordsPayload
       });
 
-      setSuccessMsg(`Lecture attendance for Period ${lecturePeriod} recorded successfully!`);
-      setTimeout(() => setSuccessMsg(null), 4000);
+      setSuccessMsg(`Lecture attendance for Period ${lecturePeriod} recorded and synced to Digital Log Book!`);
+      setShowLogBookShortcut(true);
+      setTimeout(() => {
+        setSuccessMsg(null);
+        setShowLogBookShortcut(false);
+      }, 8000);
       setLectureRemarks('');
     } catch (err) {
       setError(err?.response?.data?.detail || err.message || 'Failed to submit lecture attendance.');
@@ -551,12 +558,24 @@ export default function TeacherAttendance() {
     <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6 bg-slate-50 min-h-screen overflow-x-hidden">
       {/* Toast Alert Messages */}
       {successMsg && (
-        <div className="p-3.5 sm:p-4 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl flex items-start sm:items-center justify-between gap-3 shadow-xs animate-fade-in">
+        <div className="p-3.5 sm:p-4 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs animate-fade-in">
           <div className="flex items-start sm:items-center gap-2.5 min-w-0">
             <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
             <span className="font-semibold text-xs sm:text-sm break-words">{successMsg}</span>
           </div>
-          <button onClick={() => setSuccessMsg(null)} className="text-emerald-600 hover:text-emerald-900 font-bold text-lg leading-none cursor-pointer shrink-0">&times;</button>
+          <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+            {showLogBookShortcut && (
+              <button
+                type="button"
+                onClick={() => navigate('/teacher/log-book')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#085447] hover:bg-[#064238] text-white text-xs font-bold transition cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Go to Log Book</span>
+              </button>
+            )}
+            <button onClick={() => { setSuccessMsg(null); setShowLogBookShortcut(false); }} className="text-emerald-600 hover:text-emerald-900 font-bold text-lg leading-none cursor-pointer shrink-0">&times;</button>
+          </div>
         </div>
       )}
 
@@ -626,6 +645,11 @@ export default function TeacherAttendance() {
                 {isViewingPreviousSemester && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
                     Previous Semester Archive (Read-Only)
+                  </span>
+                )}
+                {dailySessionData?.blocked_by_leave && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-800 border border-rose-200">
+                    On Approved Leave (Attendance Locked)
                   </span>
                 )}
               </div>

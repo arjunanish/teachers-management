@@ -268,6 +268,30 @@ const fetchBatches = useCallback(async () => {
     }
   };
 
+  // Delete Enabled Semester Pool via adminService
+  const handleDeleteSemesterPool = async (batch, semItem) => {
+    if (actionLockRef.current || submitting) return;
+    if (
+      !window.confirm(
+        `Delete the Semester ${semItem.semester_number} pool for ${batch.name}? Confirmed student registrations will block deletion.`
+      )
+    ) {
+      return;
+    }
+    actionLockRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await adminService.deleteSemesterPool(batch.id, semItem.semester_number);
+      showMessage('success', res?.message || `Semester ${semItem.semester_number} pool deleted.`);
+      await fetchBatches();
+    } catch (err) {
+      showMessage('error', extractError(err, 'Failed to delete semester pool.'));
+    } finally {
+      actionLockRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
   const visibleBatches =
     selectedYearFilter === 'ALL'
       ? batches
@@ -445,28 +469,40 @@ const fetchBatches = useCallback(async () => {
                           </span>
                         </div>
 
-                        {/* Interactive Toggle Switch */}
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={sem.enabled}
-                          disabled={submitting}
-                          onClick={() => handleToggleSwitch(batch, sem)}
-                          title={
-                            sem.enabled
-                              ? `Turn OFF Semester ${sem.semester_number}`
-                              : `Turn ON Semester ${sem.semester_number}`
-                          }
-                          className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
-                            sem.enabled ? 'bg-[#0d5c54]' : 'bg-slate-300'
-                          }`}
-                        >
-                          <span
-                            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition duration-200 ease-in-out ${
-                              sem.enabled ? 'translate-x-5' : 'translate-x-0'
+                        {/* Interactive Toggle Switch + Delete Semester Pool */}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => handleDeleteSemesterPool(batch, sem)}
+                            title={`Delete Semester ${sem.semester_number} Pool`}
+                            className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={sem.enabled}
+                            disabled={submitting}
+                            onClick={() => handleToggleSwitch(batch, sem)}
+                            title={
+                              sem.enabled
+                                ? `Turn OFF Semester ${sem.semester_number}`
+                                : `Turn ON Semester ${sem.semester_number}`
+                            }
+                            className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
+                              sem.enabled ? 'bg-[#0d5c54]' : 'bg-slate-300'
                             }`}
-                          />
-                        </button>
+                          >
+                            <span
+                              className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition duration-200 ease-in-out ${
+                                sem.enabled ? 'translate-x-5' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                        </div>
                       </div>
 
                       {sem.enabled && (

@@ -223,6 +223,22 @@ export const teacherService = {
     });
     return Array.isArray(res.data) ? res.data : res.data?.results || [];
   },
+  // Append or include these methods inside teacherService in src/api/teacherService.js:
+
+  getAdminEnabledGovernance: async (params = {}) => {
+    const res = await apiClient.get('/academics/course-baskets/hod-enabled-governance/', { params });
+    return Array.isArray(res.data?.batches) ? res.data.batches : (Array.isArray(res.data) ? res.data : res.data?.results || []);
+  },
+
+  getClassTeacherAssignments: async (params = {}) => {
+    const res = await apiClient.get('/faculty/class-teacher-assignments/', { params });
+    return Array.isArray(res.data) ? res.data : res.data?.results || [];
+  },
+
+  saveClassTeacherAssignment: async (payload) => {
+    const res = await apiClient.post('/faculty/class-teacher-assignments/', payload);
+    return res.data;
+  },
 
   // Class Join Code & Student Management
   getClassJoinCode: async () => (await apiClient.get('/faculty/class/join-code/')).data,

@@ -8,6 +8,7 @@ import {
   GraduationCap,
   Megaphone,
   Calendar,
+  Repeat,
   LogOut,
   Menu,
   X,
@@ -15,6 +16,7 @@ import {
   MoreHorizontal
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import AdminSemesterPopup from '../components/AdminSemesterPopup';
 
 export default function PrincipalLayout() {
   const { user, logout } = useAuth();
@@ -33,6 +35,7 @@ export default function PrincipalLayout() {
     { name: 'Departments', path: '/principal/departments', icon: Building2 },
     { name: 'HODs & Approvals', path: '/principal/hods', icon: UserCheck },
     { name: 'Faculty Oversight', path: '/principal/faculty', icon: Users },
+    { name: 'Substitutions', path: '/principal/substitutions', icon: Repeat },
     { name: 'Student Roster', path: '/principal/students', icon: GraduationCap },
   ];
 
@@ -41,6 +44,7 @@ export default function PrincipalLayout() {
     if (path.includes('departments')) return 'Department Administration';
     if (path.includes('hods')) return 'Head of Department Management';
     if (path.includes('faculty')) return 'College-Wide Faculty Directory';
+    if (path.includes('substitutions')) return 'Faculty Substitution Oversight';
     if (path.includes('students')) return 'Institutional Student Records';
     return 'Executive Overview';
   };
@@ -187,6 +191,7 @@ export default function PrincipalLayout() {
         <main className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 pb-16">
           <Outlet />
         </main>
+        <AdminSemesterPopup />
       </div>
 
     </div>

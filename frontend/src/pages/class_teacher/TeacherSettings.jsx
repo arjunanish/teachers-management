@@ -11,8 +11,10 @@ import {
   Loader2
 } from 'lucide-react';
 import apiClient from '../../api/client';
+import { useAuth } from '../../context/AuthContext';
 
 export default function TeacherSettings() {
+  const { user } = useAuth();
   const [saving, setSaving] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
 
@@ -32,7 +34,7 @@ export default function TeacherSettings() {
   const [approvalNotifs, setApprovalNotifs] = useState(true);
   const [dailySummary, setDailySummary] = useState(true);
   const [weeklyDigest, setWeeklyDigest] = useState(false);
-  const [notifEmail, setNotifEmail] = useState('daniya123@gmail.com');
+  const [notifEmail, setNotifEmail] = useState(user?.email || '');
 
   // Attendance Preferences
   const [attendanceReminder, setAttendanceReminder] = useState(true);
@@ -108,7 +110,7 @@ export default function TeacherSettings() {
       <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
         <div>
           <h2 className="text-sm font-black text-slate-900">Account & security</h2>
-          <p className="text-[11px] text-slate-400 mt-0.5">Prof. Daniya Jijo · CHMM-FAC-042</p>
+          <p className="text-[11px] text-slate-400 mt-0.5">{user?.full_name || user?.username || 'Faculty Account'}</p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
@@ -117,7 +119,7 @@ export default function TeacherSettings() {
             <div className="relative">
               <input
                 type="email"
-                value="daniya123@gmail.com"
+                value={user?.email || ''}
                 disabled
                 className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-xl font-medium text-slate-500 pr-8 cursor-not-allowed"
               />
