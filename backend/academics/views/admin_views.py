@@ -169,7 +169,8 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                 sender=request.user,
                 roles=roles,
                 title=f"New Academic Batch Activated: {batch_name}",
-                message=f"System Admin initialized {batch_name} (Semester {initial_sem}). Portal access is now open."
+                message=f"System Admin initialized {batch_name} (Semester {initial_sem}). Portal access is now open.",
+                semester_number=initial_sem,
             )
 
         return Response({
@@ -297,6 +298,12 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                                 cb_kwargs['required_courses_count'] = 4 if sem_num <= 3 else 6
                             CourseBasket.objects.create(**cb_kwargs)
 
+                    prev_roles_for_sem = set()
+                    for ac in AcademicClass.objects.filter(academic_year=ay, year_number=target_year_num):
+                        sem_r = ((ac.portal_sync_config or {}).get('semester_roles') or {}).get(str(sem_num))
+                        if isinstance(sem_r, list):
+                            prev_roles_for_sem.update(sem_r)
+
                     # Update only cohorts matching the semester's study year (e.g., Sem 6 -> Year 3)
                     target_batch_classes = AcademicClass.objects.filter(
                         academic_year=ay,
@@ -364,13 +371,19 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                             if sib_updates:
                                 AcademicClass.objects.filter(pk=ac.pk).update(**sib_updates)
 
-                    if not was_already_active and roles:
-                        role_names = ', '.join(r.replace('_', ' ').title() for r in roles)
+                    # Propagate any batch Class Teacher onto newly created or activated semester classes
+                    from faculty.views.utils import sync_batch_class_teachers
+                    sync_batch_class_teachers(academic_year_id=ay.id)
+
+                    roles_to_notify = roles if not was_already_active else [r for r in roles if r not in prev_roles_for_sem]
+                    if roles_to_notify:
+                        role_names = ', '.join(r.replace('_', ' ').title() for r in roles_to_notify)
                         self._notify_targeted_roles(
                             sender=request.user,
-                            roles=roles,
+                            roles=roles_to_notify,
                             title=f"Semester {sem_num} Enabled ({ay.name})",
-                            message=f"Admin enabled Semester {sem_num} for {ay.name} Batch (Open for: {role_names})."
+                            message=f"Admin enabled Semester {sem_num} for {ay.name} Batch (Open for: {role_names}).",
+                            semester_number=sem_num,
                         )
                 else:
                     CourseBasket.objects.filter(
@@ -520,7 +533,122 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-    def _notify_targeted_roles(self, sender, roles, title, message):
+    @action(detail=True, methods=['post', 'delete'], url_path='delete-semester-pool')
+    def delete_semester_pool(self, request, pk=None):
+        """
+        POST/DELETE /api/v1/academics/admin-batches/<id>/delete-semester-pool/
+        Allows System Admin to permanently delete an enabled semester's CourseBasket pool
+        and deactivate that semester on the batch when no confirmed student registrations exist.
+        """
+        ay = AcademicYear.objects.filter(pk=pk).first()
+        if not ay:
+            return Response({"detail": "Batch not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        sem_num = int(request.data.get('semester_number') or request.query_params.get('semester_number') or 0)
+        if not (1 <= sem_num <= 8):
+            return Response({"detail": "Valid semester_number (1-8) is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        from django.apps import apps
+        baskets_qs = CourseBasket.objects.filter(academic_class__academic_year=ay, semester_number=sem_num)
+        items_qs = CourseBasketItem.objects.filter(course_basket__in=baskets_qs)
+        item_ids = list(items_qs.values_list('id', flat=True))
+        subject_ids = list(items_qs.values_list('subject_id', flat=True).distinct())
+
+        try:
+            StudentSubjectEnrollment = apps.get_model('students', 'StudentSubjectEnrollment')
+            if StudentSubjectEnrollment and item_ids:
+                reg_count = StudentSubjectEnrollment.objects.filter(
+                    course_basket_item_id__in=item_ids,
+                    status='REGISTERED'
+                ).count()
+                if reg_count > 0:
+                    return Response(
+                        {
+                            "detail": (
+                                f"Cannot delete Semester {sem_num} pool for {ay.name} because "
+                                f"{reg_count} student(s) have confirmed registrations."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+        except LookupError:
+            pass
+
+        class_field_names = {f.name for f in AcademicClass._meta.get_fields()}
+        with transaction.atomic():
+            if item_ids:
+                try:
+                    StudentSubjectEnrollment = apps.get_model('students', 'StudentSubjectEnrollment')
+                    StudentSubjectEnrollment.objects.filter(course_basket_item_id__in=item_ids).delete()
+                except LookupError:
+                    pass
+                try:
+                    TimetableSlot = apps.get_model('timetable', 'TimetableSlot')
+                    TimetableSlot.objects.filter(course_basket_item_id__in=item_ids).delete()
+                except LookupError:
+                    pass
+                try:
+                    TA = apps.get_model('faculty', 'TeacherAssignment')
+                    ta_ids = list(TA.objects.filter(course_basket_item_id__in=item_ids).values_list('id', flat=True))
+                    if ta_ids:
+                        try:
+                            AttendanceSession = apps.get_model('attendance', 'AttendanceSession')
+                            AttendanceSession.objects.filter(assignment_id__in=ta_ids).delete()
+                        except LookupError:
+                            pass
+                    TA.objects.filter(course_basket_item_id__in=item_ids).delete()
+                except LookupError:
+                    pass
+
+            items_qs.delete()
+            deleted_baskets, _ = baskets_qs.delete()
+
+            # Clean orphaned subjects with no remaining references
+            for sub_id in subject_ids:
+                if not CourseBasketItem.objects.filter(subject_id=sub_id).exists():
+                    try:
+                        Subject = apps.get_model('academics', 'Subject')
+                        Subject.objects.filter(id=sub_id).delete()
+                    except Exception:
+                        pass
+
+            # Remove semester from all AcademicClass records in this batch
+            for ac in AcademicClass.objects.filter(academic_year=ay):
+                sems = {
+                    int(s) for s in (ac.active_semesters or [])
+                    if str(s).isdigit() and ((int(s) - 1) // 2 + 1) == ac.year_number
+                }
+                sems.discard(sem_num)
+                sorted_sems = sorted(list(sems))
+
+                cfg = dict(ac.portal_sync_config or {})
+                raw_sem_roles = dict(cfg.get('semester_roles', {}))
+                cfg['semester_roles'] = {
+                    k: v for k, v in raw_sem_roles.items()
+                    if str(k).isdigit() and int(k) in sems
+                }
+
+                update_kwargs = {}
+                if 'active_semesters' in class_field_names:
+                    update_kwargs['active_semesters'] = sorted_sems
+                if 'portal_sync_config' in class_field_names:
+                    update_kwargs['portal_sync_config'] = cfg
+                if sorted_sems and 'active_semester' in class_field_names:
+                    update_kwargs['active_semester'] = max(sorted_sems)
+                elif not sorted_sems:
+                    update_kwargs['is_active'] = False
+                    if 'active_semester' in class_field_names:
+                        update_kwargs['active_semester'] = None
+                if update_kwargs:
+                    AcademicClass.objects.filter(pk=ac.pk).update(**update_kwargs)
+
+        return Response({
+            "status": "success",
+            "deleted_baskets": deleted_baskets,
+            "message": f"Semester {sem_num} pool for {ay.name} deleted and deactivated."
+        }, status=status.HTTP_200_OK)
+
+    def _notify_targeted_roles(self, sender, roles, title, message, semester_number=None):
         target_user_roles = set()
         if 'HOD' in roles:
             target_user_roles.add(CustomUser.Role.HOD)
@@ -541,12 +669,28 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
             is_active=True
         ).exclude(id=sender.id)
 
-        for u in recipients:
-            Notification.objects.create(
+        already_unread_ids = set(
+            Notification.objects.filter(
+                recipient__in=recipients,
+                title=title,
+                is_read=False,
+                notification_type=Notification.NotificationType.SYSTEM,
+            ).values_list('recipient_id', flat=True)
+        )
+
+        to_create = [
+            Notification(
                 recipient=u,
                 sender=sender,
                 title=title,
                 message=message,
                 notification_type=Notification.NotificationType.SYSTEM,
-                status='PUBLISHED'
+                target_audience='ADMIN_SEMESTER_ENABLE',
+                semester_number=semester_number,
+                status='PUBLISHED',
             )
+            for u in recipients
+            if u.id not in already_unread_ids
+        ]
+        if to_create:
+            Notification.objects.bulk_create(to_create)

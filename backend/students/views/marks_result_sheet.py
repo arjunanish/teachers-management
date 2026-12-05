@@ -249,7 +249,7 @@ class StudentMarksResultSheetView(APIView):
             is_active=True
         ).filter(
             Q(academic_class_id__in=class_ids) | Q(course_basket_item_id__in=reg_item_ids)
-        ).select_related('subject', 'fyugp_mark_config', 'course_basket_item__course_basket')
+        ).select_related('subject', 'fyugp_mark_config', 'course_basket_item__course_basket').order_by('-is_primary', 'id')
 
         ta_by_basket_item = {}
         ta_by_class_subject = {}

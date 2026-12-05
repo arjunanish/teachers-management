@@ -15,6 +15,7 @@ from academics.models import AcademicClass, CourseBasket, CourseBasketItem
 from common.utils import get_active_hod_department
 from attendance.models import AttendanceRecord
 from faculty.models import TeacherAssignment, TeacherProfile, ClassTeacherAssignment
+from faculty.views.utils import resolve_active_class_for_class_teacher
 
 from ..models import (
     ParentStudentLink,
@@ -173,14 +174,7 @@ class ClassTeacherRosterView(APIView):
 
                 active_class = candidate_class
             else:
-                ct_assign = ClassTeacherAssignment.objects.filter(faculty=user, academic_class__is_active=True).first()
-                if ct_assign:
-                    active_class = ct_assign.academic_class
-                else:
-                    active_class = AcademicClass.objects.filter(
-                        class_teacher=profile,
-                        is_active=True
-                    ).select_related('course', 'academic_year').first()
+                active_class = resolve_active_class_for_class_teacher(user, profile)
 
                 if not active_class:
                     ta = TeacherAssignment.objects.filter(
@@ -526,11 +520,7 @@ class ClassTeacherAddStudentView(APIView):
                     raise PermissionDenied("You can only register students for your assigned class cohort.")
                 active_class = candidate
             else:
-                ct_assign = ClassTeacherAssignment.objects.filter(faculty=user, academic_class__is_active=True).first()
-                if ct_assign:
-                    active_class = ct_assign.academic_class
-                else:
-                    active_class = AcademicClass.objects.filter(class_teacher=profile, is_active=True).first()
+                active_class = resolve_active_class_for_class_teacher(user, profile)
 
             if not active_class:
                 raise PermissionDenied("You are not currently assigned as a Class Teacher to any active cohort.")

@@ -310,6 +310,8 @@ class AcademicClassSerializer(serializers.ModelSerializer):
     course_name = serializers.CharField(source='course.name', read_only=True)
     course_code = serializers.CharField(source='course.code', read_only=True)
     academic_year_name = serializers.CharField(source='academic_year.name', read_only=True)
+    academic_year_is_archived = serializers.BooleanField(source='academic_year.is_archived', read_only=True)
+    academic_year_end_date = serializers.DateField(source='academic_year.end_date', read_only=True)
     year_display = serializers.CharField(source='get_year_number_display', read_only=True)
     class_teacher_name = serializers.SerializerMethodField()
 
@@ -322,6 +324,8 @@ class AcademicClassSerializer(serializers.ModelSerializer):
             'course_code',
             'academic_year',
             'academic_year_name',
+            'academic_year_is_archived',
+            'academic_year_end_date',
             'year_number',
             'year_display',
             'class_teacher',
@@ -639,6 +643,13 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
             year_number=year_int
         ).first()
 
+        if user and getattr(user, 'role', '') == CustomUser.Role.HOD:
+            from common.utils import is_semester_enabled_by_admin
+            if not academic_class or not is_semester_enabled_by_admin(academic_class, sem_int, role_key='HOD'):
+                raise serializers.ValidationError({
+                    "detail": f"Semester {sem_int} for batch {batch_obj.name} is not enabled by System Admin for HOD."
+                })
+
         if not academic_class:
             class_fields = {f.name for f in AcademicClass._meta.get_fields()}
             class_kwargs = {
@@ -682,6 +693,9 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
             basket = CourseBasket.objects.create(**basket_kwargs)
         else:
             basket_updates = []
+            if not basket.is_active:
+                basket.is_active = True
+                basket_updates.append('is_active')
             if basket.academic_class_id != academic_class.id:
                 basket.academic_class = academic_class
                 basket_updates.append('academic_class')
@@ -764,11 +778,19 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
 class SubjectAllocationItemSerializer(serializers.Serializer):
     """
     Validates each individual subject-to-teacher mapping.
-    Accepts both 'course_basket_item_id' and 'basket_item_id'.
+    Supports both single faculty assignment (`teacher_id`) and Mix shared teaching
+    (`is_mix=True`, `teacher_ids`, `primary_teacher_id`).
     """
     course_basket_item_id = serializers.IntegerField(required=False)
     basket_item_id = serializers.IntegerField(required=False)
-    teacher_id = serializers.IntegerField(required=True)
+    teacher_id = serializers.IntegerField(required=False, allow_null=True)
+    is_mix = serializers.BooleanField(required=False, default=False)
+    teacher_ids = serializers.ListField(
+        child=serializers.IntegerField(),
+        required=False,
+        allow_empty=True,
+    )
+    primary_teacher_id = serializers.IntegerField(required=False, allow_null=True)
 
     def validate(self, attrs):
         basket_item_id = attrs.get('course_basket_item_id') or attrs.get('basket_item_id')
@@ -777,6 +799,54 @@ class SubjectAllocationItemSerializer(serializers.Serializer):
                 "Either 'course_basket_item_id' or 'basket_item_id' must be provided."
             )
         attrs['course_basket_item_id'] = basket_item_id
+
+        is_mix = bool(attrs.get('is_mix'))
+        raw_teacher_ids = attrs.get('teacher_ids') or []
+        single_tid = attrs.get('teacher_id')
+        primary_tid = attrs.get('primary_teacher_id')
+
+        if not raw_teacher_ids and single_tid:
+            raw_teacher_ids = [single_tid]
+
+        dedup_ids = []
+        for tid in raw_teacher_ids:
+            if tid is None:
+                continue
+            tid_int = int(tid)
+            if tid_int not in dedup_ids:
+                dedup_ids.append(tid_int)
+
+        if not dedup_ids:
+            raise serializers.ValidationError(
+                "At least one faculty member must be selected for this subject."
+            )
+
+        if is_mix or len(dedup_ids) > 1:
+            if len(dedup_ids) < 2:
+                raise serializers.ValidationError(
+                    "Mix mode requires at least 2 faculty members. Turn off Mix for single-teacher assignment."
+                )
+            if not primary_tid:
+                raise serializers.ValidationError(
+                    "Please designate strictly one Primary faculty member for this Mix subject before saving."
+                )
+            primary_tid = int(primary_tid)
+            if primary_tid not in dedup_ids:
+                raise serializers.ValidationError(
+                    "Designated Primary faculty member must be one of the selected Mix teachers."
+                )
+            attrs['is_mix'] = True
+        else:
+            primary_tid = dedup_ids[0]
+            attrs['is_mix'] = False
+
+        attrs['teacher_ids'] = dedup_ids
+        attrs['primary_teacher_id'] = primary_tid
+        attrs['teacher_id'] = primary_tid
+        attrs['teacher_entries'] = [
+            {"teacher_id": tid, "is_primary": (tid == primary_tid)}
+            for tid in dedup_ids
+        ]
         return attrs
 
 

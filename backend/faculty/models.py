@@ -30,8 +30,15 @@ class TeacherProfile(models.Model):
         related_name='teachers'
     )
     employee_id = models.CharField(max_length=50, unique=True, null=True, blank=True)
+    designation = models.CharField(max_length=100, blank=True, default='')
     qualification = models.CharField(max_length=150, blank=True)
     specialization = models.CharField(max_length=150, blank=True)
+    date_of_birth = models.DateField(null=True, blank=True)
+    blood_group = models.CharField(max_length=15, blank=True, default='')
+    office_location = models.CharField(max_length=150, blank=True, default='')
+    certificates = models.TextField(blank=True, default='')
+    bio = models.TextField(blank=True, default='')
+    profile_picture = models.ImageField(upload_to='teacher_profiles/', null=True, blank=True)
     joining_date = models.DateField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -83,6 +90,10 @@ class TeacherAssignment(models.Model):
         related_name='approved_teacher_assignments'
     )
     approval_date = models.DateTimeField(null=True, blank=True)
+    is_primary = models.BooleanField(
+        default=True,
+        help_text="Designates the primary faculty responsible for marks entry when multiple faculty share a subject"
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

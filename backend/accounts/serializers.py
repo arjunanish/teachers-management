@@ -1,4 +1,5 @@
 import os
+import re
 from django.db import models
 from django.utils import timezone
 from django.contrib.auth.password_validation import validate_password
@@ -8,6 +9,35 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework.exceptions import AuthenticationFailed
 
 from .models import CustomUser
+
+
+def normalize_phone_digits(value):
+    """Strip non-digit characters from a phone number string."""
+    return re.sub(r'\D', '', str(value or ''))
+
+
+def find_users_by_phone(raw_phone):
+    """Return users whose stored phone_number matches the submitted phone input."""
+    clean = str(raw_phone or '').strip()
+    if not clean:
+        return []
+    digits = normalize_phone_digits(clean)
+    if not re.fullmatch(r'[\d\s+\-().]{7,20}', clean) or len(digits) < 7:
+        return []
+
+    candidates = CustomUser.objects.exclude(phone_number__isnull=True).exclude(phone_number='')
+    exact_matches = list(candidates.filter(phone_number__iexact=clean))
+    if exact_matches:
+        return exact_matches
+
+    matched = []
+    for candidate in candidates.only('id', 'username', 'phone_number', 'role', 'account_status', 'is_active'):
+        cand_digits = normalize_phone_digits(candidate.phone_number)
+        if not cand_digits:
+            continue
+        if cand_digits == digits or (len(digits) >= 10 and len(cand_digits) >= 10 and cand_digits[-10:] == digits[-10:]):
+            matched.append(candidate)
+    return matched
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
@@ -24,7 +54,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         return token
 
     def validate(self, attrs):
-        # Step 1: Resolve case-insensitive username OR email to canonical username
+        # Step 1: Resolve case-insensitive username, email, or phone number to canonical username
         raw_login = attrs.get(self.username_field, '')
         matched_user = None
         if isinstance(raw_login, str):
@@ -32,12 +62,23 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             matched_user = CustomUser.objects.filter(
                 models.Q(username__iexact=clean_login) | models.Q(email__iexact=clean_login)
             ).first()
+
+            if not matched_user:
+                phone_matches = find_users_by_phone(clean_login)
+                if len(phone_matches) > 1:
+                    raise AuthenticationFailed({
+                        "detail": "Multiple accounts share this phone number. Please sign in with your email address or username.",
+                        "code": "ambiguous_phone"
+                    })
+                if len(phone_matches) == 1:
+                    matched_user = phone_matches[0]
+
             if matched_user:
                 attrs[self.username_field] = matched_user.username
             else:
                 # No account found with this identifier — give a clear error immediately
                 raise AuthenticationFailed({
-                    "detail": "No account found with that username or email address.",
+                    "detail": "No account found with that username, email address, or phone number.",
                     "code": "user_not_found"
                 })
 
@@ -133,6 +174,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             'id': str(self.user.id),
             'username': self.user.username,
             'email': self.user.email,
+            'phone_number': getattr(self.user, 'phone_number', '') or '',
             'first_name': self.user.first_name,
             'last_name': self.user.last_name,
             'full_name': full_name,
@@ -342,6 +384,10 @@ class TeacherRegistrationSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         if attrs['password'] != attrs['confirm_password']:
             raise serializers.ValidationError({"confirm_password": "Passwords do not match."})
+
+        raw_phone = (attrs.get('phone_number') or '').strip()
+        if raw_phone and find_users_by_phone(raw_phone):
+            raise serializers.ValidationError({"phone_number": "A user with this phone number already exists."})
 
         try:
             validate_password(attrs['password'])

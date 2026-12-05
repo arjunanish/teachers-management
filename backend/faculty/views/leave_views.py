@@ -10,17 +10,19 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.models import CustomUser
-from academics.models import Department, DepartmentHODAssignment
-from common.utils import ensure_hod_teacher_profile
+from academics.models import AcademicClass, Department, DepartmentHODAssignment, Subject
+from common.utils import ensure_hod_teacher_profile, get_admin_enabled_semesters_for_class
 from notifications.models import Notification
-from timetable.models import TimetableSlot
+from timetable.models import TimetableSlot, PeriodDefinition
 
 from ..models import (
     ApprovalStatusChoices,
+    ClassTeacherAssignment,
     FacultyLeaveRequest,
     FacultyLeaveSubstitution,
     LeaveQuotaPolicy,
     LeaveTypeChoices,
+    TeacherAssignment,
     TeacherProfile,
 )
 from .utils import resolve_safe_hod_department
@@ -153,7 +155,7 @@ def _parse_month_bounds(month_param=None, year_param=None):
     return dt_date(year_val, month_val, 1), dt_date(year_val, month_val, last_day), f"{year_val:04d}-{month_val:02d}"
 
 
-def _send_notification(recipient, sender, title, message):
+def _send_notification(recipient, sender, title, message, due_date=None):
     if not recipient:
         return
     field_names = {f.name for f in Notification._meta.get_fields()}
@@ -184,8 +186,26 @@ def _send_notification(recipient, sender, title, message):
     if "notification_type" in field_names:
         kwargs["notification_type"] = Notification.NotificationType.SYSTEM
 
+    if due_date and "due_date" in field_names:
+        kwargs["due_date"] = due_date
+
     if kwargs:
         Notification.objects.create(**kwargs)
+
+
+def expire_stale_leave_and_sub_notifications(today=None):
+    """
+    Mark stale leave and substitution alert notifications as read once their
+    active leave/substitution date has passed so old alerts do not accumulate.
+    """
+    ref_today = today or timezone.localdate()
+    Notification.objects.filter(
+        notification_type=Notification.NotificationType.SYSTEM,
+        is_read=False,
+        due_date__lt=ref_today,
+    ).filter(
+        Q(title__icontains="Leave") | Q(title__icontains="Substitute")
+    ).update(is_read=True)
 
 
 def _compute_period_duration_hours(period_obj):
@@ -197,19 +217,29 @@ def _compute_period_duration_hours(period_obj):
     return round(diff / 60.0, 2) if diff > 0 else 1.0
 
 
-def compute_teacher_working_hours(teacher_profile):
+def compute_teacher_working_hours(teacher_profile, target_date=None):
     """
-    Computes regular weekly scheduled hours/periods from active TimetableSlots plus
-    approved non-rejected leave substitution duties assigned to this teacher.
+    Computes base weekly scheduled hours/periods from active TimetableSlots
+    (excluding substitutions) plus current-week (Mon-Sun) dynamic substitution
+    periods/hours from approved leave substitutions, manual slot substitutions,
+    and recorded substitute AttendanceSessions.
     """
+    ref_date = target_date or timezone.localdate()
+    week_start = ref_date - timedelta(days=ref_date.weekday())
+    week_end = week_start + timedelta(days=6)
+
     if not teacher_profile:
         return {
             "base_weekly_periods": 0,
             "base_weekly_hours": 0.0,
+            "weekly_substituted_periods": 0,
+            "weekly_substituted_hours": 0.0,
             "substituted_periods": 0,
             "substituted_hours": 0.0,
             "total_weekly_periods": 0,
             "total_weekly_hours": 0.0,
+            "week_start": week_start.isoformat(),
+            "week_end": week_end.isoformat(),
         }
 
     regular_slots = list(
@@ -231,10 +261,12 @@ def compute_teacher_working_hours(teacher_profile):
         base_periods += 1
         base_hours += _compute_period_duration_hours(slot.period)
 
-    approved_subs = list(
+    approved_week_subs = list(
         FacultyLeaveSubstitution.objects.filter(
             substitute_teacher=teacher_profile,
             leave_request__hod_status=ApprovalStatusChoices.APPROVED,
+            date__gte=week_start,
+            date__lte=week_end,
         )
         .exclude(leave_request__principal_status=ApprovalStatusChoices.REJECTED)
         .select_related("leave_request__requester")
@@ -243,9 +275,11 @@ def compute_teacher_working_hours(teacher_profile):
     substituted_periods = 0
     substituted_hours = 0.0
     covered_slot_keys = set()
+    covered_date_periods = set()
 
-    for sub in approved_subs:
+    for sub in approved_week_subs:
         substituted_periods += 1
+        covered_date_periods.add((sub.date, sub.period))
         day_code = DAY_TO_CODE.get(sub.date.weekday())
         matched_slot = None
         if day_code:
@@ -276,7 +310,35 @@ def compute_teacher_working_hours(teacher_profile):
         else:
             substituted_hours += 1.0
 
-    # Include any manual TimetableSlot.substitute_teacher assignments not already covered above
+    # Include any recorded substitute AttendanceSessions in the current week not already counted above
+    from attendance.models import AttendanceSession
+    recorded_week_sub_sessions = list(
+        AttendanceSession.objects.filter(
+            session_type=AttendanceSession.SessionType.SUBJECT_LECTURE,
+            session_date__gte=week_start,
+            session_date__lte=week_end,
+        )
+        .filter(
+            Q(substitute_teacher=teacher_profile)
+            | Q(leave_substitution__substitute_teacher=teacher_profile)
+        )
+        .select_related("timetable_slot__period", "assignment")
+    )
+    for sess in recorded_week_sub_sessions:
+        if sess.assignment_id and sess.assignment.teacher_id == teacher_profile.id and not sess.leave_substitution_id:
+            continue
+        dp_key = (sess.session_date, sess.period_number)
+        if dp_key in covered_date_periods:
+            continue
+        covered_date_periods.add(dp_key)
+        substituted_periods += 1
+        if sess.timetable_slot_id:
+            covered_slot_keys.add(sess.timetable_slot_id)
+            substituted_hours += _compute_period_duration_hours(sess.timetable_slot.period)
+        else:
+            substituted_hours += 1.0
+
+    # Include any manual TimetableSlot.substitute_teacher assignments not already covered in this week
     extra_sub_slots = (
         TimetableSlot.objects.filter(
             is_active=True,
@@ -293,11 +355,336 @@ def compute_teacher_working_hours(teacher_profile):
     return {
         "base_weekly_periods": base_periods,
         "base_weekly_hours": round(base_hours, 2),
+        "weekly_substituted_periods": substituted_periods,
+        "weekly_substituted_hours": round(substituted_hours, 2),
         "substituted_periods": substituted_periods,
         "substituted_hours": round(substituted_hours, 2),
         "total_weekly_periods": base_periods + substituted_periods,
         "total_weekly_hours": round(base_hours + substituted_hours, 2),
+        "week_start": week_start.isoformat(),
+        "week_end": week_end.isoformat(),
     }
+
+
+def compute_teacher_monthly_workload_and_leave(teacher_profile, month_param=None, year_param=None):
+    """
+    Compute real PostgreSQL monthly teaching workload & leave coverage metrics:
+    - regular_periods_taught: SUBJECT_LECTURE AttendanceSessions taught directly
+    - substitution_periods_taught: SUBJECT_LECTURE AttendanceSessions taken as substitute
+    - periods_taught: total periods taught in the selected month
+    - substitution_periods_assigned: approved leave substitutions assigned this month
+    - leave_days_taken: approved leave days overlapping the selected month
+    - substituted_by: who covered this faculty member's periods during leave
+    """
+    month_start, month_end, month_key = _parse_month_bounds(month_param, year_param)
+    if not teacher_profile:
+        return {
+            "month": month_key,
+            "month_start": month_start.isoformat(),
+            "month_end": month_end.isoformat(),
+            "periods_taught": 0,
+            "regular_periods_taught": 0,
+            "substitution_periods_taught": 0,
+            "substitution_periods_assigned": 0,
+            "leave_days_taken": 0,
+            "leave_periods_covered": 0,
+            "substituted_by": "",
+            "substituted_by_summary": [],
+        }
+
+    from attendance.models import AttendanceSession
+
+    sub_sessions = list(
+        AttendanceSession.objects.filter(
+            session_type=AttendanceSession.SessionType.SUBJECT_LECTURE,
+            session_date__gte=month_start,
+            session_date__lte=month_end,
+        )
+        .filter(
+            Q(substitute_teacher=teacher_profile)
+            | Q(leave_substitution__substitute_teacher=teacher_profile)
+        )
+        .exclude(assignment__teacher=teacher_profile, leave_substitution__isnull=True, substitute_teacher__isnull=True)
+        .select_related("assignment__subject", "assignment__teacher__user", "academic_class")
+    )
+    sub_session_ids = {s.id for s in sub_sessions}
+
+    reg_sessions_qs = (
+        AttendanceSession.objects.filter(
+            session_type=AttendanceSession.SessionType.SUBJECT_LECTURE,
+            session_date__gte=month_start,
+            session_date__lte=month_end,
+            assignment__teacher=teacher_profile,
+        )
+        .filter(Q(substitute_teacher__isnull=True) | Q(substitute_teacher=teacher_profile))
+        .filter(leave_substitution__isnull=True)
+        .exclude(id__in=sub_session_ids)
+    )
+    regular_periods_taught = reg_sessions_qs.count()
+    substitution_periods_taught = len(sub_sessions)
+    periods_taught = regular_periods_taught + substitution_periods_taught
+
+    assigned_subs_count = (
+        FacultyLeaveSubstitution.objects.filter(
+            substitute_teacher=teacher_profile,
+            leave_request__hod_status=ApprovalStatusChoices.APPROVED,
+            date__gte=month_start,
+            date__lte=month_end,
+        )
+        .exclude(leave_request__principal_status=ApprovalStatusChoices.REJECTED)
+        .count()
+    )
+
+    leave_summary = compute_teacher_leave_summary(
+        teacher_profile, month_start=month_start, month_end=month_end
+    )
+    leave_days_taken = leave_summary.get("monthly_leave_days", 0)
+
+    # Track who covered this teacher's periods during leave in this month
+    covered_subs = list(
+        FacultyLeaveSubstitution.objects.filter(
+            leave_request__requester=teacher_profile,
+            leave_request__hod_status=ApprovalStatusChoices.APPROVED,
+            date__gte=month_start,
+            date__lte=month_end,
+        )
+        .exclude(leave_request__principal_status=ApprovalStatusChoices.REJECTED)
+        .select_related("substitute_teacher__user")
+        .order_by("date", "period")
+    )
+
+    by_sub_teacher = {}
+    for sub in covered_subs:
+        st = sub.substitute_teacher
+        if not st or not st.user:
+            continue
+        st_name = st.user.get_full_name() or st.user.username
+        entry = by_sub_teacher.setdefault(
+            st.id,
+            {
+                "teacher_id": st.id,
+                "teacher_name": st_name,
+                "periods_count": 0,
+                "dates": [],
+                "subjects": [],
+            },
+        )
+        entry["periods_count"] += 1
+        d_iso = sub.date.isoformat()
+        if d_iso not in entry["dates"]:
+            entry["dates"].append(d_iso)
+        s_lbl = (sub.subject_name or "").strip()
+        if s_lbl and s_lbl not in entry["subjects"]:
+            entry["subjects"].append(s_lbl)
+
+    substituted_by_summary = sorted(
+        by_sub_teacher.values(),
+        key=lambda x: (-x["periods_count"], x["teacher_name"]),
+    )
+    substituted_by_text = ", ".join(
+        f"{item['teacher_name']} ({item['periods_count']}p)"
+        for item in substituted_by_summary
+    )
+
+    return {
+        "month": month_key,
+        "month_start": month_start.isoformat(),
+        "month_end": month_end.isoformat(),
+        "periods_taught": periods_taught,
+        "regular_periods_taught": regular_periods_taught,
+        "substitution_periods_taught": substitution_periods_taught,
+        "substitution_periods_assigned": assigned_subs_count,
+        "leave_days_taken": leave_days_taken,
+        "leave_periods_covered": len(covered_subs),
+        "substituted_by": substituted_by_text,
+        "substituted_by_summary": substituted_by_summary,
+    }
+
+
+def build_teacher_timetable_schedule(teacher_profile):
+    """
+    Returns deduplicated serialized TimetableSlots for an individual faculty member,
+    combining regular teaching slots, manual slot substitutions, and approved leave substitutions.
+    """
+    if not teacher_profile:
+        return []
+
+    from timetable.serializers import TimetableSlotReadSerializer, PeriodDefinitionSerializer
+
+    day_order = {"MON": 1, "TUE": 2, "WED": 3, "THU": 4, "FRI": 5, "SAT": 6, "SUN": 7}
+    slots_qs = (
+        TimetableSlot.objects.filter(is_active=True)
+        .filter(
+            Q(teacher_assignment__teacher=teacher_profile, teacher_assignment__is_active=True)
+            | Q(substitute_teacher=teacher_profile)
+        )
+        .exclude(teacher_assignment__approval_status="REJECTED")
+        .select_related(
+            "period",
+            "period__academic_year",
+            "classroom",
+            "academic_class__course",
+            "academic_class__academic_year",
+            "teacher_assignment__teacher__user",
+            "teacher_assignment__teacher__department",
+            "teacher_assignment__subject",
+            "teacher_assignment__course_basket_item__course_basket",
+            "course_basket_item__course_basket",
+            "substitute_teacher__user",
+        )
+        .distinct()
+        .order_by("period__day_of_week", "period__period_number", "id")
+    )
+
+    seen_slot_ids = set()
+    seen_cell_keys = set()
+    schedule_items = []
+
+    for slot in slots_qs:
+        if slot.id in seen_slot_ids:
+            continue
+        cell_key = (slot.period_id, slot.academic_class_id)
+        if cell_key in seen_cell_keys:
+            continue
+        seen_slot_ids.add(slot.id)
+        seen_cell_keys.add(cell_key)
+
+        item = TimetableSlotReadSerializer(slot).data
+        is_sub_for_teacher = (slot.substitute_teacher_id == teacher_profile.id) and (
+            not slot.teacher_assignment or slot.teacher_assignment.teacher_id != teacher_profile.id
+        )
+        item["is_substitute"] = is_sub_for_teacher
+        if not is_sub_for_teacher:
+            # Show the teacher's own name rather than masking their slot with someone else's substitute flag
+            item["substitute_teacher"] = None
+        schedule_items.append(item)
+
+    sub_teacher_name = (
+        (teacher_profile.user.get_full_name() or teacher_profile.user.username)
+        if teacher_profile.user
+        else f"Faculty #{teacher_profile.id}"
+    )
+
+    approved_subs = list(
+        FacultyLeaveSubstitution.objects.filter(
+            substitute_teacher=teacher_profile,
+            leave_request__hod_status=ApprovalStatusChoices.APPROVED,
+        )
+        .exclude(leave_request__principal_status=ApprovalStatusChoices.REJECTED)
+        .select_related("leave_request__requester__user")
+        .order_by("date", "period", "id")
+    )
+
+    covered_day_period = set()
+    for it in schedule_items:
+        pd = it.get("period_detail") or {}
+        d_code = str(pd.get("day_of_week") or "").upper()
+        p_num = pd.get("period_number")
+        if it.get("is_substitute") and d_code and p_num:
+            covered_day_period.add((d_code, int(p_num), str(it.get("academic_class_name") or "")))
+
+    for sub in approved_subs:
+        day_code = DAY_TO_CODE.get(sub.date.weekday()) if sub.date else None
+        if not day_code:
+            continue
+        dp_key = (day_code, int(sub.period), str(sub.class_name or ""))
+        if dp_key in covered_day_period:
+            continue
+
+        matched_slot = (
+            TimetableSlot.objects.filter(
+                is_active=True,
+                period__day_of_week=day_code,
+                period__period_number=sub.period,
+                teacher_assignment__teacher=sub.leave_request.requester,
+            )
+            .select_related(
+                "period",
+                "period__academic_year",
+                "classroom",
+                "academic_class__course",
+                "academic_class__academic_year",
+                "teacher_assignment__teacher__user",
+                "teacher_assignment__teacher__department",
+                "teacher_assignment__subject",
+                "teacher_assignment__course_basket_item__course_basket",
+                "course_basket_item__course_basket",
+                "substitute_teacher__user",
+            )
+            .first()
+        )
+
+        if matched_slot and matched_slot.id not in seen_slot_ids:
+            seen_slot_ids.add(matched_slot.id)
+            covered_day_period.add(dp_key)
+            item = TimetableSlotReadSerializer(matched_slot).data
+            item["is_substitute"] = True
+            item["substitute_teacher"] = teacher_profile.id
+            item["substitute_teacher_name"] = sub_teacher_name
+            item["teacher_name"] = sub_teacher_name
+            schedule_items.append(item)
+            continue
+
+        covered_day_period.add(dp_key)
+        pd_obj = (
+            PeriodDefinition.objects.filter(
+                day_of_week=day_code,
+                period_number=sub.period,
+                is_break=False,
+            )
+            .select_related("academic_year")
+            .order_by("-academic_year__is_current", "id")
+            .first()
+        )
+        pd_data = PeriodDefinitionSerializer(pd_obj).data if pd_obj else {
+            "id": None,
+            "day_of_week": day_code,
+            "day_name": CODE_TO_DAY_NAME.get(day_code, day_code),
+            "period_number": sub.period,
+            "start_time": "",
+            "end_time": "",
+            "is_break": False,
+            "name": f"P{sub.period}",
+        }
+
+        subj_name = (sub.subject_name or "").strip()
+        subj_code = ""
+        if subj_name:
+            subj_qs = Subject.objects.filter(name__iexact=subj_name)
+            if teacher_profile.department_id:
+                dept_subj = subj_qs.filter(course__department_id=teacher_profile.department_id).first()
+                subj_obj = dept_subj or subj_qs.first()
+            else:
+                subj_obj = subj_qs.first()
+            if subj_obj:
+                subj_code = subj_obj.code or ""
+
+        schedule_items.append({
+            "id": f"leave-sub-{sub.id}",
+            "period": pd_obj.id if pd_obj else None,
+            "period_detail": pd_data,
+            "slot_type": "CORE",
+            "academic_class_name": sub.class_name or "",
+            "subject_code": subj_code,
+            "subject_name": subj_name or "Substituted Period",
+            "teacher_id": teacher_profile.id,
+            "teacher_name": sub_teacher_name,
+            "is_substitute": True,
+            "substitute_teacher": teacher_profile.id,
+            "substitute_teacher_name": sub_teacher_name,
+            "classroom_number": None,
+            "is_active": True,
+            "substitution_date": sub.date.isoformat() if sub.date else None,
+        })
+
+    schedule_items.sort(
+        key=lambda x: (
+            day_order.get(str((x.get("period_detail") or {}).get("day_of_week") or "").upper(), 99),
+            int((x.get("period_detail") or {}).get("period_number") or 0),
+            str(x.get("academic_class_name") or ""),
+        )
+    )
+    return schedule_items
 
 
 def _resolve_department_policy_map(department_id):
@@ -396,7 +783,119 @@ def compute_teacher_leave_summary(teacher_profile, month_start=None, month_end=N
     }
 
 
-def _get_free_teachers_for_slot(requester_profile, target_date, period_num, exclude_leave_id=None):
+def _format_year_display(year_num):
+    if year_num == 1:
+        return "1st Year"
+    if year_num == 2:
+        return "2nd Year"
+    if year_num == 3:
+        return "3rd Year"
+    if year_num == 4:
+        return "4th Year"
+    return f"Year {year_num}" if year_num else ""
+
+
+def _resolve_assignment_semester_number(ta):
+    if not ta:
+        return None
+    cbi = getattr(ta, "course_basket_item", None)
+    if cbi and getattr(cbi, "course_basket", None) and cbi.course_basket.semester_number:
+        return int(cbi.course_basket.semester_number)
+    sub = getattr(ta, "subject", None)
+    if sub and getattr(sub, "semester_number", None):
+        return int(sub.semester_number)
+    ac = getattr(ta, "academic_class", None)
+    if ac and getattr(ac, "active_semester", None):
+        return int(ac.active_semester)
+    return None
+
+
+def _get_teacher_assigned_subjects_map(teacher_ids):
+    """
+    Batch-loads deduplicated active approved subjects for a collection of TeacherProfile IDs,
+    including accurate semester_number and year_number for each assignment.
+    """
+    clean_ids = {int(tid) for tid in teacher_ids if tid}
+    if not clean_ids:
+        return {}
+
+    tas = (
+        TeacherAssignment.objects.filter(teacher_id__in=clean_ids, is_active=True)
+        .exclude(approval_status="REJECTED")
+        .select_related(
+            "subject",
+            "academic_class__academic_year",
+            "course_basket_item__course_basket",
+        )
+        .order_by("id")
+    )
+
+    by_teacher = {}
+    seen_keys = set()
+    for ta in tas:
+        if not ta.subject:
+            continue
+        dedup_key = (ta.teacher_id, ta.subject_id, ta.academic_class_id)
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+
+        sem_num = _resolve_assignment_semester_number(ta)
+        ac = ta.academic_class
+        yr_num = ((sem_num - 1) // 2 + 1) if sem_num else (ac.year_number if ac else None)
+        yr_display = _format_year_display(yr_num) if yr_num else ""
+        ys_label = (
+            f"{yr_display} · Sem {sem_num}"
+            if (yr_display and sem_num)
+            else (f"Sem {sem_num}" if sem_num else yr_display)
+        )
+        by_teacher.setdefault(ta.teacher_id, []).append(
+            {
+                "subject_id": ta.subject_id,
+                "subject_code": ta.subject.code or "",
+                "subject_name": ta.subject.name or "",
+                "semester_number": sem_num,
+                "year_number": yr_num,
+                "year_display": yr_display,
+                "year_semester_label": ys_label,
+                "academic_class_id": ac.id if ac else None,
+                "class_name": str(ac) if ac else "",
+            }
+        )
+    return by_teacher
+
+
+def _filter_context_subjects(assigned_list, target_semester=None, target_class_id=None):
+    if not assigned_list:
+        return []
+    if target_semester is not None:
+        return [s for s in assigned_list if s.get("semester_number") == int(target_semester)]
+    if target_class_id is not None:
+        return [s for s in assigned_list if s.get("academic_class_id") == int(target_class_id)]
+    return list(assigned_list)
+
+
+def _format_subjects_label(subj_list):
+    seen = set()
+    parts = []
+    for s in subj_list:
+        name = (s.get("subject_name") or "").strip()
+        code = (s.get("subject_code") or "").strip()
+        lbl = f"{name} ({code})" if (name and code) else (name or code)
+        if lbl and lbl not in seen:
+            seen.add(lbl)
+            parts.append(lbl)
+    return ", ".join(parts)
+
+
+def _get_free_teachers_for_slot(
+    requester_profile,
+    target_date,
+    period_num,
+    exclude_leave_id=None,
+    academic_class=None,
+    semester_number=None,
+):
     day_code = DAY_TO_CODE.get(target_date.weekday())
     if not day_code:
         return []
@@ -448,12 +947,21 @@ def _get_free_teachers_for_slot(requester_profile, target_date, period_num, excl
         if s_id:
             busy_ids.add(s_id)
 
-    free_qs = candidates.exclude(pk__in=busy_ids).select_related("user").order_by("user__first_name", "user__last_name")
+    free_list = list(candidates.exclude(pk__in=busy_ids).select_related("user").order_by("user__first_name", "user__last_name"))
+    subj_map = _get_teacher_assigned_subjects_map([tp.id for tp in free_list])
+    target_ac_id = getattr(academic_class, "id", None) if academic_class else None
+
     results = []
-    for tp in free_qs:
+    for tp in free_list:
         user = tp.user
         full_name = (user.get_full_name() or user.username) if user else f"Faculty #{tp.id}"
         user_role = str(getattr(user, "role", "TEACHER") or "TEACHER").upper() if user else "TEACHER"
+        all_subjs = subj_map.get(tp.id, [])
+        ctx_subjs = _filter_context_subjects(
+            all_subjs,
+            target_semester=semester_number,
+            target_class_id=target_ac_id,
+        )
         results.append(
             {
                 "id": tp.id,
@@ -461,15 +969,108 @@ def _get_free_teachers_for_slot(requester_profile, target_date, period_num, excl
                 "name": full_name,
                 "employee_id": tp.employee_id,
                 "role": user_role,
+                "assigned_subjects": all_subjs,
+                "context_subjects": ctx_subjs,
+                "context_subjects_label": _format_subjects_label(ctx_subjs),
             }
         )
     return results
 
 
+def _resolve_sub_record_context(requester_profile, sub, active_slots_by_key=None, hist_slots_by_key=None, requester_tas=None):
+    """
+    Resolves (matched_slot, ac, subject_obj, sem_num, yr_num) accurately from active TimetableSlots,
+    requester's TeacherAssignments, and historical TimetableSlots without mismatched subject/semester fallback.
+    """
+    day_code = DAY_TO_CODE.get(sub.date.weekday(), "") if sub.date else ""
+    req_id = getattr(requester_profile, "id", None)
+
+    matched_slot = None
+    if active_slots_by_key is not None and req_id and day_code:
+        cands = active_slots_by_key.get((req_id, day_code, sub.period), [])
+        if cands:
+            matched_slot = next((c for c in cands if sub.class_name and str(c.academic_class) == sub.class_name), None) or cands[0]
+    elif requester_profile:
+        matched_slot = _find_matching_base_slot(requester_profile, sub.date, sub.period, sub.class_name)
+
+    matched_ta = matched_slot.teacher_assignment if (matched_slot and matched_slot.teacher_assignment) else None
+    raw_name = (sub.subject_name or "").strip().lower()
+
+    if not matched_ta and requester_tas and raw_name:
+        ta_cands = [t for t in requester_tas if t.subject and (t.subject.name or "").strip().lower() == raw_name]
+        if ta_cands:
+            matched_ta = next((t for t in ta_cands if sub.class_name and str(t.academic_class) == sub.class_name), None) or ta_cands[0]
+
+    if not matched_slot and hist_slots_by_key is not None and req_id and day_code:
+        hcands = hist_slots_by_key.get((req_id, day_code, sub.period), [])
+        if hcands:
+            matched_slot = next((c for c in hcands if sub.class_name and str(c.academic_class) == sub.class_name), None) or hcands[0]
+            if not matched_ta and matched_slot.teacher_assignment:
+                matched_ta = matched_slot.teacher_assignment
+
+    ac = None
+    if matched_slot and matched_slot.academic_class:
+        ac = matched_slot.academic_class
+    elif matched_ta and matched_ta.academic_class:
+        ac = matched_ta.academic_class
+
+    subject_obj = None
+    if matched_ta and matched_ta.subject:
+        subject_obj = matched_ta.subject
+    elif matched_slot and matched_slot.course_basket_item and getattr(matched_slot.course_basket_item, "subject", None):
+        subject_obj = matched_slot.course_basket_item.subject
+
+    sem_num = None
+    cbi = None
+    if matched_ta and matched_ta.course_basket_item:
+        cbi = matched_ta.course_basket_item
+    elif matched_slot and matched_slot.course_basket_item:
+        cbi = matched_slot.course_basket_item
+
+    if cbi and getattr(cbi, "course_basket", None) and cbi.course_basket.semester_number:
+        sem_num = int(cbi.course_basket.semester_number)
+    elif subject_obj and getattr(subject_obj, "semester_number", None):
+        sem_num = int(subject_obj.semester_number)
+    elif ac and getattr(ac, "active_semester", None):
+        sem_num = int(ac.active_semester)
+
+    yr_num = ((sem_num - 1) // 2 + 1) if sem_num else (ac.year_number if ac else None)
+    return matched_slot, ac, subject_obj, sem_num, yr_num
+
+
 def _serialize_leave_request(lr, include_free_teachers=False):
     subs = []
+    requester_tas = []
+    hist_slots_by_key = {}
+    if lr.requester_id:
+        requester_tas = list(
+            TeacherAssignment.objects.filter(teacher_id=lr.requester_id, is_active=True)
+            .select_related("subject", "academic_class__academic_year", "course_basket_item__course_basket")
+        )
+        for hs in TimetableSlot.objects.filter(
+            is_active=False,
+            teacher_assignment__teacher_id=lr.requester_id,
+        ).select_related(
+            "period", "academic_class__academic_year", "teacher_assignment__subject", "teacher_assignment__course_basket_item__course_basket"
+        ):
+            if hs.period:
+                hist_slots_by_key.setdefault((lr.requester_id, hs.period.day_of_week, hs.period.period_number), []).append(hs)
+
     for sub in lr.substitutions.select_related("substitute_teacher__user").order_by("date", "period"):
         day_code = DAY_TO_CODE.get(sub.date.weekday(), "")
+        matched_slot, ac, subject_obj, sem_num, yr_num = _resolve_sub_record_context(
+            lr.requester, sub, hist_slots_by_key=hist_slots_by_key, requester_tas=requester_tas
+        )
+        yr_display = _format_year_display(yr_num) if yr_num else ""
+        ys_label = (
+            f"{yr_display} · Sem {sem_num}"
+            if (yr_display and sem_num)
+            else (f"Sem {sem_num}" if sem_num else yr_display)
+        )
+        resolved_sub_name = (sub.subject_name or "").strip() or (subject_obj.name.strip() if subject_obj and subject_obj.name else "")
+        resolved_sub_code = (subject_obj.code.strip() if subject_obj and getattr(subject_obj, "code", None) else "")
+        resolved_cls_name = (sub.class_name or "").strip() or (str(ac) if ac else "")
+
         sub_item = {
             "id": sub.id,
             "date": sub.date.isoformat(),
@@ -477,8 +1078,13 @@ def _serialize_leave_request(lr, include_free_teachers=False):
             "day_name": CODE_TO_DAY_NAME.get(day_code, day_code),
             "period": sub.period,
             "slot_key": sub.slot_key,
-            "subject_name": sub.subject_name,
-            "class_name": sub.class_name,
+            "subject_name": resolved_sub_name,
+            "subject_code": resolved_sub_code,
+            "class_name": resolved_cls_name,
+            "year_number": yr_num,
+            "year_display": yr_display,
+            "semester_number": sem_num,
+            "year_semester_label": ys_label,
             "substitute_teacher_id": sub.substitute_teacher_id,
             "teacher_name": (
                 (sub.substitute_teacher.user.get_full_name() or sub.substitute_teacher.user.username)
@@ -490,7 +1096,12 @@ def _serialize_leave_request(lr, include_free_teachers=False):
         }
         if include_free_teachers and lr.requester:
             sub_item["free_teachers"] = _get_free_teachers_for_slot(
-                lr.requester, sub.date, sub.period, exclude_leave_id=lr.id
+                lr.requester,
+                sub.date,
+                sub.period,
+                exclude_leave_id=lr.id,
+                academic_class=ac,
+                semester_number=sem_num,
             )
         subs.append(sub_item)
 
@@ -560,12 +1171,34 @@ def _apply_hod_approval_effects(leave_request, hod_user):
             f"(Period {sub.period})"
             + (f" for {detail_text}." if detail_text else ".")
         )
-        _send_notification(
-            recipient=sub.substitute_teacher.user,
-            sender=hod_user,
+        # Clear any stale unassigned/superseded substitute notification for the same date & period
+        Notification.objects.filter(
+            notification_type=Notification.NotificationType.SYSTEM,
             title="Substitute Class Assigned",
-            message=msg,
-        )
+            is_read=False,
+            message__icontains=sub.date.isoformat(),
+        ).filter(
+            message__icontains=f"(Period {sub.period})"
+        ).exclude(
+            recipient=sub.substitute_teacher.user
+        ).update(is_read=True)
+
+        existing_sub_notif = Notification.objects.filter(
+            recipient=sub.substitute_teacher.user,
+            notification_type=Notification.NotificationType.SYSTEM,
+            title="Substitute Class Assigned",
+            is_read=False,
+            message__icontains=sub.date.isoformat(),
+        ).filter(message__icontains=f"(Period {sub.period})").exists()
+
+        if not existing_sub_notif:
+            _send_notification(
+                recipient=sub.substitute_teacher.user,
+                sender=hod_user,
+                title="Substitute Class Assigned",
+                message=msg,
+                due_date=sub.date,
+            )
 
         sub_name = (
             sub.substitute_teacher.user.get_full_name() or sub.substitute_teacher.user.username
@@ -578,8 +1211,16 @@ def _apply_hod_approval_effects(leave_request, hod_user):
         sub.notified_at = now
         sub.save(update_fields=["timetable_synced", "notified_at"])
 
-    # Notify requesting teacher of HOD approval and confirmed substitutes
+    # Clear pending HOD leave-request alerts for this leave once approved
     if leave_request.requester and leave_request.requester.user:
+        req_user = leave_request.requester.user
+        Notification.objects.filter(
+            sender=req_user,
+            notification_type=Notification.NotificationType.SYSTEM,
+            title="New Faculty Leave Request",
+            is_read=False,
+        ).update(is_read=True)
+
         sub_detail = (
             " Confirmed substitutes: " + "; ".join(confirmed_summary)
             if confirmed_summary
@@ -593,6 +1234,7 @@ def _apply_hod_approval_effects(leave_request, hod_user):
                 f"Your {leave_request.get_leave_type_display()} from {leave_request.from_date} "
                 f"to {leave_request.to_date} has been approved by HOD.{sub_detail}"
             ),
+            due_date=leave_request.to_date,
         )
 
 
@@ -659,7 +1301,14 @@ class FacultyLeaveAffectedPeriodsView(APIView):
                 Q(teacher_assignment__teacher=profile, teacher_assignment__is_active=True) |
                 Q(substitute_teacher=profile)
             )
-            .select_related("period", "academic_class", "teacher_assignment__subject", "classroom")
+            .select_related(
+                "period",
+                "academic_class__academic_year",
+                "teacher_assignment__subject",
+                "teacher_assignment__course_basket_item__course_basket",
+                "course_basket_item__course_basket",
+                "classroom",
+            )
             .order_by("period__period_number")
         )
         for slot in user_slots:
@@ -683,6 +1332,19 @@ class FacultyLeaveAffectedPeriodsView(APIView):
                     else None
                 )
                 ac = slot.academic_class
+                sem_num = _resolve_assignment_semester_number(slot.teacher_assignment)
+                if sem_num is None and slot.course_basket_item and getattr(slot.course_basket_item, "course_basket", None):
+                    sem_num = slot.course_basket_item.course_basket.semester_number
+                if sem_num is None and ac:
+                    sem_num = ac.active_semester
+                yr_num = ((int(sem_num) - 1) // 2 + 1) if sem_num else (ac.year_number if ac else None)
+                yr_display = _format_year_display(yr_num) if yr_num else ""
+                ys_label = (
+                    f"{yr_display} · Sem {sem_num}"
+                    if (yr_display and sem_num)
+                    else (f"Sem {sem_num}" if sem_num else yr_display)
+                )
+
                 start_str = slot.period.start_time.strftime("%H:%M") if slot.period.start_time else ""
                 end_str = slot.period.end_time.strftime("%H:%M") if slot.period.end_time else ""
                 periods.append(
@@ -701,8 +1363,18 @@ class FacultyLeaveAffectedPeriodsView(APIView):
                         "subject_name": sub.name if sub else "",
                         "class_id": ac.id if ac else None,
                         "class_name": str(ac) if ac else "",
+                        "year_number": yr_num,
+                        "year_display": yr_display,
+                        "semester_number": sem_num,
+                        "year_semester_label": ys_label,
                         "classroom": slot.classroom.room_number if slot.classroom else "",
-                        "free_teachers": _get_free_teachers_for_slot(profile, day, p_num),
+                        "free_teachers": _get_free_teachers_for_slot(
+                            profile,
+                            day,
+                            p_num,
+                            academic_class=ac,
+                            semester_number=sem_num,
+                        ),
                     }
                 )
 
@@ -851,6 +1523,7 @@ class FacultyLeaveRequestsView(APIView):
                             f"{requester_name} requested {lr.get_leave_type_display()} "
                             f"({lr.days} day(s), {lr.from_date} to {lr.to_date})."
                         ),
+                        due_date=lr.to_date,
                     )
 
         return Response(_serialize_leave_request(lr, include_free_teachers=True), status=status.HTTP_201_CREATED)
@@ -892,6 +1565,12 @@ class FacultyLeaveHodActionView(APIView):
                 lr.save()
                 _clear_leave_substitutions_from_timetable(lr)
                 if lr.requester and lr.requester.user:
+                    Notification.objects.filter(
+                        sender=lr.requester.user,
+                        notification_type=Notification.NotificationType.SYSTEM,
+                        title="New Faculty Leave Request",
+                        is_read=False,
+                    ).update(is_read=True)
                     _send_notification(
                         recipient=lr.requester.user,
                         sender=request.user,
@@ -900,6 +1579,7 @@ class FacultyLeaveHodActionView(APIView):
                             f"Your {lr.get_leave_type_display()} ({lr.from_date} to {lr.to_date}) "
                             f"was rejected by HOD."
                         ),
+                        due_date=lr.to_date,
                     )
                 return Response(_serialize_leave_request(lr, include_free_teachers=True), status=status.HTTP_200_OK)
 
@@ -965,6 +1645,7 @@ class FacultyLeaveHodActionView(APIView):
                         f"Leave request #{lr.id} for {req_name} "
                         f"({lr.from_date} to {lr.to_date}) is approved by HOD and awaiting Principal approval."
                     ),
+                    due_date=lr.to_date,
                 )
 
         return Response(_serialize_leave_request(lr, include_free_teachers=True), status=status.HTTP_200_OK)
@@ -1019,15 +1700,15 @@ class FacultyLeaveHodSummaryView(APIView):
     def get(self, request):
         role = str(getattr(request.user, "role", "") or "").upper()
         is_admin = role == "ADMIN" or request.user.is_superuser
-        if role != "HOD" and not is_admin:
-            return Response({"detail": "Only HOD can access department leave analytics."}, status=status.HTTP_403_FORBIDDEN)
+        if role not in ("HOD", "PRINCIPAL") and not is_admin:
+            return Response({"detail": "Only HOD, Principal, or Admin can access department leave analytics."}, status=status.HTTP_403_FORBIDDEN)
 
         month_param = request.query_params.get("month")
         year_param = request.query_params.get("year")
         month_start, month_end, month_key = _parse_month_bounds(month_param, year_param)
 
         dept_ids = set()
-        if not is_admin:
+        if role == "HOD" and not is_admin:
             dept_ids = _resolve_user_hod_department_ids(request.user)
             if not dept_ids:
                 return Response({"detail": "HOD Department not assigned."}, status=status.HTTP_403_FORBIDDEN)
@@ -1056,6 +1737,9 @@ class FacultyLeaveHodSummaryView(APIView):
         for tp in teachers_qs:
             lsum = compute_teacher_leave_summary(tp, month_start=month_start, month_end=month_end)
             wh = compute_teacher_working_hours(tp)
+            monthly_wl = compute_teacher_monthly_workload_and_leave(
+                tp, month_param=month_param, year_param=year_param
+            )
             user = tp.user
             full_name = (user.get_full_name() or user.username) if user else f"Faculty #{tp.id}"
 
@@ -1077,6 +1761,7 @@ class FacultyLeaveHodSummaryView(APIView):
                     "designation": getattr(tp, "designation", "") or ("HOD" if user and user.role == "HOD" else "Faculty"),
                     **lsum,
                     "working_hours": wh,
+                    "monthly_workload": monthly_wl,
                 }
             )
 
@@ -1323,3 +2008,482 @@ class FacultyLeaveSubstitutionsUpdateView(APIView):
             serialized = _serialize_leave_request(lr, include_free_teachers=True)
 
         return Response(serialized, status=status.HTTP_200_OK)
+
+
+def _format_year_display(year_num):
+    if year_num == 1:
+        return "1st Year"
+    if year_num == 2:
+        return "2nd Year"
+    if year_num == 3:
+        return "3rd Year"
+    if year_num == 4:
+        return "4th Year"
+    return f"Year {year_num}" if year_num else ""
+
+
+class FacultySubstitutionListView(APIView):
+    """
+    GET /api/v1/faculty/substitutions/?scope=SUBJECT_TEACHER|CLASS_TEACHER|HOD|PRINCIPAL
+    Returns deduplicated substitution records strictly scoped to the caller's authorized role,
+    department/class assignment, and Admin-enabled Year & Semester governance.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def _resolve_class_teacher_classes(self, user, profile=None):
+        cls_ids = set(
+            ClassTeacherAssignment.objects.filter(faculty=user).values_list("academic_class_id", flat=True)
+        )
+        if profile:
+            cls_ids |= set(
+                AcademicClass.objects.filter(class_teacher=profile, is_active=True).values_list("id", flat=True)
+            )
+        if not cls_ids:
+            return []
+        return list(
+            AcademicClass.objects.filter(id__in=cls_ids, is_active=True)
+            .select_related("course__department", "academic_year")
+            .order_by("year_number", "id")
+        )
+
+    def get(self, request):
+        user = request.user
+        role = str(getattr(user, "role", "") or "").upper()
+        is_admin = role == "ADMIN" or user.is_superuser
+
+        if role in ["STUDENT", "PARENT"] and not is_admin:
+            return Response(
+                {"detail": "Students and parents cannot access faculty substitution records."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        req_scope = str(request.query_params.get("scope") or "").upper().strip()
+        if not req_scope:
+            if role == "PRINCIPAL":
+                req_scope = "PRINCIPAL"
+            elif role == "HOD":
+                req_scope = "HOD"
+            elif role in ["TEACHER", "ADMIN"] or is_admin:
+                req_scope = "SUBJECT_TEACHER"
+            else:
+                return Response({"detail": "Unauthorized role for substitution access."}, status=status.HTTP_403_FORBIDDEN)
+
+        if req_scope not in ["SUBJECT_TEACHER", "CLASS_TEACHER", "HOD", "PRINCIPAL"]:
+            return Response({"detail": "Invalid substitution scope."}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Enforce strict RBAC per requested scope
+        if req_scope == "PRINCIPAL" and role != "PRINCIPAL" and not is_admin:
+            return Response({"detail": "Only Principal can access institutional substitutions."}, status=status.HTTP_403_FORBIDDEN)
+        if req_scope == "HOD" and role != "HOD" and not is_admin:
+            return Response({"detail": "Only HOD can access department substitutions."}, status=status.HTTP_403_FORBIDDEN)
+        if req_scope in ["SUBJECT_TEACHER", "CLASS_TEACHER"] and role not in ["TEACHER", "HOD", "ADMIN"] and not is_admin:
+            return Response({"detail": "Only faculty can access this substitution view."}, status=status.HTTP_403_FORBIDDEN)
+
+        profile = _get_teacher_profile(user) if req_scope in ["SUBJECT_TEACHER", "CLASS_TEACHER", "HOD"] else None
+        if req_scope == "SUBJECT_TEACHER" and not profile and not is_admin:
+            return Response({"detail": "Active faculty profile not found."}, status=status.HTTP_403_FORBIDDEN)
+
+        hod_dept_ids = set()
+        if req_scope == "HOD" and not is_admin:
+            hod_dept_ids = _resolve_user_hod_department_ids(user)
+            if not hod_dept_ids:
+                return Response({"detail": "HOD Department not assigned."}, status=status.HTTP_403_FORBIDDEN)
+
+        ct_classes = []
+        ct_class_ids = set()
+        if req_scope == "CLASS_TEACHER":
+            ct_classes = self._resolve_class_teacher_classes(user, profile=profile)
+            ct_class_ids = {c.id for c in ct_classes}
+            if not ct_class_ids and not is_admin:
+                return Response(
+                    {"detail": "Only assigned Class Teachers can access class substitution records."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+        # Preload active classes for name/semester/Admin governance resolution
+        all_classes = list(
+            AcademicClass.objects.filter(is_active=True)
+            .select_related("course__department", "academic_year")
+            .order_by("year_number", "academic_year__start_date", "id")
+        )
+        classes_by_id = {c.id: c for c in all_classes}
+        classes_by_str = {str(c): c for c in all_classes}
+        enabled_sems_by_class_id = {
+            c.id: get_admin_enabled_semesters_for_class(c, role_key=req_scope)
+            for c in all_classes
+        }
+
+        dept_filter_param = request.query_params.get("department_id")
+        selected_dept_id = int(dept_filter_param) if dept_filter_param and str(dept_filter_param).isdigit() else None
+
+        # Determine which classes generate Admin-enabled Year & Semester filter options
+        if req_scope == "HOD":
+            gov_classes = [c for c in all_classes if is_admin or (c.course and c.course.department_id in hod_dept_ids)]
+        elif req_scope == "CLASS_TEACHER":
+            gov_classes = ct_classes if ct_classes else all_classes
+        elif req_scope == "PRINCIPAL":
+            gov_classes = [
+                c for c in all_classes
+                if not selected_dept_id or (c.course and c.course.department_id == selected_dept_id)
+            ]
+        else:
+            taught_ids = set()
+            if profile:
+                taught_ids = set(
+                    TeacherAssignment.objects.filter(teacher=profile, is_active=True).values_list("academic_class_id", flat=True)
+                ) | set(
+                    TimetableSlot.objects.filter(
+                        is_active=True
+                    ).filter(
+                        Q(teacher_assignment__teacher=profile) | Q(substitute_teacher=profile)
+                    ).values_list("academic_class_id", flat=True)
+                )
+            if taught_ids:
+                gov_classes = [c for c in all_classes if c.id in taught_ids]
+            elif profile and profile.department_id:
+                gov_classes = [c for c in all_classes if c.course and c.course.department_id == profile.department_id]
+            else:
+                gov_classes = []
+
+        year_sem_map = {}
+        for ac in gov_classes:
+            enabled_sems = enabled_sems_by_class_id.get(ac.id, [])
+            for sem_num in enabled_sems:
+                yr_num = ac.year_number or ((int(sem_num) - 1) // 2 + 1)
+                key = f"{yr_num}-{sem_num}"
+                if key not in year_sem_map:
+                    yr_label = _format_year_display(yr_num)
+                    year_sem_map[key] = {
+                        "key": key,
+                        "year_number": yr_num,
+                        "year_display": yr_label,
+                        "semester_number": int(sem_num),
+                        "label": f"{yr_label} · Sem {sem_num}",
+                    }
+
+        enabled_year_semesters = sorted(
+            year_sem_map.values(),
+            key=lambda x: (x["year_number"], x["semester_number"]),
+        )
+
+        # Query substitutions scoped to role
+        subs_qs = (
+            FacultyLeaveSubstitution.objects.select_related(
+                "leave_request__requester__user",
+                "leave_request__requester__department",
+                "substitute_teacher__user",
+                "substitute_teacher__department",
+            )
+            .order_by("-date", "period", "-id")
+        )
+
+        if req_scope == "SUBJECT_TEACHER":
+            if profile:
+                subs_qs = subs_qs.filter(Q(substitute_teacher=profile) | Q(leave_request__requester=profile))
+            else:
+                subs_qs = subs_qs.none()
+        elif req_scope == "HOD" and not is_admin:
+            subs_qs = subs_qs.filter(
+                Q(leave_request__requester__department_id__in=hod_dept_ids)
+                | Q(substitute_teacher__department_id__in=hod_dept_ids)
+            )
+        elif req_scope == "PRINCIPAL" and selected_dept_id:
+            subs_qs = subs_qs.filter(
+                Q(leave_request__requester__department_id=selected_dept_id)
+                | Q(substitute_teacher__department_id=selected_dept_id)
+            )
+
+        sub_rows = list(subs_qs)
+
+        # Preload active & historical TimetableSlots, requester TeacherAssignments, and Subjects in bulk
+        requester_ids = {s.leave_request.requester_id for s in sub_rows if s.leave_request and s.leave_request.requester_id}
+        slot_lookup = {}
+        hist_slot_lookup = {}
+        requester_tas_by_tid = {}
+        if requester_ids:
+            rel_slots = (
+                TimetableSlot.objects.filter(
+                    Q(teacher_assignment__teacher_id__in=requester_ids, teacher_assignment__is_active=True)
+                    | Q(substitute_teacher_id__in=requester_ids)
+                )
+                .select_related(
+                    "period",
+                    "academic_class__course__department",
+                    "academic_class__academic_year",
+                    "teacher_assignment__subject",
+                    "teacher_assignment__course_basket_item__course_basket",
+                    "course_basket_item__subject",
+                    "course_basket_item__course_basket",
+                )
+            )
+            for ts in rel_slots:
+                if not ts.period:
+                    continue
+                target_dict = slot_lookup if ts.is_active else hist_slot_lookup
+                t_ids = set()
+                if ts.teacher_assignment and ts.teacher_assignment.teacher_id in requester_ids:
+                    t_ids.add(ts.teacher_assignment.teacher_id)
+                if ts.substitute_teacher_id in requester_ids:
+                    t_ids.add(ts.substitute_teacher_id)
+                for tid in t_ids:
+                    target_dict.setdefault((tid, ts.period.day_of_week, ts.period.period_number), []).append(ts)
+
+            for ta in TeacherAssignment.objects.filter(
+                teacher_id__in=requester_ids, is_active=True
+            ).select_related("subject", "academic_class__academic_year", "course_basket_item__course_basket"):
+                requester_tas_by_tid.setdefault(ta.teacher_id, []).append(ta)
+
+        subjects_by_key = {}
+        for subj in Subject.objects.select_related("course__department").all():
+            if subj.name:
+                dept_id_key = subj.course.department_id if subj.course else None
+                subjects_by_key.setdefault((dept_id_key, subj.name.strip().lower(), subj.semester_number), subj)
+                subjects_by_key.setdefault((dept_id_key, subj.name.strip().lower(), None), subj)
+                subjects_by_key.setdefault((None, subj.name.strip().lower(), None), subj)
+
+        # Filter parameters
+        direction_param = str(request.query_params.get("direction") or "ALL").upper().strip()
+        faculty_filter = request.query_params.get("faculty_id")
+        date_filter = str(request.query_params.get("date") or "").strip()
+        status_filter = str(request.query_params.get("status") or "").upper().strip()
+        year_param = request.query_params.get("year_number")
+        sem_param = request.query_params.get("semester_number")
+        ys_param = str(request.query_params.get("year_semester") or "").strip()
+        class_filter = request.query_params.get("academic_class_id")
+        search_param = str(request.query_params.get("search") or "").strip().lower()
+
+        if ys_param and "-" in ys_param:
+            parts = ys_param.split("-", 1)
+            if parts[0].isdigit():
+                year_param = parts[0]
+            if parts[1].isdigit():
+                sem_param = parts[1]
+
+        seen_sub_ids = set()
+        seen_logical_keys = set()
+        base_items = []
+
+        for sub in sub_rows:
+            if sub.id in seen_sub_ids:
+                continue
+            lr = sub.leave_request
+            if not lr or not lr.requester:
+                continue
+
+            logical_key = (lr.id, sub.date, sub.period)
+            if logical_key in seen_logical_keys:
+                continue
+
+            day_code = DAY_TO_CODE.get(sub.date.weekday(), "") if sub.date else ""
+            matched_slot, ac_resolved, subject_obj, sem_num, yr_num = _resolve_sub_record_context(
+                lr.requester,
+                sub,
+                active_slots_by_key=slot_lookup,
+                hist_slots_by_key=hist_slot_lookup,
+                requester_tas=requester_tas_by_tid.get(lr.requester_id, []),
+            )
+
+            ac = ac_resolved or classes_by_str.get((sub.class_name or "").strip())
+            if ac and ac.id in classes_by_id:
+                ac = classes_by_id[ac.id]
+
+            # Class Teacher strict class scoping
+            if req_scope == "CLASS_TEACHER" and not is_admin:
+                if not ac or ac.id not in ct_class_ids:
+                    continue
+
+            if sem_num is None and ac:
+                enabled_for_ac = enabled_sems_by_class_id.get(ac.id, [])
+                if ac.active_semester and ac.active_semester in enabled_for_ac:
+                    sem_num = ac.active_semester
+                elif enabled_for_ac:
+                    sem_num = enabled_for_ac[-1]
+                elif ac.active_semester:
+                    sem_num = ac.active_semester
+
+            # Enforce Admin governance: hide substitutions tied to a batch/class completely disabled by Admin
+            if ac:
+                allowed_sems = enabled_sems_by_class_id.get(ac.id, [])
+                if not allowed_sems and ac.active_semesters == []:
+                    continue
+
+            yr_num = ((int(sem_num) - 1) // 2 + 1) if sem_num else (ac.year_number if ac else None)
+            yr_display = _format_year_display(yr_num) if yr_num else ""
+            year_sem_label = (
+                f"{yr_display} · Sem {sem_num}"
+                if (yr_display and sem_num)
+                else (f"Sem {sem_num}" if sem_num else (yr_display or ""))
+            )
+
+            raw_sub_name = (sub.subject_name or "").strip()
+            req_dept = lr.requester.department
+            if not subject_obj and raw_sub_name:
+                dept_id_lookup = req_dept.id if req_dept else None
+                subject_obj = (
+                    subjects_by_key.get((dept_id_lookup, raw_sub_name.lower(), sem_num))
+                    or subjects_by_key.get((dept_id_lookup, raw_sub_name.lower(), None))
+                    or subjects_by_key.get((None, raw_sub_name.lower(), None))
+                )
+
+            resolved_sub_name = raw_sub_name or (subject_obj.name.strip() if subject_obj and subject_obj.name else "")
+            resolved_sub_code = subject_obj.code.strip() if subject_obj and getattr(subject_obj, "code", None) else ""
+            resolved_class_name = (sub.class_name or "").strip() or (str(ac) if ac else "")
+
+            req_user = lr.requester.user
+            absent_faculty_name = (req_user.get_full_name() or req_user.username) if req_user else ""
+            sub_user = sub.substitute_teacher.user if sub.substitute_teacher else None
+            sub_teacher_name = (sub_user.get_full_name() or sub_user.username) if sub_user else None
+
+            # Direction classification for SUBJECT_TEACHER
+            is_received = bool(profile and sub.substitute_teacher_id == profile.id)
+            is_sent = bool(profile and lr.requester_id == profile.id)
+
+            # Exclude rejected leaves from a substitute teacher's Received duties
+            if req_scope == "SUBJECT_TEACHER" and is_received and not is_sent:
+                if lr.hod_status == ApprovalStatusChoices.REJECTED or lr.principal_status == ApprovalStatusChoices.REJECTED:
+                    continue
+
+            seen_sub_ids.add(sub.id)
+            seen_logical_keys.add(logical_key)
+
+            # Apply Year & Semester / Date / Class / Faculty / Status / Search filters (before direction split so card counts reflect filters)
+            if year_param and str(year_param).isdigit() and yr_num != int(year_param):
+                continue
+            if sem_param and str(sem_param).isdigit() and sem_num != int(sem_param):
+                continue
+            if class_filter and str(class_filter).isdigit() and (not ac or ac.id != int(class_filter)):
+                continue
+            if date_filter and (not sub.date or sub.date.isoformat() != date_filter):
+                continue
+            if faculty_filter and str(faculty_filter).isdigit():
+                fid = int(faculty_filter)
+                if lr.requester_id != fid and sub.substitute_teacher_id != fid:
+                    continue
+            if status_filter and status_filter != "ALL":
+                if lr.hod_status != status_filter:
+                    continue
+            if search_param:
+                haystack = " ".join([
+                    absent_faculty_name,
+                    sub_teacher_name or "",
+                    resolved_sub_name,
+                    resolved_sub_code,
+                    resolved_class_name,
+                    year_sem_label,
+                    req_dept.name if req_dept else "",
+                ]).lower()
+                if search_param not in haystack:
+                    continue
+
+            if lr.hod_status == ApprovalStatusChoices.REJECTED or lr.principal_status == ApprovalStatusChoices.REJECTED:
+                status_label = "Rejected"
+            elif lr.hod_status == ApprovalStatusChoices.APPROVED:
+                status_label = "Approved"
+            else:
+                status_label = "Pending"
+
+            item_dict = {
+                "id": sub.id,
+                "leave_request_id": lr.id,
+                "date": sub.date.isoformat() if sub.date else None,
+                "from_date": lr.from_date.isoformat() if lr.from_date else None,
+                "to_date": lr.to_date.isoformat() if lr.to_date else None,
+                "days": lr.days,
+                "day_code": day_code,
+                "day_name": CODE_TO_DAY_NAME.get(day_code, day_code),
+                "period": sub.period,
+                "slot_key": sub.slot_key,
+                "academic_class_id": ac.id if ac else None,
+                "class_name": resolved_class_name,
+                "year_number": yr_num,
+                "year_display": yr_display,
+                "semester_number": sem_num,
+                "year_semester_label": year_sem_label,
+                "department_id": req_dept.id if req_dept else None,
+                "department_name": req_dept.name if req_dept else "",
+                "department_code": req_dept.code if req_dept else "",
+                "absent_faculty_id": lr.requester_id,
+                "absent_faculty_name": absent_faculty_name,
+                "substitute_teacher_id": sub.substitute_teacher_id,
+                "substitute_teacher_name": sub_teacher_name,
+                "subject_name": resolved_sub_name,
+                "subject_code": resolved_sub_code,
+                "hod_status": lr.hod_status,
+                "principal_status": lr.principal_status,
+                "status_label": status_label,
+                "leave_type": lr.leave_type,
+                "leave_type_label": lr.get_leave_type_display(),
+                "timetable_synced": sub.timetable_synced,
+                "is_received": is_received,
+                "is_sent": is_sent,
+                "direction": "RECEIVED" if (is_received and not is_sent) else ("SENT" if (is_sent and not is_received) else ("BOTH" if (is_received and is_sent) else req_scope)),
+            }
+
+            if req_scope == "HOD" and lr.hod_status != ApprovalStatusChoices.REJECTED:
+                item_dict["free_teachers"] = _get_free_teachers_for_slot(
+                    lr.requester,
+                    sub.date,
+                    sub.period,
+                    exclude_leave_id=lr.id,
+                    academic_class=ac,
+                    semester_number=sem_num,
+                )
+
+            base_items.append(item_dict)
+
+        received_count = sum(1 for it in base_items if it["is_received"])
+        sent_count = sum(1 for it in base_items if it["is_sent"])
+
+        if req_scope == "SUBJECT_TEACHER":
+            if direction_param == "RECEIVED":
+                final_items = [it for it in base_items if it["is_received"]]
+            elif direction_param == "SENT":
+                final_items = [it for it in base_items if it["is_sent"]]
+            else:
+                final_items = base_items
+        else:
+            final_items = base_items
+
+        payload = {
+            "scope": req_scope,
+            "items": final_items,
+            "counts": {
+                "total": len(final_items),
+                "received": received_count,
+                "sent": sent_count,
+                "approved": sum(1 for it in final_items if it["hod_status"] == ApprovalStatusChoices.APPROVED),
+                "pending": sum(1 for it in final_items if it["hod_status"] == ApprovalStatusChoices.PENDING),
+                "unassigned": sum(1 for it in final_items if not it["substitute_teacher_id"]),
+            },
+            "enabled_year_semesters": enabled_year_semesters,
+        }
+
+        if req_scope == "HOD":
+            fac_qs = TeacherProfile.objects.filter(is_active=True).select_related("user")
+            if not is_admin:
+                fac_qs = fac_qs.filter(department_id__in=hod_dept_ids)
+            fac_list = list(fac_qs.order_by("user__first_name", "user__last_name", "id"))
+            fac_subj_map = _get_teacher_assigned_subjects_map([tp.id for tp in fac_list])
+            payload["faculty_options"] = [
+                {
+                    "id": tp.id,
+                    "full_name": (tp.user.get_full_name() or tp.user.username) if tp.user else f"Faculty #{tp.id}",
+                    "employee_id": tp.employee_id,
+                    "assigned_subjects": fac_subj_map.get(tp.id, []),
+                }
+                for tp in fac_list
+            ]
+
+        if req_scope == "PRINCIPAL":
+            payload["departments"] = [
+                {"id": d.id, "name": d.name, "code": d.code}
+                for d in Department.objects.filter(is_active=True).order_by("name")
+            ]
+
+        if req_scope == "CLASS_TEACHER":
+            payload["class_teacher_classes"] = [
+                {"id": c.id, "name": str(c)}
+                for c in ct_classes
+            ]
+
+        return Response(payload, status=status.HTTP_200_OK)

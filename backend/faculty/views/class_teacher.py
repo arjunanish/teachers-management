@@ -26,7 +26,7 @@ from students.models import (
 from notifications.models import Notification
 
 from ..models import SubjectNote, TeacherProfile, TeacherAssignment, ClassTeacherAssignment
-from .utils import resolve_safe_hod_department
+from .utils import resolve_safe_hod_department, resolve_active_class_for_class_teacher
 
 
 class TeacherPendingApprovalsView(APIView):
@@ -34,36 +34,65 @@ class TeacherPendingApprovalsView(APIView):
 
     def get_teacher_context(self, user):
         profile = TeacherProfile.objects.filter(user=user).select_related('department').first()
-        ct_class = None
-        if profile:
-            ct_class = AcademicClass.objects.filter(class_teacher=profile, is_active=True).first()
-            if not ct_class:
-                ct_class = AcademicClass.objects.filter(department=profile.department, is_active=True).first()
-        if not ct_class:
-            ct_class = AcademicClass.objects.first()
+        ct_class = resolve_active_class_for_class_teacher(user, profile)
+        if not ct_class and user.role == CustomUser.Role.HOD:
+            dept = resolve_safe_hod_department(user)
+            if dept:
+                ct_class = AcademicClass.objects.filter(
+                    course__department=dept, is_active=True, academic_year__is_archived=False
+                ).order_by('-year_number', '-id').first()
+        elif not ct_class and user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            ct_class = AcademicClass.objects.filter(
+                is_active=True, academic_year__is_archived=False
+            ).order_by('-id').first()
         return profile, ct_class
 
     def get(self, request):
         user = request.user
+        if user.role not in [
+            CustomUser.Role.TEACHER,
+            CustomUser.Role.HOD,
+            CustomUser.Role.ADMIN,
+            CustomUser.Role.PRINCIPAL,
+        ]:
+            raise PermissionDenied("You are not authorized to view class teacher approvals.")
+
         profile, ct_class = self.get_teacher_context(user)
-        ct_classes = AcademicClass.objects.filter(
-            Q(class_teacher=profile) | Q(class_teacher_mapping__faculty=user),
-            is_active=True
-        ).distinct()
-        if not ct_classes.exists() and profile and profile.department:
-            ct_classes = AcademicClass.objects.filter(department=profile.department, is_active=True)
-        if not ct_classes.exists() and ct_class:
-            ct_classes = AcademicClass.objects.filter(id=ct_class.id)
+        if user.role == CustomUser.Role.HOD:
+            dept = resolve_safe_hod_department(user)
+            ct_classes = AcademicClass.objects.filter(
+                course__department=dept, is_active=True, academic_year__is_archived=False
+            ) if dept else AcademicClass.objects.none()
+        elif user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            ct_classes = AcademicClass.objects.filter(is_active=True, academic_year__is_archived=False)
+        elif ct_class:
+            ct_classes = AcademicClass.objects.filter(
+                course_id=ct_class.course_id,
+                academic_year_id=ct_class.academic_year_id,
+                is_active=True,
+            )
+        else:
+            ct_classes = AcademicClass.objects.none()
 
-        class_label = str(ct_classes.first()) if ct_classes.exists() else (str(ct_class) if ct_class else "BCA · Semester 3 A")
+        class_label = str(ct_class) if ct_class else ""
 
-        leave_qs = StudentLeaveRequest.objects.all().select_related(
+        if not ct_classes.exists():
+            return Response({
+                "class_name": class_label,
+                "leave_requests": [],
+                "leave_history": [],
+                "registered_students": [],
+                "registered_history": [],
+                "pending_count": 0,
+            }, status=status.HTTP_200_OK)
+
+        leave_qs = StudentLeaveRequest.objects.filter(
+            enrollment__academic_class__in=ct_classes
+        ).select_related(
             'enrollment__student__user',
             'enrollment__academic_class',
             'reviewed_by'
         )
-        if ct_classes.exists():
-            leave_qs = leave_qs.filter(enrollment__academic_class__in=ct_classes)
 
         leave_requests = []
         leave_history = []
@@ -477,11 +506,7 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
             dept = resolve_safe_hod_department(user)
             return AcademicClass.objects.filter(course__department=dept, is_active=True).first() if dept else None
         elif user.role == CustomUser.Role.TEACHER:
-            ct_assign = ClassTeacherAssignment.objects.filter(faculty=user, academic_class__is_active=True).first()
-            if ct_assign:
-                return ct_assign.academic_class
-            tp = TeacherProfile.objects.filter(user=user).first()
-            return AcademicClass.objects.filter(class_teacher=tp, is_active=True).first() if tp else None
+            return resolve_active_class_for_class_teacher(user)
 
         return None
 
@@ -818,14 +843,7 @@ class TeacherNotesViewSet(viewsets.ModelViewSet):
         return None
 
     def get_teacher_class(self, user):
-        ct_assign = ClassTeacherAssignment.objects.filter(faculty=user).first()
-        if ct_assign:
-            return ct_assign.academic_class
-        tp = TeacherProfile.objects.filter(user=user).first()
-        ct_class = AcademicClass.objects.filter(class_teacher=tp, is_active=True).first() if tp else None
-        if not ct_class:
-            ct_class = AcademicClass.objects.first()
-        return ct_class
+        return resolve_active_class_for_class_teacher(user)
 
     @action(detail=False, methods=['get'], url_path='subjects')
     def class_subjects(self, request):
@@ -1014,8 +1032,7 @@ class NoticeViewSet(viewsets.ModelViewSet):
         if role in ['HOD', 'ADMIN']:
             return Notification.objects.all().order_by('-created_at')
 
-        ct_assignment = ClassTeacherAssignment.objects.filter(faculty=user).first()
-        my_class = ct_assignment.academic_class if ct_assignment else None
+        my_class = resolve_active_class_for_class_teacher(user)
 
         q_filter = Q(sender=user)
 
@@ -1052,6 +1069,10 @@ class TeacherClassJoinCodeView(APIView):
                 if (candidate.class_teacher and candidate.class_teacher.user == user) or \
                    ClassTeacherAssignment.objects.filter(academic_class=candidate, faculty=user).exists():
                     return candidate
+
+        primary_ct = resolve_active_class_for_class_teacher(user, tp)
+        if primary_ct:
+            return primary_ct
 
         ct_classes = AcademicClass.objects.filter(
             Q(class_teacher=tp) | Q(class_teacher_mapping__faculty=user),

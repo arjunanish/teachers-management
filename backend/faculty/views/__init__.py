@@ -16,6 +16,7 @@ from .leave_views import (
     FacultyLeaveQuotaPolicyView,
     FacultyLeavePrincipalListView,
     FacultyLeaveSubstitutionsUpdateView,
+    FacultySubstitutionListView,
 )
 
 __all__ = [
@@ -29,5 +30,6 @@ __all__ = [
     "FacultyLeaveQuotaPolicyView",
     "FacultyLeavePrincipalListView",
     "FacultyLeaveSubstitutionsUpdateView",
+    "FacultySubstitutionListView",
     "SubjectNoteViewSet",
 ]

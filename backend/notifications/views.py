@@ -1,6 +1,7 @@
 from datetime import date as dt_date
 from django.contrib.auth import get_user_model
 from django.db.models import Exists, OuterRef, Q
+from django.utils import timezone
 from rest_framework import exceptions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
@@ -158,6 +159,15 @@ class NotificationViewSet(viewsets.ModelViewSet):
             qs = qs.filter(
                 Q(title__icontains=search) | Q(message__icontains=search) | Q(target_summary__icontains=search)
             )
+
+        # Auto-expire past leave & substitution alert notifications cleanly
+        today = timezone.localdate()
+        expired_q = Q(
+            notification_type=Notification.NotificationType.SYSTEM,
+            due_date__lt=today,
+        ) & (Q(title__icontains='Leave') | Q(title__icontains='Substitute'))
+        Notification.objects.filter(expired_q, is_read=False).update(is_read=True)
+        qs = qs.exclude(expired_q)
 
         return qs.order_by('-is_pinned', '-created_at')
 

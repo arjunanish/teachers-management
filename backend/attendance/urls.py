@@ -2,6 +2,7 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .views import (
     AttendanceSessionViewSet,
+    DigitalLogBookViewSet,
     TodayLateComersView,
     DailyAttendanceSessionView,
     DailyAttendanceMarkView,
@@ -10,6 +11,7 @@ from .views import (
 
 router = DefaultRouter()
 router.register(r'sessions', AttendanceSessionViewSet, basename='attendance-session')
+router.register(r'logbook', DigitalLogBookViewSet, basename='digital-logbook')
 
 urlpatterns = [
     path('student/<int:enrollment_id>/', StudentAttendanceDetailAPIView.as_view(), name='student-attendance-detail'),

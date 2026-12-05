@@ -55,6 +55,32 @@ class AttendanceSession(models.Model):
         help_text="Locked sessions cannot have records altered by teachers"
     )
     remarks = models.CharField(max_length=255, blank=True)
+    substitute_teacher = models.ForeignKey(
+        'faculty.TeacherProfile',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='substituted_attendance_sessions'
+    )
+    leave_substitution = models.ForeignKey(
+        'faculty.FacultyLeaveSubstitution',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='attendance_sessions'
+    )
+    unlocked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Timestamp when an authorized HOD/Admin unlocked this session for editing"
+    )
+    unlocked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='unlocked_attendance_sessions'
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -158,6 +184,80 @@ class AttendanceRecord(models.Model):
             raise ValidationError("This attendance session is locked and cannot be modified.")
         self.full_clean()
         super().save(*args, **kwargs)
+
+
+class DigitalLogBookEntry(models.Model):
+    attendance_session = models.OneToOneField(
+        AttendanceSession,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='log_entry'
+    )
+    academic_class = models.ForeignKey(
+        'academics.AcademicClass',
+        on_delete=models.CASCADE,
+        related_name='logbook_entries'
+    )
+    subject = models.ForeignKey(
+        'academics.Subject',
+        on_delete=models.CASCADE,
+        related_name='logbook_entries'
+    )
+    assignment = models.ForeignKey(
+        TeacherAssignment,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='logbook_entries'
+    )
+    timetable_slot = models.ForeignKey(
+        'timetable.TimetableSlot',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='logbook_entries'
+    )
+    faculty = models.ForeignKey(
+        'faculty.TeacherProfile',
+        on_delete=models.CASCADE,
+        related_name='logbook_entries'
+    )
+    absent_faculty = models.ForeignKey(
+        'faculty.TeacherProfile',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='substituted_out_logbook_entries'
+    )
+    is_substitution = models.BooleanField(default=False)
+    log_date = models.DateField()
+    period_number = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(10)]
+    )
+    period_timing = models.CharField(max_length=50, blank=True, default='')
+    semester_number = models.PositiveSmallIntegerField(null=True, blank=True)
+    year_number = models.PositiveSmallIntegerField(null=True, blank=True)
+    topics_taught = models.TextField(blank=True, default='')
+    remarks = models.CharField(max_length=255, blank=True, default='')
+    logged_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-log_date', '-period_number', '-id']
+        verbose_name = 'Digital Log Book Entry'
+        verbose_name_plural = 'Digital Log Book Entries'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['attendance_session'],
+                condition=models.Q(attendance_session__isnull=False),
+                name='unique_log_entry_per_attendance_session'
+            ),
+        ]
+
+    def __str__(self):
+        return f"Log #{self.id} | {self.log_date} P{self.period_number} | {self.subject.code if self.subject else ''}"
 
     def __str__(self):
         return f"{self.enrollment.roll_number} - {self.status}"

@@ -145,10 +145,13 @@ class AssessmentViewSet(viewsets.ModelViewSet):
         assignment = serializer.validated_data['assignment']
 
         if user.role == CustomUser.Role.TEACHER:
-
             if assignment.teacher.user != user or not assignment.is_active:
-
                 raise PermissionDenied("You are not assigned to this subject/cohort.")
+            _can_ta, is_primary, _shared, primary_name = _resolve_marks_context(assignment)
+            if not is_primary:
+                raise PermissionDenied(
+                    f"Marks entry is restricted to the designated Primary faculty ({primary_name or 'Primary Faculty'})."
+                )
 
         elif user.role == CustomUser.Role.HOD:
 
@@ -172,9 +175,14 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
         # 1. Class Teachers cannot modify assessments belonging to other teachers
 
-        if user.role == CustomUser.Role.TEACHER and instance.assignment.teacher.user != user:
-
-            raise PermissionDenied("Only the allocated subject teacher can modify this assessment.")
+        if user.role == CustomUser.Role.TEACHER:
+            if instance.assignment.teacher.user != user:
+                raise PermissionDenied("Only the allocated subject teacher can modify this assessment.")
+            _can_ta, is_primary, _shared, primary_name = _resolve_marks_context(instance.assignment)
+            if not is_primary:
+                raise PermissionDenied(
+                    f"Marks entry is restricted to the designated Primary faculty ({primary_name or 'Primary Faculty'})."
+                )
 
         # 2. Check lock status
 
@@ -319,15 +327,18 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
             )
 
-        if user.role == CustomUser.Role.TEACHER and assessment.assignment.teacher.user != user:
-
-            return Response(
-
-                {"error": "Unauthorized to submit marks for this assessment. Only the assigned subject teacher can enter marks."},
-
-                status=status.HTTP_403_FORBIDDEN
-
-            )
+        if user.role == CustomUser.Role.TEACHER:
+            if assessment.assignment.teacher.user != user:
+                return Response(
+                    {"error": "Unauthorized to submit marks for this assessment. Only the assigned subject teacher can enter marks."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+            _can_ta, is_primary, _shared, primary_name = _resolve_marks_context(assessment.assignment)
+            if not is_primary:
+                return Response(
+                    {"detail": f"Marks entry is restricted to the designated Primary faculty ({primary_name or 'Primary Faculty'})."},
+                    status=status.HTTP_403_FORBIDDEN
+                )
 
         if user.role == CustomUser.Role.HOD:
             dept = get_active_hod_department(user, raise_exception=True)
@@ -369,6 +380,11 @@ class AssessmentViewSet(viewsets.ModelViewSet):
         if user.role == CustomUser.Role.TEACHER:
             if assessment.assignment.teacher.user != user:
                 raise PermissionDenied("Only the assigned subject teacher can submit marks for approval.")
+            _can_ta, is_primary, _shared, primary_name = _resolve_marks_context(assessment.assignment)
+            if not is_primary:
+                raise PermissionDenied(
+                    f"Marks submission is restricted to the designated Primary faculty ({primary_name or 'Primary Faculty'})."
+                )
         elif user.role == CustomUser.Role.HOD:
             dept = get_active_hod_department(user, raise_exception=True)
             if assessment.assignment.academic_class.course.department_id != dept.id:
@@ -888,10 +904,38 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
         }, status=status.HTTP_200_OK)
 
 
-def _resolve_authorized_assignment(user, assignment_id):
+def _resolve_marks_context(assignment):
+    """
+    Resolve sibling Primary assignment metadata when multiple faculty share a subject ("Mix").
+    Returns (canonical_assignment, is_primary, is_shared_subject, primary_teacher_name).
+    """
+    siblings = list(
+        TeacherAssignment.objects.filter(
+            academic_class_id=assignment.academic_class_id,
+            subject_id=assignment.subject_id,
+            is_active=True,
+        ).select_related('teacher__user').order_by('-is_primary', 'id')
+    )
+    is_shared = len(siblings) > 1
+    primary_ta = next((st for st in siblings if getattr(st, 'is_primary', True)), None)
+    if not primary_ta:
+        primary_ta = siblings[0] if siblings else assignment
+    is_primary = bool(getattr(assignment, 'is_primary', True)) and (
+        not is_shared or primary_ta.id == assignment.id
+    )
+    primary_name = (
+        (primary_ta.teacher.user.get_full_name() or primary_ta.teacher.user.username)
+        if (primary_ta and primary_ta.teacher and primary_ta.teacher.user)
+        else ""
+    )
+    return primary_ta, is_primary, is_shared, primary_name
+
+
+def _resolve_authorized_assignment(user, assignment_id, require_primary_for_teacher=False):
     """
     Resolves an active TeacherAssignment and enforces strict role-based access:
-    - TEACHER: must be the assigned subject teacher (403 otherwise).
+    - TEACHER: must be the assigned subject teacher (403 otherwise). When
+      require_primary_for_teacher=True on write actions, co-teachers on Mix subjects receive 403.
     - HOD: must belong to HOD's department (403 otherwise).
     - ADMIN / PRINCIPAL: full access.
     - STUDENT / PARENT: always 403.
@@ -917,6 +961,12 @@ def _resolve_authorized_assignment(user, assignment_id):
             raise PermissionDenied(
                 "You are not assigned to this subject/class. Only the assigned Subject Teacher can access or modify marks."
             )
+        if require_primary_for_teacher:
+            _canonical, is_primary, _is_shared, primary_name = _resolve_marks_context(assignment)
+            if not is_primary:
+                raise PermissionDenied(
+                    f"Marks entry is restricted to the designated Primary faculty member ({primary_name or 'Primary Faculty'}). Co-teachers have read-only access."
+                )
     elif user.role == CustomUser.Role.HOD:
         dept = resolve_safe_hod_department(user) or get_active_hod_department(user, raise_exception=False)
         if not dept:
@@ -1056,11 +1106,13 @@ class InternalMarksViewSet(viewsets.ViewSet):
     def list(self, request):
         assignment_id = request.query_params.get('assignment_id')
         assignment = _resolve_authorized_assignment(request.user, assignment_id)
-        cfg = _get_effective_config_dict(assignment)
+        canonical_ta, is_primary, is_shared, primary_name = _resolve_marks_context(assignment)
+        can_edit_marks = (request.user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]) or is_primary
+        cfg = _get_effective_config_dict(canonical_ta)
 
-        eligible_ids = _eligible_enrollment_ids(assignment)
+        eligible_ids = _eligible_enrollment_ids(canonical_ta)
         records = FYUGPMarkRecord.objects.filter(
-            assignment=assignment,
+            assignment=canonical_ta,
             enrollment_id__in=eligible_ids
         ).select_related('enrollment')
 
@@ -1088,6 +1140,10 @@ class InternalMarksViewSet(viewsets.ViewSet):
 
         return Response({
             "assignment_id": assignment.id,
+            "is_primary": is_primary,
+            "is_shared_subject": is_shared,
+            "can_edit_marks": can_edit_marks,
+            "primary_teacher_name": primary_name,
             "subject_type": getattr(assignment.subject, 'subject_type', 'THEORY'),
             "total_credits": cfg["total_credits"],
             "lecture_credits": cfg["theory_credits"],
@@ -1106,7 +1162,7 @@ class InternalMarksViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['post'], url_path='bulk-save')
     def bulk_save(self, request):
         assignment_id = request.data.get('assignment_id')
-        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
 
         mode = str(request.data.get('status') or 'DRAFT').upper().strip()
         if mode not in ['DRAFT', 'SUBMITTED', 'LOCKED']:
@@ -1287,7 +1343,7 @@ class InternalMarksViewSet(viewsets.ViewSet):
         Clears all CCA marks for the assignment in PostgreSQL and resets config status to DRAFT.
         """
         assignment_id = request.data.get('assignment_id')
-        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
 
         with transaction.atomic():
             records = list(FYUGPMarkRecord.objects.filter(assignment=assignment))
@@ -1339,11 +1395,13 @@ class TermResultsViewSet(viewsets.ViewSet):
     def list(self, request):
         assignment_id = request.query_params.get('assignment_id')
         assignment = _resolve_authorized_assignment(request.user, assignment_id)
-        cfg = _get_effective_config_dict(assignment)
+        canonical_ta, is_primary, is_shared, primary_name = _resolve_marks_context(assignment)
+        can_edit_marks = (request.user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]) or is_primary
+        cfg = _get_effective_config_dict(canonical_ta)
 
-        eligible_ids = _eligible_enrollment_ids(assignment)
+        eligible_ids = _eligible_enrollment_ids(canonical_ta)
         records = FYUGPMarkRecord.objects.filter(
-            assignment=assignment,
+            assignment=canonical_ta,
             enrollment_id__in=eligible_ids
         ).select_related('enrollment')
 
@@ -1370,7 +1428,7 @@ class TermResultsViewSet(viewsets.ViewSet):
         term_records = []
         term_meta = {}
         latest_term = Assessment.objects.filter(
-            assignment=assignment,
+            assignment=canonical_ta,
             assessment_type=Assessment.AssessmentType.MIDTERM
         ).order_by('-updated_at').first()
         if latest_term:
@@ -1393,6 +1451,10 @@ class TermResultsViewSet(viewsets.ViewSet):
 
         return Response({
             "assignment_id": assignment.id,
+            "is_primary": is_primary,
+            "is_shared_subject": is_shared,
+            "can_edit_marks": can_edit_marks,
+            "primary_teacher_name": primary_name,
             "subject_type": getattr(assignment.subject, 'subject_type', 'THEORY'),
             "total_credits": cfg["total_credits"],
             "theory_credits": cfg["theory_credits"],
@@ -1415,7 +1477,7 @@ class TermResultsViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['post'], url_path='bulk-save')
     def bulk_save(self, request):
         assignment_id = request.data.get('assignment_id')
-        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
         eligible_ids = _eligible_enrollment_ids(assignment)
 
         exam_type = str(request.data.get('exam_type') or '').upper().strip()
@@ -1714,7 +1776,7 @@ class TermResultsViewSet(viewsets.ViewSet):
         Clears ESE Theory, ESE Practical, or Model Exam marks for the assignment in PostgreSQL.
         """
         assignment_id = request.data.get('assignment_id')
-        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
         exam_type = str(request.data.get('exam_type') or 'ALL').upper().strip()
 
         with transaction.atomic():
@@ -1791,10 +1853,12 @@ class SubjectAssignmentViewSet(viewsets.ViewSet):
     def list(self, request):
         assignment_id = request.query_params.get('assignment_id')
         assignment = _resolve_authorized_assignment(request.user, assignment_id)
-        eligible_ids = _eligible_enrollment_ids(assignment)
+        canonical_ta, is_primary, is_shared, primary_name = _resolve_marks_context(assignment)
+        can_edit_marks = (request.user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]) or is_primary
+        eligible_ids = _eligible_enrollment_ids(canonical_ta)
 
         assessments = Assessment.objects.filter(
-            assignment=assignment,
+            assignment=canonical_ta,
             assessment_type=Assessment.AssessmentType.ASSIGNMENT,
         ).order_by('-updated_at')
 
@@ -1822,6 +1886,10 @@ class SubjectAssignmentViewSet(viewsets.ViewSet):
             payload.append({
                 "id": ass.id,
                 "assignment_id": assignment.id,
+                "is_primary": is_primary,
+                "is_shared_subject": is_shared,
+                "can_edit_marks": can_edit_marks,
+                "primary_teacher_name": primary_name,
                 "assessment_type": "FORMATIVE",
                 "criteria": criteria_val or raw_title,
                 "max_marks": float(ass.max_marks) if ass.max_marks is not None else 10.0,
@@ -1836,7 +1904,7 @@ class SubjectAssignmentViewSet(viewsets.ViewSet):
 
     def create(self, request):
         assignment_id = request.data.get('assignment_id')
-        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
         eligible_ids = _eligible_enrollment_ids(assignment)
 
         mode = str(request.data.get('save_mode') or request.data.get('status') or 'DRAFT').upper().strip()
@@ -1916,7 +1984,7 @@ class SubjectAssignmentViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['post'], url_path='clear-all')
     def clear_all(self, request):
         assignment_id = request.data.get('assignment_id')
-        assignment = _resolve_authorized_assignment(request.user, assignment_id)
+        assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
 
         with transaction.atomic():
             deleted, _ = StudentMark.objects.filter(

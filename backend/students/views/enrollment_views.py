@@ -1565,9 +1565,7 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
         ).filter(
             Q(subject__course__department=student_dept) |
             Q(id__in=class_ta_item_ids) |
-            Q(paper_type__in=['AEC', 'SECOND_LANG']) |
-            Q(subject__course__department__code__in=['LANG', 'ENG']) |
-            Q(subject__course__department__is_language_department=True)
+            Q(paper_type__in=['AEC', 'SECOND_LANG'])
         ).select_related('subject', 'subject__course__department')
 
         COGNATE_GROUPS = [

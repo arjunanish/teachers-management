@@ -1388,9 +1388,7 @@ class StudentSelfCourseRegistrationView(APIView):
         ).filter(
             Q(subject__course__department=department) |
             Q(id__in=class_ta_item_ids) |
-            Q(paper_type__in=['AEC', 'SECOND_LANG']) |
-            Q(subject__course__department__code__in=['LANG', 'ENG']) |
-            Q(subject__course__department__is_language_department=True)
+            Q(paper_type__in=['AEC', 'SECOND_LANG'])
         ).select_related('subject', 'subject__course__department', 'course_basket')
 
         if not cohort_basket_items.exists() and baskets.exists():

@@ -29,6 +29,7 @@ from .views import (
     FacultyLeaveQuotaPolicyView,
     FacultyLeavePrincipalListView,
     FacultyLeaveSubstitutionsUpdateView,
+    FacultySubstitutionListView,
 )
 
 router = DefaultRouter()
@@ -86,6 +87,7 @@ urlpatterns = [
     path('leaves/<int:pk>/hod-approve/', FacultyLeaveHodActionView.as_view(), name='faculty-leave-hod-approve'),
     path('leaves/<int:pk>/principal-approve/', FacultyLeavePrincipalActionView.as_view(), name='faculty-leave-principal-approve'),
     path('leaves/<int:pk>/substitutions/', FacultyLeaveSubstitutionsUpdateView.as_view(), name='faculty-leave-substitutions'),
+    path('substitutions/', FacultySubstitutionListView.as_view(), name='faculty-substitutions'),
 
     path('', include(router.urls)),
 ]

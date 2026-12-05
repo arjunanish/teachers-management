@@ -1,7 +1,10 @@
 from rest_framework import serializers
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from accounts.serializers import find_users_by_phone, normalize_phone_digits
 from academics.models import AcademicClass, Subject, CourseBasketItem, Department
 from .models import TeacherProfile, TeacherAssignment, ClassTeacherAssignment
-from django.contrib.auth import get_user_model
 
 User = get_user_model()
 
@@ -22,7 +25,13 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
     department_id = serializers.IntegerField(source='department.id', read_only=True)
     department_name = serializers.SerializerMethodField()
     department_code = serializers.SerializerMethodField()
-    designation = serializers.SerializerMethodField()
+    designation = serializers.CharField(required=False, allow_blank=True, default='')
+    date_of_birth = serializers.DateField(required=False, allow_null=True)
+    blood_group = serializers.CharField(required=False, allow_blank=True, default='')
+    office_location = serializers.CharField(required=False, allow_blank=True, default='')
+    certificates = serializers.CharField(required=False, allow_blank=True, default='')
+    bio = serializers.CharField(required=False, allow_blank=True, default='')
+    employee_id = serializers.CharField(required=False, allow_blank=True, allow_null=True)
 
     class_teacher_classes = serializers.SerializerMethodField()
 
@@ -47,7 +56,8 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
             'id', 'user', 'user_id', 'username', 'first_name', 'last_name', 'full_name', 'name',
             'email', 'phone_number', 'role',
             'employee_id', 'department', 'department_id', 'department_name', 'department_code',
-            'designation', 'qualification', 'specialization', 'joining_date', 'is_active',
+            'designation', 'qualification', 'specialization', 'date_of_birth', 'blood_group',
+            'office_location', 'certificates', 'bio', 'profile_picture', 'joining_date', 'is_active',
             'class_teacher_classes',
             'assigned_subjects_count', 'assigned_classes_count',
             'weekly_teaching_periods', 'total_workload', 'workload_status',
@@ -108,53 +118,92 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
             return getattr(user, 'phone_number', None) or getattr(user, 'phone', None) or ""
         return ""
 
-    def get_designation(self, obj):
-        user = getattr(obj, 'user', None)
-        role_str = str(getattr(user, 'role', '')).upper() if user else ''
-        if 'HOD' in role_str:
-            return "HOD"
-        if hasattr(obj, 'designation') and getattr(obj, 'designation'):
-            return getattr(obj, 'designation')
-        if hasattr(obj, 'specialization') and getattr(obj, 'specialization'):
-            return "Assistant Professor"
-        return "Assistant Professor"
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        user = getattr(instance, 'user', None)
+        if not data.get('designation') and user and 'HOD' in str(getattr(user, 'role', '')).upper():
+            data['designation'] = 'HOD'
+        return data
 
     def get_class_teacher_classes(self, obj):
         if not hasattr(obj, 'primary_classes'):
             return []
         try:
-            return [
-                {
+            seen_ids = set()
+            items = []
+            for academic_class in obj.primary_classes.filter(is_active=True).select_related(
+                'course', 'academic_year'
+            ):
+                if academic_class.id in seen_ids:
+                    continue
+                seen_ids.add(academic_class.id)
+                items.append({
                     'id': academic_class.id,
                     'name': str(academic_class),
                     'course_code': academic_class.course.code if getattr(academic_class, 'course', None) else '',
                     'year_number': academic_class.year_number,
                     'academic_year': academic_class.academic_year.name if getattr(academic_class, 'academic_year', None) else '',
-                }
-                for academic_class in obj.primary_classes.select_related(
-                    'course', 'academic_year'
-                ).all()
-            ]
+                })
+            return items
         except Exception:
             return []
 
     def _get_active_assignments(self, obj):
-        try:
-            return list(TeacherAssignment.objects.filter(
+        if hasattr(obj, '_cached_active_assignments'):
+            return obj._cached_active_assignments
+        from django.db.models import Q
+        raw_assignments = list(
+            TeacherAssignment.objects.filter(
                 teacher=obj,
-                is_active=True
-            ).select_related('subject', 'academic_class__course', 'course_basket_item'))
-        except Exception:
-            try:
-                user_obj = getattr(obj, 'user', None)
-                if user_obj:
-                    return list(TeacherAssignment.objects.filter(
-                        teacher=user_obj,
-                        is_active=True
-                    ).select_related('subject', 'academic_class__course', 'course_basket_item'))
-            except Exception:
-                pass
-            return []
+                is_active=True,
+            )
+            .filter(
+                Q(approval_status__in=['APPROVED', 'ACTIVE'])
+                | Q(approval_status__isnull=True)
+                | Q(approval_status='')
+            )
+            .select_related('subject', 'academic_class__course', 'academic_class__academic_year', 'course_basket_item')
+            .order_by('id')
+        )
+        deduped = []
+        seen_keys = set()
+        for a in raw_assignments:
+            key = (a.subject_id, a.academic_class_id)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            deduped.append(a)
+        obj._cached_active_assignments = deduped
+        return deduped
+
+    def _get_scheduled_slot_counts(self, obj):
+        if hasattr(obj, '_cached_slot_counts'):
+            return obj._cached_slot_counts
+        from timetable.models import TimetableSlot
+        slots = (
+            TimetableSlot.objects.filter(
+                is_active=True,
+                teacher_assignment__teacher=obj,
+                teacher_assignment__is_active=True,
+            )
+            .exclude(teacher_assignment__approval_status='REJECTED')
+            .values_list('period_id', 'academic_class_id', 'teacher_assignment_id')
+        )
+        seen_cells = set()
+        by_assignment = {}
+        by_class = {}
+        for period_id, ac_id, ta_id in slots:
+            cell_key = (period_id, ac_id)
+            if cell_key in seen_cells:
+                continue
+            seen_cells.add(cell_key)
+            if ta_id:
+                by_assignment[ta_id] = by_assignment.get(ta_id, 0) + 1
+            if ac_id:
+                by_class[ac_id] = by_class.get(ac_id, 0) + 1
+        result = {"by_assignment": by_assignment, "by_class": by_class}
+        obj._cached_slot_counts = result
+        return result
 
     def get_assigned_subjects_count(self, obj):
         return len(self._get_active_assignments(obj))
@@ -165,17 +214,11 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
 
     def get_weekly_teaching_periods(self, obj):
         wh = self.get_working_hours(obj)
-        if wh.get('total_weekly_periods', 0) > 0:
-            return wh['total_weekly_periods']
-        assignments = self._get_active_assignments(obj)
-        return sum((getattr(a.subject, 'credits', 4) or 4) for a in assignments if getattr(a, 'subject', None))
+        return wh.get('total_weekly_periods', 0)
 
     def get_total_workload(self, obj):
         wh = self.get_working_hours(obj)
-        if wh.get('total_weekly_hours', 0) > 0:
-            return wh['total_weekly_hours']
-        periods = self.get_weekly_teaching_periods(obj)
-        return round(periods * 1.25, 1) if periods > 0 else 0.0
+        return wh.get('total_weekly_hours', 0.0)
 
     def get_working_hours(self, obj):
         if hasattr(obj, '_cached_working_hours'):
@@ -190,37 +233,13 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         return compute_teacher_leave_summary(obj)
 
     def get_timetable_schedule(self, obj):
-        from django.db.models import Q
-        from timetable.models import TimetableSlot
-        from timetable.serializers import TimetableSlotReadSerializer
-        slots_qs = (
-            TimetableSlot.objects.filter(is_active=True)
-            .filter(
-                Q(teacher_assignment__teacher=obj, teacher_assignment__is_active=True) |
-                Q(substitute_teacher=obj)
-            )
-            .select_related(
-                'period',
-                'period__academic_year',
-                'classroom',
-                'academic_class__course',
-                'academic_class__academic_year',
-                'teacher_assignment__teacher__user',
-                'teacher_assignment__teacher__department',
-                'teacher_assignment__subject',
-                'teacher_assignment__course_basket_item__course_basket',
-                'course_basket_item__course_basket',
-                'substitute_teacher__user',
-            )
-            .distinct()
-            .order_by('period__day_of_week', 'period__period_number')
-        )
-        return TimetableSlotReadSerializer(slots_qs, many=True).data
+        from faculty.views.leave_views import build_teacher_timetable_schedule
+        return build_teacher_timetable_schedule(obj)
 
     def get_workload_status(self, obj):
         periods = self.get_weekly_teaching_periods(obj)
         if periods == 0:
-            return "Underload"
+            return "Unassigned"
         if 14 <= periods <= 22:
             return "Optimal"
         if periods > 22:
@@ -229,53 +248,169 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
 
     def get_assigned_subjects(self, obj):
         assignments = self._get_active_assignments(obj)
+        slot_counts = self._get_scheduled_slot_counts(obj)["by_assignment"]
         results = []
         for a in assignments:
             sub = getattr(a, 'subject', None)
             item = getattr(a, 'course_basket_item', None)
-            credits_val = getattr(sub, 'credits', 4) if sub else 4
+            credits_val = getattr(sub, 'credits', None) if sub else None
             results.append({
                 "assignment_id": a.id,
-                "code": getattr(sub, 'code', getattr(item, 'code', '—')),
-                "name": getattr(sub, 'name', getattr(item, 'name', '—')),
-                "credits": credits_val,
-                "periods": credits_val * 2,
-                "paper_type": getattr(item, 'paper_type', 'Core') if item else 'Core',
-                "class_name": str(a.academic_class) if getattr(a, 'academic_class', None) else "—",
+                "code": getattr(sub, 'code', getattr(item, 'code', '')) or '',
+                "name": getattr(sub, 'name', getattr(item, 'name', '')) or '',
+                "credits": credits_val if credits_val is not None else 0,
+                "periods": slot_counts.get(a.id, 0),
+                "paper_type": getattr(item, 'paper_type', 'CORE') if item else 'CORE',
+                "class_name": str(a.academic_class) if getattr(a, 'academic_class', None) else "",
             })
         return results
 
     def get_assigned_classes(self, obj):
         assignments = self._get_active_assignments(obj)
+        slot_counts = self._get_scheduled_slot_counts(obj)["by_class"]
         class_map = {}
         for a in assignments:
             ac = getattr(a, 'academic_class', None)
-            if ac:
-                cname = str(ac)
-                sub = getattr(a, 'subject', None)
-                periods = getattr(sub, 'credits', 4) if sub else 4
-                class_map[cname] = class_map.get(cname, 0) + periods
-        return [{"class_name": cname, "periods": p} for cname, p in class_map.items()]
+            if ac and ac.id not in class_map:
+                class_map[ac.id] = {
+                    "class_id": ac.id,
+                    "class_name": str(ac),
+                    "periods": slot_counts.get(ac.id, 0),
+                }
+        return list(class_map.values())
 
     def get_documents(self, obj):
         return []
 
     def validate_employee_id(self, value):
-        return value.upper().strip() if value else None
+        clean = value.upper().strip() if value else None
+        if clean:
+            qs = TeacherProfile.objects.filter(employee_id__iexact=clean)
+            if self.instance is not None:
+                qs = qs.exclude(pk=self.instance.pk)
+            if qs.exists():
+                raise serializers.ValidationError("This Employee / Faculty ID is already assigned to another faculty member.")
+        return clean
 
     def update(self, instance, validated_data):
-        user_data = self.initial_data.get('user') if hasattr(self, 'initial_data') and isinstance(self.initial_data.get('user'), dict) else validated_data.pop('user', {})
+        raw_user_data = (
+            self.initial_data.get('user')
+            if hasattr(self, 'initial_data') and isinstance(self.initial_data.get('user'), dict)
+            else {}
+        )
+        validated_user_data = validated_data.pop('user', {})
+        user_data = {}
+        if isinstance(validated_user_data, dict):
+            user_data.update(validated_user_data)
+        if isinstance(raw_user_data, dict):
+            user_data.update(raw_user_data)
+
+        # Support top-level name / phone_number or nested user dict cleanly
+        if hasattr(self, 'initial_data'):
+            for top_key in ['first_name', 'last_name', 'phone_number', 'email', 'username']:
+                if top_key in self.initial_data and top_key not in user_data:
+                    user_data[top_key] = self.initial_data.get(top_key)
+
         user = getattr(instance, 'user', None)
         if user and isinstance(user_data, dict):
-            for field in ['first_name', 'last_name', 'email']:
+            new_email = user_data.get('email')
+            if new_email is not None:
+                clean_email = str(new_email).strip()
+                if clean_email and clean_email.lower() != (user.email or '').lower():
+                    raise serializers.ValidationError({"email": "Email address is locked and cannot be changed."})
+
+            new_username = user_data.get('username')
+            if new_username is not None:
+                clean_username = str(new_username).strip()
+                if clean_username and clean_username.lower() != (user.username or '').lower():
+                    raise serializers.ValidationError({"username": "Username is locked and cannot be changed."})
+
+            if 'phone_number' in user_data:
+                clean_phone = str(user_data.get('phone_number') or '').strip()
+                if clean_phone:
+                    digits = normalize_phone_digits(clean_phone)
+                    if len(digits) < 7:
+                        raise serializers.ValidationError({"phone_number": "Enter a valid phone number."})
+                    collisions = [u for u in find_users_by_phone(clean_phone) if u.pk != user.pk]
+                    if collisions:
+                        raise serializers.ValidationError({"phone_number": "A user with this phone number already exists."})
+                user.phone_number = clean_phone
+
+            for field in ['first_name', 'last_name']:
                 if field in user_data:
-                    setattr(user, field, user_data[field])
+                    val = user_data[field]
+                    setattr(user, field, str(val).strip() if val is not None else '')
             user.save()
 
         for attr, val in validated_data.items():
             setattr(instance, attr, val)
         instance.save()
         return instance
+
+
+class HodDirectAddFacultySerializer(serializers.Serializer):
+    """Validates direct faculty creation by an active HOD without a verification code."""
+    name = serializers.CharField(required=False, allow_blank=True)
+    first_name = serializers.CharField(required=False, allow_blank=True)
+    last_name = serializers.CharField(required=False, allow_blank=True)
+    email = serializers.EmailField()
+    phone_number = serializers.CharField(required=False, allow_blank=True)
+    phone = serializers.CharField(required=False, allow_blank=True)
+    password = serializers.CharField(write_only=True, min_length=8)
+    confirm_password = serializers.CharField(write_only=True, min_length=8)
+    employee_id = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    designation = serializers.CharField(required=False, allow_blank=True, default='')
+    qualification = serializers.CharField(required=False, allow_blank=True, default='')
+    specialization = serializers.CharField(required=False, allow_blank=True, default='')
+
+    def validate(self, attrs):
+        raw_name = (attrs.get('name') or '').strip()
+        first_name = (attrs.get('first_name') or '').strip()
+        last_name = (attrs.get('last_name') or '').strip()
+
+        if not first_name and raw_name:
+            parts = raw_name.split()
+            first_name = parts[0]
+            last_name = ' '.join(parts[1:]) if len(parts) > 1 else last_name
+
+        if not first_name:
+            raise serializers.ValidationError({"name": "Faculty full name is required."})
+
+        email = (attrs.get('email') or '').strip().lower()
+        if not email:
+            raise serializers.ValidationError({"email": "Email address is required."})
+        if User.objects.filter(email__iexact=email).exists():
+            raise serializers.ValidationError({"email": "A user with this email address already exists."})
+        if User.objects.filter(username__iexact=email).exists():
+            raise serializers.ValidationError({"email": "An account with this email/username already exists."})
+
+        phone_raw = (attrs.get('phone_number') or attrs.get('phone') or '').strip()
+        phone_digits = normalize_phone_digits(phone_raw)
+        if not phone_raw or len(phone_digits) < 7:
+            raise serializers.ValidationError({"phone_number": "A valid phone number (at least 7 digits) is required."})
+        if find_users_by_phone(phone_raw):
+            raise serializers.ValidationError({"phone_number": "A user with this phone number already exists."})
+
+        pwd = attrs.get('password') or ''
+        confirm = attrs.get('confirm_password') or ''
+        if pwd != confirm:
+            raise serializers.ValidationError({"confirm_password": "Passwords do not match."})
+
+        try:
+            validate_password(pwd)
+        except DjangoValidationError as e:
+            raise serializers.ValidationError({"password": list(e.messages)})
+
+        emp_id = (attrs.get('employee_id') or '').strip().upper() or None
+        if emp_id and TeacherProfile.objects.filter(employee_id__iexact=emp_id).exists():
+            raise serializers.ValidationError({"employee_id": "This Employee / Faculty ID is already in use."})
+
+        attrs['resolved_first_name'] = first_name
+        attrs['resolved_last_name'] = last_name
+        attrs['resolved_email'] = email
+        attrs['resolved_phone'] = phone_raw
+        attrs['resolved_employee_id'] = emp_id
+        return attrs
 
 
 class TeacherAssignmentSerializer(serializers.ModelSerializer):
@@ -343,43 +478,6 @@ class TeacherAssignmentSerializer(serializers.ModelSerializer):
                     "subject": f"Subject '{subject.code}' does not belong to course '{academic_class.course.code}'."
                 })
 
-        # --- Language Department Central Faculty Allocation Rules ---
-        if subject:
-            paper_type = (getattr(course_basket_item, 'paper_type', '') or '').upper().strip()
-            subj_dept_code = ''
-            if subject.course and subject.course.department:
-                subj_dept_code = (subject.course.department.code or '').upper().strip()
-
-            is_language_subject = (
-                subj_dept_code in ['LANG', 'LANGUAGE', 'ENG', 'ENGLISH'] or
-                paper_type in ['AEC', 'LANGUAGE'] or
-                any(lang in subject.name.upper() for lang in ['ENGLISH', 'MALAYALAM', 'HINDI', 'ARABIC'])
-            )
-
-            if is_language_subject and user and user.is_authenticated:
-                user_role = getattr(user, 'role', '')
-                is_admin = user.is_superuser or user_role in ['PRINCIPAL', 'ADMIN']
-                
-                # Check requesting HOD's department
-                user_dept_code = ''
-                if hasattr(user, 'department') and user.department:
-                    user_dept_code = (user.department.code or '').upper().strip()
-                elif hasattr(user, 'teacher_profile') and user.teacher_profile.department:
-                    user_dept_code = (user.teacher_profile.department.code or '').upper().strip()
-
-                if not is_admin and user_dept_code not in ['LANG', 'LANGUAGE', 'ENG', 'ENGLISH']:
-                    raise serializers.ValidationError({
-                        "subject": "Central Language Policy: Faculty allocation for General English and Second Languages (Malayalam, Hindi, Arabic) must be performed exclusively by the Department of Languages HOD."
-                    })
-
-                # Ensure assigned teacher also belongs to Language faculty
-                if teacher and teacher.department:
-                    teacher_dept_code = (teacher.department.code or '').upper().strip()
-                    if teacher_dept_code not in ['LANG', 'LANGUAGE', 'ENG', 'ENGLISH']:
-                        raise serializers.ValidationError({
-                            "teacher": "Language subjects must be assigned to faculty members from the Department of Languages."
-                        })
-
         return attrs
 class FacultyMemberSerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField()
@@ -407,10 +505,35 @@ class ClassTeacherAssignmentSerializer(serializers.ModelSerializer):
     class_name = serializers.SerializerMethodField()
     assigned_date = serializers.SerializerMethodField()
     students_count = serializers.SerializerMethodField()
+    course_id = serializers.IntegerField(source='academic_class.course_id', read_only=True)
+    course_code = serializers.CharField(source='academic_class.course.code', read_only=True)
+    academic_year_id = serializers.IntegerField(source='academic_class.academic_year_id', read_only=True)
+    academic_year_name = serializers.CharField(source='academic_class.academic_year.name', read_only=True)
+    is_archived = serializers.BooleanField(source='academic_class.academic_year.is_archived', read_only=True)
+    year_number = serializers.IntegerField(source='academic_class.year_number', read_only=True)
+    active_semester = serializers.IntegerField(source='academic_class.active_semester', read_only=True)
+    active_semesters = serializers.JSONField(source='academic_class.active_semesters', read_only=True)
 
     class Meta:
         model = ClassTeacherAssignment
-        fields = ['id', 'academic_class', 'faculty', 'faculty_name', 'designation', 'class_name', 'assigned_date', 'students_count']
+        fields = [
+            'id',
+            'academic_class',
+            'faculty',
+            'faculty_name',
+            'designation',
+            'class_name',
+            'assigned_date',
+            'students_count',
+            'course_id',
+            'course_code',
+            'academic_year_id',
+            'academic_year_name',
+            'is_archived',
+            'year_number',
+            'active_semester',
+            'active_semesters',
+        ]
 
     def get_faculty_name(self, obj):
         fac = getattr(obj, 'faculty', None)

@@ -905,15 +905,27 @@ class ChangePasswordView(APIView):
         user = request.user
         old_pwd = request.data.get("old_password", "")
         new_pwd = request.data.get("new_password", "")
+        confirm_pwd = request.data.get("confirm_password")
+
+        if not old_pwd or not new_pwd:
+            msg = "Current password and new password are required."
+            return Response({"detail": msg, "error": msg}, status=status.HTTP_400_BAD_REQUEST)
+
+        if confirm_pwd is not None and new_pwd != confirm_pwd:
+            msg = "New passwords do not match."
+            return Response({"detail": msg, "error": msg}, status=status.HTTP_400_BAD_REQUEST)
+
         if not user.check_password(old_pwd):
-            return Response({"error": "Current password is incorrect."}, status=status.HTTP_400_BAD_REQUEST)
-        
+            msg = "Current password is incorrect."
+            return Response({"detail": msg, "error": msg}, status=status.HTTP_400_BAD_REQUEST)
+
         from django.contrib.auth.password_validation import validate_password
         from django.core.exceptions import ValidationError as DjangoValidationError
         try:
             validate_password(new_pwd, user=user)
         except DjangoValidationError as e:
-            return Response({"error": e.messages}, status=status.HTTP_400_BAD_REQUEST)
+            msg = e.messages[0] if e.messages else "Password does not meet security requirements."
+            return Response({"detail": msg, "error": e.messages}, status=status.HTTP_400_BAD_REQUEST)
 
         user.set_password(new_pwd)
         user.save()

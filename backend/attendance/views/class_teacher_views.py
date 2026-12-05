@@ -10,6 +10,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import CustomUser
 from academics.models import AcademicClass, CourseBasket
+from faculty.models import ApprovalStatusChoices, FacultyLeaveRequest
 from students.models import StudentAcademicEnrollment
 from ..models import AttendanceSession, AttendanceRecord
 from .utils import _resolve_target_class_for_daily_attendance
@@ -67,6 +68,22 @@ def _filter_daily_session_for_semester(qs, target_class, sem_num):
 
     # Even semester with no tagged sessions or basket start date yet -> isolated empty queryset
     return qs.none()
+
+
+def _is_teacher_on_approved_leave(user, target_date):
+    """Return True if a TEACHER user has an active HOD-approved leave covering target_date."""
+    if not user or user.role != CustomUser.Role.TEACHER or not target_date:
+        return False
+    return (
+        FacultyLeaveRequest.objects.filter(
+            requester__user=user,
+            hod_status=ApprovalStatusChoices.APPROVED,
+            from_date__lte=target_date,
+            to_date__gte=target_date,
+        )
+        .exclude(principal_status=ApprovalStatusChoices.REJECTED)
+        .exists()
+    )
 
 
 class DailyAttendanceSessionView(APIView):
@@ -175,7 +192,14 @@ class DailyAttendanceSessionView(APIView):
         now = timezone.now()
         can_edit = True
         if session:
-            can_edit = (not session.is_locked) and (now <= session.created_at + timedelta(hours=24))
+            can_edit = (not session.is_locked) and (now <= (session.unlocked_at or session.created_at) + timedelta(hours=24))
+
+        blocked_by_leave = False
+        blocked_reason = ""
+        if _is_teacher_on_approved_leave(user, target_date):
+            blocked_by_leave = True
+            blocked_reason = "You are on approved leave for this date and cannot mark or edit attendance."
+            can_edit = False
 
         return Response({
             "class_info": {
@@ -192,6 +216,8 @@ class DailyAttendanceSessionView(APIView):
             "is_recorded": is_recorded,
             "is_locked": session.is_locked if session else False,
             "can_edit": can_edit,
+            "blocked_by_leave": blocked_by_leave,
+            "blocked_reason": blocked_reason,
             "marked_by": session.marked_by.get_full_name() if (session and session.marked_by) else None,
             "statistics": {
                 "total_students": total_students,
@@ -240,6 +266,9 @@ class DailyAttendanceMarkView(APIView):
                 {"detail": err},
                 status=status.HTTP_400_BAD_REQUEST if "not found" in err else status.HTTP_403_FORBIDDEN
             )
+
+        if _is_teacher_on_approved_leave(user, target_date):
+            raise PermissionDenied("You cannot mark or edit attendance while on approved leave for this date.")
 
         target_class, sem_num = _resolve_semester_scoped_class(base_class, requested_sem)
 

@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import date as dt_date, timedelta
 from django.db import transaction
 from django.db.models import Q, Count, F
 from django.utils import timezone
@@ -11,12 +11,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.filters import SearchFilter
 
 from common.permissions import IsHODUserRole
-from common.utils import ensure_hod_teacher_profile
+from common.utils import ensure_hod_teacher_profile, get_admin_enabled_semesters_for_class
+from accounts.serializers import find_users_by_phone, normalize_phone_digits
 
 from accounts.models import CustomUser
 from academics.models import (
     Subject,
     AcademicClass,
+    AcademicYear,
     Department,
     DepartmentHODAssignment,
     CourseBasketItem,
@@ -28,7 +30,8 @@ from students.models import (
 )
 from notifications.models import Notification
 from attendance.models import AttendanceSession, AttendanceRecord
-from timetable.models import TimetableSlot
+from timetable.models import TimetableSlot, PeriodDefinition
+from timetable.serializers import PeriodDefinitionSerializer
 
 from ..models import (
     ApprovalStatusChoices,
@@ -38,9 +41,15 @@ from ..models import (
     FacultyLeaveRequest,
     FacultyLeaveSubstitution,
 )
-from .leave_views import compute_teacher_working_hours, compute_teacher_leave_summary
+from .leave_views import (
+    compute_teacher_working_hours,
+    compute_teacher_leave_summary,
+    compute_teacher_monthly_workload_and_leave,
+    build_teacher_timetable_schedule,
+    expire_stale_leave_and_sub_notifications,
+)
 from ..serializers import TeacherProfileSerializer, TeacherAssignmentSerializer
-from .utils import resolve_safe_hod_department
+from .utils import resolve_safe_hod_department, resolve_active_class_for_class_teacher
 
 
 class TeacherProfileViewSet(viewsets.ModelViewSet):
@@ -57,6 +66,15 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         'department__name'
     ]
 
+    def _enforce_staff_role(self, request, allow_teacher=True):
+        user = request.user
+        role = str(getattr(user, 'role', '') or '').upper()
+        if user.is_staff or user.is_superuser or role in ['ADMIN', 'PRINCIPAL', 'HOD']:
+            return
+        if allow_teacher and 'TEACHER' in role:
+            return
+        raise exceptions.PermissionDenied("You do not have permission to access faculty records.")
+
     def get_queryset(self):
         user = self.request.user
         if not user or not user.is_authenticated:
@@ -66,14 +84,6 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         user_role = str(getattr(user, 'role', '')).upper()
 
         if 'HOD' in user_role:
-            all_dept = self.request.query_params.get('all_departments')
-            cross_dept = self.request.query_params.get('cross_department')
-            target_dept_id = self.request.query_params.get('department')
-            if all_dept == 'true' or cross_dept == 'true' or (target_dept_id and target_dept_id != 'all'):
-                if target_dept_id and target_dept_id != 'all':
-                    return qs.filter(department_id=target_dept_id, is_active=True)
-                return qs.filter(is_active=True)
-
             dept = resolve_safe_hod_department(user)
             if dept:
                 ensure_hod_teacher_profile(user, dept)
@@ -113,8 +123,13 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
 
         return TeacherProfile.objects.none()
 
+    def list(self, request, *args, **kwargs):
+        self._enforce_staff_role(request, allow_teacher=True)
+        return super().list(request, *args, **kwargs)
+
     @action(detail=False, methods=['get'], url_path='directory-stats')
     def directory_stats(self, request):
+        self._enforce_staff_role(request, allow_teacher=False)
         qs = self.get_queryset()
         total_faculty = qs.count()
         active_profiles = qs.filter(is_active=True).count()
@@ -132,6 +147,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='cross-department')
     def cross_department(self, request):
+        self._enforce_staff_role(request, allow_teacher=True)
         dept_id = request.query_params.get('department_id') or request.query_params.get('department')
         qs = TeacherProfile.objects.filter(is_active=True).select_related('user', 'department')
         if dept_id and dept_id != 'all':
@@ -150,9 +166,9 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 "email": user_obj.email,
                 "employee_id": tp.employee_id,
                 "department_id": tp.department_id,
-                "department_name": tp.department.name if tp.department else '—',
-                "department_code": tp.department.code if tp.department else '—',
-                "designation": desig or ('Head of Department' if is_hod else 'Faculty Member'),
+                "department_name": tp.department.name if tp.department else '',
+                "department_code": tp.department.code if tp.department else '',
+                "designation": desig or ('Head of Department' if is_hod else ''),
                 "is_hod": is_hod,
                 "initials": "".join([n[0] for n in raw_name.split() if n])[:2].upper() or 'FA',
                 "active_subjects_count": tp.subject_assignments.filter(is_active=True).count()
@@ -161,6 +177,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='departments-list')
     def departments_list(self, request):
+        self._enforce_staff_role(request, allow_teacher=True)
         departments = Department.objects.filter(is_active=True).order_by('name')
         data = [
             {
@@ -172,6 +189,14 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             for d in departments
         ]
         return Response(data, status=status.HTTP_200_OK)
+
+    def _get_scoped_teacher_or_raise(self, request, pk, allow_teacher=True):
+        self._enforce_staff_role(request, allow_teacher=allow_teacher)
+        teacher_obj = TeacherProfile.objects.select_related('user', 'department').filter(pk=pk).first()
+        if not teacher_obj:
+            raise exceptions.NotFound("Faculty profile not found.")
+        self._enforce_profile_access(request, teacher_obj)
+        return teacher_obj
 
     def _enforce_profile_access(self, request, teacher_obj):
         user = request.user
@@ -187,9 +212,23 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             raise exceptions.PermissionDenied("You can only access your own faculty profile.")
 
     def retrieve(self, request, *args, **kwargs):
-        instance = self.get_object()
-        self._enforce_profile_access(request, instance)
+        instance = self._get_scoped_teacher_or_raise(request, kwargs.get('pk'))
         serializer = self.get_serializer(instance)
+        return Response(serializer.data)
+
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop('partial', False)
+        instance = self._get_scoped_teacher_or_raise(request, kwargs.get('pk'))
+        user = request.user
+        role = str(getattr(user, 'role', '') or '').upper()
+        if role not in ['ADMIN', 'PRINCIPAL', 'HOD'] and instance.user_id != user.id:
+            raise exceptions.PermissionDenied("You do not have permission to modify this faculty profile.")
+        portal_mode = (request.data.get('portal_mode') or request.headers.get('X-Portal-Mode') or '').strip().upper()
+        if instance.user_id == user.id and role == 'HOD' and portal_mode != 'FACULTY':
+            raise exceptions.PermissionDenied("HOD profile cannot be edited in HOD mode. Switch to Faculty mode to edit.")
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
         return Response(serializer.data)
 
     def perform_update(self, serializer):
@@ -203,31 +242,141 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['get'], url_path='workload')
     def workload(self, request, pk=None):
-        teacher = self.get_object()
-        self._enforce_profile_access(request, teacher)
+        teacher = self._get_scoped_teacher_or_raise(request, pk)
         user_obj = getattr(teacher, 'user', None)
 
-        assignments = TeacherAssignment.objects.filter(
-            teacher=teacher,
-            is_active=True
-        ).filter(
-            Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
-        ).select_related(
-            'subject',
-            'academic_class__course',
-            'academic_class__academic_year',
-            'course_basket_item'
+        raw_assignments = list(
+            TeacherAssignment.objects.filter(
+                teacher=teacher,
+                is_active=True
+            )
+            .filter(
+                Q(approval_status__in=['APPROVED', 'ACTIVE'])
+                | Q(approval_status__isnull=True)
+                | Q(approval_status='')
+            )
+            .select_related(
+                'subject',
+                'academic_class__course',
+                'academic_class__academic_year',
+                'course_basket_item__course_basket'
+            )
+            .order_by('id')
         )
 
+        # Deduplicate assignments by (subject_id, academic_class_id)
+        assignments = []
+        seen_ta_keys = set()
+        for a in raw_assignments:
+            key = (a.subject_id, a.academic_class_id)
+            if key in seen_ta_keys:
+                continue
+            seen_ta_keys.add(key)
+            assignments.append(a)
+
+        month_param = request.query_params.get('month')
+        year_param = request.query_params.get('year')
         wh = compute_teacher_working_hours(teacher)
         leave_summary = compute_teacher_leave_summary(teacher)
+        monthly_workload = compute_teacher_monthly_workload_and_leave(
+            teacher, month_param=month_param, year_param=year_param
+        )
+        timetable_schedule = build_teacher_timetable_schedule(teacher)
 
-        total_credits = sum((getattr(a.subject, 'credits', 4) or 4) for a in assignments if getattr(a, 'subject', None))
-        weekly_periods = wh['total_weekly_periods'] or total_credits
-        total_workload = wh['total_weekly_hours'] if wh['total_weekly_hours'] > 0 else round(weekly_periods * 1.25, 1)
+        # Count real deduplicated scheduled weekly periods per assignment, class, subject, and paper type
+        regular_slots = list(
+            TimetableSlot.objects.filter(
+                is_active=True,
+                teacher_assignment__teacher=teacher,
+                teacher_assignment__is_active=True,
+            )
+            .exclude(teacher_assignment__approval_status='REJECTED')
+            .select_related(
+                'period',
+                'academic_class__academic_year',
+                'teacher_assignment__subject',
+                'teacher_assignment__course_basket_item__course_basket',
+                'course_basket_item__course_basket',
+            )
+        )
+
+        seen_cells = set()
+        periods_by_assignment = {}
+        periods_by_class = {}
+        periods_by_subject = {}
+        core_periods_sum = 0
+        elective_periods_sum = 0
+        relevant_year_ids = set()
+        year_names = set()
+        semester_nums = set()
+
+        for slot in regular_slots:
+            cell_key = (slot.period_id, slot.academic_class_id)
+            if cell_key in seen_cells:
+                continue
+            seen_cells.add(cell_key)
+
+            ta = slot.teacher_assignment
+            if slot.period and slot.period.academic_year_id:
+                relevant_year_ids.add(slot.period.academic_year_id)
+            if slot.academic_class:
+                if slot.academic_class.academic_year:
+                    year_names.add(slot.academic_class.academic_year.name)
+                    relevant_year_ids.add(slot.academic_class.academic_year_id)
+                enabled_sems = get_admin_enabled_semesters_for_class(slot.academic_class)
+                if enabled_sems:
+                    semester_nums.update(enabled_sems)
+                elif slot.academic_class.active_semester:
+                    semester_nums.add(slot.academic_class.active_semester)
+
+            if ta:
+                periods_by_assignment[ta.id] = periods_by_assignment.get(ta.id, 0) + 1
+                sub_obj = getattr(ta, 'subject', None)
+                if sub_obj:
+                    periods_by_subject[sub_obj.id] = periods_by_subject.get(sub_obj.id, 0) + 1
+            if slot.academic_class_id:
+                periods_by_class[slot.academic_class_id] = periods_by_class.get(slot.academic_class_id, 0) + 1
+
+            cbi = (ta.course_basket_item if ta and ta.course_basket_item else None) or slot.course_basket_item
+            paper_type = str(getattr(cbi, 'paper_type', '') or 'CORE').upper()
+            if 'CORE' in paper_type:
+                core_periods_sum += 1
+            else:
+                elective_periods_sum += 1
+
+        # Also incorporate substituted periods from timetable_schedule into core/elective distribution and chart bars
+        sub_extra_periods = 0
+        for s_item in timetable_schedule:
+            if not s_item.get('is_substitute'):
+                continue
+            p_type = str(s_item.get('paper_type') or 'CORE').upper()
+            if 'CORE' in p_type:
+                core_periods_sum += 1
+            else:
+                elective_periods_sum += 1
+            sub_extra_periods += 1
+
+        for a in assignments:
+            ac = getattr(a, 'academic_class', None)
+            if ac:
+                if ac.academic_year:
+                    year_names.add(ac.academic_year.name)
+                    relevant_year_ids.add(ac.academic_year_id)
+                cbi = getattr(a, 'course_basket_item', None)
+                if cbi and getattr(cbi, 'course_basket', None) and cbi.course_basket.semester_number:
+                    semester_nums.add(cbi.course_basket.semester_number)
+                else:
+                    enabled_sems = get_admin_enabled_semesters_for_class(ac)
+                    if enabled_sems:
+                        semester_nums.update(enabled_sems)
+                    elif ac.active_semester:
+                        semester_nums.add(ac.active_semester)
+
+        weekly_periods = wh['total_weekly_periods']
+        total_workload = wh['total_weekly_hours']
 
         if weekly_periods == 0:
-            status_text = "Underload"
+            status_text = "Unassigned"
         elif 14 <= weekly_periods <= 22:
             status_text = "Optimal"
         elif weekly_periods > 22:
@@ -237,29 +386,16 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
 
         allocated_subjects = []
         assigned_classes_map = {}
-        chart_bars = []
-
-        all_periods = [((getattr(a.subject, 'credits', 4) or 4) * 2) for a in assignments if getattr(a, 'subject', None)]
-        max_period_val = max(all_periods + [10])
-
-        core_periods_sum = 0
-        elective_periods_sum = 0
+        subject_chart_map = {}
 
         for a in assignments:
             sub = getattr(a, 'subject', None)
             item = getattr(a, 'course_basket_item', None)
-            sub_name = getattr(sub, 'name', getattr(item, 'name', '—')) if (sub or item) else '—'
-            sub_code = getattr(sub, 'code', getattr(item, 'code', '—')) if (sub or item) else '—'
-            credits_val = getattr(sub, 'credits', 4) if sub else 4
-            periods = credits_val * 2
-            paper_type = getattr(item, 'paper_type', 'Core') if item else 'Core'
-
-            if 'CORE' in str(paper_type).upper():
-                core_periods_sum += periods
-            else:
-                elective_periods_sum += periods
-
-            short_lbl = ''.join([w[0].upper() for w in sub_name.split() if w])[:3] or sub_code[:2]
+            sub_name = getattr(sub, 'name', getattr(item, 'name', '')) if (sub or item) else ''
+            sub_code = getattr(sub, 'code', getattr(item, 'code', '')) if (sub or item) else ''
+            credits_val = getattr(sub, 'credits', 0) if sub and getattr(sub, 'credits', None) is not None else 0
+            sched_periods = periods_by_assignment.get(a.id, 0)
+            paper_type = getattr(item, 'paper_type', 'CORE') if item else 'CORE'
 
             allocated_subjects.append({
                 "assignment_id": a.id,
@@ -269,80 +405,151 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 "name": sub_name,
                 "code": sub_code,
                 "credits": credits_val,
-                "periods": periods,
+                "periods": sched_periods,
                 "paper_type": paper_type,
                 "approval_status": a.approval_status,
                 "class_id": a.academic_class.id if getattr(a, 'academic_class', None) else None,
-                "class_name": str(a.academic_class) if getattr(a, 'academic_class', None) else "—",
-                "assigned_date": a.assigned_date.strftime("%d %b %Y") if getattr(a, 'assigned_date', None) else "—"
+                "class_name": str(a.academic_class) if getattr(a, 'academic_class', None) else "",
+                "assigned_date": a.assigned_date.strftime("%d %b %Y") if getattr(a, 'assigned_date', None) else ""
             })
 
-            chart_bars.append({
-                "label": short_lbl,
-                "subject_name": sub_name,
-                "periods": periods,
-                "height_percentage": min(round((periods / max_period_val) * 100), 100)
-            })
+            if sub and sched_periods > 0:
+                if sub.id not in subject_chart_map:
+                    short_lbl = ''.join([w[0].upper() for w in sub_name.split() if w])[:4] or sub_code[:4]
+                    subject_chart_map[sub.id] = {
+                        "label": short_lbl,
+                        "subject_name": sub_name,
+                        "subject_code": sub_code,
+                        "periods": 0,
+                    }
+                subject_chart_map[sub.id]["periods"] += sched_periods
 
             ac = getattr(a, 'academic_class', None)
-            if ac:
-                cname = str(ac)
-                assigned_classes_map[cname] = assigned_classes_map.get(cname, 0) + periods
+            if ac and ac.id not in assigned_classes_map:
+                assigned_classes_map[ac.id] = {
+                    "class_id": ac.id,
+                    "class_name": str(ac),
+                    "periods": periods_by_class.get(ac.id, 0),
+                }
+
+        if sub_extra_periods > 0:
+            subject_chart_map["__sub__"] = {
+                "label": "SUB",
+                "subject_name": "Substituted Periods",
+                "subject_code": "SUB",
+                "periods": sub_extra_periods,
+            }
+
+        chart_entries = list(subject_chart_map.values())
+        max_chart_p = max([e["periods"] for e in chart_entries] + [1])
+        chart_bars = [
+            {
+                **e,
+                "height_percentage": min(round((e["periods"] / max_chart_p) * 100), 100),
+            }
+            for e in chart_entries
+        ]
 
         total_p = core_periods_sum + elective_periods_sum
-        core_pct = round((core_periods_sum / total_p * 100)) if total_p > 0 else 60
-        elec_pct = 100 - core_pct if total_p > 0 else 40
+        if total_p > 0:
+            core_pct = round((core_periods_sum / total_p) * 100)
+            elec_pct = 100 - core_pct
+        else:
+            core_pct = 0
+            elec_pct = 0
+
+        if not year_names:
+            curr_ay = AcademicYear.objects.filter(is_archived=False, is_current=True).first()
+            if curr_ay:
+                year_names.add(curr_ay.name)
+
+        periods_qs = PeriodDefinition.objects.filter(is_break=False)
+        if relevant_year_ids:
+            periods_qs = periods_qs.filter(academic_year_id__in=relevant_year_ids)
+        else:
+            periods_qs = periods_qs.filter(academic_year__is_archived=False)
+        period_defs_data = PeriodDefinitionSerializer(
+            periods_qs.order_by('day_of_week', 'period_number', 'id'),
+            many=True
+        ).data
+
+        # Deduplicate period definitions by (day_of_week, period_number) for SquareTimetableGrid column headers
+        seen_pd = set()
+        deduped_periods = []
+        for pd_item in period_defs_data:
+            pk_key = (pd_item.get("day_of_week"), pd_item.get("period_number"))
+            if pk_key in seen_pd:
+                continue
+            seen_pd.add(pk_key)
+            deduped_periods.append(pd_item)
 
         user_name = user_obj.get_full_name() or user_obj.username if user_obj else f"Faculty #{teacher.id}"
         role_str = str(getattr(user_obj, 'role', '')).upper() if user_obj else ''
-        designation_str = "HOD" if 'HOD' in role_str else (getattr(teacher, 'qualification', "Assistant Professor") or "Assistant Professor")
-        dept_name = teacher.department.name if getattr(teacher, 'department', None) else "BCA"
+        designation_str = "HOD" if 'HOD' in role_str else (getattr(teacher, 'designation', '') or '')
+        dept_name = teacher.department.name if getattr(teacher, 'department', None) else ""
+        dept_code = teacher.department.code if getattr(teacher, 'department', None) else ""
+        total_credits = sum((getattr(a.subject, 'credits', 0) or 0) for a in assignments if getattr(a, 'subject', None))
 
         return Response({
             "faculty": {
                 "id": teacher.id,
                 "name": user_name,
                 "employee_id": teacher.employee_id,
+                "email": getattr(user_obj, 'email', '') if user_obj else '',
+                "phone_number": getattr(user_obj, 'phone_number', '') or '' if user_obj else '',
                 "department": dept_name,
+                "department_code": dept_code,
                 "designation": designation_str,
+                "qualification": teacher.qualification or "",
+                "specialization": teacher.specialization or "",
+                "joining_date": teacher.joining_date.isoformat() if teacher.joining_date else None,
                 "is_active": teacher.is_active,
             },
             "summary": {
-                "assigned_subjects_count": assignments.count(),
+                "assigned_subjects_count": len(assignments),
                 "assigned_classes_count": len(assigned_classes_map),
                 "weekly_teaching_periods": weekly_periods,
                 "total_workload": total_workload,
                 "workload_status": status_text,
                 "base_weekly_periods": wh['base_weekly_periods'],
                 "base_weekly_hours": wh['base_weekly_hours'],
+                "weekly_substituted_periods": wh['weekly_substituted_periods'],
+                "weekly_substituted_hours": wh['weekly_substituted_hours'],
                 "substituted_periods": wh['substituted_periods'],
                 "substituted_hours": wh['substituted_hours'],
+                "total_weekly_periods": wh['total_weekly_periods'],
+                "total_weekly_hours": wh['total_weekly_hours'],
+                "academic_year": ", ".join(sorted(year_names)),
+                "semester": ", ".join([f"Sem {s}" for s in sorted(semester_nums)]),
             },
             "working_hours": wh,
             "leave_summary": leave_summary,
+            "monthly_workload": monthly_workload,
             "distribution": {
                 "core_percentage": core_pct,
-                "core_periods": core_periods_sum if core_periods_sum > 0 else round(weekly_periods * 0.6),
+                "core_periods": core_periods_sum,
                 "elective_percentage": elec_pct,
-                "elective_periods": elective_periods_sum if elective_periods_sum > 0 else round(weekly_periods * 0.4),
+                "elective_periods": elective_periods_sum,
             },
             "assigned_subjects": allocated_subjects,
-            "assigned_classes": [{"class_name": k, "periods": v} for k, v in assigned_classes_map.items()],
+            "assigned_classes": list(assigned_classes_map.values()),
             "chart_bars": chart_bars,
+            "timetable_schedule": timetable_schedule,
+            "periods": deduped_periods,
             "teacher": {
                 "id": teacher.id,
                 "employee_id": teacher.employee_id,
                 "name": user_name,
                 "email": getattr(user_obj, 'email', '') if user_obj else '',
-                "qualification": getattr(teacher, 'qualification', "—") or "—",
-                "specialization": getattr(teacher, 'specialization', "—") or "—",
+                "qualification": teacher.qualification or "",
+                "specialization": teacher.specialization or "",
                 "is_active": teacher.is_active,
                 "department": dept_name
             },
             "metrics": {
-                "total_assignments": assignments.count(),
+                "total_assignments": len(assignments),
                 "total_credits": total_credits,
-                "estimated_weekly_hours": weekly_periods
+                "estimated_weekly_hours": total_workload,
             },
             "assignments": allocated_subjects
         }, status=status.HTTP_200_OK)
@@ -358,32 +565,92 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Teacher profile not found.'}, status=status.HTTP_404_NOT_FOUND)
 
         if request.method == 'PATCH':
-            user_data = request.data.get('user')
-            if isinstance(user_data, dict):
-                if 'first_name' in user_data:
-                    request.user.first_name = user_data['first_name']
-                if 'last_name' in user_data:
-                    request.user.last_name = user_data['last_name']
-                if 'phone_number' in user_data:
-                    request.user.phone_number = user_data['phone_number']
-                request.user.save()
-            else:
-                user_updated = False
-                for field in ['first_name', 'last_name', 'phone_number']:
-                    if field in request.data:
-                        setattr(request.user, field, request.data[field])
-                        user_updated = True
-                if user_updated:
-                    request.user.save()
+            portal_mode = (
+                request.data.get('portal_mode')
+                or request.headers.get('X-Portal-Mode')
+                or ''
+            ).strip().upper()
 
-            if 'qualification' in request.data:
-                profile.qualification = request.data['qualification']
-            if 'specialization' in request.data:
-                profile.specialization = request.data['specialization']
-            if 'designation' in request.data and hasattr(profile, 'designation'):
-                profile.designation = request.data['designation']
-            if 'office_location' in request.data and hasattr(profile, 'office_location'):
-                profile.office_location = request.data['office_location']
+            if portal_mode in ('HOD', 'CLASS_TEACHER'):
+                raise exceptions.PermissionDenied(
+                    "Profile editing is disabled in this portal view. Switch to Subject Teacher / Faculty mode to edit."
+                )
+            if getattr(request.user, 'role', '') == CustomUser.Role.HOD and portal_mode != 'FACULTY':
+                raise exceptions.PermissionDenied(
+                    "HOD profile is read-only in HOD mode. Switch to Faculty mode to edit your profile."
+                )
+
+            user_data = request.data.get('user')
+            submitted_email = user_data.get('email') if isinstance(user_data, dict) else request.data.get('email')
+            if submitted_email is not None and str(submitted_email).strip().lower() != (request.user.email or '').lower():
+                return Response(
+                    {"detail": "Email address is locked and cannot be changed.", "email": "Email cannot be changed."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            submitted_username = user_data.get('username') if isinstance(user_data, dict) else request.data.get('username')
+            if submitted_username is not None and str(submitted_username).strip().lower() != (request.user.username or '').lower():
+                return Response(
+                    {"detail": "Username is locked and cannot be changed.", "username": "Username cannot be changed."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            user_updated = False
+            first_name_val = user_data.get('first_name') if isinstance(user_data, dict) and 'first_name' in user_data else request.data.get('first_name')
+            last_name_val = user_data.get('last_name') if isinstance(user_data, dict) and 'last_name' in user_data else request.data.get('last_name')
+            phone_val = user_data.get('phone_number') if isinstance(user_data, dict) and 'phone_number' in user_data else request.data.get('phone_number')
+
+            if first_name_val is not None:
+                request.user.first_name = str(first_name_val).strip()
+                user_updated = True
+            if last_name_val is not None:
+                request.user.last_name = str(last_name_val).strip()
+                user_updated = True
+            if phone_val is not None:
+                clean_phone = str(phone_val).strip()
+                if clean_phone:
+                    if len(normalize_phone_digits(clean_phone)) < 7:
+                        return Response(
+                            {"detail": "Please enter a valid phone number (at least 7 digits).", "phone_number": "Invalid phone number."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                    collisions = [u for u in find_users_by_phone(clean_phone) if u.pk != request.user.pk]
+                    if collisions:
+                        return Response(
+                            {"detail": "A user with this phone number already exists.", "phone_number": "Phone number already in use."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                request.user.phone_number = clean_phone
+                user_updated = True
+
+            if user_updated:
+                request.user.save()
+
+            if 'employee_id' in request.data:
+                clean_emp_id = str(request.data.get('employee_id') or '').strip().upper() or None
+                if clean_emp_id and TeacherProfile.objects.filter(employee_id__iexact=clean_emp_id).exclude(pk=profile.pk).exists():
+                    return Response(
+                        {"detail": "This Employee / Faculty ID is already assigned to another faculty member.", "employee_id": "Duplicate Employee ID."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                profile.employee_id = clean_emp_id
+
+            if 'date_of_birth' in request.data:
+                raw_dob = request.data.get('date_of_birth')
+                if raw_dob in (None, '', 'null'):
+                    profile.date_of_birth = None
+                else:
+                    try:
+                        profile.date_of_birth = dt_date.fromisoformat(str(raw_dob).strip())
+                    except ValueError:
+                        return Response(
+                            {"detail": "Invalid Date of Birth format. Use YYYY-MM-DD.", "date_of_birth": "Invalid date."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
+            for text_field in ['qualification', 'specialization', 'designation', 'office_location', 'blood_group', 'certificates', 'bio']:
+                if text_field in request.data and hasattr(profile, text_field):
+                    setattr(profile, text_field, str(request.data.get(text_field) or '').strip())
 
             if 'profile_picture' in request.FILES and hasattr(profile, 'profile_picture'):
                 profile.profile_picture = request.FILES['profile_picture']
@@ -499,6 +766,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             photo_url = request.build_absolute_uri(profile.profile_picture.url)
 
         data.update({
+            "username": request.user.username or "",
             "full_name": full_name,
             "first_name": request.user.first_name or "",
             "last_name": request.user.last_name or "",
@@ -506,9 +774,14 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             "phone_number": getattr(request.user, 'phone_number', '') or "",
             "department_name": dept_name,
             "department_code": dept_code,
-            "designation": getattr(profile, 'designation', '') or "Assistant Professor",
+            "employee_id": profile.employee_id or "",
+            "designation": getattr(profile, 'designation', '') or ("HOD" if request.user.role == CustomUser.Role.HOD else "Assistant Professor"),
             "qualification": getattr(profile, 'qualification', '') or "",
             "specialization": getattr(profile, 'specialization', '') or "",
+            "date_of_birth": profile.date_of_birth.isoformat() if getattr(profile, 'date_of_birth', None) else "",
+            "blood_group": getattr(profile, 'blood_group', '') or "",
+            "certificates": getattr(profile, 'certificates', '') or "",
+            "bio": getattr(profile, 'bio', '') or "",
             "office_location": getattr(profile, 'office_location', '') or "",
             "joining_date": profile.joining_date.strftime("%d %B %Y") if getattr(profile, 'joining_date', None) else (
                 profile.created_at.strftime("%d %B %Y") if getattr(profile, 'created_at', None) else ""
@@ -618,6 +891,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 "enrolled_students": len(enr_ids),
                 "attendance_percentage": subj_pct,
                 "sessions_conducted": AttendanceSession.objects.filter(assignment=assign).count(),
+                "is_primary": bool(getattr(assign, 'is_primary', True)),
             })
 
             performance_items.append({
@@ -775,19 +1049,30 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             for flr in faculty_leaves_qs
         ]
 
+        expire_stale_leave_and_sub_notifications(today=today)
         working_hours = compute_teacher_working_hours(profile)
         leave_summary = compute_teacher_leave_summary(profile)
 
+        # Show substitution alerts only while date is today or upcoming AND attendance is not yet recorded
         approved_sub_duties = FacultyLeaveSubstitution.objects.filter(
             substitute_teacher=profile,
             leave_request__hod_status=ApprovalStatusChoices.APPROVED,
-            date__gte=today - timedelta(days=7),
+            date__gte=today,
         ).exclude(
             leave_request__principal_status=ApprovalStatusChoices.REJECTED
-        ).select_related('leave_request__requester__user').order_by('date', 'period')[:10]
+        ).select_related('leave_request__requester__user').order_by('date', 'period')[:15]
 
-        substitution_alerts = [
-            {
+        substitution_alerts = []
+        for sd in approved_sub_duties:
+            already_handled = AttendanceSession.objects.filter(
+                session_date=sd.date,
+                period_number=sd.period,
+            ).filter(
+                Q(leave_substitution=sd) | Q(substitute_teacher=profile)
+            ).exists()
+            if already_handled:
+                continue
+            substitution_alerts.append({
                 "id": sd.id,
                 "leave_request_id": sd.leave_request_id,
                 "date": sd.date.isoformat(),
@@ -800,8 +1085,22 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                     else ""
                 ),
                 "notified_at": sd.notified_at.isoformat() if sd.notified_at else None,
+            })
+
+        active_leaves_qs = FacultyLeaveRequest.objects.filter(
+            requester=profile,
+            hod_status=ApprovalStatusChoices.APPROVED,
+            from_date__lte=today,
+            to_date__gte=today,
+        ).exclude(principal_status=ApprovalStatusChoices.REJECTED).order_by('from_date')
+        active_leaves_today = [
+            {
+                "id": lr.id,
+                "from_date": lr.from_date.isoformat(),
+                "to_date": lr.to_date.isoformat(),
+                "leave_type_label": lr.get_leave_type_display(),
             }
-            for sd in approved_sub_duties
+            for lr in active_leaves_qs
         ]
 
         recent_sessions_qs = AttendanceSession.objects.filter(
@@ -821,6 +1120,10 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 "date": s.session_date.strftime("%d %b %Y") if s.session_date else "",
             })
 
+        expired_notice_q = Q(
+            notification_type=Notification.NotificationType.SYSTEM,
+            due_date__lt=today,
+        ) & (Q(title__icontains='Leave') | Q(title__icontains='Substitute'))
         notices_qs = (
             Notification.objects.filter(
                 status='PUBLISHED'
@@ -829,6 +1132,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 Q(recipient=user)
                 | Q(sender__role__in=[CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN], target_audience='COLLEGE_ALL')
             )
+            .exclude(expired_notice_q)
             .select_related('sender')
             .order_by('-is_pinned', '-created_at')[:8]
         )
@@ -891,6 +1195,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             },
             "working_hours": working_hours,
             "leave_summary": leave_summary,
+            "active_leaves": active_leaves_today,
             "substitution_alerts": substitution_alerts,
             "my_subjects_classes": my_subjects_classes,
             "upcoming_classes": today_timetable,
@@ -1395,6 +1700,21 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
 
             sessions_count = AttendanceSession.objects.filter(assignment=assign).count()
 
+            siblings = list(
+                TeacherAssignment.objects.filter(
+                    academic_class=assign.academic_class,
+                    subject=assign.subject,
+                    is_active=True,
+                ).select_related('teacher__user')
+            )
+            is_shared = len(siblings) > 1
+            primary_ta = next((st for st in siblings if getattr(st, 'is_primary', True)), assign)
+            primary_name = (
+                (primary_ta.teacher.user.get_full_name() or primary_ta.teacher.user.username)
+                if (primary_ta and primary_ta.teacher and primary_ta.teacher.user)
+                else ""
+            )
+
             cards.append({
                 "id": assign.id,
                 "subject_id": assign.subject.id,
@@ -1409,7 +1729,11 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 "enrolled_students": count,
                 "total_sessions": sessions_count,
                 "is_elective": bool(assign.course_basket_item_id),
-                "paper_type": assign.course_basket_item.paper_type if assign.course_basket_item else "CORE"
+                "paper_type": assign.course_basket_item.paper_type if assign.course_basket_item else "CORE",
+                "is_primary": bool(getattr(assign, 'is_primary', True)),
+                "is_shared_subject": is_shared,
+                "can_edit_marks": bool(getattr(assign, 'is_primary', True)),
+                "primary_teacher_name": primary_name,
             })
 
         return Response(cards, status=status.HTTP_200_OK)
@@ -1484,6 +1808,25 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 "absent_count": tot - pres
             })
 
+        siblings = list(
+            TeacherAssignment.objects.filter(
+                academic_class=assignment.academic_class,
+                subject=assignment.subject,
+                is_active=True,
+            ).select_related('teacher__user')
+        )
+        is_shared = len(siblings) > 1
+        primary_ta = next((st for st in siblings if getattr(st, 'is_primary', True)), assignment)
+        primary_name = (
+            (primary_ta.teacher.user.get_full_name() or primary_ta.teacher.user.username)
+            if (primary_ta and primary_ta.teacher and primary_ta.teacher.user)
+            else ""
+        )
+        can_edit_marks = (
+            user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]
+            or (is_assigned_teacher and bool(getattr(assignment, 'is_primary', True)))
+        )
+
         return Response({
             "assignment": {
                 "id": assignment.id,
@@ -1493,8 +1836,16 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 "academic_class_id": assignment.academic_class.id,
                 "academic_class_name": str(assignment.academic_class),
                 "is_elective": bool(assignment.course_basket_item_id),
-                "paper_type": assignment.course_basket_item.paper_type if assignment.course_basket_item else "CORE"
+                "paper_type": assignment.course_basket_item.paper_type if assignment.course_basket_item else "CORE",
+                "is_primary": bool(getattr(assignment, 'is_primary', True)),
+                "is_shared_subject": is_shared,
+                "can_edit_marks": can_edit_marks,
+                "primary_teacher_name": primary_name,
             },
+            "is_primary": bool(getattr(assignment, 'is_primary', True)),
+            "is_shared_subject": is_shared,
+            "can_edit_marks": can_edit_marks,
+            "primary_teacher_name": primary_name,
             "roster": roster,
             "recent_sessions": sessions_data
         }, status=status.HTTP_200_OK)
@@ -1523,15 +1874,7 @@ class TeacherDashboardSummaryView(APIView):
         day_map = {0: 'MON', 1: 'TUE', 2: 'WED', 3: 'THU', 4: 'FRI', 5: 'SAT', 6: 'SUN'}
         current_day_code = day_map.get(today.weekday(), 'MON')
 
-        ct_assignment = ClassTeacherAssignment.objects.filter(faculty=user).select_related('academic_class').first()
-        if ct_assignment:
-            primary_class = ct_assignment.academic_class
-        else:
-            class_teacher_classes = AcademicClass.objects.filter(
-                class_teacher=profile,
-                is_active=True
-            ).select_related('course', 'academic_year').order_by('-academic_year__is_current', '-id')
-            primary_class = class_teacher_classes.first()
+        primary_class = resolve_active_class_for_class_teacher(user, profile)
 
         is_class_teacher = primary_class is not None
 
@@ -1716,7 +2059,11 @@ class TeacherDashboardSummaryView(APIView):
                 "class_name": str(primary_class),
                 "year_number": primary_class.year_number,
                 "course_code": primary_class.course.code,
-                "academic_year": primary_class.academic_year.name if primary_class.academic_year else "2026-27",
+                "academic_year": primary_class.academic_year.name if primary_class.academic_year else "",
+                "admission_batch": primary_class.academic_year.name if primary_class.academic_year else "",
+                "active_semester": primary_class.active_semester,
+                "active_semesters": list(primary_class.active_semesters or []),
+                "semester_number": primary_class.current_semester,
                 "total_students": total_students,
                 "present_today": present_today,
                 "absent_today": absent_today,
@@ -1749,19 +2096,30 @@ class TeacherDashboardSummaryView(APIView):
             for flr in faculty_leaves_qs
         ]
 
+        expire_stale_leave_and_sub_notifications(today=today)
         working_hours = compute_teacher_working_hours(profile)
         leave_summary = compute_teacher_leave_summary(profile)
 
+        # Show substitution alerts only while date is today or upcoming AND attendance is not yet recorded
         approved_sub_duties = FacultyLeaveSubstitution.objects.filter(
             substitute_teacher=profile,
             leave_request__hod_status=ApprovalStatusChoices.APPROVED,
-            date__gte=today - timedelta(days=7),
+            date__gte=today,
         ).exclude(
             leave_request__principal_status=ApprovalStatusChoices.REJECTED
-        ).select_related('leave_request__requester__user').order_by('date', 'period')[:10]
+        ).select_related('leave_request__requester__user').order_by('date', 'period')[:15]
 
-        substitution_alerts = [
-            {
+        substitution_alerts = []
+        for sd in approved_sub_duties:
+            already_handled = AttendanceSession.objects.filter(
+                session_date=sd.date,
+                period_number=sd.period,
+            ).filter(
+                Q(leave_substitution=sd) | Q(substitute_teacher=profile)
+            ).exists()
+            if already_handled:
+                continue
+            substitution_alerts.append({
                 "id": sd.id,
                 "leave_request_id": sd.leave_request_id,
                 "date": sd.date.isoformat(),
@@ -1774,8 +2132,22 @@ class TeacherDashboardSummaryView(APIView):
                     else ""
                 ),
                 "notified_at": sd.notified_at.isoformat() if sd.notified_at else None,
+            })
+
+        active_leaves_qs = FacultyLeaveRequest.objects.filter(
+            requester=profile,
+            hod_status=ApprovalStatusChoices.APPROVED,
+            from_date__lte=today,
+            to_date__gte=today,
+        ).exclude(principal_status=ApprovalStatusChoices.REJECTED).order_by('from_date')
+        active_leaves_today = [
+            {
+                "id": lr.id,
+                "from_date": lr.from_date.isoformat(),
+                "to_date": lr.to_date.isoformat(),
+                "leave_type_label": lr.get_leave_type_display(),
             }
-            for sd in approved_sub_duties
+            for lr in active_leaves_qs
         ]
 
         personal_slots = TimetableSlot.objects.filter(
@@ -1863,6 +2235,10 @@ class TeacherDashboardSummaryView(APIView):
                 "paper_type": assign.course_basket_item.paper_type if assign.course_basket_item else "CORE"
             })
 
+        expired_notice_q = Q(
+            notification_type=Notification.NotificationType.SYSTEM,
+            due_date__lt=today,
+        ) & (Q(title__icontains='Leave') | Q(title__icontains='Substitute'))
         notices_qs = (
             Notification.objects.filter(
                 status='PUBLISHED'
@@ -1871,6 +2247,7 @@ class TeacherDashboardSummaryView(APIView):
                 Q(recipient=user)
                 | Q(sender__role__in=[CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN], target_audience='COLLEGE_ALL')
             )
+            .exclude(expired_notice_q)
             .select_related('sender')
             .order_by('-is_pinned', '-created_at')[:8]
         )
