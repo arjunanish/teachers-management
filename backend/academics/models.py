@@ -466,6 +466,10 @@ class CourseBasket(models.Model):
         validators=[MinValueValidator(1), MaxValueValidator(15)],
         help_text="Configurable required courses count per semester cohort basket"
     )
+    has_common_subjects = models.BooleanField(
+        default=False,
+        help_text="Indicates whether this basket marks subjects as common/shared across departments"
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -527,7 +531,9 @@ class CourseBasketItem(models.Model):
         MDC = 'MDC', 'Multidisciplinary Course'
         SEC = 'SEC', 'Skill Enhancement Course'
         DES = 'DES', 'Discipline Elective Subject'
+        DSE = 'DSE', 'Discipline Specific Elective'
         AEC = 'AEC', 'Ability Enhancement Course'
+        LANGUAGE = 'LANGUAGE', 'Language / Second Language'
         VAC = 'VAC', 'Value Added Course'
         PRACTICAL = 'PRACTICAL', 'Practical / Lab'
         FOUNDATION = 'FOUNDATION', 'Foundation'
@@ -550,6 +556,10 @@ class CourseBasketItem(models.Model):
         choices=PaperType.choices,
         default=PaperType.CORE,
         help_text="Course type in basket (Core, Elective, Minor, MDC, SEC, AEC, VAC, etc.)"
+    )
+    is_common_subject = models.BooleanField(
+        default=False,
+        help_text="Marks this basket subject as common/shared across departments"
     )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)

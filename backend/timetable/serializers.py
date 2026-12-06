@@ -50,6 +50,8 @@ class PeriodDefinitionSerializer(serializers.ModelSerializer):
         if start and end and start >= end:
             raise serializers.ValidationError({'end_time': 'End time must be strictly after start time.'})
         return attrs
+
+
 class TimetableSlotReadSerializer(serializers.ModelSerializer):
     period_detail = PeriodDefinitionSerializer(source='period', read_only=True)
     classroom_number = serializers.CharField(source='classroom.room_number', read_only=True, default=None)
@@ -81,6 +83,8 @@ class TimetableSlotReadSerializer(serializers.ModelSerializer):
     substitute_teacher_name = serializers.SerializerMethodField()
     basket_name = serializers.CharField(source='course_basket_item.course_basket.name', read_only=True, default=None)
     paper_type = serializers.SerializerMethodField()
+    target_department_id = serializers.IntegerField(source='teacher_assignment.target_department_id', read_only=True, default=None)
+    target_department_name = serializers.CharField(source='teacher_assignment.target_department.name', read_only=True, default=None)
 
     class Meta:
         model = TimetableSlot
@@ -107,9 +111,13 @@ class TimetableSlotReadSerializer(serializers.ModelSerializer):
             'teacher_name',
             'teacher_department',
             'teacher_department_code',
+            'target_department_id',
+            'target_department_name',
             'is_cross_department',
             'approval_status',
             'is_pending_approval',
+            'is_locked',
+            'scheduled_by_role',
             'is_substitute',
             'original_teacher_name',
             'substitute_teacher',
@@ -258,8 +266,40 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
 
         if teacher_assignment and academic_class and teacher_assignment.academic_class_id != academic_class.id:
             if slot_type == TimetableSlot.SlotType.CORE:
+                class_dept_id = (
+                    academic_class.course.department_id
+                    if (academic_class and hasattr(academic_class, 'course') and academic_class.course)
+                    else None
+                )
+                is_valid_shared_target = (
+                    getattr(teacher_assignment, 'target_department_id', None) == class_dept_id
+                    and teacher_assignment.approval_status == 'APPROVED'
+                    and getattr(teacher_assignment.academic_class, 'academic_year_id', None) == getattr(academic_class, 'academic_year_id', None)
+                )
+                if not is_valid_shared_target:
+                    raise serializers.ValidationError({
+                        'teacher_assignment': 'Selected teacher assignment does not belong to the chosen academic class.'
+                    })
+
+        # Weekly faculty lock validation for Master Timetable (locked Sem 1-3 slots)
+        if teacher_assignment and academic_class and teacher_assignment.subject_id:
+            locked_q = TimetableSlot.objects.filter(
+                academic_class=academic_class,
+                is_active=True,
+                is_locked=True,
+                teacher_assignment__subject_id=teacher_assignment.subject_id,
+            ).exclude(teacher_assignment__teacher_id=teacher_assignment.teacher_id)
+            if self.instance:
+                locked_q = locked_q.exclude(pk=self.instance.pk)
+            locked_conflict = locked_q.select_related('teacher_assignment__teacher__user').first()
+            if locked_conflict:
+                locked_user = locked_conflict.teacher_assignment.teacher.user
+                locked_name = locked_user.get_full_name() or locked_user.username
                 raise serializers.ValidationError({
-                    'teacher_assignment': 'Selected teacher assignment does not belong to the chosen academic class.'
+                    'teacher_assignment': (
+                        f"Faculty for {teacher_assignment.subject.code} in {academic_class} is locked by "
+                        f"Principal Master Timetable to {locked_name} across days of the week."
+                    )
                 })
 
         if teacher_assignment:
@@ -308,3 +348,6 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
             })
 
         return attrs
+
+    def to_representation(self, instance):
+        return TimetableSlotReadSerializer(instance, context=self.context).data

@@ -94,6 +94,18 @@ class TeacherAssignment(models.Model):
         default=True,
         help_text="Designates the primary faculty responsible for marks entry when multiple faculty share a subject"
     )
+    is_sharing = models.BooleanField(
+        default=False,
+        help_text="Indicates per-department shared faculty allocation mode without forcing a single Primary teacher"
+    )
+    target_department = models.ForeignKey(
+        Department,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='shared_teaching_assignments',
+        help_text="Target cohort department receiving this shared/common faculty allocation"
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -102,7 +114,13 @@ class TeacherAssignment(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=['teacher', 'academic_class', 'subject'],
-                name='unique_teacher_class_subject'
+                condition=models.Q(target_department__isnull=True),
+                name='unique_teacher_class_subject_no_target'
+            ),
+            models.UniqueConstraint(
+                fields=['teacher', 'academic_class', 'subject', 'target_department'],
+                condition=models.Q(target_department__isnull=False),
+                name='unique_teacher_class_subject_target'
             )
         ]
 
@@ -178,6 +196,32 @@ class ClassTeacherAssignment(models.Model):
         related_name='class_teacher_assignments',
         limit_choices_to=models.Q(role__in=['TEACHER', 'HOD'])
     )
+    approval_status = models.CharField(
+        max_length=20,
+        choices=[
+            ('APPROVED', 'Approved'),
+            ('PENDING', 'Pending Approval'),
+            ('REJECTED', 'Rejected'),
+        ],
+        default='APPROVED',
+        help_text="Approval status when assigning class teachers across streams or counterpart departments"
+    )
+    source_department = models.ForeignKey(
+        Department,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='outgoing_class_teacher_requests'
+    )
+    source_stream = models.CharField(max_length=40, blank=True, default='')
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='approved_class_teacher_assignments'
+    )
+    approval_date = models.DateTimeField(null=True, blank=True)
     assigned_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

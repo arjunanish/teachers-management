@@ -137,6 +137,9 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                 'semester_roles': {str(initial_sem): roles},
             }
 
+            from .utils import ensure_language_department_courses
+            ensure_language_department_courses(min_semesters=max(6, int(initial_sem)))
+
             for course in Course.objects.filter(is_active=True):
                 ac, created = AcademicClass.objects.get_or_create(
                     academic_year=ay,
@@ -250,6 +253,9 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                         semester_number=sem_num,
                         is_active=True
                     ).exists()
+
+                    from .utils import ensure_language_department_courses
+                    ensure_language_department_courses(min_semesters=max(6, int(sem_num)))
 
                     for course in Course.objects.filter(is_active=True):
                         if hasattr(course, 'total_semesters') and (course.total_semesters or 8) < sem_num:
@@ -641,6 +647,9 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                         update_kwargs['active_semester'] = None
                 if update_kwargs:
                     AcademicClass.objects.filter(pk=ac.pk).update(**update_kwargs)
+
+            from .utils import sync_language_departments_with_admin_semesters
+            sync_language_departments_with_admin_semesters(academic_year=ay)
 
         return Response({
             "status": "success",

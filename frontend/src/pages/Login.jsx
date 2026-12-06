@@ -46,7 +46,9 @@ export default function Login() {
         case 'HOD': {
           const hasFlag =
             Boolean(user.is_subject_teacher) ||
+            Boolean(user.has_subject_teacher_access) ||
             Boolean(user.has_assigned_subjects) ||
+            Boolean(user.is_second_language_department) ||
             (Array.isArray(user.assigned_subjects) && user.assigned_subjects.length > 0);
 
           if (hasFlag) {

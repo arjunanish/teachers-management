@@ -22,10 +22,12 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { hodService } from '../../api/hodService';
+import { useHodStream } from '../../context/HodStreamContext';
 
 export default function HodInterDeptStudents() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { isEnglishDept, activeCourse, activeStream } = useHodStream();
 
   // Core Data States from Live API
   const [loading, setLoading] = useState(true);
@@ -74,6 +76,8 @@ export default function HodInterDeptStudents() {
       if (selectedHomeDept && selectedHomeDept !== 'ALL') params.home_dept = selectedHomeDept;
       if (selectedBasketItemId) params.basket_item_id = selectedBasketItemId;
       else if (selectedSubjectId) params.subject_id = selectedSubjectId;
+      if (isEnglishDept && activeCourse?.id) params.course_id = activeCourse.id;
+      if (isEnglishDept && activeStream) params.stream = activeStream;
       if (searchQuery.trim()) params.search = searchQuery.trim();
 
       const data = await hodService.getInterDepartmentalStudents(params);
@@ -119,7 +123,7 @@ export default function HodInterDeptStudents() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [selectedBatch, selectedSemester, selectedCourseType, selectedHomeDept, selectedBasketItemId, selectedSubjectId, searchQuery]);
+  }, [selectedBatch, selectedSemester, selectedCourseType, selectedHomeDept, selectedBasketItemId, selectedSubjectId, searchQuery, isEnglishDept, activeCourse?.id, activeStream]);
 
   useEffect(() => {
     fetchData();

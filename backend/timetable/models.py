@@ -117,6 +117,16 @@ class TimetableSlot(models.Model):
         blank=True,
         related_name='timetable_slots'
     )
+    is_locked = models.BooleanField(
+        default=False,
+        help_text="Locks Principal Master Timetable (Sem 1-3) faculty scheduling across the weekly grid"
+    )
+    scheduled_by_role = models.CharField(
+        max_length=20,
+        blank=True,
+        default='HOD',
+        help_text="Role that scheduled this slot (PRINCIPAL for Sem 1-3 Master Timetable, HOD for Sem 4+)"
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

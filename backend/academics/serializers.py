@@ -242,6 +242,15 @@ class DepartmentHODAssignmentSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class PublicDepartmentSerializer(serializers.ModelSerializer):
+    """Minimal department representation for unauthenticated registration dropdowns."""
+
+    class Meta:
+        model = Department
+        fields = ['id', 'name', 'code', 'is_language_department', 'is_active']
+        read_only_fields = fields
+
+
 class DepartmentSerializer(serializers.ModelSerializer):
     current_hod = serializers.SerializerMethodField()
 
@@ -355,6 +364,7 @@ class CourseBasketItemSerializer(serializers.ModelSerializer):
     semester_number = serializers.IntegerField(source='course_basket.semester_number', read_only=True)
     admission_batch = serializers.SerializerMethodField()
     registered_count = serializers.SerializerMethodField()
+    is_common = serializers.BooleanField(source='is_common_subject', read_only=True)
 
     paper_type = serializers.CharField(required=False, max_length=50)
 
@@ -376,6 +386,8 @@ class CourseBasketItemSerializer(serializers.ModelSerializer):
             'year_of_study',
             'semester_number',
             'admission_batch',
+            'is_common_subject',
+            'is_common',
             'is_active',
             'registered_count',
             'created_at',
@@ -413,7 +425,11 @@ class CourseBasketItemSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         paper_type = validated_data.get('paper_type', instance.paper_type)
         instance.paper_type = normalize_paper_type(paper_type)
-        instance.save(update_fields=['paper_type', 'updated_at'])
+        update_cols = ['paper_type', 'updated_at']
+        if 'is_active' in validated_data:
+            instance.is_active = bool(validated_data['is_active'])
+            update_cols.append('is_active')
+        instance.save(update_fields=update_cols)
 
         request = self.context.get('request')
         if request and request.data and instance.subject:
@@ -486,6 +502,7 @@ class CourseBasketSerializer(serializers.ModelSerializer):
             'registration_start',
             'registration_end',
             'required_courses_count',
+            'has_common_subjects',
             'is_active',
             'items_count',
             'total_credits',
@@ -541,28 +558,33 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
     code = serializers.CharField(max_length=50, required=False, allow_blank=True)
     credits = serializers.IntegerField(min_value=1, max_value=20, required=False, default=4)
     course_id = serializers.IntegerField(required=False, allow_null=True)
+    stream = serializers.CharField(max_length=50, required=False, allow_blank=True, default='')
     items = serializers.ListField(child=serializers.DictField(), required=False)
 
     @transaction.atomic
     def save(self, **kwargs):
+        from common.utils import classify_language_department
+        from academics.views.utils import (
+            get_hod_department_scope,
+            sync_language_departments_with_admin_semesters,
+        )
+
         request = self.context['request']
         user = request.user
 
-        dept = None
-        try:
-            dept = get_active_hod_department(user, raise_exception=False)
-        except Exception:
-            dept = None
+        dept, target_depts = get_hod_department_scope(user)
 
         if not dept and user and user.is_authenticated:
             if hasattr(user, 'headed_departments') and user.headed_departments.exists():
                 dept = user.headed_departments.first()
             elif hasattr(user, 'department') and user.department:
                 dept = user.department
-            else:
+            elif getattr(user, 'role', '') != CustomUser.Role.HOD:
                 dept = Department.objects.filter(is_active=True).first()
+            if dept and not target_depts:
+                target_depts = [dept]
 
-        if not dept:
+        if not dept or not target_depts:
             raise serializers.ValidationError({"department": "Could not identify an authorized department for this user."})
 
         sem_int = parse_semester_number(self.validated_data['semester'])
@@ -570,43 +592,6 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
         year_int = max(1, min(4, (sem_int - 1) // 2 + 1))
         batch_str = self.validated_data['admission_batch'].strip()
         scheme_str = self.validated_data.get('curriculum_scheme', '2025 scheme').strip()
-
-        courses = Course.objects.filter(department=dept, is_active=True)
-        requested_course_id = self.validated_data.get('course_id')
-
-        if requested_course_id:
-            course = courses.filter(id=requested_course_id).first()
-            if not course:
-                raise serializers.ValidationError({
-                    "course_id": f"Course ID {requested_course_id} does not belong to department {dept.name}."
-                })
-        else:
-            existing_class = AcademicClass.objects.filter(course__department=dept, is_active=True).first()
-            course = existing_class.course if existing_class else courses.first()
-
-        if not course:
-            course_fields = {f.name for f in Course._meta.get_fields()}
-            course_kwargs = {
-                'department': dept,
-                'name': f"{dept.name} Curriculum",
-                'code': f"{dept.code[:8]}",
-                'is_active': True
-            }
-            if 'total_semesters' in course_fields:
-                course_kwargs['total_semesters'] = max(8, sem_int)
-            if 'duration_years' in course_fields:
-                course_kwargs['duration_years'] = max(4, year_int)
-            course = Course.objects.create(**course_kwargs)
-        else:
-            updated_course_fields = []
-            if hasattr(course, 'duration_years') and course.duration_years and year_int > course.duration_years:
-                course.duration_years = year_int
-                updated_course_fields.append('duration_years')
-            if hasattr(course, 'total_semesters') and course.total_semesters and sem_int > course.total_semesters:
-                course.total_semesters = sem_int
-                updated_course_fields.append('total_semesters')
-            if updated_course_fields:
-                course.save(update_fields=updated_course_fields)
 
         clean_batch = batch_str.replace('–', '-').replace('—', '-').strip()
         parts = clean_batch.split('-')
@@ -627,6 +612,10 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
         batch_obj = AcademicYear.objects.filter(q_batch).first()
 
         if not batch_obj:
+            if user and getattr(user, 'role', '') == CustomUser.Role.HOD:
+                raise serializers.ValidationError({
+                    "detail": f"Semester {sem_int} for batch {batch_str} is not enabled by System Admin for HOD."
+                })
             digits = re.findall(r'\d{4}', clean_batch)
             start_yr = int(digits[0]) if digits else timezone.now().year
             end_yr = int(digits[-1]) if len(digits) > 1 else start_yr + max(4, year_int)
@@ -636,6 +625,74 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
                 end_date=timezone.now().date().replace(year=end_yr, month=5, day=31),
                 is_current=True
             )
+
+        if any(
+            getattr(d, 'is_language_department', False) or classify_language_department(d).get('is_language_department')
+            for d in target_depts
+        ):
+            sync_language_departments_with_admin_semesters(academic_year=batch_obj, departments=target_depts)
+
+        courses = Course.objects.filter(department__in=target_depts, is_active=True).order_by('id')
+        requested_course_id = self.validated_data.get('course_id')
+        requested_stream = str(self.validated_data.get('stream') or '').strip().upper()
+        if not requested_course_id:
+            if requested_stream in ('LITERATURE', 'BA_LIT', 'LIT'):
+                lit_c = courses.filter(code__iexact='BA_LIT').first() or courses.filter(name__icontains='Literature').first()
+                if lit_c:
+                    requested_course_id = lit_c.id
+            elif requested_stream in ('COMM_ENGLISH', 'BA_CE', 'COMM'):
+                ce_c = courses.filter(code__iexact='BA_CE').first() or courses.filter(name__icontains='Communicative').first()
+                if ce_c:
+                    requested_course_id = ce_c.id
+        if not requested_course_id:
+            from common.utils import resolve_hod_stream_context
+            _, _, header_course = resolve_hod_stream_context(user, request=request)
+            if header_course:
+                requested_course_id = header_course.id
+
+        if requested_course_id:
+            course = courses.filter(id=requested_course_id).first()
+            if not course:
+                raise serializers.ValidationError({
+                    "course_id": f"Course ID {requested_course_id} does not belong to department {dept.name}."
+                })
+        else:
+            existing_class = AcademicClass.objects.filter(
+                course__department__in=target_depts,
+                academic_year=batch_obj,
+                year_number=year_int,
+                is_active=True,
+            ).order_by('course__id', 'id').first()
+            if not existing_class:
+                existing_class = AcademicClass.objects.filter(
+                    course__department__in=target_depts,
+                    is_active=True,
+                ).order_by('course__id', 'id').first()
+            course = existing_class.course if existing_class else courses.first()
+
+        if not course:
+            course_fields = {f.name for f in Course._meta.get_fields()}
+            course_kwargs = {
+                'department': dept,
+                'name': f"{dept.name} Curriculum"[:100],
+                'code': f"{dept.code[:8]}",
+                'is_active': True
+            }
+            if 'total_semesters' in course_fields:
+                course_kwargs['total_semesters'] = max(8, sem_int)
+            if 'duration_years' in course_fields:
+                course_kwargs['duration_years'] = max(4, year_int)
+            course = Course.objects.create(**course_kwargs)
+        else:
+            updated_course_fields = []
+            if hasattr(course, 'duration_years') and course.duration_years and year_int > course.duration_years:
+                course.duration_years = year_int
+                updated_course_fields.append('duration_years')
+            if hasattr(course, 'total_semesters') and course.total_semesters and sem_int > course.total_semesters:
+                course.total_semesters = sem_int
+                updated_course_fields.append('total_semesters')
+            if updated_course_fields:
+                course.save(update_fields=updated_course_fields)
 
         academic_class = AcademicClass.objects.filter(
             course=course,
@@ -731,8 +788,20 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
             paper_type = normalize_paper_type(raw_type)
 
             subject = Subject.objects.filter(
-                Q(course=course, code__iexact=sub_code) | Q(code__iexact=sub_code)
+                course=course, code__iexact=sub_code
             ).first()
+            if not subject:
+                other_stream_subject = Subject.objects.select_related('course').filter(
+                    code__iexact=sub_code
+                ).first()
+                if other_stream_subject:
+                    other_cname = other_stream_subject.course.name if other_stream_subject.course else 'another stream'
+                    raise serializers.ValidationError({
+                        "code": (
+                            f"Subject code '{sub_code}' already belongs to '{other_cname}'. "
+                            f"Use a distinct subject code for '{course.name}' so streams stay separate."
+                        )
+                    })
 
             if subject:
                 subject.course = course
@@ -778,19 +847,29 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
 class SubjectAllocationItemSerializer(serializers.Serializer):
     """
     Validates each individual subject-to-teacher mapping.
-    Supports both single faculty assignment (`teacher_id`) and Mix shared teaching
-    (`is_mix=True`, `teacher_ids`, `primary_teacher_id`).
+    Supports:
+    - Single faculty assignment (`teacher_id`)
+    - Standard Mix shared teaching (`is_mix=True`, `teacher_ids`, strict single `primary_teacher_id`)
+    - Language/Common Sharing mode (`is_sharing=True`, `department_mappings` without single Primary restriction)
     """
     course_basket_item_id = serializers.IntegerField(required=False)
     basket_item_id = serializers.IntegerField(required=False)
     teacher_id = serializers.IntegerField(required=False, allow_null=True)
     is_mix = serializers.BooleanField(required=False, default=False)
+    is_sharing = serializers.BooleanField(required=False, default=False)
     teacher_ids = serializers.ListField(
         child=serializers.IntegerField(),
         required=False,
         allow_empty=True,
     )
+    department_mappings = serializers.ListField(
+        child=serializers.DictField(),
+        required=False,
+        allow_empty=True,
+    )
     primary_teacher_id = serializers.IntegerField(required=False, allow_null=True)
+    source_stream = serializers.CharField(required=False, allow_blank=True, default='')
+    route_for_approval = serializers.BooleanField(required=False, default=False)
 
     def validate(self, attrs):
         basket_item_id = attrs.get('course_basket_item_id') or attrs.get('basket_item_id')
@@ -800,10 +879,84 @@ class SubjectAllocationItemSerializer(serializers.Serializer):
             )
         attrs['course_basket_item_id'] = basket_item_id
 
+        is_sharing = bool(attrs.get('is_sharing'))
+        raw_mappings = attrs.get('department_mappings') or []
         is_mix = bool(attrs.get('is_mix'))
         raw_teacher_ids = attrs.get('teacher_ids') or []
         single_tid = attrs.get('teacher_id')
         primary_tid = attrs.get('primary_teacher_id')
+
+        if is_sharing:
+            entries = []
+            seen_pairs = set()
+            if raw_mappings:
+                target_dept_ids = set()
+                for row in raw_mappings:
+                    if not isinstance(row, dict):
+                        continue
+                    tid_raw = row.get('teacher_id')
+                    if tid_raw is None or str(tid_raw).strip() == '':
+                        continue
+                    try:
+                        tid_int = int(tid_raw)
+                    except (TypeError, ValueError):
+                        raise serializers.ValidationError("Invalid teacher_id in department_mappings.")
+                    dept_raw = row.get('target_department_id')
+                    dept_int = None
+                    if dept_raw is not None and str(dept_raw).strip() != '':
+                        try:
+                            dept_int = int(dept_raw)
+                        except (TypeError, ValueError):
+                            raise serializers.ValidationError("Invalid target_department_id in department_mappings.")
+                        target_dept_ids.add(dept_int)
+                    pair_key = (tid_int, dept_int)
+                    if pair_key in seen_pairs:
+                        raise serializers.ValidationError(
+                            "Duplicate faculty and target department mapping detected in Sharing allocation."
+                        )
+                    seen_pairs.add(pair_key)
+                    entries.append({
+                        "teacher_id": tid_int,
+                        "target_department_id": dept_int,
+                        "is_primary": False,
+                        "source_stream": str(row.get('source_stream') or attrs.get('source_stream') or '').strip().upper(),
+                        "route_for_approval": bool(row.get('route_for_approval', attrs.get('route_for_approval', False))),
+                    })
+                if target_dept_ids:
+                    valid_dept_count = Department.objects.filter(id__in=target_dept_ids, is_active=True).count()
+                    if valid_dept_count != len(target_dept_ids):
+                        raise serializers.ValidationError("One or more selected target departments are invalid or inactive.")
+            else:
+                fallback_ids = raw_teacher_ids or ([single_tid] if single_tid else [])
+                for tid in fallback_ids:
+                    if tid is None:
+                        continue
+                    tid_int = int(tid)
+                    if (tid_int, None) not in seen_pairs:
+                        seen_pairs.add((tid_int, None))
+                        entries.append({
+                            "teacher_id": tid_int,
+                            "target_department_id": None,
+                            "is_primary": False,
+                            "source_stream": str(attrs.get('source_stream') or '').strip().upper(),
+                            "route_for_approval": bool(attrs.get('route_for_approval', False)),
+                        })
+
+            if not entries:
+                raise serializers.ValidationError(
+                    "At least one faculty member must be mapped in Sharing mode."
+                )
+
+            if len(entries) == 1:
+                entries[0]['is_primary'] = True
+
+            attrs['is_sharing'] = True
+            attrs['is_mix'] = len(entries) > 1
+            attrs['teacher_ids'] = [e['teacher_id'] for e in entries]
+            attrs['primary_teacher_id'] = entries[0]['teacher_id'] if len(entries) == 1 else None
+            attrs['teacher_id'] = entries[0]['teacher_id']
+            attrs['teacher_entries'] = entries
+            return attrs
 
         if not raw_teacher_ids and single_tid:
             raw_teacher_ids = [single_tid]
@@ -840,11 +993,18 @@ class SubjectAllocationItemSerializer(serializers.Serializer):
             primary_tid = dedup_ids[0]
             attrs['is_mix'] = False
 
+        attrs['is_sharing'] = False
         attrs['teacher_ids'] = dedup_ids
         attrs['primary_teacher_id'] = primary_tid
         attrs['teacher_id'] = primary_tid
         attrs['teacher_entries'] = [
-            {"teacher_id": tid, "is_primary": (tid == primary_tid)}
+            {
+                "teacher_id": tid,
+                "target_department_id": None,
+                "is_primary": (tid == primary_tid),
+                "source_stream": str(attrs.get('source_stream') or '').strip().upper(),
+                "route_for_approval": bool(attrs.get('route_for_approval', False)),
+            }
             for tid in dedup_ids
         ]
         return attrs
@@ -885,11 +1045,19 @@ class BulkSubjectAllocationSerializer(serializers.Serializer):
         request = self.context.get('request')
         if request and request.user and request.user.is_authenticated:
             try:
-                dept = get_active_hod_department(request.user, raise_exception=False)
-                if dept and hasattr(academic_class.course, 'department') and academic_class.course.department != dept:
+                from common.utils import get_hod_managed_department_ids
+                allowed_ids = get_hod_managed_department_ids(request.user, raise_exception=False)
+                if not allowed_ids:
+                    dept = get_active_hod_department(request.user, raise_exception=False)
+                    if dept:
+                        allowed_ids = {dept.id}
+                class_dept_id = getattr(academic_class.course, 'department_id', None) if academic_class.course else None
+                if allowed_ids and class_dept_id and class_dept_id not in allowed_ids:
                     raise serializers.ValidationError({
                         "academic_class_id": "You cannot allocate faculty to a class outside your authorized department."
                     })
+            except serializers.ValidationError:
+                raise
             except Exception:
                 pass
 

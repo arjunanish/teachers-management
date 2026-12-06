@@ -15,10 +15,12 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
+import { useHodStream } from '../../../context/HodStreamContext';
 
 export default function HodStudents() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { isEnglishDept, activeCourse, activeStream, streamLabel } = useHodStream();
 
   const [governanceBatches, setGovernanceBatches] = useState([]);
   const [courseBaskets, setCourseBaskets] = useState([]);
@@ -35,7 +37,13 @@ export default function HodStudents() {
         setLoading(true);
         const [govRes, basketsRes] = await Promise.all([
           hodService.getHodEnabledGovernance().catch(() => []),
-          hodService.getCourseBaskets({ is_active: true }).catch(() => []),
+          hodService
+            .getCourseBaskets({
+              is_active: true,
+              ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+              ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
+            })
+            .catch(() => []),
         ]);
 
         if (!isMounted) return;
@@ -80,7 +88,7 @@ export default function HodStudents() {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [isEnglishDept, activeCourse?.id, activeStream]);
 
   // Available Admin-enabled Batches (with active CourseBasket fallback)
   const availableBatches = useMemo(() => {
@@ -125,15 +133,26 @@ export default function HodStudents() {
     }
   }, [availableSemesters, selectedSemester]);
 
-  // Resolve matching academic_class ID for the chosen Batch + Semester
+  // Resolve matching academic_class ID for the chosen Batch + Semester (+ Stream)
   const activeClassId = useMemo(() => {
     if (!selectedBatch || !selectedSemester) return '';
-    const match = courseBaskets.find((b) => {
+    const matches = courseBaskets.filter((b) => {
       const bBatch = b.admission_batch || b.academic_year_name;
       return bBatch === selectedBatch && String(b.semester_number) === String(selectedSemester);
     });
+    const streamMatched =
+      isEnglishDept && activeCourse?.code
+        ? matches.find(
+            (b) =>
+              String(b.course_code || '').toUpperCase() ===
+                String(activeCourse.code || '').toUpperCase() ||
+              String(b.course_name || '').toLowerCase() ===
+                String(activeCourse.name || '').toLowerCase()
+          ) || matches[0]
+        : matches[0];
+    const match = streamMatched || null;
     return match ? String(match.academic_class || match.academic_class_id || match.id) : '';
-  }, [selectedBatch, selectedSemester, courseBaskets]);
+  }, [selectedBatch, selectedSemester, courseBaskets, isEnglishDept, activeCourse?.code, activeCourse?.name]);
 
   const resolveStudyYearLabel = (sem) => {
     const n = Number(sem);

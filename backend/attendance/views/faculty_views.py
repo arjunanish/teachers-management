@@ -119,10 +119,17 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             return self.queryset
 
         if user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
             dept = get_active_hod_department(user, raise_exception=True)
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
             return self.queryset.filter(
-                Q(assignment__academic_class__course__department=dept) |
-                Q(academic_class__course__department=dept)
+                Q(assignment__academic_class__course__department_id__in=managed_ids)
+                | Q(academic_class__course__department_id__in=managed_ids)
+                | Q(assignment__teacher__user=user)
+                | Q(timetable_slot__substitute_teacher__user=user)
+                | Q(substitute_teacher__user=user)
+                | Q(leave_substitution__substitute_teacher__user=user)
+                | Q(marked_by=user)
             ).distinct()
 
         if user.role == CustomUser.Role.PRINCIPAL:
@@ -187,8 +194,11 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         ]:
             raise PermissionDenied("Only an authorized subject teacher or administrator can mark attendance.")
         elif user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
             department = get_active_hod_department(user, raise_exception=True)
-            if assignment.academic_class.course.department_id != department.id:
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {department.id}
+            is_own_teaching = bool(assignment.teacher and assignment.teacher.user_id == user.id)
+            if not is_own_teaching and assignment.academic_class.course.department_id not in managed_ids:
                 raise PermissionDenied("You cannot mark attendance outside your department.")
 
         created_session = serializer.save()
@@ -218,9 +228,12 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         is_privileged = user.role in [CustomUser.Role.ADMIN, CustomUser.Role.HOD, CustomUser.Role.PRINCIPAL]
 
         if user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
             department = get_active_hod_department(user, raise_exception=True)
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {department.id}
+            is_own_teaching = bool(instance.assignment and instance.assignment.teacher and instance.assignment.teacher.user_id == user.id)
             target_class = instance.academic_class or (instance.assignment.academic_class if instance.assignment else None)
-            if target_class and target_class.course.department_id != department.id:
+            if not is_own_teaching and target_class and target_class.course.department_id not in managed_ids:
                 raise PermissionDenied("You cannot edit attendance outside your department.")
         elif not is_privileged:
             if instance.assignment and not _is_assignment_attendance_open(instance.assignment):
@@ -281,9 +294,12 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
         session = self.get_object()
         if user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
             dept = get_active_hod_department(user, raise_exception=True)
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
             target_class = session.academic_class or (session.assignment.academic_class if session.assignment else None)
-            if target_class and target_class.course.department_id != dept.id:
+            assign_target_dept_id = getattr(session.assignment, 'target_department_id', None) if session.assignment else None
+            if target_class and target_class.course.department_id not in managed_ids and assign_target_dept_id not in managed_ids:
                 raise PermissionDenied("This session does not belong to your department.")
 
         session.is_locked = True
@@ -339,8 +355,11 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             if not is_assigned and not is_sub:
                 raise PermissionDenied('You are not authorized for this timetable slot.')
         elif user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
             dept = get_active_hod_department(user, raise_exception=True)
-            if slot.academic_class.course.department_id != dept.id:
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
+            assign_target_dept_id = getattr(slot.teacher_assignment, 'target_department_id', None) if slot.teacher_assignment else None
+            if slot.academic_class.course.department_id not in managed_ids and assign_target_dept_id not in managed_ids:
                 raise PermissionDenied('Slot does not belong to your department.')
 
         try:
@@ -369,17 +388,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                     blocked_by_leave = True
                     blocked_reason = "You are on approved leave for this date and cannot mark attendance."
 
-        if slot.course_basket_item_id:
-            enrollments = StudentAcademicEnrollment.objects.filter(
-                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
-                subject_registrations__course_basket_item_id=slot.course_basket_item_id,
-                subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED
-            ).select_related('student__user', 'academic_class').distinct().order_by('roll_number')
-        else:
-            enrollments = StudentAcademicEnrollment.objects.filter(
-                academic_class=slot.academic_class,
-                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
-            ).select_related('student__user', 'academic_class').order_by('roll_number')
+        from common.utils import get_assignment_target_students_queryset
+        enrollments = get_assignment_target_students_queryset(assignment)
 
         roster_data = [
             {
@@ -1045,7 +1055,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             'subject',
             'academic_class__course__department',
             'academic_class__academic_year',
-            'course_basket_item__course_basket'
+            'course_basket_item__course_basket',
+            'target_department',
         )
 
         role_key = None
@@ -1059,8 +1070,10 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 assignments_qs = assignments_qs.filter(teacher__user=user)
                 role_key = 'SUBJECT_TEACHER'
             else:
+                from common.utils import get_hod_managed_department_ids
                 dept = get_active_hod_department(user, raise_exception=True)
-                assignments_qs = assignments_qs.filter(academic_class__course__department=dept)
+                managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
+                assignments_qs = assignments_qs.filter(academic_class__course__department_id__in=managed_ids)
                 role_key = 'HOD'
         elif user.role == CustomUser.Role.PRINCIPAL:
             role_key = 'PRINCIPAL'
@@ -1105,10 +1118,13 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 TeacherAssignment.objects.filter(
                     academic_class=a.academic_class,
                     subject=a.subject,
+                    target_department_id=getattr(a, 'target_department_id', None),
                     is_active=True,
                 ).select_related('teacher__user')
             )
             is_shared_subject = len(sibling_tas) > 1
+            is_sharing_mode = bool(getattr(a, 'is_sharing', False))
+            effective_primary = bool(getattr(a, 'is_primary', True)) or (is_sharing_mode and len(sibling_tas) <= 1)
             primary_ta = next((st for st in sibling_tas if getattr(st, 'is_primary', True)), sibling_tas[0] if sibling_tas else a)
             primary_teacher_name = (
                 (primary_ta.teacher.user.get_full_name() or primary_ta.teacher.user.username)
@@ -1116,14 +1132,22 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 else ""
             )
 
+            target_dept_obj = getattr(a, 'target_department', None)
+            display_class_name = (
+                f"{target_dept_obj.name} ({batch_name})"
+                if target_dept_obj
+                else str(a.academic_class)
+            )
             item = {
                 "assignment_id": a.id,
                 "subject_id": a.subject.id,
                 "subject_code": a.subject.code,
                 "subject_name": a.subject.name,
                 "academic_class_id": a.academic_class.id,
-                "class_name": str(a.academic_class),
-                "course_code": course_code,
+                "class_name": display_class_name,
+                "target_department_id": a.target_department_id,
+                "target_department_name": target_dept_obj.name if target_dept_obj else None,
+                "course_code": target_dept_obj.code if target_dept_obj else course_code,
                 "academic_year": batch_name,
                 "year_number": yr_num,
                 "year_label": f"Year {yr_num}",
@@ -1134,7 +1158,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 "credits": getattr(a.subject, 'credits', 4) or 4,
                 "subject_type": getattr(a.subject, 'subject_type', 'THEORY'),
                 "is_attendance_enabled": is_open,
-                "is_primary": bool(getattr(a, 'is_primary', True)),
+                "is_primary": effective_primary,
+                "is_sharing": is_sharing_mode,
                 "is_shared_subject": is_shared_subject,
                 "primary_teacher_name": primary_teacher_name,
             }
@@ -1351,17 +1376,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         if not assignment:
             return Response({"detail": "Assignment missing for this session."}, status=status.HTTP_400_BAD_REQUEST)
 
-        if assignment.course_basket_item_id:
-            enrollments = StudentAcademicEnrollment.objects.filter(
-                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
-                subject_registrations__course_basket_item=assignment.course_basket_item,
-                subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED
-            ).select_related('student__user', 'academic_class').distinct().order_by('roll_number')
-        else:
-            enrollments = StudentAcademicEnrollment.objects.filter(
-                academic_class=assignment.academic_class,
-                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
-            ).select_related('student__user', 'academic_class').order_by('roll_number')
+        from common.utils import get_assignment_target_students_queryset
+        enrollments = get_assignment_target_students_queryset(assignment)
 
         existing_map = {}
         if session_obj:
@@ -1488,9 +1504,11 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
         session = self.get_object()
         if user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
             dept = get_active_hod_department(user, raise_exception=True)
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
             target_class = session.academic_class or (session.assignment.academic_class if session.assignment else None)
-            if target_class and target_class.course.department_id != dept.id:
+            if target_class and target_class.course.department_id not in managed_ids:
                 raise PermissionDenied("Session does not belong to your department.")
 
         now = timezone.now()

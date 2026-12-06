@@ -11,14 +11,17 @@ import {
   UserCheck,
   History,
   Layers,
+  Lock,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import { teacherService } from '../../../api/teacherService';
 import { useAuth } from '../../../context/AuthContext';
+import { useHodStream } from '../../../context/HodStreamContext';
 
 export default function ClassTeacherAssignment() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { isEnglishDept, activeCourse, activeStream } = useHodStream();
   const [loading, setLoading] = useState(true);
 
   const [facultyList, setFacultyList] = useState([]);
@@ -34,6 +37,7 @@ export default function ClassTeacherAssignment() {
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedBatch, setSelectedBatch] = useState(null);
   const [selectedFacultyId, setSelectedFacultyId] = useState('');
+  const [selectedSourceStream, setSelectedSourceStream] = useState('COMM_ENGLISH');
   const [submitting, setSubmitting] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -43,11 +47,15 @@ export default function ClassTeacherAssignment() {
       setLoading(true);
       setErrorMsg('');
 
+      const streamParams = {
+        ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+        ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
+      };
       const [structureRes, facRes, activeRes, previousRes] = await Promise.all([
         hodService.getSavedStructure().catch(() => null),
         hodService.getFacultyProfiles().catch(() => []),
-        teacherService.getClassTeacherAssignments({ view: 'batches', archived: 'false' }),
-        teacherService.getClassTeacherAssignments({ view: 'batches', archived: 'true' }).catch(() => []),
+        teacherService.getClassTeacherAssignments({ view: 'batches', archived: 'false', ...streamParams }),
+        teacherService.getClassTeacherAssignments({ view: 'batches', archived: 'true', ...streamParams }).catch(() => []),
       ]);
 
       let deptInfo = { name: '', code: '', id: null };
@@ -56,6 +64,7 @@ export default function ClassTeacherAssignment() {
           name: structureRes.department.name || '',
           code: structureRes.department.code || '',
           id: structureRes.department.id || null,
+          classTeacherDisabled: Boolean(structureRes.department.class_teacher_disabled),
         };
       } else if (user?.department_name || user?.department_code || user?.department) {
         deptInfo = {
@@ -64,6 +73,7 @@ export default function ClassTeacherAssignment() {
             (typeof user.department === 'string' ? user.department : 'Department'),
           code: user.department_code || '',
           id: user.department_id || (typeof user.department === 'number' ? user.department : null),
+          classTeacherDisabled: Boolean(user?.class_teacher_disabled),
         };
       }
       setCurrentDepartment(deptInfo);
@@ -84,7 +94,7 @@ export default function ClassTeacherAssignment() {
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, isEnglishDept, activeCourse?.id, activeStream]);
 
   useEffect(() => {
     loadData();
@@ -137,6 +147,7 @@ export default function ClassTeacherAssignment() {
       return {
         batch_key: row.batch_key,
         academic_class_id: row.academic_class_id,
+        course_id: row.course_id || null,
         course_code: row.course_code || currentDepartment.code || 'Program',
         course_name: row.course_name || '',
         academic_year_name: row.academic_year_name || '',
@@ -146,6 +157,8 @@ export default function ClassTeacherAssignment() {
         student_count: Number(row.students_count || 0),
         is_archived: Boolean(row.is_archived),
         is_current: Boolean(row.is_current),
+        approval_status: row.approval_status || 'APPROVED',
+        pending_faculty_name: row.pending_faculty_name || '',
         assigned_teacher: hasTeacher
           ? {
               id: facObj ? String(facObj.id || facObj.user_id) : String(row.faculty_id),
@@ -156,7 +169,12 @@ export default function ClassTeacherAssignment() {
               employee_id: row.employee_id || facObj?.employee_id || '',
             }
           : null,
-        status: hasTeacher ? 'Assigned' : 'Unassigned',
+        status:
+          row.approval_status === 'PENDING'
+            ? 'Pending Approval'
+            : hasTeacher
+            ? 'Assigned'
+            : 'Unassigned',
         assigned_date: row.assigned_date || (hasTeacher ? 'Batch-wide active' : 'Needs assignment'),
       };
     });
@@ -164,6 +182,9 @@ export default function ClassTeacherAssignment() {
 
   const filteredBatches = useMemo(() => {
     return mappedBatches.filter((b) => {
+      if (isEnglishDept && activeCourse?.id && b.course_id && String(b.course_id) !== String(activeCourse.id)) {
+        return false;
+      }
       if (selectedYear !== 'ALL' && b.academic_year_name !== selectedYear) {
         return false;
       }
@@ -171,7 +192,7 @@ export default function ClassTeacherAssignment() {
       if (selectedStatusFilter === 'UNASSIGNED' && b.status !== 'Unassigned') return false;
       return true;
     });
-  }, [mappedBatches, selectedYear, selectedStatusFilter]);
+  }, [mappedBatches, selectedYear, selectedStatusFilter, isEnglishDept, activeCourse?.id]);
 
   const badgeMetrics = useMemo(() => {
     const total = filteredBatches.length;
@@ -184,6 +205,12 @@ export default function ClassTeacherAssignment() {
   const handleOpenAssignModal = (batch) => {
     if (batch.is_archived) return;
     setSelectedBatch(batch);
+    const isLitBatch = Boolean(
+      isEnglishDept &&
+        (activeStream === 'LITERATURE' ||
+          /LIT/i.test(`${batch.course_code || ''} ${batch.course_name || ''}`))
+    );
+    setSelectedSourceStream(isLitBatch ? 'COMM_ENGLISH' : 'DIRECT');
     if (batch.assigned_teacher?.id) {
       setSelectedFacultyId(String(batch.assigned_teacher.id));
     } else if (facultyList.length > 0) {
@@ -195,6 +222,13 @@ export default function ClassTeacherAssignment() {
     setModalOpen(true);
   };
 
+  const isSelectedBatchLiterature = Boolean(
+    selectedBatch &&
+      isEnglishDept &&
+      (activeStream === 'LITERATURE' ||
+        /LIT/i.test(`${selectedBatch.course_code || ''} ${selectedBatch.course_name || ''}`))
+  );
+
   const handleSaveAssignment = async (e) => {
     e.preventDefault();
     if (!selectedFacultyId || !selectedBatch) return;
@@ -203,9 +237,15 @@ export default function ClassTeacherAssignment() {
       setSubmitting(true);
       setErrorMsg('');
 
+      const routeForApproval = Boolean(
+        isSelectedBatchLiterature && selectedSourceStream === 'COMM_ENGLISH'
+      );
       const payload = {
         academic_class_id: selectedBatch.academic_class_id,
         faculty_id: String(selectedFacultyId),
+        ...(isSelectedBatchLiterature
+          ? { source_stream: selectedSourceStream, route_for_approval: routeForApproval }
+          : {}),
       };
 
       const res = await teacherService.saveClassTeacherAssignment(payload);
@@ -218,8 +258,11 @@ export default function ClassTeacherAssignment() {
         res?.faculty_name || chosenTeacher?.full_name || chosenTeacher?.name || 'Faculty';
 
       setToastMsg(
-        `Assigned ${teacherName} as Class Teacher for ${selectedBatch.course_code} Batch ${selectedBatch.academic_year_name} (synced across all semesters).`
+        res?.approval_status === 'PENDING'
+          ? `Literature Class Teacher request for ${teacherName} (from BA Communicative English) routed for approval.`
+          : `Assigned ${teacherName} as Class Teacher for ${selectedBatch.course_code} Batch ${selectedBatch.academic_year_name} (synced across all semesters).`
       );
+      window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
       setTimeout(() => setToastMsg(''), 5000);
 
       setModalOpen(false);
@@ -308,6 +351,20 @@ export default function ClassTeacherAssignment() {
       )}
 
       <div className="bg-white rounded-2xl border border-slate-200/90 p-6 shadow-xs space-y-6">
+        {(currentDepartment.classTeacherDisabled || user?.class_teacher_disabled) ? (
+          <div className="py-12 px-4 text-center space-y-2.5 bg-slate-50 rounded-2xl border border-slate-200/80">
+            <div className="w-11 h-11 rounded-2xl bg-slate-200/70 text-slate-600 flex items-center justify-center mx-auto">
+              <Lock className="w-5 h-5" />
+            </div>
+            <h2 className="text-base font-black text-slate-800">
+              Class Teacher Assignment Disabled
+            </h2>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              Second Language departments ({currentDepartment.name || 'Language Department'}) manage HOD &amp; Subject Teacher workflows directly without degree batch Class Teacher assignments.
+            </p>
+          </div>
+        ) : (
+        <>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider">
@@ -502,6 +559,8 @@ export default function ClassTeacherAssignment() {
                           className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
                             b.is_archived
                               ? 'bg-slate-100 text-slate-700 border border-slate-200'
+                              : b.approval_status === 'PENDING'
+                              ? 'bg-amber-50 text-amber-800 border border-amber-300'
                               : isAssigned
                               ? 'bg-teal-50 text-teal-800 border border-teal-200/70'
                               : 'bg-amber-50 text-amber-800 border border-amber-200/70'
@@ -509,6 +568,11 @@ export default function ClassTeacherAssignment() {
                         >
                           {b.is_archived ? 'Archived' : b.status}
                         </span>
+                        {b.approval_status === 'PENDING' && b.pending_faculty_name && (
+                          <p className="text-[10px] text-amber-700 mt-0.5 font-semibold">
+                            Requested: {b.pending_faculty_name}
+                          </p>
+                        )}
                         <p className="text-[10px] text-slate-400 mt-1 font-normal">
                           {b.assigned_date}
                         </p>
@@ -538,6 +602,8 @@ export default function ClassTeacherAssignment() {
             </tbody>
           </table>
         </div>
+        </>
+        )}
       </div>
 
       {modalOpen && selectedBatch && (
@@ -564,9 +630,34 @@ export default function ClassTeacherAssignment() {
             </div>
 
             <form onSubmit={handleSaveAssignment} className="space-y-4 text-xs">
+              {isSelectedBatchLiterature && (
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1.5">
+                    Choose Another Department / Counterpart Stream
+                  </label>
+                  <select
+                    value={selectedSourceStream}
+                    onChange={(e) => setSelectedSourceStream(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800 cursor-pointer"
+                  >
+                    <option value="COMM_ENGLISH">
+                      BA Communicative English (Counterpart Stream · Routes for Approval)
+                    </option>
+                    <option value="LITERATURE">
+                      BA Literature (Direct Same-Stream Assignment)
+                    </option>
+                  </select>
+                  <p className="mt-1 text-[10.5px] text-slate-500">
+                    Scoped strictly to counterpart streams under this HOD account (unrelated departments are excluded).
+                  </p>
+                </div>
+              )}
+
               <div>
                 <label className="font-bold text-slate-700 block mb-1.5">
-                  Select {currentDepartment.name || currentDepartment.code || ''} Faculty Member *
+                  {isSelectedBatchLiterature && selectedSourceStream === 'COMM_ENGLISH'
+                    ? 'Select BA Communicative English Faculty Member *'
+                    : `Select ${currentDepartment.name || currentDepartment.code || ''} Faculty Member *`}
                 </label>
                 <select
                   required

@@ -21,11 +21,13 @@ import {
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import { useAuth } from '../../../context/AuthContext';
+import { useHodStream } from '../../../context/HodStreamContext';
 import AddFacultyModal from '../../../components/hod/AddFacultyModal';
 
 export default function TeachersProfiles() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { isEnglishDept } = useHodStream();
 
   // Mode: 'DIRECTORY' | 'DETAIL'
   const [viewMode, setViewMode] = useState('DIRECTORY');
@@ -316,9 +318,17 @@ export default function TeachersProfiles() {
       {/* ========================================================================= */}
       {viewMode === 'DIRECTORY' && (
         <div className="space-y-5 animate-fadeIn">
-          <p className="text-xs text-slate-500 max-w-2xl">
-            View profile details, qualifications, specialization, contact details, and allocated subjects for all appointed department teachers.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-500 max-w-2xl">
+              View profile details, qualifications, specialization, contact details, and allocated subjects for all appointed department teachers.
+            </p>
+            {isEnglishDept && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-50 text-[#085447] border border-teal-200 text-[11px] font-bold">
+                <Building className="w-3.5 h-3.5" />
+                Anchored in BA Communicative English · Shared with BA Literature
+              </span>
+            )}
+          </div>
 
           {/* 3 Metric Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

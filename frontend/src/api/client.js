@@ -40,11 +40,18 @@ const getMutationKey = (config) => {
   return `${method}:${config.url}:${bodyStr}`;
 };
 
+const PUBLIC_AUTH_PATHS = ['/login', '/register', '/forgot-password', '/unauthorized'];
+
+const isPublicAuthPath = () => {
+  if (typeof window === 'undefined') return false;
+  return PUBLIC_AUTH_PATHS.some((p) => window.location.pathname.startsWith(p));
+};
+
 const clearSessionAndRedirect = () => {
   sessionStorage.removeItem('access_token');
   sessionStorage.removeItem('refresh_token');
   sessionStorage.removeItem('user');
-  if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+  if (typeof window !== 'undefined' && !isPublicAuthPath()) {
     window.location.href = '/login';
   }
 };
@@ -122,11 +129,15 @@ apiClient.interceptors.request.use(
       config._mutationKey = mutationKey;
     }
 
-    // 3. Attach tab-scoped access token from sessionStorage
+    // 3. Attach tab-scoped access token and active English HOD stream header
     const accessToken = sessionStorage.getItem('access_token');
     if (accessToken) {
       config.headers = config.headers || {};
       config.headers['Authorization'] = `Bearer ${accessToken}`;
+      const streamPref = sessionStorage.getItem('hod_english_stream');
+      if (streamPref) {
+        config.headers['X-HOD-Stream'] = streamPref;
+      }
     }
 
     return config;
@@ -171,10 +182,15 @@ apiClient.interceptors.response.use(
     const isAuthEndpoint =
       reqUrl.includes('/auth/login') ||
       reqUrl.includes('/auth/refresh') ||
-      reqUrl.includes('/auth/logout');
+      reqUrl.includes('/auth/logout') ||
+      reqUrl.includes('/auth/register') ||
+      reqUrl.includes('/auth/password-reset');
 
-    // Silent JWT refresh using this tab's refresh_token (serialized across concurrent 401s)
+    // Silent JWT refresh using this tab's refresh_token (never hijack public auth pages when unauthenticated)
     if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
+      if (isPublicAuthPath() && !sessionStorage.getItem('refresh_token')) {
+        return Promise.reject(error);
+      }
       originalRequest._retry = true;
       try {
         const newAccessToken = await refreshAccessToken();

@@ -100,6 +100,7 @@ import SubjectTeacherUniversityPractical from './pages/subject_teacher/students/
 import PrincipalLayout from './layouts/PrincipalLayout';
 import PrincipalDashboard from './pages/principal/PrincipalDashboard';
 import PrincipalHODs from './pages/principal/PrincipalHODs';
+import PrincipalTimetable from './pages/principal/PrincipalTimetable';
 
 // Shared Role-Driven Substitutions View
 // Shared Substitution & Log Book Component (Explicit Role Props)
@@ -237,6 +238,7 @@ export default function App() {
               <Route index element={<Navigate to="/principal/dashboard" replace />} />
               <Route path="dashboard" element={<PrincipalDashboard />} />
               <Route path="hods" element={<PrincipalHODs />} />
+              <Route path="timetable" element={<PrincipalTimetable />} />
               <Route path="substitutions" element={<SubstitutionsView role="PRINCIPAL" />} />
             </Route>
           </Route>

@@ -120,26 +120,31 @@ class ClassTeacherRosterView(APIView):
         active_class = None
 
         if user.role == CustomUser.Role.HOD:
-            dept = get_active_hod_department(user, raise_exception=False)
-            if not dept and profile:
-                dept = getattr(profile, 'department', None)
+            from common.utils import resolve_hod_stream_context
+            target_depts, _, scoped_course = resolve_hod_stream_context(user, request=request)
+            if not target_depts and profile and getattr(profile, 'department', None):
+                target_depts = [profile.department]
 
-            if not dept:
+            if not target_depts:
                 return Response(
                     {"detail": "HOD Department not assigned."},
                     status=status.HTTP_403_FORBIDDEN
                 )
 
+            base_cls_qs = AcademicClass.objects.filter(course__department__in=target_depts, is_active=True)
+            if scoped_course:
+                base_cls_qs = base_cls_qs.filter(course=scoped_course)
+
             if requested_class_id:
                 active_class = AcademicClass.objects.filter(
                     id=requested_class_id,
-                    course__department=dept,
+                    course__department__in=target_depts,
                     is_active=True
                 ).select_related('course', 'academic_year').first()
             else:
                 active_class = (
-                    AcademicClass.objects.filter(course__department=dept, year_number=3, is_active=True).first() or
-                    AcademicClass.objects.filter(course__department=dept, is_active=True).first()
+                    base_cls_qs.filter(year_number=3).first() or
+                    base_cls_qs.first()
                 )
 
         elif user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:

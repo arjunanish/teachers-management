@@ -2,20 +2,28 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ShieldCheck, BookOpen, Loader2 } from 'lucide-react';
 import { subjectTeacherService } from '../../api/subjectTeacher';
+import { useAuth } from '../../context/AuthContext';
 
 export default function HodRoleChooser() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [hasSubjects, setHasSubjects] = useState(true);
   const [checking, setChecking] = useState(true);
 
   useEffect(() => {
     let active = true;
+    const hasFlagAccess = Boolean(
+      user?.is_subject_teacher ||
+        user?.has_subject_teacher_access ||
+        user?.is_second_language_department ||
+        (Number(user?.assigned_subjects_count) || 0) > 0
+    );
     subjectTeacherService
       .getSubjectOptions()
       .then((data) => {
         if (!active) return;
         const subs = Array.isArray(data?.subjects) ? data.subjects : [];
-        if (subs.length === 0) {
+        if (subs.length === 0 && !hasFlagAccess) {
           sessionStorage.setItem('role_choice_confirmed', 'true');
           navigate('/hod/dashboard', { replace: true });
         } else {
@@ -24,12 +32,20 @@ export default function HodRoleChooser() {
         }
       })
       .catch(() => {
-        if (active) setChecking(false);
+        if (active) {
+          if (!hasFlagAccess) {
+            sessionStorage.setItem('role_choice_confirmed', 'true');
+            navigate('/hod/dashboard', { replace: true });
+          } else {
+            setHasSubjects(true);
+            setChecking(false);
+          }
+        }
       });
     return () => {
       active = false;
     };
-  }, [navigate]);
+  }, [navigate, user]);
 
   const enterAsHod = () => {
     sessionStorage.setItem('role_choice_confirmed', 'true');

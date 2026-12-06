@@ -85,14 +85,14 @@ class AssessmentViewSet(viewsets.ModelViewSet):
             return self.queryset
 
         if user.role == CustomUser.Role.HOD:
-
+            from common.utils import get_hod_managed_department_ids
             department = get_active_hod_department(user, raise_exception=True)
-
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {department.id}
             return self.queryset.filter(
-
-                assignment__academic_class__course__department=department
-
-            )
+                Q(assignment__academic_class__course__department_id__in=managed_ids) |
+                Q(assignment__target_department_id__in=managed_ids) |
+                Q(assignment__teacher__user=user)
+            ).distinct()
 
         if user.role == CustomUser.Role.TEACHER:
 
@@ -154,11 +154,11 @@ class AssessmentViewSet(viewsets.ModelViewSet):
                 )
 
         elif user.role == CustomUser.Role.HOD:
-
+            from common.utils import get_hod_managed_department_ids
             department = get_active_hod_department(user, raise_exception=True)
-
-            if assignment.academic_class.course.department_id != department.id:
-
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {department.id}
+            is_own_teaching = bool(assignment.teacher and assignment.teacher.user_id == user.id)
+            if not is_own_teaching and assignment.academic_class.course.department_id not in managed_ids:
                 raise PermissionDenied("You cannot manage assessments outside your department.")
 
         elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
@@ -224,8 +224,15 @@ class AssessmentViewSet(viewsets.ModelViewSet):
             if not is_assigned and not is_class_teacher:
                 raise PermissionDenied("You are not authorized to view this marksheet.")
         elif user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
             dept = get_active_hod_department(user, raise_exception=True)
-            if assessment.assignment.academic_class.course.department_id != dept.id:
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
+            is_own_teaching = bool(assessment.assignment.teacher and assessment.assignment.teacher.user_id == user.id)
+            if (
+                not is_own_teaching
+                and assessment.assignment.academic_class.course.department_id not in managed_ids
+                and getattr(assessment.assignment, 'target_department_id', None) not in managed_ids
+            ):
                 raise PermissionDenied("Assessment does not belong to your department.")
         elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
             raise PermissionDenied("Unauthorized to view this marksheet.")
@@ -234,18 +241,8 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
         assignment = assessment.assignment
 
-        if assignment.course_basket_item_id:
-
-            enrollments = StudentAcademicEnrollment.objects.filter(
-                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
-                subject_registrations__course_basket_item=assignment.course_basket_item,
-                subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED
-            ).select_related('student__user', 'academic_class').distinct().order_by('roll_number')
-        else:
-            enrollments = StudentAcademicEnrollment.objects.filter(
-                academic_class=assignment.academic_class,
-                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
-            ).select_related('student__user', 'academic_class').order_by('roll_number')
+        from common.utils import get_assignment_target_students_queryset
+        enrollments = get_assignment_target_students_queryset(assignment)
 
         # Existing marks map
         existing_marks = {
@@ -341,8 +338,11 @@ class AssessmentViewSet(viewsets.ModelViewSet):
                 )
 
         if user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
             dept = get_active_hod_department(user, raise_exception=True)
-            if assessment.assignment.academic_class.course.department_id != dept.id:
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
+            is_own_teaching = bool(assessment.assignment.teacher and assessment.assignment.teacher.user_id == user.id)
+            if not is_own_teaching and assessment.assignment.academic_class.course.department_id not in managed_ids:
                 raise PermissionDenied("Cannot submit marks for a class outside your department.")
 
         serializer = BulkMarksSubmissionSerializer(
@@ -386,8 +386,11 @@ class AssessmentViewSet(viewsets.ModelViewSet):
                     f"Marks submission is restricted to the designated Primary faculty ({primary_name or 'Primary Faculty'})."
                 )
         elif user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
             dept = get_active_hod_department(user, raise_exception=True)
-            if assessment.assignment.academic_class.course.department_id != dept.id:
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
+            is_own_teaching = bool(assessment.assignment.teacher and assessment.assignment.teacher.user_id == user.id)
+            if not is_own_teaching and assessment.assignment.academic_class.course.department_id not in managed_ids:
                 raise PermissionDenied("You cannot submit marks outside your department.")
 
         submitted_status = getattr(Assessment.Status, 'SUBMITTED', 'SUBMITTED')
@@ -417,11 +420,13 @@ class AssessmentViewSet(viewsets.ModelViewSet):
         assessment = self.get_object()
 
         if request.user.role == CustomUser.Role.HOD:
-
+            from common.utils import get_hod_managed_department_ids
             dept = get_active_hod_department(request.user, raise_exception=True)
-
-            if assessment.assignment.academic_class.course.department_id != dept.id:
-
+            managed_ids = get_hod_managed_department_ids(request.user, raise_exception=False) or {dept.id}
+            if (
+                assessment.assignment.academic_class.course.department_id not in managed_ids
+                and getattr(assessment.assignment, 'target_department_id', None) not in managed_ids
+            ):
                 raise PermissionDenied("You cannot approve marks outside your department.")
 
         approved_status = getattr(Assessment.Status, 'APPROVED', getattr(Assessment.Status, 'LOCKED', 'APPROVED'))
@@ -513,10 +518,15 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
             return qs.filter(enrollment__student__user=user)
 
         if user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
             dept = get_active_hod_department(user, raise_exception=False)
             if not dept:
                 return StudentMark.objects.none()
-            return qs.filter(assessment__assignment__academic_class__course__department=dept)
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
+            return qs.filter(
+                Q(assessment__assignment__academic_class__course__department_id__in=managed_ids) |
+                Q(assessment__assignment__target_department_id__in=managed_ids)
+            ).distinct()
 
         if user.role == CustomUser.Role.TEACHER:
             from faculty.models import ClassTeacherAssignment
@@ -907,16 +917,28 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
 def _resolve_marks_context(assignment):
     """
     Resolve sibling Primary assignment metadata when multiple faculty share a subject ("Mix").
-    Returns (canonical_assignment, is_primary, is_shared_subject, primary_teacher_name).
+    In Sharing mode (`is_sharing=True`), per-target-department allocations are independent
+    so each shared teacher has full marks access for their mapped cohort unless two teachers
+    share the exact same `(academic_class, subject, target_department)`.
     """
     siblings = list(
         TeacherAssignment.objects.filter(
             academic_class_id=assignment.academic_class_id,
             subject_id=assignment.subject_id,
+            target_department_id=getattr(assignment, 'target_department_id', None),
             is_active=True,
         ).select_related('teacher__user').order_by('-is_primary', 'id')
     )
     is_shared = len(siblings) > 1
+    is_sharing_mode = bool(getattr(assignment, 'is_sharing', False))
+    if is_sharing_mode and len(siblings) <= 1:
+        t_name = (
+            (assignment.teacher.user.get_full_name() or assignment.teacher.user.username)
+            if (assignment.teacher and assignment.teacher.user)
+            else ""
+        )
+        return assignment, True, False, t_name
+
     primary_ta = next((st for st in siblings if getattr(st, 'is_primary', True)), None)
     if not primary_ta:
         primary_ta = siblings[0] if siblings else assignment
@@ -968,12 +990,16 @@ def _resolve_authorized_assignment(user, assignment_id, require_primary_for_teac
                     f"Marks entry is restricted to the designated Primary faculty member ({primary_name or 'Primary Faculty'}). Co-teachers have read-only access."
                 )
     elif user.role == CustomUser.Role.HOD:
+        from common.utils import get_hod_managed_department_ids
         dept = resolve_safe_hod_department(user) or get_active_hod_department(user, raise_exception=False)
         if not dept:
             raise PermissionDenied("Active HOD department could not be resolved.")
+        managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
+        is_own_teaching = bool(assignment.teacher and assignment.teacher.user_id == user.id)
         class_dept_id = assignment.academic_class.course.department_id if assignment.academic_class and assignment.academic_class.course else None
         subj_dept_id = assignment.subject.course.department_id if assignment.subject and assignment.subject.course else None
-        if dept.id not in [class_dept_id, subj_dept_id]:
+        target_dept_id = getattr(assignment, 'target_department_id', None)
+        if not is_own_teaching and not (managed_ids & {class_dept_id, subj_dept_id, target_dept_id}):
             raise PermissionDenied("This subject assignment belongs to another department.")
     elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
         raise PermissionDenied("Unauthorized role.")
@@ -983,20 +1009,8 @@ def _resolve_authorized_assignment(user, assignment_id, require_primary_for_teac
 
 def _eligible_enrollment_ids(assignment):
     """Returns valid StudentAcademicEnrollment IDs for the given TeacherAssignment."""
-    if assignment.course_basket_item_id:
-        return set(
-            StudentAcademicEnrollment.objects.filter(
-                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
-                subject_registrations__course_basket_item_id=assignment.course_basket_item_id,
-                subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED,
-            ).values_list('id', flat=True)
-        )
-    return set(
-        StudentAcademicEnrollment.objects.filter(
-            academic_class_id=assignment.academic_class_id,
-            status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
-        ).values_list('id', flat=True)
-    )
+    from common.utils import get_assignment_target_students_queryset
+    return set(get_assignment_target_students_queryset(assignment).values_list('id', flat=True))
 
 
 def _get_effective_config_dict(assignment):

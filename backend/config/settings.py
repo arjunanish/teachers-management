@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from datetime import timedelta
 from dotenv import load_dotenv
+from corsheaders.defaults import default_headers
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -28,8 +29,8 @@ if not SECRET_KEY:
         raise ValueError("CRITICAL SECURITY RISK: SECRET_KEY environment variable is not set in .env")
 
 base_allowed_hosts = [
-    host.strip() 
-    for host in os.getenv('ALLOWED_HOSTS', '127.0.0.1,localhost').split(',') 
+    host.strip()
+    for host in os.getenv('ALLOWED_HOSTS', '127.0.0.1,localhost').split(',')
     if host.strip()
 ]
 # Subdomain wildcards (.domain) match the apex domain and all subdomains (e.g. *.devtunnels.ms, *.trycloudflare.com, *.onrender.com)
@@ -73,13 +74,13 @@ INSTALLED_APPS = [
     'analytics',
     'notifications',
     'common',
-    'timetable'
+    'timetable',
 ]
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',  # Must be first
     'django.middleware.security.SecurityMiddleware',
-    'whitenoise.middleware.WhiteNoiseMiddleware',  # പ്രൊഡക്ഷൻ സ്റ്റാറ്റിക് ഫയലുകൾക്കായി ചേർത്തു
+    'whitenoise.middleware.WhiteNoiseMiddleware',  # Production static files
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -166,8 +167,6 @@ SIMPLE_JWT = {
 # CORS & CSRF CONFIGURATION
 # ==============================================================================
 
-from corsheaders.defaults import default_headers
-
 raw_cors = os.getenv(
     'CORS_ALLOWED_ORIGINS',
     'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000'
@@ -211,6 +210,7 @@ CORS_ALLOW_METHODS = [
 # Extend standard headers to support all standard browser headers plus custom portal headers
 CORS_ALLOW_HEADERS = list(default_headers) + [
     "x-active-department-id",
+    "x-hod-stream",
 ]
 
 # ==============================================================================
@@ -239,7 +239,7 @@ USE_TZ = True
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
-# WhiteNoise സ്റ്റോറേജ് കംപ്രഷൻ
+# WhiteNoise storage compression
 STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
 MEDIA_URL = '/media/'

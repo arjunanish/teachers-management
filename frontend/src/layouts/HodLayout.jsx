@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -20,6 +20,7 @@ import {
   Repeat,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { HodStreamContext, resolveCourseForStream } from '../context/HodStreamContext';
 import { hodService } from '../api/hodService';
 import { subjectTeacherService } from '../api/subjectTeacher';
 import AdminSemesterPopup from '../components/AdminSemesterPopup';
@@ -35,11 +36,40 @@ export default function HodLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [hasTeachingSubjects, setHasTeachingSubjects] = useState(false);
 
+  const [activeStream, setActiveStreamState] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const urlStream = String(params.get('stream') || '').toUpperCase();
+    if (urlStream === 'LITERATURE' || urlStream === 'BA_LIT') return 'LITERATURE';
+    if (urlStream === 'COMM_ENGLISH' || urlStream === 'BA_CE') return 'COMM_ENGLISH';
+    const saved = sessionStorage.getItem('hod_english_stream');
+    return saved === 'LITERATURE' ? 'LITERATURE' : 'COMM_ENGLISH';
+  });
+
   // Dynamic Department Info State
   const [deptInfo, setDeptInfo] = useState({
     name: user?.department_name || '',
     code: user?.department_code || '',
+    courses: Array.isArray(user?.courses) ? user.courses : [],
+    isLanguageDept: Boolean(user?.is_language_department),
+    isEnglishDept: Boolean(user?.is_english_department),
+    isSecondLanguageDept: Boolean(user?.is_second_language_department),
+    classTeacherDisabled: Boolean(user?.class_teacher_disabled),
   });
+
+  const setActiveStream = useCallback(
+    (nextStream) => {
+      const normalized = nextStream === 'LITERATURE' ? 'LITERATURE' : 'COMM_ENGLISH';
+      setActiveStreamState(normalized);
+      sessionStorage.setItem('hod_english_stream', normalized);
+      const params = new URLSearchParams(location.search);
+      if (params.get('stream') !== normalized) {
+        params.set('stream', normalized);
+        navigate(`${location.pathname}?${params.toString()}`, { replace: true });
+      }
+      window.dispatchEvent(new CustomEvent('hod-stream-changed', { detail: { stream: normalized } }));
+    },
+    [location.pathname, location.search, navigate]
+  );
 
   useEffect(() => {
     const loadLayoutData = async () => {
@@ -55,7 +85,10 @@ export default function HodLayout() {
         setHasTeachingSubjects(
           subs.length > 0 ||
             Boolean(user?.is_subject_teacher) ||
-            Boolean(user?.has_assigned_subjects)
+            Boolean(user?.has_subject_teacher_access) ||
+            Boolean(user?.has_assigned_subjects) ||
+            Boolean(user?.is_second_language_department) ||
+            Boolean(summary?.department?.is_second_language_department)
         );
 
         if (summary?.counts?.pending_approvals !== undefined) {
@@ -74,7 +107,7 @@ export default function HodLayout() {
           if (current) setSelectedYear(current.name);
         }
 
-        // Dynamically resolve department name and code
+        // Dynamically resolve department name, code, streams, and flags
         if (summary) {
           const resolvedName =
             summary.department?.name ||
@@ -83,7 +116,21 @@ export default function HodLayout() {
             'Department';
           const resolvedCode =
             summary.department?.code || summary.department_code || user?.department_code || '';
-          setDeptInfo({ name: resolvedName, code: resolvedCode });
+          const isEng = Boolean(summary.department?.is_english_department);
+          if (!isEng) {
+            sessionStorage.removeItem('hod_english_stream');
+          } else if (!sessionStorage.getItem('hod_english_stream')) {
+            sessionStorage.setItem('hod_english_stream', activeStream);
+          }
+          setDeptInfo({
+            name: resolvedName,
+            code: resolvedCode,
+            courses: Array.isArray(summary.courses) ? summary.courses : [],
+            isLanguageDept: Boolean(summary.department?.is_language_department),
+            isEnglishDept: isEng,
+            isSecondLanguageDept: Boolean(summary.department?.is_second_language_department),
+            classTeacherDisabled: Boolean(summary.department?.class_teacher_disabled),
+          });
         }
       } catch (err) {
         console.error('Layout initialization error:', err);
@@ -100,7 +147,32 @@ export default function HodLayout() {
     return () => {
       window.removeEventListener('pending-approvals-changed', handleApprovalsChanged);
     };
-  }, [user, location.pathname]);
+  }, [user, location.pathname, activeStream]);
+
+  const activeCourse = useMemo(
+    () => (deptInfo.isEnglishDept ? resolveCourseForStream(deptInfo.courses, activeStream) : null),
+    [deptInfo.isEnglishDept, deptInfo.courses, activeStream]
+  );
+
+  const hodStreamValue = useMemo(
+    () => ({
+      isLanguageDept: Boolean(deptInfo.isLanguageDept),
+      isEnglishDept: Boolean(deptInfo.isEnglishDept),
+      isSecondLanguageDept: Boolean(deptInfo.isSecondLanguageDept),
+      classTeacherDisabled: Boolean(deptInfo.classTeacherDisabled),
+      courses: deptInfo.courses || [],
+      activeStream,
+      setActiveStream,
+      activeCourse,
+      streamCode: deptInfo.isEnglishDept ? activeStream : '',
+      streamLabel: deptInfo.isEnglishDept
+        ? activeStream === 'LITERATURE'
+          ? 'BA Literature'
+          : 'BA Comm. English'
+        : '',
+    }),
+    [deptInfo, activeStream, setActiveStream, activeCourse]
+  );
 
   useEffect(() => {
     setSidebarOpen(false);
@@ -108,6 +180,7 @@ export default function HodLayout() {
 
   const handleLogout = () => {
     sessionStorage.removeItem('role_choice_confirmed');
+    sessionStorage.removeItem('hod_english_stream');
     localStorage.removeItem('hod_active_mode');
     localStorage.removeItem('teacher_active_mode');
     if (logout) logout();
@@ -330,7 +403,38 @@ export default function HodLayout() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5">
+          <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap justify-end">
+            {deptInfo.isEnglishDept && (
+              <div
+                className="flex items-center bg-slate-100 border border-slate-200 rounded-lg p-0.5 text-[11px] font-bold shrink-0"
+                role="group"
+                aria-label="English stream switcher"
+              >
+                <button
+                  type="button"
+                  onClick={() => setActiveStream('COMM_ENGLISH')}
+                  className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                    activeStream === 'COMM_ENGLISH'
+                      ? 'bg-[#085447] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  BA Comm. English
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveStream('LITERATURE')}
+                  className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                    activeStream === 'LITERATURE'
+                      ? 'bg-[#085447] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  BA Literature
+                </button>
+              </div>
+            )}
+
             {hasTeachingSubjects && (
               <button
                 type="button"
@@ -379,7 +483,9 @@ export default function HodLayout() {
 
         {/* Scrollable View Container */}
         <main className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 pb-16">
-          <Outlet />
+          <HodStreamContext.Provider value={hodStreamValue}>
+            <Outlet key={deptInfo.isEnglishDept ? activeStream : 'default'} />
+          </HodStreamContext.Provider>
         </main>
         <AdminSemesterPopup />
       </div>

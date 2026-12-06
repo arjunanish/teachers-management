@@ -48,6 +48,345 @@ def get_active_hod_department(user, raise_exception=True):
     return assignment.department
 
 
+def get_hod_managed_departments(user, raise_exception=False):
+    """
+    Returns all active Department instances actively managed by an HOD user.
+    Supports both single-department HODs and English HODs linked across multiple streams.
+    """
+    if not user or not getattr(user, 'is_authenticated', False):
+        if raise_exception:
+            raise PermissionDenied("Authentication credentials were not provided.")
+        return []
+
+    if getattr(user, 'role', None) != 'HOD' or getattr(user, 'account_status', None) != 'ACTIVE':
+        if raise_exception:
+            raise PermissionDenied("Active HOD privileges required.")
+        return []
+
+    from django.db.models import Q
+    depts = list(
+        Department.objects.filter(
+            Q(hod=user) | Q(hod_assignments__hod=user, hod_assignments__is_active=True),
+            is_active=True,
+        )
+        .distinct()
+        .order_by('id')
+    )
+    if not depts and raise_exception:
+        raise PermissionDenied("No active department assignment found for this HOD. Contact the Principal.")
+    return depts
+
+
+def get_hod_managed_department_ids(user, raise_exception=False):
+    """Returns a set of primary keys for all active departments managed by the HOD."""
+    return {d.id for d in get_hod_managed_departments(user, raise_exception=raise_exception)}
+
+
+def classify_language_department(dept, courses=None):
+    """
+    Classifies whether a department represents the Department of English
+    (supporting BA Communicative English and BA Literature streams plus Sem 1-2 common English)
+    or a Second Language department (Malayalam, Hindi, Arabic, etc.).
+    """
+    if not dept:
+        return {
+            "is_language_department": False,
+            "is_english_department": False,
+            "is_second_language_department": False,
+            "class_teacher_disabled": False,
+            "language_code": None,
+        }
+
+    from academics.models import Course
+    code_up = str(getattr(dept, 'code', '') or '').upper().strip()
+    name_up = str(getattr(dept, 'name', '') or '').upper().strip()
+    is_lang_flag = bool(getattr(dept, 'is_language_department', False))
+
+    if courses is None:
+        courses = list(Course.objects.filter(department=dept, is_active=True))
+
+    course_codes = {str(getattr(c, 'code', '') or '').upper().strip() for c in courses}
+    course_names = " ".join(str(getattr(c, 'name', '') or '').upper() for c in courses)
+
+    has_eng_stream_courses = bool(
+        {'BA_CE', 'BA_LIT'} & course_codes
+        or 'COMMUNICATIVE ENGLISH' in course_names
+        or 'ENGLISH LITERATURE' in course_names
+    )
+    is_english_dept = (
+        has_eng_stream_courses
+        or code_up in {'ENG', 'ENG1122', 'BA_ENG', 'BA_CE', 'BA_LIT'}
+        or 'ENGLISH' in name_up
+        or 'COMMUNICATIVE' in name_up
+        or 'LITERATURE' in name_up
+    )
+
+    second_lang_tokens = [
+        ('MAL', ('MAL', 'MALAYALAM')),
+        ('HIN', ('HIN', 'HINDI')),
+        ('ARB', ('ARB', 'ARABIC')),
+        ('SKT', ('SKT', 'SANSKRIT')),
+        ('TAM', ('TAM', 'TAMIL')),
+        ('FRE', ('FRE', 'FRENCH')),
+    ]
+    matched_lang_code = None
+    for lang_key, hints in second_lang_tokens:
+        if any(h == code_up or h in name_up for h in hints):
+            matched_lang_code = lang_key
+            break
+
+    is_second_language = bool(
+        not is_english_dept
+        and (matched_lang_code is not None or (is_lang_flag and 'LANGUAGE' in name_up and not courses))
+    )
+
+    is_any_language = bool(is_lang_flag or is_english_dept or is_second_language)
+    return {
+        "is_language_department": is_any_language,
+        "is_english_department": is_english_dept,
+        "is_second_language_department": is_second_language,
+        "class_teacher_disabled": is_second_language,
+        "language_code": 'ENG' if is_english_dept else matched_lang_code,
+    }
+
+
+def ensure_english_department_streams(department, hod_user=None, actor_user=None):
+    """
+    Ensures the English Department exposes both BA Communicative English (BA_CE)
+    and BA Literature (BA_LIT) streams cleanly under one HOD account.
+    """
+    if not department:
+        return []
+
+    from academics.models import Course
+    info = classify_language_department(department)
+    if not info['is_english_department']:
+        return []
+
+    if not department.is_language_department:
+        department.is_language_department = True
+        department.save(update_fields=['is_language_department', 'updated_at'])
+
+    created_courses = []
+    stream_specs = [
+        ('BA_CE', 'BA Communicative English', 6),
+        ('BA_LIT', 'BA Literature', 6),
+    ]
+    for c_code, c_name, total_sems in stream_specs:
+        existing_course = Course.objects.filter(code__iexact=c_code).first()
+        if not existing_course:
+            existing_course = Course.objects.create(
+                department=department,
+                code=c_code,
+                name=c_name,
+                total_semesters=total_sems,
+                is_active=True,
+            )
+            created_courses.append(existing_course)
+        else:
+            if not existing_course.is_active:
+                existing_course.is_active = True
+                existing_course.save(update_fields=['is_active', 'updated_at'])
+            created_courses.append(existing_course)
+
+    return created_courses
+
+
+def resolve_hod_stream_context(user, request=None):
+    """
+    Resolves optional HOD English stream filter ('COMM_ENGLISH' or 'LITERATURE' or course_id)
+    from query parameters or X-HOD-Stream request header, strictly scoped to departments
+    managed by this HOD account.
+    Returns (target_depts, stream_key, scoped_course).
+    """
+    from academics.models import Course
+
+    managed_depts = get_hod_managed_departments(user, raise_exception=False)
+    if not managed_depts:
+        fallback = get_active_hod_department(user, raise_exception=False)
+        managed_depts = [fallback] if fallback else []
+
+    if not request or not managed_depts:
+        return managed_depts, '', None
+
+    raw_course_id = (
+        request.query_params.get('course_id')
+        if hasattr(request, 'query_params')
+        else request.GET.get('course_id')
+    )
+    if not raw_course_id and hasattr(request, 'data') and isinstance(request.data, dict):
+        raw_course_id = request.data.get('course_id')
+
+    raw_stream = ''
+    if hasattr(request, 'query_params'):
+        raw_stream = request.query_params.get('stream') or ''
+    if not raw_stream and hasattr(request, 'data') and isinstance(request.data, dict):
+        raw_stream = request.data.get('stream') or ''
+    if not raw_stream and hasattr(request, 'headers'):
+        raw_stream = request.headers.get('X-HOD-Stream', '') or ''
+    if not raw_stream and hasattr(request, 'META'):
+        raw_stream = request.META.get('HTTP_X_HOD_STREAM', '') or ''
+
+    stream_upper = str(raw_stream).strip().upper()
+    courses_qs = Course.objects.filter(department__in=managed_depts, is_active=True).order_by('id')
+
+    if raw_course_id and str(raw_course_id).isdigit():
+        scoped_course = courses_qs.filter(id=int(raw_course_id)).first()
+        if scoped_course:
+            c_blob = f"{scoped_course.code} {scoped_course.name}".upper()
+            inferred_stream = 'LITERATURE' if 'LIT' in c_blob else ('COMM_ENGLISH' if ('CE' in c_blob or 'COMM' in c_blob) else stream_upper)
+            return managed_depts, inferred_stream, scoped_course
+
+    if stream_upper in ('LITERATURE', 'BA_LIT', 'LIT'):
+        scoped_course = courses_qs.filter(code__iexact='BA_LIT').first() or courses_qs.filter(name__icontains='Literature').first()
+        return managed_depts, 'LITERATURE', scoped_course
+
+    if stream_upper in ('COMM_ENGLISH', 'BA_CE', 'COMM'):
+        scoped_course = courses_qs.filter(code__iexact='BA_CE').first() or courses_qs.filter(name__icontains='Communicative').first()
+        return managed_depts, 'COMM_ENGLISH', scoped_course
+
+    if any(classify_language_department(d, courses=list(courses_qs)).get('is_english_department') for d in managed_depts):
+        default_ce = courses_qs.filter(code__iexact='BA_CE').first() or courses_qs.filter(name__icontains='Communicative').first()
+        if default_ce:
+            return managed_depts, 'COMM_ENGLISH', default_ce
+
+    return managed_depts, '', None
+
+
+def get_assignment_target_students_queryset(assignment):
+    """
+    Single source of truth for resolving eligible StudentAcademicEnrollment records
+    for any TeacherAssignment, handling standard classes, multi-stream/common subjects,
+    Sem 3 Second Language MDC, and per-department Sharing assignments.
+    """
+    from django.db.models import Q
+    from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
+
+    if not assignment or not assignment.academic_class_id:
+        return StudentAcademicEnrollment.objects.none()
+
+    base_enr = StudentAcademicEnrollment.objects.filter(
+        status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
+    ).select_related('student__user', 'academic_class__course__department', 'academic_class__academic_year')
+
+    target_dept_id = getattr(assignment, 'target_department_id', None)
+    ay_id = getattr(assignment.academic_class, 'academic_year_id', None)
+    yr_num = getattr(assignment.academic_class, 'year_number', None)
+    item = getattr(assignment, 'course_basket_item', None)
+    sem_num = (
+        getattr(item.course_basket, 'semester_number', None)
+        if (item and getattr(item, 'course_basket', None))
+        else getattr(assignment.subject, 'semester_number', None)
+    )
+
+    if target_dept_id:
+        cohort_qs = base_enr.filter(academic_class__course__department_id=target_dept_id)
+        if ay_id:
+            cohort_qs = cohort_qs.filter(academic_class__academic_year_id=ay_id)
+        if yr_num:
+            cohort_qs = cohort_qs.filter(academic_class__year_number=yr_num)
+
+        if assignment.subject_id or assignment.course_basket_item_id:
+            reg_q = Q()
+            if assignment.course_basket_item_id:
+                reg_q |= Q(subject_registrations__course_basket_item_id=assignment.course_basket_item_id)
+            if assignment.subject_id:
+                subj_q = Q(subject_registrations__course_basket_item__subject_id=assignment.subject_id)
+                if sem_num:
+                    subj_q &= Q(subject_registrations__course_basket_item__course_basket__semester_number=sem_num)
+                reg_q |= subj_q
+            return cohort_qs.filter(
+                reg_q,
+                subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED,
+            ).distinct().order_by('roll_number')
+        return cohort_qs.distinct().order_by('roll_number')
+
+    if assignment.course_basket_item_id:
+        reg_q = Q(subject_registrations__course_basket_item_id=assignment.course_basket_item_id)
+        if assignment.subject_id:
+            subj_q = Q(subject_registrations__course_basket_item__subject_id=assignment.subject_id)
+            if ay_id:
+                subj_q &= Q(academic_class__academic_year_id=ay_id)
+            if sem_num:
+                subj_q &= Q(subject_registrations__course_basket_item__course_basket__semester_number=sem_num)
+            reg_q |= subj_q
+
+        qs = base_enr.filter(
+            reg_q,
+            subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED,
+        )
+        # Keep non-outward home CORE/PRACTICAL/ELECTIVE/FOUNDATION items scoped to offering class unless common/shared
+        paper_type = str(getattr(item, 'paper_type', '') or '').upper().strip()
+        is_cross_cohort = (
+            bool(getattr(item, 'is_common_subject', False))
+            or bool(getattr(assignment, 'is_sharing', False))
+            or any(k in paper_type for k in ('MINOR', 'MDC', 'MULTI', 'SECOND_LANG', 'LANGUAGE', 'AEC'))
+        )
+        if not is_cross_cohort:
+            qs = qs.filter(academic_class_id=assignment.academic_class_id)
+        return qs.distinct().order_by('roll_number')
+
+    return base_enr.filter(academic_class_id=assignment.academic_class_id).order_by('roll_number')
+
+
+def resolve_hod_subject_teacher_status(user, dept=None):
+    """
+    Determines whether an HOD account has Subject Teacher / Faculty mode enabled
+    based on active TeacherAssignment records (in active/non-archived cohorts) or
+    Second Language department status.
+    """
+    if not user or not getattr(user, 'is_authenticated', False):
+        return False, 0
+
+    from django.db.models import Q
+    from faculty.models import TeacherAssignment
+
+    assignments = TeacherAssignment.objects.filter(
+        teacher__user=user,
+        is_active=True,
+    ).filter(
+        Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
+    ).exclude(
+        academic_class__academic_year__is_archived=True
+    ).exclude(
+        academic_class__is_active=False
+    ).select_related('academic_class__academic_year', 'course_basket_item__course_basket', 'subject')
+
+    valid_ids = set()
+    for a in assignments:
+        ac = a.academic_class
+        if ac and isinstance(getattr(ac, 'active_semesters', None), list) and ac.active_semesters:
+            sem_num = (
+                getattr(a.course_basket_item.course_basket, 'semester_number', None)
+                if (a.course_basket_item and getattr(a.course_basket_item, 'course_basket', None))
+                else getattr(a.subject, 'semester_number', None)
+            )
+            enabled_sems = get_admin_enabled_semesters_for_class(ac, role_key='SUBJECT_TEACHER')
+            if sem_num and enabled_sems and sem_num not in enabled_sems:
+                continue
+            if not enabled_sems:
+                continue
+        valid_ids.add(a.id)
+
+    assigned_count = len(valid_ids)
+
+    managed_depts = []
+    if dept is not None:
+        managed_depts = [dept]
+    elif getattr(user, 'role', None) == 'HOD':
+        managed_depts = get_hod_managed_departments(user, raise_exception=False)
+        if not managed_depts:
+            single = get_active_hod_department(user, raise_exception=False)
+            managed_depts = [single] if single else []
+
+    is_second_lang = any(
+        bool(classify_language_department(d).get('is_second_language_department'))
+        for d in managed_depts
+    )
+    has_access = assigned_count > 0 or is_second_lang
+    return has_access, assigned_count
+
+
 def get_active_hod_department_id(user, raise_exception=True):
     """Returns the primary key (id) of the active assigned department."""
     dept = get_active_hod_department(user, raise_exception=raise_exception)

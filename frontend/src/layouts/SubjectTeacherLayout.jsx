@@ -29,7 +29,7 @@ const NAV_ITEMS = [
   { label: 'My Classes', to: '/subject-teacher/classes', icon: BookOpen },
   { label: 'Attendance', to: '/subject-teacher/attendance', icon: ClipboardCheck },
   { label: 'Log Book', to: '/subject-teacher/log-book', icon: FileText },
-  { label: 'Marks', to: '/subject-teacher/marks', icon: FileSpreadsheet },
+  { label: 'Marks', to: '/subject-teacher/students/internal-marks', icon: FileSpreadsheet },
   { label: 'Timetable', to: '/subject-teacher/timetable', icon: Calendar },
   { label: 'Notices', to: '/subject-teacher/notices', icon: Bell },
   { label: 'Leave Request', to: '/subject-teacher/leave-request', icon: CalendarOff },
@@ -39,7 +39,7 @@ const NAV_ITEMS = [
 ];
 
 export default function SubjectTeacherLayout({ children }) {
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -90,11 +90,10 @@ export default function SubjectTeacherLayout({ children }) {
 
   const handleLogout = () => {
     sessionStorage.removeItem('role_choice_confirmed');
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
     localStorage.removeItem('teacher_active_mode');
     localStorage.removeItem('hod_active_mode');
-    navigate('/login');
+    if (logout) logout();
+    navigate('/login', { replace: true });
   };
 
   useEffect(() => {

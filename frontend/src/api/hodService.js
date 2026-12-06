@@ -13,7 +13,8 @@ export const manualCreateSubject = async (payload) => {
     code: String(payload.code || '').trim().toUpperCase(),
     credits: parseInt(payload.credits, 10) || 4,
     ...(payload.items && Array.isArray(payload.items) ? { items: payload.items } : {}),
-    ...(payload.course_id ? { course_id: payload.course_id } : {})
+    ...(payload.course_id ? { course_id: payload.course_id } : {}),
+    ...(payload.stream ? { stream: payload.stream } : {})
   };
   const res = await apiClient.post('/academics/course-baskets/manual-create-subject/', formattedPayload);
   return res.data;
@@ -131,7 +132,7 @@ export const hodService = {
     return res.data;
   },
 
-  assignClassTeacher: async (teacherId, academicClassId) => {
+  assignTeacherClassTeacher: async (teacherId, academicClassId) => {
     const res = await apiClient.post('/faculty/hod/teachers/assign-class-teacher/', {
       teacher_id: teacherId,
       academic_class_id: academicClassId,
@@ -271,7 +272,7 @@ export const hodService = {
   // ==========================================
   // 6. Notes & Learning Materials
   // ==========================================
-  getSubjectNotes: async (params = {}) => {
+  getSubjectNotesFeed: async (params = {}) => {
     try {
       const res = await apiClient.get('/faculty/subject-notes/', { params });
       return Array.isArray(res.data) ? res.data : res.data?.results || [];
@@ -372,8 +373,8 @@ export const hodService = {
   // ==========================================
   // 12. College Basket & Subject Allocation
   // ==========================================
-  getSavedStructure: async () => {
-    const res = await apiClient.get('/academics/course-baskets/saved-structure/');
+  getSavedStructure: async (params = {}) => {
+    const res = await apiClient.get('/academics/course-baskets/saved-structure/', { params });
     return res.data;
   },
 
@@ -436,8 +437,8 @@ export const hodService = {
     return res.data;
   },
 
-  getAllAllocations: async () => {
-    const res = await apiClient.get('/academics/subject-allocations/all-allocations/');
+  getAllAllocations: async (params = {}) => {
+    const res = await apiClient.get('/academics/subject-allocations/all-allocations/', { params });
     return res.data || [];
   },
 
@@ -453,6 +454,17 @@ export const hodService = {
   // Fetch Course Basket by Context
   getCourseBasketByContext: async (params) => {
     const res = await apiClient.get('/academics/course-baskets/by-context/', { params });
+    return res.data;
+  },
+
+  saveCommonSubjects: async (payload) => {
+    if (!payload?.course_basket_id) {
+      throw new Error('course_basket_id is required to save common subjects.');
+    }
+    const res = await apiClient.post(
+      `/academics/course-baskets/${payload.course_basket_id}/common-subjects/`,
+      payload
+    );
     return res.data;
   },
 
@@ -506,16 +518,18 @@ export const hodService = {
     return apiClient.get('/faculty/class-teacher-assignments/', { params });
   },
 
-  assignClassTeacher: (academicClassId, facultyId) => {
-    return apiClient.post('/faculty/class-teacher-assignments/', {
+  assignClassTeacher: async (academicClassId, facultyId, extraPayload = {}) => {
+    const res = await apiClient.post('/faculty/class-teacher-assignments/', {
       academic_class_id: academicClassId,
-      faculty_id: facultyId
+      faculty_id: facultyId,
+      ...(typeof extraPayload === 'object' && extraPayload !== null ? extraPayload : {}),
     });
+    return res.data;
   },
 
   // College Basket Management APIs
-  getCollegeCatalogue: async () => {
-    const res = await apiClient.get('/academics/course-baskets/college-catalogue/');
+  getCollegeCatalogue: async (params = {}) => {
+    const res = await apiClient.get('/academics/course-baskets/college-catalogue/', { params });
     return res.data || [];
   },
 
@@ -549,9 +563,11 @@ export const hodService = {
     return res.data || [];
   },
 
-  actionCrossDeptFacultyRequest: async (assignmentId, action) => {
+  actionCrossDeptFacultyRequest: async (assignmentId, action, typeKey = null) => {
     // action: 'APPROVE' or 'REJECT'
-    const res = await apiClient.post(`/faculty/approvals/${assignmentId}/action-cross-department/`, { action });
+    const payload = { action };
+    if (typeKey) payload.type_key = typeKey;
+    const res = await apiClient.post(`/faculty/approvals/${assignmentId}/action-cross-department/`, payload);
     return res.data;
   },
   // Admin-Enabled Batches & Semesters for HOD Governance

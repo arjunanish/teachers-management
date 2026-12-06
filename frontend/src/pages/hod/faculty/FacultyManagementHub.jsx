@@ -15,10 +15,13 @@ import {
   Repeat,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
+import { useAuth } from '../../../context/AuthContext';
 import AddFacultyModal from '../../../components/hod/AddFacultyModal';
 
 export default function FacultyManagementHub() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const classTeacherDisabled = Boolean(user?.class_teacher_disabled);
   const [faculty, setFaculty] = useState([]);
   const [assignments, setAssignments] = useState([]);
   const [classes, setClasses] = useState([]);
@@ -89,10 +92,13 @@ export default function FacultyManagementHub() {
     {
       key: 'class-teacher',
       title: 'Class Teacher Assignment',
-      subtitle: 'Assign batch mentors and class advisors.',
-      badge: `${classTeachers.length} Active`,
+      subtitle: classTeacherDisabled
+        ? 'Disabled for Second Language departments.'
+        : 'Assign batch mentors and class advisors.',
+      badge: classTeacherDisabled ? 'Disabled' : `${classTeachers.length} Active`,
       icon: GraduationCap,
       path: '/hod/faculty/class-teacher',
+      disabled: classTeacherDisabled,
     },
     {
       key: 'leave',
@@ -185,15 +191,19 @@ export default function FacultyManagementHub() {
             <div
               key={card.key}
               role="button"
-              tabIndex={0}
-              onClick={() => navigate(card.path)}
+              tabIndex={card.disabled ? -1 : 0}
+              onClick={() => !card.disabled && navigate(card.path)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
+                if (!card.disabled && (e.key === 'Enter' || e.key === ' ')) {
                   e.preventDefault();
                   navigate(card.path);
                 }
               }}
-              className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200/80 hover:border-[#158074]/50 shadow-[0_2px_12px_rgba(15,23,42,0.03)] hover:shadow-md transition-all flex flex-col justify-between min-h-[168px] cursor-pointer group"
+              className={`rounded-3xl p-5 sm:p-6 border shadow-[0_2px_12px_rgba(15,23,42,0.03)] transition-all flex flex-col justify-between min-h-[168px] ${
+                card.disabled
+                  ? 'bg-slate-50 border-slate-200/70 opacity-75 cursor-not-allowed'
+                  : 'bg-white border-slate-200/80 hover:border-[#158074]/50 hover:shadow-md cursor-pointer group'
+              }`}
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="w-12 h-12 rounded-2xl bg-[#e6f4f1] text-[#158074] flex items-center justify-center shrink-0 group-hover:bg-[#158074] group-hover:text-white transition-colors">

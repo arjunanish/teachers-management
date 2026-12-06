@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { hodService } from '../../api/hodService';
 import { subjectTeacherService } from '../../api/subjectTeacher';
+import LanguageHodDashboard from './language_hod/LanguageHodDashboard';
 
 export default function HodDashboard() {
   const { user } = useAuth();
@@ -250,6 +251,20 @@ export default function HodDashboard() {
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringDashOffset =
     ringCircumference - ((Math.min(100, Math.max(0, avgAttendance)) || 0) / 100) * ringCircumference;
+
+  const isLanguageHod = Boolean(
+    dashboardData?.department?.is_language_department ||
+      dashboardData?.department?.is_english_department ||
+      dashboardData?.department?.is_second_language_department
+  );
+  if (!loading && isLanguageHod) {
+    return (
+      <LanguageHodDashboard
+        initialDashboard={dashboardData}
+        initialGovernance={enabledGovernance}
+      />
+    );
+  }
 
   return (
     <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-0 pb-8 lg:pb-3 min-h-screen lg:min-h-[calc(100vh-4.75rem)] flex flex-col gap-3 animate-fadeIn font-sans text-slate-800 overflow-x-hidden">

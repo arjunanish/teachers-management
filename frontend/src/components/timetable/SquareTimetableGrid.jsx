@@ -86,6 +86,7 @@ export const normalizeSlotFields = (slot) => {
       slot?.teacher_assignment_detail?.teacher_department_code ||
       '',
     isSubstitute: Boolean(slot?.is_substitute || slot?.substitute_teacher),
+    isLocked: Boolean(slot?.is_locked),
     isPendingApproval: Boolean(
       slot?.is_pending_approval ||
       (slot?.is_active === false && slot?.approval_status === 'PENDING')
@@ -283,6 +284,14 @@ export default function SquareTimetableGrid({
                               PENDING
                             </span>
                           )}
+                          {primary.isLocked && (
+                            <span
+                              className="text-[8px] font-bold px-1 py-0.2 rounded bg-teal-100 text-[#085447] border border-teal-200"
+                              title="Scheduled & locked by Principal Master Timetable"
+                            >
+                              MASTER
+                            </span>
+                          )}
                           {primary.isSubstitute && (
                             <span className="text-[8.5px] font-bold px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-200">
                               SUB
@@ -408,6 +417,14 @@ export default function SquareTimetableGrid({
                           {primary.isPendingApproval && (
                             <span className="text-[8px] font-bold px-1 rounded bg-amber-100 text-amber-900 border border-amber-300">
                               PENDING
+                            </span>
+                          )}
+                          {primary.isLocked && (
+                            <span
+                              className="text-[8px] font-bold px-1 py-0.2 rounded bg-teal-100 text-[#085447] border border-teal-200"
+                              title="Scheduled & locked by Principal Master Timetable"
+                            >
+                              MASTER
                             </span>
                           )}
                           {primary.isSubstitute && (

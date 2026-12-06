@@ -247,21 +247,10 @@ class BulkAttendanceCreateSerializer(serializers.ModelSerializer):
             attrs['timetable_slot'] = authority['resolved_slot']
 
         # 3. Authoritative roster validation
-        if assignment.course_basket_item_id:
-            valid_enrollment_ids = set(
-                StudentSubjectEnrollment.objects.filter(
-                    course_basket_item=assignment.course_basket_item,
-                    status=StudentSubjectEnrollment.Status.REGISTERED,
-                    student_academic_enrollment__status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
-                ).values_list('student_academic_enrollment_id', flat=True)
-            )
-        else:
-            valid_enrollment_ids = set(
-                StudentAcademicEnrollment.objects.filter(
-                    academic_class=assignment.academic_class,
-                    status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
-                ).values_list('id', flat=True)
-            )
+        from common.utils import get_assignment_target_students_queryset
+        valid_enrollment_ids = set(
+            get_assignment_target_students_queryset(assignment).values_list('id', flat=True)
+        )
 
         submitted_enrollment_ids = [r['enrollment'].id for r in records]
         if len(submitted_enrollment_ids) != len(set(submitted_enrollment_ids)):

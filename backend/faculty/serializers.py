@@ -25,6 +25,8 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
     department_id = serializers.IntegerField(source='department.id', read_only=True)
     department_name = serializers.SerializerMethodField()
     department_code = serializers.SerializerMethodField()
+    anchored_stream = serializers.SerializerMethodField()
+    anchored_stream_label = serializers.SerializerMethodField()
     designation = serializers.CharField(required=False, allow_blank=True, default='')
     date_of_birth = serializers.DateField(required=False, allow_null=True)
     blood_group = serializers.CharField(required=False, allow_blank=True, default='')
@@ -56,6 +58,7 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
             'id', 'user', 'user_id', 'username', 'first_name', 'last_name', 'full_name', 'name',
             'email', 'phone_number', 'role',
             'employee_id', 'department', 'department_id', 'department_name', 'department_code',
+            'anchored_stream', 'anchored_stream_label',
             'designation', 'qualification', 'specialization', 'date_of_birth', 'blood_group',
             'office_location', 'certificates', 'bio', 'profile_picture', 'joining_date', 'is_active',
             'class_teacher_classes',
@@ -111,6 +114,24 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
     def get_department_code(self, obj):
         dept = getattr(obj, 'department', None)
         return (getattr(dept, 'code', '') or '') if dept else ""
+
+    def get_anchored_stream(self, obj):
+        dept = getattr(obj, 'department', None)
+        if not dept:
+            return ''
+        from common.utils import classify_language_department
+        if classify_language_department(dept).get('is_english_department'):
+            return 'COMM_ENGLISH'
+        return ''
+
+    def get_anchored_stream_label(self, obj):
+        dept = getattr(obj, 'department', None)
+        if not dept:
+            return ''
+        from common.utils import classify_language_department
+        if classify_language_department(dept).get('is_english_department'):
+            return 'BA Communicative English'
+        return ''
 
     def get_phone_number(self, obj):
         user = getattr(obj, 'user', None)
@@ -482,21 +503,38 @@ class TeacherAssignmentSerializer(serializers.ModelSerializer):
 class FacultyMemberSerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField()
     designation = serializers.SerializerMethodField()
+    department_id = serializers.SerializerMethodField()
+    department_name = serializers.SerializerMethodField()
+    department_code = serializers.SerializerMethodField()
 
     class Meta:
         model = User
-        fields = ['id', 'username', 'first_name', 'last_name', 'full_name', 'email', 'designation']
+        fields = [
+            'id', 'username', 'first_name', 'last_name', 'full_name',
+            'email', 'designation', 'department_id', 'department_name', 'department_code',
+        ]
 
     def get_full_name(self, obj):
         name = f"{obj.first_name or ''} {obj.last_name or ''}".strip()
         return name or obj.username
 
     def get_designation(self, obj):
-      
         profile = getattr(obj, 'teacher_profile', None) or getattr(obj, 'teacherprofile', None)
         if profile and getattr(profile, 'designation', None):
             return profile.designation
         return getattr(obj, 'designation', 'Assistant Professor')
+
+    def get_department_id(self, obj):
+        profile = getattr(obj, 'teacher_profile', None) or getattr(obj, 'teacherprofile', None)
+        return profile.department_id if profile and profile.department_id else None
+
+    def get_department_name(self, obj):
+        profile = getattr(obj, 'teacher_profile', None) or getattr(obj, 'teacherprofile', None)
+        return profile.department.name if profile and profile.department else ''
+
+    def get_department_code(self, obj):
+        profile = getattr(obj, 'teacher_profile', None) or getattr(obj, 'teacherprofile', None)
+        return profile.department.code if profile and profile.department else ''
 
 
 class ClassTeacherAssignmentSerializer(serializers.ModelSerializer):

@@ -1,6 +1,7 @@
 import os
 import logging
 from django.db import models, transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import generics, status, viewsets
 from rest_framework.decorators import action
@@ -70,75 +71,127 @@ class LogoutView(generics.GenericAPIView):
 def _execute_hod_assignment_atomic(department, candidate_user, actor_user):
     """
     Single source of truth utility for atomic HOD appointment and reassignment.
-    Safely retires any existing active HOD for the department to satisfy the
-    'unique_active_hod_per_department' constraint.
+    Safely retires any existing active HOD for the department, links English streams
+    (BA Communicative English & BA Literature) under one HOD account when applicable,
+    and provisions the TeacherProfile so HOD/Subject Teacher access works seamlessly.
     """
+    from common.utils import (
+        classify_language_department,
+        ensure_english_department_streams,
+        ensure_hod_teacher_profile,
+    )
+
     today = timezone.now().date()
+    dept_info = classify_language_department(department)
+
+    # Collect primary department plus any counterpart English stream departments if modeled separately
+    target_departments = [department]
+    if dept_info['is_english_department']:
+        counterpart_depts = Department.objects.filter(
+            is_active=True
+        ).filter(
+            Q(code__iexact='BA_CE')
+            | Q(code__iexact='BA_LIT')
+            | Q(code__iexact='ENG')
+            | Q(name__icontains='Communicative English')
+            | Q(name__icontains='English Literature')
+        ).exclude(pk=department.pk)
+        for extra_d in counterpart_depts:
+            target_departments.append(extra_d)
 
     with transaction.atomic():
-        # 1. Gracefully retire prior active assignments for this department
-        active_tenures = DepartmentHODAssignment.objects.select_for_update().filter(
-            department=department,
-            is_active=True
-        )
-        for tenure in active_tenures:
-            tenure.is_active = False
-            tenure.end_date = today
-            tenure.save(update_fields=['is_active', 'end_date', 'updated_at'])
-
-        # 2. Activate candidate user account
+        # Activate candidate user account
         candidate_user.account_status = CustomUser.AccountStatus.ACTIVE
         candidate_user.is_active = True
         candidate_user.approved_by = actor_user
         candidate_user.approval_date = timezone.now()
         candidate_user.save(update_fields=['account_status', 'is_active', 'approved_by', 'approval_date', 'updated_at'])
 
-        # 3. Create or reactivate the tenure record
-        assignment, _ = DepartmentHODAssignment.objects.update_or_create(
-            department=department,
-            hod=candidate_user,
-            defaults={
-                'is_active': True,
-                'start_date': today,
-                'end_date': None,
-                'assigned_by': actor_user
-            }
-        )
+        primary_assignment = None
+        for idx, target_dept in enumerate(target_departments):
+            active_tenures = DepartmentHODAssignment.objects.select_for_update().filter(
+                department=target_dept,
+                is_active=True
+            )
+            for tenure in active_tenures:
+                tenure.is_active = False
+                tenure.end_date = today
+                tenure.save(update_fields=['is_active', 'end_date', 'updated_at'])
 
-        # 4. Synchronize legacy pointer
-        if hasattr(department, 'hod'):
-            department.hod = candidate_user
-            department.save(update_fields=['hod', 'updated_at'])
+            assignment, _ = DepartmentHODAssignment.objects.update_or_create(
+                department=target_dept,
+                hod=candidate_user,
+                defaults={
+                    'is_active': True,
+                    'start_date': today,
+                    'end_date': None,
+                    'assigned_by': actor_user
+                }
+            )
+            if idx == 0:
+                primary_assignment = assignment
 
-        # 5. Ensure candidate HOD has an active TeacherProfile for this department
-        from common.utils import ensure_hod_teacher_profile
+            if hasattr(target_dept, 'hod'):
+                target_dept.hod = candidate_user
+                update_dept_fields = ['hod', 'updated_at']
+                if dept_info['is_language_department'] and not target_dept.is_language_department:
+                    target_dept.is_language_department = True
+                    update_dept_fields.append('is_language_department')
+                target_dept.save(update_fields=update_dept_fields)
+
+        if dept_info['is_english_department']:
+            ensure_english_department_streams(department, hod_user=candidate_user, actor_user=actor_user)
+        elif dept_info['is_second_language_department'] and not department.is_language_department:
+            department.is_language_department = True
+            department.save(update_fields=['is_language_department', 'updated_at'])
+
+        if dept_info['is_language_department'] or any(getattr(d, 'is_language_department', False) for d in target_departments):
+            from academics.views.utils import sync_language_departments_with_admin_semesters
+            sync_language_departments_with_admin_semesters(departments=target_departments)
+
+        # Ensure candidate HOD has an active TeacherProfile (direct HOD + Subject Teacher link)
         ensure_hod_teacher_profile(candidate_user, department)
 
-        # 6. AuditLog
         AuditLog.objects.create(
             user=actor_user,
             action="HOD_ASSIGNED_AND_APPROVED",
             module="ACADEMICS",
             object_type="DepartmentHODAssignment",
-            object_id=str(assignment.id),
+            object_id=str(primary_assignment.id),
             metadata={
                 "department_code": department.code,
                 "department_id": department.id,
+                "linked_department_ids": [d.id for d in target_departments],
+                "is_english_department": dept_info['is_english_department'],
+                "is_second_language_department": dept_info['is_second_language_department'],
                 "hod_id": str(candidate_user.id),
                 "hod_username": candidate_user.username,
                 "approved_by": actor_user.username
             }
         )
 
-        # 6. Notification
+        if dept_info['is_english_department']:
+            notif_msg = (
+                f"You have been appointed as HOD of {department.name} ({department.code}) "
+                f"with unified access across BA Communicative English and BA Literature."
+            )
+        elif dept_info['is_second_language_department']:
+            notif_msg = (
+                f"You have been appointed as HOD & Subject Teacher for {department.name} ({department.code})."
+            )
+        else:
+            notif_msg = (
+                f"You have been officially appointed as Head of Department for {department.name} ({department.code})."
+            )
+
         Notification.objects.create(
             recipient=candidate_user,
             title="HOD Appointment Approved",
-            message=f"You have been officially appointed as Head of Department for {department.name} ({department.code}).",
+            message=notif_msg,
             notification_type=Notification.NotificationType.SYSTEM
         )
 
-    return assignment
+    return primary_assignment
 
 
 class PrincipalPortalViewSet(viewsets.ViewSet):
@@ -224,11 +277,14 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
     def add_department(self, request):
         """
         POST /api/v1/principal/departments/add/
-        Payload: { "name": "...", "code": "...", "description": "..." }
+        Payload: { "name": "...", "code": "...", "is_language_department": bool, "department_type": "..." }
         """
+        from common.utils import classify_language_department, ensure_english_department_streams
+
         name = request.data.get('name', '').strip()
         code = request.data.get('code', '').strip().upper()
-        description = request.data.get('description', '').strip()
+        dept_type = str(request.data.get('department_type') or '').strip().upper()
+        is_lang_req = bool(request.data.get('is_language_department', False))
 
         if not name or not code:
             return Response(
@@ -236,18 +292,31 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        if Department.objects.filter(code__iexact=code).exists():
+        if Department.objects.filter(Q(code__iexact=code) | Q(name__iexact=name)).exists():
             return Response(
-                {"detail": f"Department with code '{code}' already exists."},
+                {"detail": f"Department with code '{code}' or name '{name}' already exists."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        is_lang = is_lang_req or dept_type in ('ENGLISH', 'SECOND_LANGUAGE', 'LANGUAGE')
         dept = Department.objects.create(
             name=name,
             code=code,
-            description=description,
+            is_language_department=is_lang,
             is_active=True
         )
+
+        cls_info = classify_language_department(dept)
+        if cls_info['is_language_department'] and not dept.is_language_department:
+            dept.is_language_department = True
+            dept.save(update_fields=['is_language_department', 'updated_at'])
+
+        if cls_info['is_english_department'] or dept_type == 'ENGLISH':
+            ensure_english_department_streams(dept)
+
+        if dept.is_language_department or cls_info['is_language_department']:
+            from academics.views.utils import sync_language_departments_with_admin_semesters
+            sync_language_departments_with_admin_semesters(departments=[dept])
 
         AuditLog.objects.create(
             user=request.user,
@@ -255,7 +324,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             module="ACADEMICS",
             object_type="Department",
             object_id=str(dept.id),
-            metadata={"code": dept.code, "name": dept.name}
+            metadata={"code": dept.code, "name": dept.name, "is_language_department": dept.is_language_department}
         )
 
         return Response({
@@ -263,7 +332,9 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             "department": {
                 "id": dept.id,
                 "name": dept.name,
-                "code": dept.code
+                "code": dept.code,
+                "is_language_department": dept.is_language_department,
+                **classify_language_department(dept),
             }
         }, status=status.HTTP_201_CREATED)
 
@@ -304,12 +375,19 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
 
                 faculty_count = TeacherProfile.objects.filter(department=d).count()
                 student_count = StudentMaster.objects.filter(department=d).count()
+                dept_courses = list(Course.objects.filter(department=d, is_active=True).values('id', 'code', 'name'))
+                from common.utils import classify_language_department
+                lang_meta = classify_language_department(d)
 
                 data.append({
                     "department_id": d.id,
                     "department_name": d.name,
                     "department_code": d.code,
-                    "is_language_department": getattr(d, 'is_language_department', False),
+                    "is_language_department": lang_meta['is_language_department'],
+                    "is_english_department": lang_meta['is_english_department'],
+                    "is_second_language_department": lang_meta['is_second_language_department'],
+                    "class_teacher_disabled": lang_meta['class_teacher_disabled'],
+                    "courses": dept_courses,
                     "hod": hod_data,
                     "current_hod": hod_data,
                     "total_teachers": faculty_count,
@@ -365,11 +443,16 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             return Response({"detail": "Active department does not exist."}, status=status.HTTP_404_NOT_FOUND)
 
         _execute_hod_assignment_atomic(department, candidate, request.user)
+        from common.utils import classify_language_department
+        lang_meta = classify_language_department(department)
+        streams = list(Course.objects.filter(department=department, is_active=True).values('id', 'code', 'name'))
 
         return Response({
             "message": f"HOD '{candidate.username}' successfully assigned and approved for {department.name}.",
             "department": department.name,
-            "department_code": department.code
+            "department_code": department.code,
+            "streams": streams,
+            **lang_meta,
         }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['post'], url_path='hods/approve-and-assign')
@@ -414,8 +497,13 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 active_assign.save(update_fields=['is_active', 'end_date', 'updated_at'])
 
                 hod_user = active_assign.hod
-                hod_user.account_status = CustomUser.AccountStatus.INACTIVE
-                hod_user.save(update_fields=['account_status', 'updated_at'])
+                has_other_tenures = DepartmentHODAssignment.objects.filter(
+                    hod=hod_user, is_active=True
+                ).exists()
+                if not has_other_tenures:
+                    hod_user.account_status = CustomUser.AccountStatus.SUSPENDED
+                    hod_user.is_active = False
+                    hod_user.save(update_fields=['account_status', 'is_active', 'updated_at'])
 
             if hasattr(department, 'hod'):
                 department.hod = None

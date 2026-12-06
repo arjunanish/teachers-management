@@ -23,10 +23,13 @@ import {
   Pencil,
 } from 'lucide-react';
 import { hodService } from '../../api/hodService';
+import { useHodStream } from '../../context/HodStreamContext';
+import SharingSubjectAllocation from './language_hod/SharingSubjectAllocation';
 
 export default function HodSubjectAllocation() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { isEnglishDept, activeCourse, activeStream, streamLabel } = useHodStream();
 
   const initialBatchParam = searchParams.get('batch') || '';
   const initialSemParam = searchParams.get('semester') ? Number(searchParams.get('semester')) : '';
@@ -80,6 +83,7 @@ export default function HodSubjectAllocation() {
   const [dropdownPos, setDropdownPos] = useState(null);
   const [facultySearchQuery, setFacultySearchQuery] = useState('');
   const dropdownRef = useRef(null);
+  const triggerRefs = useRef({});
 
   // View Toggle & Confirmation Modal
   const [viewMode, setViewMode] = useState('WORKSPACE');
@@ -93,15 +97,38 @@ export default function HodSubjectAllocation() {
     setFacultySearchQuery('');
   }, []);
 
+  const computeDropdownPosition = useCallback((el) => {
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const menuWidth = Math.min(368, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - menuWidth - 12));
+    const menuHeight = 320;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const top =
+      spaceBelow < menuHeight && rect.top > menuHeight
+        ? Math.max(12, rect.top - menuHeight - 6)
+        : Math.min(rect.bottom + 6, window.innerHeight - menuHeight - 12);
+    return { top, left, width: menuWidth };
+  }, []);
+
   useEffect(() => {
     function handleClickOutside(event) {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
+      if (
+        dropdownRef.current &&
+        !dropdownRef.current.contains(event.target) &&
+        !(openDropdownId !== null && triggerRefs.current[openDropdownId]?.contains(event.target))
+      ) {
         closeFacultyDropdown();
       }
     }
-    function handleScrollOrResize() {
-      if (openDropdownId !== null) {
-        closeFacultyDropdown();
+    function handleScrollOrResize(event) {
+      if (openDropdownId === null) return;
+      if (dropdownRef.current && event?.target && dropdownRef.current.contains(event.target)) {
+        return;
+      }
+      const nextPos = computeDropdownPosition(triggerRefs.current[openDropdownId]);
+      if (nextPos) {
+        setDropdownPos(nextPos);
       }
     }
     document.addEventListener('mousedown', handleClickOutside);
@@ -112,7 +139,7 @@ export default function HodSubjectAllocation() {
       window.removeEventListener('scroll', handleScrollOrResize, true);
       window.removeEventListener('resize', handleScrollOrResize);
     };
-  }, [openDropdownId, closeFacultyDropdown]);
+  }, [openDropdownId, closeFacultyDropdown, computeDropdownPosition]);
 
   const getInitials = (name) => {
     if (!name) return 'TR';
@@ -357,6 +384,8 @@ export default function HodSubjectAllocation() {
         semester: selectedSemester,
         admission_batch: selectedBatch,
         scheme: selectedScheme,
+        ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+        ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
       });
 
       const rawItems = Array.isArray(res?.allocated_subjects)
@@ -376,6 +405,7 @@ export default function HodSubjectAllocation() {
             paper_type: String(it.paper_type || it.subject_type || 'CORE').toUpperCase(),
             credits: parseInt(it.credits, 10) || 4,
             hours_per_week: it.hours_per_week || it.credits || 4,
+            is_common: Boolean(it.is_common || it.is_common_subject),
             is_allocated: Boolean(it.is_allocated),
             is_mix: Boolean(it.is_mix || assignedTeachers.length > 1),
             primary_teacher_id: it.primary_teacher_id || it.assigned_teacher_id || null,
@@ -429,7 +459,7 @@ export default function HodSubjectAllocation() {
     } finally {
       setLoading(false);
     }
-  }, [selectedSemester, selectedBatch, selectedScheme, closeFacultyDropdown]);
+  }, [selectedSemester, selectedBatch, selectedScheme, isEnglishDept, activeCourse?.id, activeStream, closeFacultyDropdown]);
 
   useEffect(() => {
     fetchActiveCohortCourses();
@@ -474,17 +504,10 @@ export default function HodSubjectAllocation() {
       closeFacultyDropdown();
       return;
     }
-    const rect = e.currentTarget.getBoundingClientRect();
-    const menuWidth = Math.min(368, window.innerWidth - 24);
-    const left = Math.max(12, Math.min(rect.left, window.innerWidth - menuWidth - 12));
-    const menuHeight = 320;
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const top =
-      spaceBelow < menuHeight && rect.top > menuHeight
-        ? Math.max(12, rect.top - menuHeight - 6)
-        : Math.min(rect.bottom + 6, window.innerHeight - menuHeight - 12);
+    const nextPos = computeDropdownPosition(e.currentTarget);
+    if (!nextPos) return;
 
-    setDropdownPos({ top, left, width: menuWidth });
+    setDropdownPos(nextPos);
     setOpenDropdownId(basketItemId);
     setFacultySearchQuery('');
   };
@@ -705,6 +728,7 @@ export default function HodSubjectAllocation() {
 
       setSavedSnapshot({ ...facultyAssignments });
       setIsEditing(false);
+      window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
 
       showToast(
         'success',
@@ -791,6 +815,16 @@ export default function HodSubjectAllocation() {
         primaryTeacherId: '',
       }
     : null;
+
+  if (departmentInfo?.is_language_department) {
+    return (
+      <SharingSubjectAllocation
+        streamCode={isEnglishDept ? activeStream : ''}
+        streamLabel={isEnglishDept ? streamLabel : departmentInfo.name}
+        courseId={activeCourse?.id || null}
+      />
+    );
+  }
 
   return (
     <div className="w-full max-w-[1450px] mx-auto space-y-4 pb-8 animate-fadeIn font-sans text-slate-800 relative">
@@ -1055,8 +1089,9 @@ export default function HodSubjectAllocation() {
           <div className="max-h-48 overflow-y-auto overscroll-contain space-y-0.5 pt-1 pr-0.5">
             {(dropdownTab === 'OWN_DEPT' ? facultyList : crossFacultyList)
               .filter((f) => {
-                if (dropdownTab === 'CROSS_DEPT' && selectedExternalDept !== 'ALL') {
-                  if (String(f.department_id) !== String(selectedExternalDept)) return false;
+                if (dropdownTab === 'CROSS_DEPT') {
+                  if (departmentInfo?.id && String(f.department_id) === String(departmentInfo.id)) return false;
+                  if (selectedExternalDept !== 'ALL' && String(f.department_id) !== String(selectedExternalDept)) return false;
                 }
                 if (!facultySearchQuery.trim()) return true;
                 const q = facultySearchQuery.toLowerCase();
@@ -1411,7 +1446,14 @@ export default function HodSubjectAllocation() {
                       >
                         <td className="py-2.5 px-2.5 font-bold text-slate-400">{idx + 1}</td>
                         <td className="py-2.5 px-3">
-                          <p className="font-bold text-slate-900 text-xs">{sub.name}</p>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-bold text-slate-900 text-xs">{sub.name}</p>
+                            {sub.is_common && (
+                              <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9px] font-extrabold uppercase">
+                                COMMON / SHARED
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-2.5 px-2.5 font-mono font-bold text-slate-600">
                           {sub.code}
@@ -1431,6 +1473,9 @@ export default function HodSubjectAllocation() {
                         <td className="py-2.5 px-3">
                           <div className="flex items-center gap-2">
                             <div
+                              ref={(el) => {
+                                triggerRefs.current[sub.basket_item_id] = el;
+                              }}
                               onClick={(e) => {
                                 if (!isLocked) handleToggleDropdown(e, sub.basket_item_id);
                               }}

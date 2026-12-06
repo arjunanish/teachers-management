@@ -85,10 +85,16 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         # Step 2: Check account status BEFORE attempting password verification
         # (gives specific blocked-account messages instead of generic "wrong credentials")
         if matched_user:
+            approver = (
+                "Principal" if matched_user.role == CustomUser.Role.HOD
+                else ("HOD" if matched_user.role == CustomUser.Role.TEACHER
+                      else ("Administrator" if matched_user.role == CustomUser.Role.PRINCIPAL
+                            else "Class Teacher"))
+            )
             if matched_user.account_status == CustomUser.AccountStatus.PENDING:
                 raise AuthenticationFailed({
                     "detail": (
-                        "Your account is awaiting Class Teacher approval. "
+                        f"Your account is awaiting {approver} approval. "
                         "You will be notified once it is approved."
                     ),
                     "code": "account_pending"
@@ -121,8 +127,14 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
         # Step 4: Final guard — ensure account is still ACTIVE after token is issued
         if self.user.account_status == CustomUser.AccountStatus.PENDING:
+            approver = (
+                "Principal" if self.user.role == CustomUser.Role.HOD
+                else ("HOD" if self.user.role == CustomUser.Role.TEACHER
+                      else ("Administrator" if self.user.role == CustomUser.Role.PRINCIPAL
+                            else "Class Teacher"))
+            )
             raise AuthenticationFailed({
-                "detail": "Your account is awaiting approval. Please contact your class teacher.",
+                "detail": f"Your account is awaiting {approver} approval. You will be notified once it is approved.",
                 "code": "account_pending"
             })
         elif self.user.account_status == CustomUser.AccountStatus.REJECTED:
@@ -142,31 +154,68 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
                 "code": "account_inactive"
             })
 
-        # Dynamically resolve department for HOD / Teacher / Student
+        # Resolve managed department(s), language flags, and Subject Teacher capability for the user
+        dept_id = None
         dept_name = None
         dept_code = None
+        managed_depts_data = []
+        courses_data = []
+        lang_meta = {
+            'is_language_department': False,
+            'is_english_department': False,
+            'is_second_language_department': False,
+            'class_teacher_disabled': False,
+        }
+        has_subject_teacher = False
+        assigned_subjects_count = 0
 
-        # 1. If user is HOD, check direct department assignment or tenure
         if self.user.role == CustomUser.Role.HOD:
-            from academics.models import Department
-            managed_dept = Department.objects.filter(
-                models.Q(hod=self.user) |
-                models.Q(hod_assignments__hod=self.user, hod_assignments__is_active=True),
-                is_active=True
-            ).distinct().first()
+            from academics.models import Course
+            from common.utils import (
+                classify_language_department,
+                get_hod_managed_departments,
+                resolve_hod_subject_teacher_status,
+            )
+
+            managed_depts = get_hod_managed_departments(self.user, raise_exception=False)
+            managed_dept = managed_depts[0] if managed_depts else None
             if managed_dept:
+                dept_id = managed_dept.id
                 dept_name = managed_dept.name
                 dept_code = managed_dept.code
+                managed_depts_data = [
+                    {'id': d.id, 'name': d.name, 'code': d.code, 'is_language_department': d.is_language_department}
+                    for d in managed_depts
+                ]
+                dept_courses = list(Course.objects.filter(department__in=managed_depts, is_active=True))
+                lang_meta = classify_language_department(managed_dept, courses=dept_courses)
+                courses_data = [
+                    {
+                        'id': c.id,
+                        'code': c.code,
+                        'name': c.name,
+                        'department_id': c.department_id,
+                    }
+                    for c in dept_courses
+                ]
+            has_subject_teacher, assigned_subjects_count = resolve_hod_subject_teacher_status(
+                self.user, managed_dept
+            )
 
-        # 2. If Teacher, check TeacherProfile
         elif hasattr(self.user, 'teacher_profile') and self.user.teacher_profile and self.user.teacher_profile.department:
-            dept_name = self.user.teacher_profile.department.name
-            dept_code = self.user.teacher_profile.department.code
+            t_dept = self.user.teacher_profile.department
+            dept_id = t_dept.id
+            dept_name = t_dept.name
+            dept_code = t_dept.code
+            from common.utils import classify_language_department
+            lang_meta = classify_language_department(t_dept)
+            has_subject_teacher = True
 
-        # 3. If Student, check StudentMaster
         elif hasattr(self.user, 'student_profile') and self.user.student_profile and self.user.student_profile.department:
-            dept_name = self.user.student_profile.department.name
-            dept_code = self.user.student_profile.department.code
+            s_dept = self.user.student_profile.department
+            dept_id = s_dept.id
+            dept_name = s_dept.name
+            dept_code = s_dept.code
 
         full_name = self.user.get_full_name() or self.user.username
 
@@ -180,8 +229,19 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             'full_name': full_name,
             'role': self.user.role,
             'account_status': self.user.account_status,
+            'department_id': dept_id,
             'department_name': dept_name or "Department of Academics",
             'department_code': dept_code or "ACAD",
+            'is_language_department': lang_meta['is_language_department'],
+            'is_english_department': lang_meta['is_english_department'],
+            'is_second_language_department': lang_meta['is_second_language_department'],
+            'class_teacher_disabled': lang_meta['class_teacher_disabled'],
+            'is_subject_teacher': has_subject_teacher,
+            'has_subject_teacher_access': has_subject_teacher,
+            'has_assigned_subjects': assigned_subjects_count > 0,
+            'assigned_subjects_count': assigned_subjects_count,
+            'managed_departments': managed_depts_data,
+            'courses': courses_data,
         }
         return data
 
@@ -329,6 +389,8 @@ class PendingHODApprovalSerializer(serializers.ModelSerializer):
     requested_department_name = serializers.SerializerMethodField()
     requested_department_code = serializers.SerializerMethodField()
     is_language_department = serializers.SerializerMethodField()
+    is_english_department = serializers.SerializerMethodField()
+    is_second_language_department = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomUser
@@ -337,8 +399,15 @@ class PendingHODApprovalSerializer(serializers.ModelSerializer):
             'phone_number', 'role', 'account_status', 'created_at',
             'requested_department_id', 'requested_department_name',
             'requested_department_code', 'is_language_department',
+            'is_english_department', 'is_second_language_department',
         ]
         read_only_fields = fields
+
+    def _get_lang_meta(self, obj):
+        if not obj.requested_department:
+            return {'is_language_department': False, 'is_english_department': False, 'is_second_language_department': False}
+        from common.utils import classify_language_department
+        return classify_language_department(obj.requested_department)
 
     def get_requested_department_id(self, obj):
         return obj.requested_department_id if obj.requested_department else None
@@ -350,7 +419,13 @@ class PendingHODApprovalSerializer(serializers.ModelSerializer):
         return obj.requested_department.code if obj.requested_department else None
 
     def get_is_language_department(self, obj):
-        return bool(getattr(obj.requested_department, 'is_language_department', False)) if obj.requested_department else False
+        return self._get_lang_meta(obj)['is_language_department']
+
+    def get_is_english_department(self, obj):
+        return self._get_lang_meta(obj)['is_english_department']
+
+    def get_is_second_language_department(self, obj):
+        return self._get_lang_meta(obj)['is_second_language_department']
 
 
 class HODAssignAndApproveSerializer(serializers.Serializer):

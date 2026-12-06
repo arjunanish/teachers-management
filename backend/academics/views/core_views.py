@@ -1,6 +1,6 @@
 from django.db.models import Q
 from django.db.models.deletion import ProtectedError
-from rest_framework import viewsets, status
+from rest_framework import viewsets, status, permissions
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.filters import SearchFilter
@@ -16,6 +16,7 @@ from ..models import (
     AcademicClass,
 )
 from ..serializers import (
+    PublicDepartmentSerializer,
     DepartmentSerializer,
     CourseSerializer,
     AcademicYearSerializer,
@@ -34,8 +35,19 @@ class DepartmentViewSet(viewsets.ModelViewSet):
     queryset = Department.objects.all().order_by('name')
     serializer_class = DepartmentSerializer
     permission_classes = [IsAdminOrPrincipalReadOnly]
+    filter_backends = [DjangoFilterBackend, SearchFilter]
     filterset_fields = ['is_active']
     search_fields = ['name', 'code']
+
+    def get_permissions(self):
+        if self.action in ['list', 'retrieve']:
+            return [permissions.AllowAny()]
+        return [IsAdminOrPrincipalReadOnly()]
+
+    def get_serializer_class(self):
+        if not (self.request and self.request.user and self.request.user.is_authenticated):
+            return PublicDepartmentSerializer
+        return DepartmentSerializer
 
     def perform_create(self, serializer):
         serializer.save(is_active=True)
@@ -107,12 +119,21 @@ class AcademicClassViewSet(viewsets.ModelViewSet):
             qs = qs.filter(academic_year__is_archived=False)
 
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-            dept = get_safe_hod_department(user)
-            if not dept:
+            from common.utils import get_hod_managed_departments, resolve_hod_stream_context
+            managed_depts, _, stream_course = resolve_hod_stream_context(user, self.request)
+            all_streams = str(self.request.query_params.get('all_streams', '')).lower() in ('1', 'true', 'yes')
+            if stream_course and not all_streams:
+                return qs.filter(course=stream_course, is_active=True).distinct()
+            if not managed_depts:
+                managed_depts = get_hod_managed_departments(user, raise_exception=False)
+            if not managed_depts:
+                dept = get_safe_hod_department(user)
+                managed_depts = [dept] if dept else []
+            if not managed_depts:
                 return AcademicClass.objects.none()
             if hasattr(AcademicClass, 'department'):
-                return qs.filter(department=dept, is_active=True)
-            return qs.filter(course__department=dept, is_active=True)
+                return qs.filter(Q(department__in=managed_depts) | Q(course__department__in=managed_depts), is_active=True).distinct()
+            return qs.filter(course__department__in=managed_depts, is_active=True).distinct()
         if user_role in ['ADMIN', 'PRINCIPAL'] or user.is_superuser:
             dept_id = self.request.query_params.get('department')
             if dept_id:

@@ -228,21 +228,30 @@ const StudentCourseRegistration = () => {
         setMinor2Papers([]);
       }
 
-      // 5. MDC (Strictly External - Never own department)
+      // 5. MDC (Strictly External - Never own non-language department)
       const mdcCourse = existingOpted.find(c => {
         const cat = (c.category || c.course_type || '').toUpperCase();
         const isMdc = cat.includes('MDC') || cat.includes('MULTI');
+        if (!isMdc) return false;
+        const codeUp = (c.code || c.course_code || '').toUpperCase();
+        const nameUp = (c.name || c.course_name || '').toUpperCase();
+        const isLangMdc = (
+          codeUp.startsWith('MAL') || codeUp.startsWith('ML') || nameUp.includes('MALAYALAM') ||
+          codeUp.startsWith('HIN') || codeUp.startsWith('HN') || nameUp.includes('HINDI') ||
+          codeUp.startsWith('ARB') || codeUp.startsWith('AR') || nameUp.includes('ARABIC') ||
+          codeUp.startsWith('ENG') || codeUp.startsWith('LIT') || nameUp.includes('ENGLISH') || nameUp.includes('LITERATURE')
+        );
+        if (isLangMdc) return true;
         const offDeptId = c.offering_department_id || c.department_id;
         const isOwn = student.department_id && String(offDeptId) === String(student.department_id);
-        return isMdc && !isOwn;
+        return !isOwn;
       });
       if (mdcCourse) {
         const itemId = String(mdcCourse.item_id || mdcCourse.id);
         if (isSem3) {
-          // Identify which language stream contains this paper
           const matchedStream = sem3LanguageMdcStreams.find(st =>
             st.papers?.some(p => String(p.item_id || p.id) === itemId)
-          );
+          ) || sem3LanguageMdcStreams.find(st => st.id === mdcCourse.stream_id);
           if (matchedStream) {
             setSelectedMdcDeptId(matchedStream.id);
             setMdcPapers(matchedStream.papers || []);
@@ -468,8 +477,18 @@ const StudentCourseRegistration = () => {
         if (currentSem <= 3) {
           const cat = (c.category || c.course_type || '').toUpperCase();
           const isElective = cat.includes('MINOR') || cat.includes('MDC') || cat.includes('MULTI');
+          const codeUp = (c.code || c.course_code || '').toUpperCase();
+          const nameUp = (c.name || c.course_name || '').toUpperCase();
+          const isSecondLangMdc =
+            cat.includes('MDC') &&
+            (codeUp.startsWith('MAL') ||
+              codeUp.startsWith('HIN') ||
+              codeUp.startsWith('ARB') ||
+              nameUp.includes('MALAYALAM') ||
+              nameUp.includes('HINDI') ||
+              nameUp.includes('ARABIC'));
           const offDeptId = c.offering_department_id || c.department_id;
-          if (isElective && student.department_id && String(offDeptId) === String(student.department_id)) {
+          if (isElective && !isSecondLangMdc && student.department_id && String(offDeptId) === String(student.department_id)) {
             return false;
           }
         }
@@ -1076,7 +1095,7 @@ const StudentCourseRegistration = () => {
                           onChange={(e) => handleMinor1DeptChange(e.target.value)}
                         >
                           <option value="">-- Select Department --</option>
-                          {allAvailableDepartments.map((dept) => (
+                          {minor1Depts.map((dept) => (
                             <option key={`m1-dept-${dept.department_id || dept.id}`} value={dept.department_id || dept.id}>
                               {dept.department_name || dept.name} ({dept.department_code || dept.code})
                             </option>
@@ -1137,7 +1156,7 @@ const StudentCourseRegistration = () => {
                           onChange={(e) => handleMinor2DeptChange(e.target.value)}
                         >
                           <option value="">-- Select Department --</option>
-                          {allAvailableDepartments.map((dept) => (
+                          {minor2Depts.map((dept) => (
                             <option key={`m2-dept-${dept.department_id || dept.id}`} value={dept.department_id || dept.id}>
                               {dept.department_name || dept.name} ({dept.department_code || dept.code})
                             </option>
@@ -1213,7 +1232,7 @@ const StudentCourseRegistration = () => {
                                   {st.name} ({st.papers?.length || 0} Papers)
                                 </option>
                               ))
-                            : allAvailableDepartments.map((dept) => (
+                            : mdcDepts.map((dept) => (
                                 <option key={`mdc-dept-${dept.department_id || dept.id}`} value={dept.department_id || dept.id}>
                                   {dept.department_name || dept.name} ({dept.department_code || dept.code})
                                 </option>

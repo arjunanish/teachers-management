@@ -264,20 +264,25 @@ export default function HodPendingApprovals() {
     }
   };
 
-  const handleActionCrossDept = async (assignmentId, action) => {
+  const handleActionCrossDept = async (item, action) => {
+    const targetId = item?.assignment_id ?? item;
+    const typeKey = item?.type_key || null;
     try {
-      setActionLoadingId(`cross-${assignmentId}`);
+      setActionLoadingId(`cross-${item?.id || targetId}`);
       setFeedback({ type: '', message: '' });
 
-      const res = await hodService.actionCrossDeptFacultyRequest(assignmentId, action);
+      const res = await hodService.actionCrossDeptFacultyRequest(targetId, action, typeKey);
+      const conflicts = Array.isArray(res?.slot_conflicts) ? res.slot_conflicts : [];
 
       setFeedback({
-        type: 'success',
+        type: conflicts.length > 0 ? 'error' : 'success',
         message:
-          res?.message ||
-          (action === 'APPROVE'
-            ? 'Cross-department faculty allocation approved and activated successfully.'
-            : 'Cross-department faculty allocation declined.'),
+          conflicts.length > 0
+            ? `${res?.message || 'Approved'}, but some proposed timetable slots remain inactive due to conflicts: ${conflicts.join('; ')}`
+            : res?.message ||
+              (action === 'APPROVE'
+                ? 'Cross-department faculty allocation approved and activated successfully.'
+                : 'Cross-department faculty allocation declined.'),
       });
       window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
       await fetchApprovalsAndCode();
@@ -729,10 +734,10 @@ export default function HodPendingApprovals() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium">
                   {crossDeptRequests.map((item) => {
-                    const isProcessing = actionLoadingId === `cross-${item.assignment_id}`;
+                    const isProcessing = actionLoadingId === `cross-${item.id || item.assignment_id}`;
 
                     return (
-                      <tr key={`cross-req-${item.assignment_id}`} className="hover:bg-slate-50/60 transition">
+                      <tr key={`cross-req-${item.id || item.assignment_id}`} className="hover:bg-slate-50/60 transition">
                         <td className="py-3 px-4">
                           <div className="font-bold text-slate-900">{item.teacher_name}</div>
                           <div className="text-[10px] text-slate-400 font-mono">
@@ -773,7 +778,7 @@ export default function HodPendingApprovals() {
                           <button
                             type="button"
                             disabled={isProcessing}
-                            onClick={() => handleActionCrossDept(item.assignment_id, 'REJECT')}
+                            onClick={() => handleActionCrossDept(item, 'REJECT')}
                             className="px-3 py-1.5 border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-40"
                           >
                             Decline
@@ -781,7 +786,7 @@ export default function HodPendingApprovals() {
                           <button
                             type="button"
                             disabled={isProcessing}
-                            onClick={() => handleActionCrossDept(item.assignment_id, 'APPROVE')}
+                            onClick={() => handleActionCrossDept(item, 'APPROVE')}
                             className="px-3.5 py-1.5 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-40"
                           >
                             {isProcessing && <Loader2 className="w-3 h-3 animate-spin" />}

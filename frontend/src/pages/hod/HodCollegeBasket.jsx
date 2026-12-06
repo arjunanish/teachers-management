@@ -14,9 +14,11 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { hodService, manualCreateSubject } from '../../api/hodService';
+import { useHodStream } from '../../context/HodStreamContext';
 
 export default function HodCollegeBasket() {
   const navigate = useNavigate();
+  const { isEnglishDept, activeCourse, activeStream, streamLabel } = useHodStream();
 
   const [baskets, setBaskets] = useState([]);
   const [adminEnabledBatches, setAdminEnabledBatches] = useState([]);
@@ -66,8 +68,14 @@ export default function HodCollegeBasket() {
 
     try {
       setLoading(true);
+      setBaskets([]);
+      setActiveBasketId(null);
+      const streamParams = {
+        ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+        ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
+      };
       const [catalogueData, governanceBatches] = await Promise.all([
-        hodService.getCollegeCatalogue(),
+        hodService.getCollegeCatalogue(streamParams),
         hodService.getHodEnabledGovernance().catch(() => []),
       ]);
 
@@ -94,7 +102,7 @@ export default function HodCollegeBasket() {
 
   useEffect(() => {
     loadMasterCatalog();
-  }, []);
+  }, [activeStream, activeCourse?.id]);
 
   // Batches strictly allowed by System Admin (no hardcoded or stale fallback)
   const availableBatches = useMemo(() => {
@@ -341,6 +349,8 @@ export default function HodCollegeBasket() {
         year_of_study: computedYearOfStudy,
         admission_batch: cleanBatch,
         curriculum_scheme: cleanScheme || '2024 scheme',
+        ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+        ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
         items: basketFormData.items.map((item) => ({
           code: item.code.trim().toUpperCase(),
           name: item.name.trim(),
@@ -582,6 +592,15 @@ export default function HodCollegeBasket() {
                   >
                     Semester {basket.semester_number}
                   </span>
+                  {(basket.course_code || streamLabel) && (
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md truncate ${
+                        isSelected ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {basket.course_code || streamLabel}
+                    </span>
+                  )}
                 </div>
 
                 <h3 className="font-bold text-sm mt-3 truncate">

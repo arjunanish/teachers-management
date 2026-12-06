@@ -305,11 +305,23 @@ class HODInterDepartmentalStudentsView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
+        from common.utils import get_hod_managed_departments, resolve_hod_stream_context
+        managed_depts = get_hod_managed_departments(request.user, raise_exception=False) if getattr(request.user, 'role', '') == 'HOD' else []
+        target_depts = managed_depts if managed_depts else [dept]
+        _, _, scoped_course = resolve_hod_stream_context(request.user, request=request) if getattr(request.user, 'role', '') == 'HOD' else (target_depts, '', None)
+
         all_dept_baskets = CourseBasket.objects.filter(
-            academic_class__course__department=dept,
+            Q(academic_class__course__department__in=target_depts)
+            | Q(items__subject__course__department__in=target_depts, items__is_active=True)
+            | Q(items__teacher_assignments__teacher__department__in=target_depts, items__teacher_assignments__is_active=True),
             is_active=True,
             semester_number__in=[1, 2, 3]
-        ).select_related('academic_class__academic_year')
+        )
+        if scoped_course:
+            all_dept_baskets = all_dept_baskets.filter(
+                Q(academic_class__course=scoped_course) | Q(items__subject__course=scoped_course)
+            )
+        all_dept_baskets = all_dept_baskets.select_related('academic_class__academic_year').distinct()
 
         raw_batches = [
             b.academic_class.academic_year.name
@@ -356,16 +368,22 @@ class HODInterDepartmentalStudentsView(APIView):
         offered_items_qs = CourseBasketItem.objects.filter(
             course_basket__in=target_baskets,
             is_active=True
-        ).select_related('subject', 'course_basket__academic_class__academic_year').order_by('paper_type', 'subject__code')
+        ).filter(
+            Q(course_basket__academic_class__course__department__in=target_depts)
+            | Q(subject__course__department__in=target_depts)
+            | Q(teacher_assignments__teacher__department__in=target_depts, teacher_assignments__is_active=True)
+        ).select_related('subject', 'course_basket__academic_class__academic_year').distinct().order_by('paper_type', 'subject__code')
 
+        allowed_s12_types = ['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR', 'AEC', 'LANGUAGE', 'SECOND_LANG']
+        allowed_s3_types = ['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR', 'LANGUAGE', 'SECOND_LANG', 'AEC']
         if selected_semester == 3:
-            offered_items_qs = offered_items_qs.filter(paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MINOR'])
+            offered_items_qs = offered_items_qs.filter(paper_type__in=allowed_s3_types)
         elif selected_semester in [1, 2]:
-            offered_items_qs = offered_items_qs.filter(paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR'])
+            offered_items_qs = offered_items_qs.filter(paper_type__in=allowed_s12_types)
         else:
             offered_items_qs = offered_items_qs.filter(
-                Q(course_basket__semester_number__in=[1, 2], paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR']) |
-                Q(course_basket__semester_number=3, paper_type__in=['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MINOR'])
+                Q(course_basket__semester_number__in=[1, 2], paper_type__in=allowed_s12_types) |
+                Q(course_basket__semester_number=3, paper_type__in=allowed_s3_types)
             )
 
         offered_items = list(offered_items_qs)
@@ -387,9 +405,9 @@ class HODInterDepartmentalStudentsView(APIView):
             status=StudentSubjectEnrollment.Status.REGISTERED,
             course_basket_item_id__in=offered_item_ids
         ).exclude(
-            student_academic_enrollment__student__department=dept
+            student_academic_enrollment__student__department__in=target_depts
         ).exclude(
-            student_academic_enrollment__academic_class__course__department=dept
+            student_academic_enrollment__academic_class__course__department__in=target_depts
         ).select_related(
             'student_academic_enrollment__student__user',
             'student_academic_enrollment__student__department',
@@ -410,6 +428,12 @@ class HODInterDepartmentalStudentsView(APIView):
             if 'MDC' in p_type_upper:
                 stream_label = 'MDC'
                 stream_id = 'MDC'
+            elif 'LANG' in p_type_upper:
+                stream_label = 'Second Language'
+                stream_id = 'SECOND_LANG'
+            elif p_type_upper == 'AEC':
+                stream_label = 'AEC / English'
+                stream_id = 'AEC'
             elif '2' in p_type_upper:
                 stream_label = 'Minor 2'
                 stream_id = 'MINOR_2'
@@ -460,7 +484,9 @@ class HODInterDepartmentalStudentsView(APIView):
         preferred_streams = [
             ('MINOR_1', 'Minor 1'),
             ('MINOR_2', 'Minor 2'),
-            ('MDC', 'MDC')
+            ('MDC', 'MDC'),
+            ('SECOND_LANG', 'Second Language'),
+            ('AEC', 'Common English / AEC'),
         ]
         for s_id, s_lbl in preferred_streams:
             if s_id in offered_streams_map:
@@ -498,6 +524,10 @@ class HODInterDepartmentalStudentsView(APIView):
                 filtered_regs = filtered_regs.filter(course_basket_item__paper_type__in=['MINOR 2', 'MINOR_2'])
             elif norm_type == 'MDC':
                 filtered_regs = filtered_regs.filter(course_basket_item__paper_type='MDC')
+            elif norm_type in ['SECOND_LANG', 'LANGUAGE']:
+                filtered_regs = filtered_regs.filter(course_basket_item__paper_type__in=['SECOND_LANG', 'LANGUAGE'])
+            elif norm_type == 'AEC':
+                filtered_regs = filtered_regs.filter(course_basket_item__paper_type='AEC')
 
         req_home_dept = request.query_params.get('home_dept')
         if req_home_dept and req_home_dept.upper() != 'ALL':
@@ -639,6 +669,12 @@ class HODInterDepartmentalStudentsView(APIView):
             if 'MDC' in p_type_upper:
                 stream_label = 'MDC'
                 stream_id = 'MDC'
+            elif 'LANG' in p_type_upper:
+                stream_label = 'Second Language'
+                stream_id = 'SECOND_LANG'
+            elif p_type_upper == 'AEC':
+                stream_label = 'AEC / English'
+                stream_id = 'AEC'
             elif '2' in p_type_upper:
                 stream_label = 'Minor 2'
                 stream_id = 'MINOR_2'

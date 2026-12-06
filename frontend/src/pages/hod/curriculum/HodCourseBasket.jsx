@@ -18,13 +18,18 @@ import {
   Check,
   CheckCircle2,
   ShieldAlert,
+  Pencil,
+  Lock,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import apiClient from '../../../api/client';
+import CommonSubjectsModal from '../language_hod/CommonSubjectsModal';
+import { useHodStream } from '../../../context/HodStreamContext';
 
 export default function HodCourseBasket() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { isEnglishDept, activeCourse, activeStream, streamLabel } = useHodStream();
 
   const initialBatchParam = searchParams.get('batch') || '';
   const initialSemParam = searchParams.get('semester') ? Number(searchParams.get('semester')) : '';
@@ -32,9 +37,16 @@ export default function HodCourseBasket() {
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savingCommon, setSavingCommon] = useState(false);
+  const [isEditing, setIsEditing] = useState(true);
   const [feedback, setFeedback] = useState(null);
   const feedbackTimerRef = useRef(null);
   const saveLockRef = useRef(false);
+
+  // State for Common Subjects Modal triggered before saving Department Basket
+  const [commonModalOpen, setCommonModalOpen] = useState(false);
+  const [commonModalCourses, setCommonModalCourses] = useState([]);
+  const [savedCommonSubjectIds, setSavedCommonSubjectIds] = useState([]);
 
   const showFeedback = useCallback((type, title, text, duration = 5000) => {
     if (feedbackTimerRef.current) {
@@ -93,7 +105,6 @@ export default function HodCourseBasket() {
     { value: 'PRACTICAL', label: 'Practical / Lab' },
   ];
 
-  // Normalize explicitly chosen paper type values; never auto-default empty values to CORE
   const matchCanonicalType = (val) => {
     if (!val) return '';
     const s = String(val).trim().toUpperCase();
@@ -122,10 +133,14 @@ export default function HodCourseBasket() {
   const loadStructure = useCallback(async () => {
     try {
       setLoading(true);
+      const streamParams = {
+        ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+        ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
+      };
       const [structRes, govBatches, basketsRes] = await Promise.all([
-        hodService.getSavedStructure().catch(() => null),
+        hodService.getSavedStructure(streamParams).catch(() => null),
         hodService.getHodEnabledGovernance().catch(() => []),
-        hodService.getCourseBaskets({ is_active: true }).catch(() => []),
+        hodService.getCourseBaskets({ is_active: true, ...streamParams }).catch(() => []),
       ]);
 
       const normalizedGov = Array.isArray(govBatches) ? govBatches : [];
@@ -179,11 +194,18 @@ export default function HodCourseBasket() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isEnglishDept, activeCourse?.id, activeStream]);
 
   useEffect(() => {
+    setPoolSubjects([]);
+    setSelectedCourseMap({});
+    setSavedSnapshot('');
+    setCurrentBasketId(null);
+    setSavedCommonSubjectIds([]);
+    setFeedback(null);
+    setIsEditing(true);
     loadStructure();
-  }, [loadStructure]);
+  }, [loadStructure, isEnglishDept, activeCourse?.id, activeStream]);
 
   const availableSemestersForBatch = useMemo(() => {
     if (!selectedBatch) return [];
@@ -221,6 +243,8 @@ export default function HodCourseBasket() {
         setSelectedCourseMap({});
         setSavedSnapshot('');
         setCurrentBasketId(null);
+        setSavedCommonSubjectIds([]);
+        setIsEditing(true);
         return;
       }
 
@@ -235,17 +259,19 @@ export default function HodCourseBasket() {
           semester: selectedSemester,
           admission_batch: selectedBatch,
           scheme: selectedScheme,
+          ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+          ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
         });
 
         if (res && (res.subjects || res.items)) {
           setCurrentBasketId(res.id || null);
 
           const semNum = Number(selectedSemester);
+          const reqCount = Number(res.required_courses_count);
           if (semNum <= 3) {
-            const req = Number(res.required_courses_count);
-            setTargetOfferCount(req > 0 && req <= 5 ? req : 4);
-          } else if (res.required_courses_count && Number(res.required_courses_count) > 0) {
-            setTargetOfferCount(Number(res.required_courses_count));
+            setTargetOfferCount(reqCount > 0 && reqCount <= 5 ? reqCount : 4);
+          } else if (reqCount > 0) {
+            setTargetOfferCount(reqCount);
           }
 
           const rawItems = res.subjects || res.items || [];
@@ -255,6 +281,7 @@ export default function HodCourseBasket() {
             const canonical = isActive
               ? matchCanonicalType(it.paper_type || it.subject_type)
               : '';
+            const isCommon = Boolean(it.is_common || it.is_common_subject);
             return {
               id: it.id,
               basket_item_id: String(it.basket_item_id || it.id),
@@ -263,6 +290,7 @@ export default function HodCourseBasket() {
               credits: it.credits || 4,
               paper_type: canonical,
               is_active: isActive,
+              is_common: isCommon,
             };
           });
 
@@ -270,6 +298,7 @@ export default function HodCourseBasket() {
 
           const activeItems = mapped.filter((item) => item.is_active);
           const restoredSelection = {};
+          const initialCommonIds = [];
 
           activeItems.forEach((s) => {
             restoredSelection[s.basket_item_id] = {
@@ -279,15 +308,27 @@ export default function HodCourseBasket() {
               name: s.name,
               credits: s.credits,
             };
+            if (s.is_common) {
+              initialCommonIds.push(String(s.basket_item_id));
+            }
           });
 
           setSelectedCourseMap(restoredSelection);
           setSavedSnapshot(JSON.stringify(restoredSelection));
+          setSavedCommonSubjectIds(initialCommonIds);
+
+          const expectedTarget = semNum <= 3 ? (reqCount > 0 && reqCount <= 5 ? reqCount : 4) : (reqCount > 0 ? reqCount : 6);
+          const alreadyCompleteAndTyped =
+            activeItems.length === expectedTarget &&
+            activeItems.every((item) => Boolean(item.paper_type));
+          setIsEditing(!alreadyCompleteAndTyped);
         } else {
           setPoolSubjects([]);
           setSelectedCourseMap({});
           setSavedSnapshot('');
           setCurrentBasketId(null);
+          setSavedCommonSubjectIds([]);
+          setIsEditing(true);
         }
       } catch (err) {
         console.error('Failed to fetch subjects pool:', err);
@@ -295,11 +336,13 @@ export default function HodCourseBasket() {
         setSelectedCourseMap({});
         setSavedSnapshot('');
         setCurrentBasketId(null);
+        setSavedCommonSubjectIds([]);
+        setIsEditing(true);
       } finally {
         setLoading(false);
       }
     },
-    [selectedBatch, selectedSemester, selectedScheme]
+    [selectedBatch, selectedSemester, selectedScheme, isEnglishDept, activeCourse?.id, activeStream]
   );
 
   useEffect(() => {
@@ -334,7 +377,19 @@ export default function HodCourseBasket() {
     return JSON.stringify(selectedCourseMap) !== savedSnapshot;
   }, [selectedCourseMap, savedSnapshot]);
 
+  const handleEnableEdit = () => {
+    setIsEditing(true);
+    setSwapTargetId(null);
+    showFeedback(
+      'success',
+      'Edit Mode Enabled',
+      'You can now modify courses or subject types and save again without creating duplicates.',
+      3500
+    );
+  };
+
   const handleToggleSelectCourse = (course) => {
+    if (!isEditing) return;
     const id = String(course.basket_item_id);
 
     if (swapTargetId) {
@@ -356,7 +411,6 @@ export default function HodCourseBasket() {
           return prev;
         }
 
-        // Leave paper_type empty so user explicitly chooses a Subject Type (including CORE)
         next[id] = {
           paper_type: '',
           subject_id: course.id,
@@ -370,6 +424,7 @@ export default function HodCourseBasket() {
   };
 
   const handlePaperTypeChange = (basketItemId, newType) => {
+    if (!isEditing) return;
     const cleanType = matchCanonicalType(newType);
 
     setSelectedCourseMap((prev) => {
@@ -389,11 +444,12 @@ export default function HodCourseBasket() {
   };
 
   const handleInitiateSwap = (targetBasketItemId) => {
+    if (!isEditing) return;
     setSwapTargetId(targetBasketItemId);
   };
 
   const handleCompleteSwap = (candidateCourse) => {
-    if (!swapTargetId) return;
+    if (!isEditing || !swapTargetId) return;
 
     setSelectedCourseMap((prev) => {
       const next = { ...prev };
@@ -433,8 +489,11 @@ export default function HodCourseBasket() {
     }, 0);
   }, [selectedCourseMap, poolSubjects]);
 
-  const handleSaveCourseBasket = async () => {
-    if (saveLockRef.current || saving) return;
+  const isSaveActionDisabled = saving || !isEditing || (!hasUnsavedChanges && isFull && allSelectedHaveType);
+
+  // Open Common Subjects Modal FIRST before writing anything to the DB; cancelling saves nothing
+  const handleOpenCommonSubjectsBeforeSave = () => {
+    if (saveLockRef.current || isSaveActionDisabled) return;
 
     if (!navigator.onLine) {
       showFeedback(
@@ -472,18 +531,28 @@ export default function HodCourseBasket() {
       return;
     }
 
-    if (!hasUnsavedChanges) {
-      showFeedback(
-        'error',
-        'Already Saved',
-        'This course basket is already saved. Make a selection or subject-type change before saving again.'
-      );
-      return;
-    }
+    const packageListForModal = selectedEntries.map(([basketItemId, meta]) => ({
+      id: basketItemId,
+      basket_item_id: basketItemId,
+      subject_id: meta.subject_id,
+      code: meta.code,
+      name: meta.name,
+      credits: meta.credits,
+      paper_type: meta.paper_type,
+    }));
+
+    setCommonModalCourses(packageListForModal);
+    setCommonModalOpen(true);
+  };
+
+  // Persist package + common subjects ONLY after user confirms Yes/No in the modal
+  const handleConfirmAndSaveBasket = async ({ hasCommonSubjects, commonCourseIds }) => {
+    if (saveLockRef.current || saving || savingCommon) return;
 
     saveLockRef.current = true;
     try {
       setSaving(true);
+      setSavingCommon(true);
 
       const allocations = selectedEntries.map(([basketItemId, meta]) => ({
         basket_item_id: parseInt(basketItemId, 10),
@@ -496,6 +565,8 @@ export default function HodCourseBasket() {
         await apiClient.post(`/academics/course-baskets/${currentBasketId}/save-cohort-package/`, {
           allocations,
           required_courses_count: targetOfferCount,
+          ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+          ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
         });
         saved = true;
       }
@@ -509,12 +580,38 @@ export default function HodCourseBasket() {
         }
       }
 
+      const commonPayload = {
+        course_basket_id: currentBasketId,
+        semester_number: selectedSemester,
+        admission_batch: selectedBatch,
+        scheme: selectedScheme,
+        has_common_subjects: Boolean(hasCommonSubjects),
+        common_subject_ids: hasCommonSubjects ? commonCourseIds : [],
+        ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+        ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
+      };
+
+      if (typeof hodService.saveCommonSubjects === 'function') {
+        await hodService.saveCommonSubjects(commonPayload);
+      } else if (currentBasketId) {
+        await apiClient.post(
+          `/academics/course-baskets/${currentBasketId}/common-subjects/`,
+          commonPayload
+        );
+      }
+
+      setSavedCommonSubjectIds(hasCommonSubjects ? commonCourseIds : []);
+      setCommonModalOpen(false);
+      setIsEditing(false);
+
       await fetchPoolSubjects({ clearExistingFeedback: false });
 
       showFeedback(
         'success',
         'Saved & Synced!',
-        `Your ${targetOfferCount}-subject course basket has been saved for Semester ${selectedSemester} (${selectedBatch}) and synced to Faculty & Student portals.`,
+        hasCommonSubjects
+          ? `Course basket saved for Semester ${selectedSemester} (${selectedBatch}) with ${commonCourseIds.length} common subject(s). Click Edit anytime to modify.`
+          : `Course basket saved for Semester ${selectedSemester} (${selectedBatch}). Click Edit anytime to modify.`,
         6000
       );
     } catch (err) {
@@ -530,6 +627,7 @@ export default function HodCourseBasket() {
     } finally {
       saveLockRef.current = false;
       setSaving(false);
+      setSavingCommon(false);
     }
   };
 
@@ -554,10 +652,21 @@ export default function HodCourseBasket() {
     return 'bg-emerald-50 text-emerald-700 border-emerald-200';
   };
 
-  const canAttemptSave = !saving && isFull && allSelectedHaveType && hasUnsavedChanges;
-
   return (
     <div className="w-full max-w-[1600px] mx-auto space-y-4 sm:space-y-6 pb-12 sm:pb-16 px-3 sm:px-0 animate-fadeIn font-sans overflow-x-hidden">
+      {/* Common Subjects Configuration Modal: cancelling leaves DB untouched */}
+      <CommonSubjectsModal
+        isOpen={commonModalOpen}
+        departmentName={departmentInfo.name}
+        departmentCode={departmentInfo.code}
+        courses={commonModalCourses}
+        initialHasCommon={savedCommonSubjectIds.length > 0}
+        initialCommonIds={savedCommonSubjectIds}
+        saving={savingCommon}
+        onClose={() => setCommonModalOpen(false)}
+        onConfirm={handleConfirmAndSaveBasket}
+      />
+
       {/* Floating Alert Toast Notification */}
       {feedback && (
         <div
@@ -631,11 +740,19 @@ export default function HodCourseBasket() {
       <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 border border-slate-200/70 shadow-[0_4px_20px_-4px_rgba(15,23,42,0.03)] space-y-4 sm:space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
-            <h1 className="text-sm font-extrabold text-slate-900 uppercase tracking-wide">
-              Department Basket Configuration
-            </h1>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-sm font-extrabold text-slate-900 uppercase tracking-wide">
+                Department Basket Configuration
+              </h1>
+              {!isEditing && isFull && allSelectedHaveType && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                  <Lock className="w-3 h-3" />
+                  Saved (Click Edit to modify)
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-              Select an Admin-enabled Batch &amp; Semester, pick your offered subjects, choose a Subject Type for each one, and save.
+              Select an Admin-enabled Batch &amp; Semester, pick your offered subjects, choose a Subject Type for each one, and confirm in the Common Subjects dialog to save.
             </p>
           </div>
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 w-full lg:w-auto shrink-0">
@@ -649,12 +766,24 @@ export default function HodCourseBasket() {
               Selected: {selectedCount} / {targetOfferCount}{' '}
               {isFull && allSelectedHaveType ? '✓ Ready' : ''}
             </span>
+
+            {!isEditing && poolSubjects.length > 0 && (
+              <button
+                type="button"
+                onClick={handleEnableEdit}
+                className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5 text-[#085447] shrink-0" />
+                <span>Edit</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={handleSaveCourseBasket}
-              disabled={saving || (!hasUnsavedChanges && isFull && allSelectedHaveType)}
+              onClick={handleOpenCommonSubjectsBeforeSave}
+              disabled={isSaveActionDisabled}
               className={`flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 rounded-xl text-xs font-bold transition shadow-xs ${
-                !saving && (hasUnsavedChanges || !isFull || !allSelectedHaveType)
+                !isSaveActionDisabled
                   ? 'bg-[#085447] hover:bg-[#064237] text-white cursor-pointer'
                   : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
               }`}
@@ -667,7 +796,7 @@ export default function HodCourseBasket() {
               <span>
                 {saving
                   ? 'Saving...'
-                  : isFull && allSelectedHaveType && !hasUnsavedChanges
+                  : !isEditing && isFull && allSelectedHaveType && !hasUnsavedChanges
                   ? 'Saved ✓'
                   : 'Save Course Package'}
               </span>
@@ -676,7 +805,6 @@ export default function HodCourseBasket() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-3.5 pt-3 border-t border-slate-100 items-stretch">
-          {/* Department Display */}
           <div className="space-y-1.5 min-w-0">
             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
               Department
@@ -684,12 +812,11 @@ export default function HodCourseBasket() {
             <div className="flex items-center gap-2 p-2.5 bg-slate-50/80 border border-slate-200/80 rounded-xl text-xs font-semibold text-slate-800 min-w-0">
               <Building className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <span className="truncate">
-                {departmentInfo.name || 'Department'} ({departmentInfo.code || 'BCA'})
+                {streamLabel || `${departmentInfo.name || 'Department'} (${departmentInfo.code || 'BCA'})`}
               </span>
             </div>
           </div>
 
-          {/* Admission Batch */}
           <div className="space-y-1.5 min-w-0">
             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
               Admission Batch
@@ -714,7 +841,6 @@ export default function HodCourseBasket() {
             </div>
           </div>
 
-          {/* Semester Selector */}
           <div className="space-y-1.5 min-w-0">
             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
               Enabled Semester
@@ -739,7 +865,6 @@ export default function HodCourseBasket() {
             </div>
           </div>
 
-          {/* Target Subject Offer */}
           <div className="space-y-1.5 min-w-0">
             <label className="text-[10px] font-bold text-teal-800 uppercase tracking-wider flex items-center gap-1">
               <Sliders className="w-3 h-3 shrink-0" />{' '}
@@ -747,9 +872,10 @@ export default function HodCourseBasket() {
             </label>
             <div className="flex items-center gap-2 p-2.5 bg-teal-50/50 border border-teal-200/90 hover:border-teal-300 rounded-xl text-xs font-bold text-teal-900 transition min-w-0">
               <select
+                disabled={!isEditing}
                 value={targetOfferCount}
                 onChange={(e) => setTargetOfferCount(Number(e.target.value))}
-                className="bg-transparent w-full outline-none cursor-pointer font-bold truncate"
+                className="bg-transparent w-full outline-none cursor-pointer font-bold truncate disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
                   <option key={`target-count-${n}`} value={n}>
@@ -760,7 +886,6 @@ export default function HodCourseBasket() {
             </div>
           </div>
 
-          {/* Scheme */}
           <div className="space-y-1.5 sm:col-span-2 lg:col-span-1 min-w-0">
             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
               Curriculum Scheme
@@ -781,7 +906,6 @@ export default function HodCourseBasket() {
           </div>
         </div>
 
-        {/* Dynamic Curriculum Structure Advisory Banner */}
         <div className="p-3.5 bg-slate-50/90 border border-slate-200/80 rounded-2xl flex items-start gap-2.5 text-xs text-slate-600">
           <Info className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
           <div className="space-y-0.5 leading-relaxed">
@@ -801,20 +925,18 @@ export default function HodCourseBasket() {
         </div>
       </div>
 
-      {/* Missing Subject Type Prompt Banner */}
-      {selectedCount > 0 && !allSelectedHaveType && (
+      {selectedCount > 0 && !allSelectedHaveType && isEditing && (
         <div className="p-3.5 sm:p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-2.5 text-xs text-amber-950 shadow-2xs">
           <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
           <div className="leading-relaxed">
             <span className="font-black">Select Subject Type Before Saving: </span>
             Choose a subject type (such as <strong>Core / Major</strong>, <strong>Minor 1</strong>, <strong>MDC</strong>, etc.) for{' '}
-            <strong>{missingPaperTypeItems.join(', ')}</strong> in the Active Offer Package. Saving stays blocked until every selected subject has a type chosen.
+            <strong>{missingPaperTypeItems.join(', ')}</strong> in the Active Offer Package.
           </div>
         </div>
       )}
 
-      {/* Swap Mode Indicator */}
-      {swapTargetId && (
+      {swapTargetId && isEditing && (
         <div className="p-3.5 sm:p-4 bg-indigo-50 border border-indigo-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 animate-fadeIn shadow-2xs">
           <div className="flex items-start sm:items-center gap-2.5">
             <ArrowLeftRight className="w-4 h-4 text-indigo-700 animate-pulse shrink-0 mt-0.5 sm:mt-0" />
@@ -899,7 +1021,7 @@ export default function HodCourseBasket() {
                 filteredPool.map((course) => {
                   const isSelected = Boolean(selectedCourseMap[course.basket_item_id]);
                   const activePaperType = selectedCourseMap[course.basket_item_id]?.paper_type || '';
-                  const canSelect = isSelected || Boolean(swapTargetId) || !isFull;
+                  const canSelect = isEditing && (isSelected || Boolean(swapTargetId) || !isFull);
 
                   return (
                     <div
@@ -910,7 +1032,11 @@ export default function HodCourseBasket() {
                         }
                       }}
                       className={`p-3 sm:p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-2.5 sm:gap-3 ${
-                        isSelected
+                        !isEditing
+                          ? isSelected
+                            ? 'bg-teal-50/50 border-slate-200 opacity-85 cursor-not-allowed'
+                            : 'bg-slate-50/50 border-slate-200/70 opacity-60 cursor-not-allowed'
+                          : isSelected
                           ? 'bg-teal-50/70 border-[#085447]/60 shadow-2xs cursor-pointer'
                           : swapTargetId
                           ? 'bg-white border-indigo-200 hover:border-indigo-400 hover:bg-indigo-50/30 cursor-pointer'
@@ -1015,7 +1141,7 @@ export default function HodCourseBasket() {
                       className={`p-3 sm:p-3.5 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 ${
                         isSwapTarget
                           ? 'bg-indigo-50/80 border-indigo-400 shadow-xs'
-                          : needsType
+                          : needsType && isEditing
                           ? 'bg-amber-50/40 border-amber-300'
                           : 'bg-slate-50/70 border-slate-200/80 hover:border-slate-300 hover:bg-white'
                       }`}
@@ -1034,12 +1160,15 @@ export default function HodCourseBasket() {
 
                       <div className="flex items-center gap-1.5 sm:gap-2 w-full sm:w-auto shrink-0">
                         <select
+                          disabled={!isEditing}
                           value={meta.paper_type || ''}
                           onChange={(e) => handlePaperTypeChange(basketItemId, e.target.value)}
-                          className={`flex-1 sm:flex-initial min-w-0 px-2.5 py-2 sm:py-1.5 bg-white border rounded-xl text-xs font-bold outline-none cursor-pointer shadow-2xs truncate ${
-                            needsType
-                              ? 'border-amber-400 text-amber-800 focus:border-amber-600'
-                              : 'border-slate-200 text-[#085447] focus:border-[#085447]'
+                          className={`flex-1 sm:flex-initial min-w-0 px-2.5 py-2 sm:py-1.5 bg-white border rounded-xl text-xs font-bold outline-none shadow-2xs truncate ${
+                            !isEditing
+                              ? 'border-slate-200 text-slate-600 bg-slate-50 cursor-not-allowed'
+                              : needsType
+                              ? 'border-amber-400 text-amber-800 focus:border-amber-600 cursor-pointer'
+                              : 'border-slate-200 text-[#085447] focus:border-[#085447] cursor-pointer'
                           }`}
                         >
                           <option value="">Select Subject Type</option>
@@ -1052,22 +1181,30 @@ export default function HodCourseBasket() {
 
                         <button
                           type="button"
+                          disabled={!isEditing}
                           onClick={() => handleInitiateSwap(basketItemId)}
-                          className={`p-2 sm:p-1.5 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1 cursor-pointer shrink-0 ${
-                            isSwapTarget
-                              ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                          className={`p-2 sm:p-1.5 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1 shrink-0 ${
+                            !isEditing
+                              ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                              : isSwapTarget
+                              ? 'bg-indigo-600 text-white border-indigo-600 cursor-pointer'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer'
                           }`}
-                          title="Swap with another course"
+                          title={isEditing ? 'Swap with another course' : 'Click Edit to swap'}
                         >
                           <ArrowLeftRight className="w-3.5 h-3.5" />
                         </button>
 
                         <button
                           type="button"
+                          disabled={!isEditing}
                           onClick={() => handleToggleSelectCourse({ basket_item_id: basketItemId })}
-                          className="p-2 sm:p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition cursor-pointer shrink-0"
-                          title="Remove course from active package"
+                          className={`p-2 sm:p-1.5 rounded-xl transition shrink-0 ${
+                            !isEditing
+                              ? 'text-slate-300 cursor-not-allowed'
+                              : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer'
+                          }`}
+                          title={isEditing ? 'Remove course from active package' : 'Click Edit to remove'}
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -1089,33 +1226,45 @@ export default function HodCourseBasket() {
                 ? `Select ${targetOfferCount - selectedCount} more subject(s)`
                 : !allSelectedHaveType
                 ? `Choose Subject Type for ${missingPaperTypeItems.length} course(s)`
-                : hasUnsavedChanges
-                ? `Ready to Save (${targetOfferCount} of ${targetOfferCount})`
-                : `Saved & Synced (${targetOfferCount} of ${targetOfferCount})`}
+                : !isEditing && !hasUnsavedChanges
+                ? `Saved & Locked (${targetOfferCount} of ${targetOfferCount}) — Click Edit to modify`
+                : `Ready to Save (${targetOfferCount} of ${targetOfferCount})`}
             </span>
-            <button
-              type="button"
-              onClick={handleSaveCourseBasket}
-              disabled={saving || (!hasUnsavedChanges && isFull && allSelectedHaveType)}
-              className={`w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-bold transition shadow-xs flex items-center justify-center gap-1.5 ${
-                !saving && (hasUnsavedChanges || !isFull || !allSelectedHaveType)
-                  ? 'bg-[#085447] hover:bg-[#064237] text-white cursor-pointer'
-                  : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-              }`}
-            >
-              {saving ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : (
-                <Save className="w-3.5 h-3.5 shrink-0" />
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              {!isEditing && poolSubjects.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleEnableEdit}
+                  className="flex-1 sm:flex-initial px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-[#085447]" />
+                  <span>Edit</span>
+                </button>
               )}
-              <span>
-                {saving
-                  ? 'Saving...'
-                  : isFull && allSelectedHaveType && !hasUnsavedChanges
-                  ? 'Saved ✓'
-                  : 'Save Course Package'}
-              </span>
-            </button>
+              <button
+                type="button"
+                onClick={handleOpenCommonSubjectsBeforeSave}
+                disabled={isSaveActionDisabled}
+                className={`flex-1 sm:flex-initial px-5 py-2.5 rounded-xl text-xs font-bold transition shadow-xs flex items-center justify-center gap-1.5 ${
+                  !isSaveActionDisabled
+                    ? 'bg-[#085447] hover:bg-[#064237] text-white cursor-pointer'
+                    : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                }`}
+              >
+                {saving ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Save className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {saving
+                    ? 'Saving...'
+                    : !isEditing && isFull && allSelectedHaveType && !hasUnsavedChanges
+                    ? 'Saved ✓'
+                    : 'Save Course Package'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

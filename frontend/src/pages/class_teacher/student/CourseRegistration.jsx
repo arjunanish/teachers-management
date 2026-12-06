@@ -299,45 +299,63 @@ export default function CourseRegistration({
     return opt?.papers || [];
   }, [selectedLanguageDept, languageOptions]);
 
-  // Semester 3 Language MDC Streams (Communicative English, Literature, Malayalam, Hindi, Arabic)
-  const sem3LanguageMdcStreams = useMemo(() => {
-    if (!isSem3) return [];
-    const mdcList = modalConfig?.mdc_papers || [];
-    const secLangs = modalConfig?.second_language_papers || [];
+  const deriveSem3Streams = (cfg) => {
+    if (Array.isArray(cfg?.sem3_language_mdc_streams) && cfg.sem3_language_mdc_streams.length > 0) {
+      return cfg.sem3_language_mdc_streams;
+    }
+    const mdcList = cfg?.mdc_papers || [];
+    const secLangs = cfg?.second_language_papers || [];
     const combined = [...mdcList, ...secLangs];
+    const matchStream = (p, streamKey) => {
+      if (p.stream_id && p.stream_id === streamKey) return true;
+      const code = (p.code || '').toUpperCase();
+      const name = (p.name || '').toUpperCase();
+      if (streamKey === 'COMM_ENG') return code.startsWith('CE') || code.startsWith('ENG') || name.includes('COMMUNICATIVE');
+      if (streamKey === 'LIT_ENG') return code.startsWith('LIT') || name.includes('LITERATURE');
+      if (streamKey === 'MAL_MDC') return code.startsWith('MAL') || code.startsWith('ML') || name.includes('MALAYALAM');
+      if (streamKey === 'HIN_MDC') return code.startsWith('HIN') || code.startsWith('HN') || name.includes('HINDI');
+      if (streamKey === 'ARB_MDC') return code.startsWith('ARB') || code.startsWith('AR') || name.includes('ARABIC');
+      return false;
+    };
 
     return [
       {
         id: 'COMM_ENG',
         name: 'Communicative English MDC',
         department_code: 'BA_CE',
-        papers: combined.filter(p => p.code?.toUpperCase().includes('CE') || p.name?.toUpperCase().includes('COMMUNICATIVE'))
+        papers: combined.filter(p => matchStream(p, 'COMM_ENG'))
       },
       {
         id: 'LIT_ENG',
         name: 'English Literature MDC',
         department_code: 'BA_LIT',
-        papers: combined.filter(p => p.code?.toUpperCase().includes('LIT') || p.name?.toUpperCase().includes('LITERATURE'))
+        papers: combined.filter(p => matchStream(p, 'LIT_ENG'))
       },
       {
         id: 'MAL_MDC',
         name: 'Malayalam MDC',
         department_code: 'MAL',
-        papers: combined.filter(p => p.code?.toUpperCase().includes('MAL') || p.name?.toUpperCase().includes('MALAYALAM'))
+        papers: combined.filter(p => matchStream(p, 'MAL_MDC'))
       },
       {
         id: 'HIN_MDC',
         name: 'Hindi MDC',
         department_code: 'HIN',
-        papers: combined.filter(p => p.code?.toUpperCase().includes('HIN') || p.name?.toUpperCase().includes('HINDI'))
+        papers: combined.filter(p => matchStream(p, 'HIN_MDC'))
       },
       {
         id: 'ARB_MDC',
         name: 'Arabic MDC',
         department_code: 'ARB',
-        papers: combined.filter(p => p.code?.toUpperCase().includes('ARB') || p.name?.toUpperCase().includes('ARABIC'))
+        papers: combined.filter(p => matchStream(p, 'ARB_MDC'))
       }
     ];
+  };
+
+  // Semester 3 Language MDC Streams (Communicative English, Literature, Malayalam, Hindi, Arabic)
+  const sem3LanguageMdcStreams = useMemo(() => {
+    if (!isSem3) return [];
+    return deriveSem3Streams(modalConfig);
   }, [isSem3, modalConfig]);
 
   // Open Allocation Modal
@@ -433,17 +451,15 @@ export default function CourseRegistration({
           }
 
           // MDC match
+          const freshSem3Streams = sem === 3 ? deriveSem3Streams(cfg) : [];
           if (sem === 3) {
-            const allComb = [...(cfg?.mdc_papers || []), ...(cfg?.second_language_papers || [])];
-            const hitMdc = allComb.find(p => registeredIds.includes(String(p.item_id)));
-            if (hitMdc) {
-              mdcVal = String(hitMdc.item_id);
-              const c = (hitMdc.code || '').toUpperCase();
-              if (c.includes('CE')) mdcDept = 'COMM_ENG';
-              else if (c.includes('LIT')) mdcDept = 'LIT_ENG';
-              else if (c.includes('MAL')) mdcDept = 'MAL_MDC';
-              else if (c.includes('HIN')) mdcDept = 'HIN_MDC';
-              else if (c.includes('ARB')) mdcDept = 'ARB_MDC';
+            const matchedStream = freshSem3Streams.find(st =>
+              (st.papers || []).some(p => registeredIds.includes(String(p.item_id)))
+            );
+            if (matchedStream) {
+              const hitPaper = (matchedStream.papers || []).find(p => registeredIds.includes(String(p.item_id)));
+              mdcDept = matchedStream.id;
+              mdcVal = hitPaper ? String(hitPaper.item_id) : '';
             }
           } else {
             for (const d of mdcDepts) {
@@ -487,7 +503,8 @@ export default function CourseRegistration({
         }
 
         if (sem === 3 && mdcDept) {
-          const st = sem3LanguageMdcStreams.find(s => s.id === mdcDept);
+          const freshSem3Streams = deriveSem3Streams(cfg);
+          const st = freshSem3Streams.find(s => s.id === mdcDept);
           setMdcPapers(st?.papers || []);
         } else if (mdcDept) {
           teacherService.getDepartmentPapers({ department_id: mdcDept, semester: selectedSemester, stream: 'MDC' })

@@ -15,14 +15,17 @@ import {
   X,
   Sliders,
   GraduationCap,
-  AlertTriangle
+  AlertTriangle,
+  Lock
 } from 'lucide-react';
 import { hodService } from '../../api/hodService';
 import { useAuth } from '../../context/AuthContext';
+import { useHodStream } from '../../context/HodStreamContext';
 import SquareTimetableGrid from '../../components/timetable/SquareTimetableGrid';
 
 export default function HodTimetable() {
   const { user } = useAuth();
+  const { isEnglishDept, activeCourse, activeStream } = useHodStream();
   const [viewMode, setViewMode] = useState('class');
 
   // Master Academic Datasets
@@ -86,7 +89,11 @@ export default function HodTimetable() {
       setError(null);
 
       const [configData, basketsRes, periodsRes, facRes, roomsRes] = await Promise.all([
-        hodService.getTimetableConfig({ scope: 'hod' }),
+        hodService.getTimetableConfig({
+          scope: 'hod',
+          ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+          ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
+        }),
         hodService.getCourseBaskets(),
         hodService.getPeriods(),
         hodService.getFacultyProfiles ? hodService.getFacultyProfiles() : Promise.resolve([]),
@@ -146,7 +153,7 @@ export default function HodTimetable() {
 
   useEffect(() => {
     fetchConfig();
-  }, []);
+  }, [isEnglishDept, activeCourse?.id, activeStream]);
 
   // 2. Year & Cohort Filtering (Strictly Admin-enabled years and cohorts)
   const availableYears = useMemo(() => {
@@ -386,6 +393,7 @@ export default function HodTimetable() {
 
   // Modal Handlers
   const handleOpenCreateSlot = (dayCode, periodObj) => {
+    if (Number(selectedSemester) > 0 && Number(selectedSemester) <= 3) return;
     setEditingSlot(null);
     setTargetDay(dayCode);
     const matched = periods.find(p => p.day_of_week === dayCode && p.period_number === periodObj.period_number);
@@ -398,6 +406,7 @@ export default function HodTimetable() {
   };
 
   const handleOpenEditSlot = (slot) => {
+    if ((Number(selectedSemester) > 0 && Number(selectedSemester) <= 3) || slot?.is_locked) return;
     setEditingSlot(slot);
     const pDetail = slot.period_detail;
     if (pDetail) {
@@ -761,6 +770,15 @@ export default function HodTimetable() {
               </span>
             </div>
           )}
+
+          {isSemesterEnabled && Number(selectedSemester) > 0 && Number(selectedSemester) <= 3 && (
+            <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl text-teal-950 text-xs flex items-center gap-2 font-semibold">
+              <Lock className="w-4 h-4 text-[#085447] shrink-0" />
+              <span>
+                Master Timetable Governance: Semesters 1–3 are scheduled and locked by the Principal Master Timetable (read-only here). Switch to Semester 4+ to manage department timetables.
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -770,7 +788,7 @@ export default function HodTimetable() {
           <SquareTimetableGrid
             slots={slots}
             periods={periods}
-            editable={Boolean(isSemesterEnabled && availableSemesters.length > 0)}
+            editable={Boolean(isSemesterEnabled && availableSemesters.length > 0 && Number(selectedSemester) >= 4)}
             onCreateSlot={handleOpenCreateSlot}
             onEditSlot={handleOpenEditSlot}
             onDeleteSlot={handleDeleteSlot}

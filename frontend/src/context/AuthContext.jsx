@@ -46,6 +46,10 @@ export const AuthProvider = ({ children }) => {
     sessionStorage.removeItem('access_token');
     sessionStorage.removeItem('refresh_token');
     sessionStorage.removeItem('user');
+    sessionStorage.removeItem('role_choice_confirmed');
+    sessionStorage.removeItem('hod_english_stream');
+    localStorage.removeItem('hod_active_mode');
+    localStorage.removeItem('teacher_active_mode');
     setUser(null);
     window.location.href = '/login';
   };

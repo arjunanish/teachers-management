@@ -40,10 +40,17 @@ from ..serializers import (
     parse_year_of_study,
     parse_semester_number,
 )
+from common.utils import (
+    classify_language_department,
+    get_admin_enabled_semesters_for_class,
+    resolve_hod_stream_context,
+)
 from .utils import (
+    get_hod_department_scope,
     get_safe_hod_department,
     get_teacher_display_name,
     IsHODOrAdminUser,
+    sync_language_departments_with_admin_semesters,
 )
 
 logger = logging.getLogger(__name__)
@@ -79,11 +86,25 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
         user_role = getattr(user, 'role', '')
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-            dept = get_safe_hod_department(user)
-            if dept:
+            _, target_depts = get_hod_department_scope(user)
+            if target_depts:
+                if any(
+                    getattr(d, 'is_language_department', False)
+                    or classify_language_department(d).get('is_language_department')
+                    for d in target_depts
+                ):
+                    sync_language_departments_with_admin_semesters(departments=target_depts)
                 qs = qs.filter(
-                    Q(academic_class__course__department=dept) | Q(academic_class__isnull=True)
+                    Q(academic_class__course__department__in=target_depts) | Q(academic_class__isnull=True)
                 )
+
+        course_param = self.request.query_params.get('course_id')
+        if course_param and str(course_param).isdigit():
+            qs = qs.filter(academic_class__course_id=int(course_param))
+        elif user_role == 'HOD':
+            _, _, header_course = resolve_hod_stream_context(user, request=self.request)
+            if header_course:
+                qs = qs.filter(academic_class__course_id=header_course.id)
 
         year_param = self.request.query_params.get('year_of_study') or self.request.query_params.get('year_number')
         if year_param:
@@ -116,7 +137,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         if self.action in [
             'create', 'update', 'partial_update', 'destroy',
             'delete_semester_basket', 'manual_create_subject',
-            'save_cohort_package', 'add_mdc_language_subject',
+            'save_cohort_package', 'common_subjects', 'add_mdc_language_subject',
             'reset_allocation', 'remove_assignment'
         ]:
             return [IsAuthenticated(), IsHODOrAdminUser()]
@@ -126,9 +147,14 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         user = self.request.user
         user_role = getattr(user, 'role', '')
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-            dept = get_safe_hod_department(user)
-            class_dept = getattr(academic_class.course, 'department', None) if academic_class else None
-            if dept and academic_class and class_dept and class_dept != dept:
+            _, target_depts = get_hod_department_scope(user)
+            allowed_ids = {d.id for d in target_depts}
+            class_dept_id = (
+                getattr(academic_class.course, 'department_id', None)
+                if (academic_class and getattr(academic_class, 'course', None))
+                else None
+            )
+            if allowed_ids and academic_class and class_dept_id and class_dept_id not in allowed_ids:
                 raise PermissionDenied(
                     "You cannot bind or reassign a course basket to an academic class outside your authorized department."
                 )
@@ -160,8 +186,9 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         if not is_hod:
             raise PermissionDenied("Only authorized HOD or Admin accounts can modify course baskets.")
 
-        dept = get_safe_hod_department(user)
-        if not dept:
+        _, target_depts = get_hod_department_scope(user)
+        allowed_ids = {d.id for d in target_depts}
+        if not allowed_ids:
             raise PermissionDenied("No authorized department found for this HOD profile.")
 
         ac = getattr(basket, 'academic_class', None) if basket else None
@@ -170,7 +197,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             if (ac and hasattr(ac, 'course') and ac.course)
             else None
         )
-        if class_dept_id is not None and class_dept_id != dept.id:
+        if class_dept_id is not None and class_dept_id not in allowed_ids:
             raise PermissionDenied("You cannot modify course baskets belonging to another department.")
 
     def get_object(self):
@@ -200,7 +227,9 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 semester_number=sem_num,
                 academic_class__academic_year_id=ac.academic_year_id,
             )
-            if dept_id:
+            if ac.course_id:
+                sibling_qs = sibling_qs.filter(academic_class__course_id=ac.course_id)
+            elif dept_id:
                 sibling_qs = sibling_qs.filter(academic_class__course__department_id=dept_id)
             else:
                 sibling_qs = sibling_qs.filter(academic_class_id=ac.id)
@@ -412,7 +441,13 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
     def college_catalogue(self, request):
         try:
             user = getattr(request, 'user', None)
-            dept = get_safe_hod_department(user)
+            _, target_depts = get_hod_department_scope(user)
+            if target_depts and any(
+                getattr(d, 'is_language_department', False)
+                or classify_language_department(d).get('is_language_department')
+                for d in target_depts
+            ):
+                sync_language_departments_with_admin_semesters(departments=target_depts)
 
             from common.utils import is_semester_enabled_by_admin
 
@@ -425,8 +460,16 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 'academic_class__course__department'
             ).order_by('semester_number', 'id')
 
-            if dept:
-                qs = qs.filter(academic_class__course__department=dept)
+            if target_depts:
+                qs = qs.filter(academic_class__course__department__in=target_depts)
+
+            course_id_param = request.query_params.get('course_id')
+            if course_id_param and str(course_id_param).isdigit():
+                qs = qs.filter(academic_class__course_id=int(course_id_param))
+            elif getattr(user, 'role', '') == 'HOD':
+                _, _, header_course = resolve_hod_stream_context(user, request=request)
+                if header_course:
+                    qs = qs.filter(academic_class__course_id=header_course.id)
 
             data = []
             for b in qs:
@@ -472,12 +515,19 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 acad_year = "College Level"
                 dept_name = "College Common"
                 dept_code = "ALL"
+                course_id_val = None
+                course_code_val = None
+                course_name_val = None
 
                 if b.academic_class:
                     ac = b.academic_class
                     if getattr(ac, 'academic_year', None):
                         acad_year = getattr(ac.academic_year, 'name', 'College Level') or "College Level"
-                    if getattr(ac, 'course', None) and getattr(ac, 'course', None) and getattr(ac.course, 'department', None):
+                    if getattr(ac, 'course', None):
+                        course_id_val = ac.course_id
+                        course_code_val = ac.course.code
+                        course_name_val = ac.course.name
+                    if getattr(ac, 'course', None) and getattr(ac.course, 'department', None):
                         dept_name = getattr(ac.course.department, 'name', 'College Common') or "College Common"
                         dept_code = getattr(ac.course.department, 'code', 'ALL') or "ALL"
 
@@ -498,6 +548,9 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                     "academic_year": acad_year,
                     "department": dept_name,
                     "department_code": dept_code,
+                    "course_id": course_id_val,
+                    "course_code": course_code_val,
+                    "course_name": course_name_val,
                     "subjects_count": len(items_data),
                     "subjects": items_data
                 })
@@ -510,6 +563,12 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='save-cohort-package')
     def save_cohort_package(self, request, pk=None):
         basket = self.get_object()
+        if getattr(request.user, 'role', '') == 'HOD':
+            _, _, scoped_course = resolve_hod_stream_context(request.user, request=request)
+            if scoped_course and basket.academic_class_id and basket.academic_class.course_id != scoped_course.id:
+                raise PermissionDenied(
+                    f"Basket belongs to '{basket.academic_class.course.name}', which does not match active stream '{scoped_course.name}'."
+                )
         allocations = request.data.get('allocations', [])
 
         if not isinstance(allocations, list) or len(allocations) == 0:
@@ -572,32 +631,101 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             "basket": serializer.data
         }, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=['post'], url_path='common-subjects')
+    def common_subjects(self, request, pk=None):
+        """
+        POST /api/v1/academics/course-baskets/<id>/common-subjects/
+        Persists whether this basket marks subjects as common/shared across departments
+        and updates `CourseBasketItem.is_common_subject` flags atomically.
+        """
+        basket = self.get_object()
+        if getattr(request.user, 'role', '') == 'HOD':
+            _, _, scoped_course = resolve_hod_stream_context(request.user, request=request)
+            if scoped_course and basket.academic_class_id and basket.academic_class.course_id != scoped_course.id:
+                raise PermissionDenied(
+                    f"Basket belongs to '{basket.academic_class.course.name}', which does not match active stream '{scoped_course.name}'."
+                )
+        has_common = bool(request.data.get('has_common_subjects', False))
+        raw_ids = request.data.get('common_subject_ids') or []
+        clean_ids = []
+        if has_common and isinstance(raw_ids, list):
+            for val in raw_ids:
+                if val is not None and str(val).isdigit():
+                    clean_ids.append(int(val))
+
+        with transaction.atomic():
+            basket.has_common_subjects = bool(has_common and len(clean_ids) > 0)
+            basket.save(update_fields=['has_common_subjects', 'updated_at'])
+            CourseBasketItem.objects.filter(course_basket=basket).update(is_common_subject=False)
+            if basket.has_common_subjects and clean_ids:
+                CourseBasketItem.objects.filter(course_basket=basket).filter(
+                    Q(id__in=clean_ids) | Q(subject_id__in=clean_ids)
+                ).update(is_common_subject=True)
+
+        marked_ids = list(
+            CourseBasketItem.objects.filter(
+                course_basket=basket,
+                is_common_subject=True,
+            ).values_list('id', flat=True)
+        )
+        serializer = self.get_serializer(basket)
+        return Response({
+            "id": basket.id,
+            "has_common_subjects": bool(basket.has_common_subjects),
+            "common_subject_ids": [str(i) for i in marked_ids],
+            "basket": serializer.data,
+        }, status=status.HTTP_200_OK)
+
     @action(detail=False, methods=['get'], url_path='hod-enabled-governance')
     def hod_enabled_governance(self, request):
         """
         GET /api/v1/academics/course-baskets/hod-enabled-governance/
         Strict Single Source of Truth: Returns ONLY the Admission Batches & Semesters
         that System Admin currently has toggled ON and opened for the HOD role.
+        Automatically syncs Language Departments (English, Malayalam, Hindi, Arabic)
+        with active institutional Admin governance.
         """
         user = request.user
-        dept = get_safe_hod_department(user) if getattr(user, 'role', '') == 'HOD' else None
+        user_role = getattr(user, 'role', '')
+        if user_role in ['STUDENT', 'PARENT']:
+            raise PermissionDenied("Students and parents cannot access HOD governance settings.")
+
+        target_depts = []
+        if user_role == 'HOD':
+            _, target_depts = get_hod_department_scope(user)
+            if target_depts and any(
+                getattr(d, 'is_language_department', False)
+                or classify_language_department(d).get('is_language_department')
+                for d in target_depts
+            ):
+                sync_language_departments_with_admin_semesters(departments=target_depts)
+
         years_qs = AcademicYear.objects.filter(is_archived=False).order_by('-start_date', '-id')
         enabled_batches = []
 
         for ay in years_qs:
             classes = AcademicClass.objects.filter(academic_year=ay, is_active=True)
-            if dept:
-                classes = classes.filter(course__department=dept)
+            if user_role == 'HOD':
+                if target_depts:
+                    classes = classes.filter(course__department__in=target_depts)
+                else:
+                    classes = classes.none()
+
             active_sems = set()
             sem_roles_map = {}
 
             for cls in classes:
-                # ONLY trust active_semesters list explicitly enabled by Admin
+                # Only trust active_semesters list explicitly enabled by Admin
                 if isinstance(cls.active_semesters, list):
-                    active_sems.update(cls.active_semesters)
+                    for s in cls.active_semesters:
+                        if str(s).isdigit():
+                            active_sems.add(int(s))
 
                 if cls.portal_sync_config and isinstance(cls.portal_sync_config.get('semester_roles'), dict):
-                    sem_roles_map.update(cls.portal_sync_config['semester_roles'])
+                    for k, v in cls.portal_sync_config['semester_roles'].items():
+                        role_set = sem_roles_map.setdefault(str(k), set())
+                        if isinstance(v, list):
+                            role_set.update(v)
 
             hod_allowed_sems = []
             for s in sorted(active_sems):
@@ -621,22 +749,81 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='saved-structure')
     def saved_structure(self, request):
         user = request.user
-        dept = get_safe_hod_department(user)
-        qs = CourseBasket.objects.filter(is_active=True).select_related('academic_class__academic_year')
-        if dept:
-            qs = qs.filter(academic_class__course__department=dept)
-        batches = sorted(list({b.academic_class.academic_year.name for b in qs if b.academic_class and b.academic_class.academic_year}))
-        years = sorted(list({b.academic_class.year_number for b in qs if b.academic_class}))
-        semesters = sorted(list({b.semester_number for b in qs}))
+        dept, target_depts = get_hod_department_scope(user)
+
+        if target_depts and any(
+            getattr(d, 'is_language_department', False)
+            or classify_language_department(d).get('is_language_department')
+            for d in target_depts
+        ):
+            sync_language_departments_with_admin_semesters(departments=target_depts)
+
+        qs = CourseBasket.objects.filter(
+            is_active=True,
+            academic_class__academic_year__is_archived=False,
+        ).select_related('academic_class__academic_year', 'academic_class__course')
+        if target_depts:
+            qs = qs.filter(academic_class__course__department__in=target_depts)
+
+        _, _, scoped_course = resolve_hod_stream_context(user, request=request)
+        if scoped_course:
+            qs = qs.filter(academic_class__course=scoped_course)
+
+        batch_set = {b.academic_class.academic_year.name for b in qs if b.academic_class and b.academic_class.academic_year}
+        year_set = {b.academic_class.year_number for b in qs if b.academic_class}
+        sem_set = {b.semester_number for b in qs}
+
+        if target_depts:
+            enabled_classes = AcademicClass.objects.filter(
+                course__department__in=target_depts,
+                is_active=True,
+                academic_year__is_archived=False,
+            ).select_related('academic_year', 'course')
+            if scoped_course:
+                enabled_classes = enabled_classes.filter(course=scoped_course)
+            for ac in enabled_classes:
+                sems_for_ac = get_admin_enabled_semesters_for_class(ac, role_key='HOD')
+                if sems_for_ac:
+                    if ac.academic_year:
+                        batch_set.add(ac.academic_year.name)
+                    if ac.year_number:
+                        year_set.add(ac.year_number)
+                    sem_set.update(sems_for_ac)
+
+        batches = sorted(list(batch_set))
+        years = sorted(list(year_set))
+        semesters = sorted(list(sem_set))
         schemes = set()
         for b in qs:
             if hasattr(b, 'curriculum_scheme') and b.curriculum_scheme:
                 schemes.add(b.curriculum_scheme)
             elif ' - ' in b.name:
                 schemes.add(b.name.split(' - ')[-1].strip())
-        dept_data = {"id": dept.id, "name": dept.name, "code": dept.code} if dept else {"id": None, "name": "Department", "code": "DEPT"}
+
+        courses_qs = Course.objects.filter(department__in=target_depts, is_active=True).order_by('id') if target_depts else Course.objects.none()
+        courses_list = list(courses_qs.values('id', 'code', 'name', 'department_id'))
+        lang_meta = classify_language_department(dept, courses=list(courses_qs)) if dept else {
+            'is_language_department': False,
+            'is_english_department': False,
+            'is_second_language_department': False,
+            'class_teacher_disabled': False,
+        }
+        dept_data = {
+            "id": dept.id,
+            "name": dept.name,
+            "code": dept.code,
+            **lang_meta,
+            "courses": courses_list,
+        } if dept else {
+            "id": None,
+            "name": "Department",
+            "code": "DEPT",
+            **lang_meta,
+            "courses": [],
+        }
         return Response({
             "department": dept_data,
+            "courses": courses_list,
             "admission_batches": batches,
             "years_of_study": years,
             "semesters": semesters,
@@ -649,18 +836,33 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
         try:
             user = request.user
-            dept = get_safe_hod_department(user)
-            if not dept:
+            dept, target_depts = get_hod_department_scope(user)
+            if not target_depts:
                 if hasattr(user, 'teacher_profile') and user.teacher_profile and user.teacher_profile.department:
                     dept = user.teacher_profile.department
+                    target_depts = [dept]
+
+            if target_depts and any(
+                getattr(d, 'is_language_department', False)
+                or classify_language_department(d).get('is_language_department')
+                for d in target_depts
+            ):
+                sync_language_departments_with_admin_semesters(departments=target_depts)
 
             class_id = request.query_params.get('academic_class') or request.query_params.get('academic_class_id')
+            course_id_param = request.query_params.get('course_id')
+            if not course_id_param and getattr(user, 'role', '') == 'HOD':
+                _, _, header_course = resolve_hod_stream_context(user, request=request)
+                if header_course:
+                    course_id_param = str(header_course.id)
             if not class_id and hasattr(user, 'teacher_profile') and user.teacher_profile:
                 assigned_class = AcademicClass.objects.filter(class_teacher=user.teacher_profile, is_active=True).first()
                 if assigned_class:
                     class_id = assigned_class.id
-                    if not dept:
+                    if not target_depts:
                         dept = getattr(assigned_class.course, 'department', None)
+                        if dept:
+                            target_depts = [dept]
 
             batch_name = request.query_params.get('admission_batch') or request.query_params.get('academic_year')
             semester_param = request.query_params.get('semester')
@@ -678,11 +880,27 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
             yr_for_sem = max(1, min(4, (sem_val - 1) // 2 + 1)) if sem_val else None
 
-            # Resolve target AcademicClass for this department + batch + semester year
+            # Resolve target AcademicClass for this department scope + stream + batch + semester year
+            active_course_hint = None
+            if course_id_param and str(course_id_param).isdigit():
+                active_course_hint = Course.objects.filter(id=int(course_id_param)).first()
+
             target_class = None
             if class_id:
                 target_class = AcademicClass.objects.filter(id=class_id).select_related('course__department', 'academic_year').first()
-            elif dept and batch_name:
+                if target_class and target_depts and getattr(user, 'role', '') == 'HOD':
+                    allowed_dept_ids = {d.id for d in target_depts}
+                    if getattr(target_class.course, 'department_id', None) not in allowed_dept_ids:
+                        raise PermissionDenied("You cannot access academic classes outside your department.")
+                if target_class and active_course_hint and target_class.course_id != active_course_hint.id:
+                    rebound_class = AcademicClass.objects.filter(
+                        course=active_course_hint,
+                        academic_year=target_class.academic_year,
+                        year_number=target_class.year_number,
+                        is_active=True,
+                    ).select_related('course__department', 'academic_year').first()
+                    target_class = rebound_class
+            elif target_depts and batch_name:
                 clean_b = str(batch_name).strip().replace('–', '-').replace('—', '-')
                 parts = clean_b.split('-')
                 variants = {str(batch_name).strip(), clean_b}
@@ -699,11 +917,34 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 for v in variants:
                     q_batch |= Q(academic_year__name__iexact=v)
 
-                class_qs = AcademicClass.objects.filter(course__department=dept, is_active=True).filter(q_batch)
+                class_qs = AcademicClass.objects.filter(course__department__in=target_depts, is_active=True).filter(q_batch)
+                if course_id_param and str(course_id_param).isdigit():
+                    class_qs = class_qs.filter(course_id=int(course_id_param))
                 if yr_for_sem:
-                    target_class = class_qs.filter(year_number=yr_for_sem).first() or class_qs.first()
+                    yr_classes = list(class_qs.filter(year_number=yr_for_sem).order_by('course__id', 'id'))
+                    if yr_classes and sem_val:
+                        basket_class_ids = set(
+                            CourseBasket.objects.filter(
+                                academic_class__in=yr_classes,
+                                semester_number=sem_val,
+                                is_active=True,
+                                items__is_active=True,
+                            ).values_list('academic_class_id', flat=True)
+                        )
+                        if not basket_class_ids:
+                            basket_class_ids = set(
+                                CourseBasket.objects.filter(
+                                    academic_class__in=yr_classes,
+                                    semester_number=sem_val,
+                                    is_active=True,
+                                    items__isnull=False,
+                                ).values_list('academic_class_id', flat=True)
+                            )
+                        target_class = next((c for c in yr_classes if c.id in basket_class_ids), yr_classes[0])
+                    else:
+                        target_class = yr_classes[0] if yr_classes else class_qs.order_by('course__id', 'id').first()
                 else:
-                    target_class = class_qs.first()
+                    target_class = class_qs.order_by('course__id', 'id').first()
 
             # Ensure target_class matches yr_for_sem if semester is specified
             if target_class and yr_for_sem and target_class.year_number != yr_for_sem:
@@ -723,13 +964,19 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                         is_active=True
                     )
 
-            # 1. Search cohort-specific basket first
+            # 1. Search cohort-specific basket first (strictly stream/course-isolated)
+            active_course_obj = target_class.course if (target_class and getattr(target_class, 'course', None)) else None
+            if not active_course_obj and course_id_param and str(course_id_param).isdigit():
+                active_course_obj = Course.objects.filter(id=int(course_id_param)).first()
+
             qs = CourseBasket.objects.filter(is_active=True).select_related(
                 'academic_class__course__department',
                 'academic_class__academic_year'
             )
-            if dept:
-                qs = qs.filter(Q(academic_class__course__department=dept) | Q(academic_class__isnull=True))
+            if target_depts:
+                qs = qs.filter(Q(academic_class__course__department__in=target_depts) | Q(academic_class__isnull=True))
+            if active_course_obj:
+                qs = qs.filter(academic_class__course=active_course_obj)
 
             if sem_val:
                 qs = qs.filter(semester_number=sem_val)
@@ -755,7 +1002,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             if not basket:
                 basket = cohort_qs.first()
 
-            # 2. Collect Master Syllabus Pool from College Basket
+            # 2. Collect Master Syllabus Pool from College Basket (never cross-leaking across English streams)
             master_pool_items_qs = CourseBasketItem.objects.filter(
                 course_basket__is_active=True
             ).select_related('subject', 'course_basket__academic_class__course__department')
@@ -763,17 +1010,24 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             if sem_val:
                 master_pool_items_qs = master_pool_items_qs.filter(course_basket__semester_number=sem_val)
 
-            if dept:
+            if active_course_obj:
                 master_pool_items_qs = master_pool_items_qs.filter(
-                    Q(course_basket__academic_class__course__department=dept) |
-                    Q(subject__course__department=dept) |
+                    Q(course_basket__academic_class__course=active_course_obj) |
+                    Q(subject__course=active_course_obj)
+                )
+            elif target_depts:
+                master_pool_items_qs = master_pool_items_qs.filter(
+                    Q(course_basket__academic_class__course__department__in=target_depts) |
+                    Q(subject__course__department__in=target_depts) |
                     Q(course_basket__academic_class__isnull=True)
                 )
 
-            # Also include active Subject records directly created for this department & semester
+            # Also include active Subject records strictly belonging to this stream/course & semester
             dept_subjects_qs = Subject.objects.filter(is_active=True)
-            if dept:
-                dept_subjects_qs = dept_subjects_qs.filter(course__department=dept)
+            if active_course_obj:
+                dept_subjects_qs = dept_subjects_qs.filter(course=active_course_obj)
+            elif target_depts:
+                dept_subjects_qs = dept_subjects_qs.filter(course__department__in=target_depts)
             if sem_val:
                 dept_subjects_qs = dept_subjects_qs.filter(semester_number=sem_val)
 
@@ -810,8 +1064,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                     }
                 )
 
-            # Fallback to college-level basket if no target_class exists yet
-            if not basket:
+            # Fallback to college-level basket only when neither stream course nor cohort class is scoped
+            if not basket and not active_course_obj and not target_class:
                 basket = qs.filter(academic_class__isnull=True).first() or qs.first()
 
             if not basket:
@@ -863,7 +1117,10 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 ).filter(
                     Q(is_active=True) | Q(approval_status='PENDING')
                 ).select_related(
-                    'teacher__department', 'teacher__user', 'academic_class__course__department'
+                    'teacher__department',
+                    'teacher__user',
+                    'academic_class__course__department',
+                    'target_department',
                 ).order_by('-is_primary', 'id')
                 for ea in existing_ta:
                     assignments_by_item.setdefault(ea.course_basket_item_id, []).append(ea)
@@ -875,22 +1132,39 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             all_items = []
             allocated_items = []
             unallocated_items = []
+            hod_allowed_dept_ids = {d.id for d in target_depts} if target_depts else set()
             for it in items_qs:
                 item_tas = assignments_by_item.get(it.id, [])
                 primary_ta = next((x for x in item_tas if getattr(x, 'is_primary', True)), item_tas[0] if item_tas else None)
                 assigned_teachers = []
                 for x in item_tas:
+                    t_dept_id = getattr(x.teacher, 'department_id', None) if x.teacher else None
+                    c_dept_id = (
+                        getattr(basket.academic_class.course, 'department_id', None)
+                        if (basket.academic_class and hasattr(basket.academic_class, 'course') and basket.academic_class.course)
+                        else None
+                    )
+                    tgt_dept = getattr(x, 'target_department', None)
+                    tgt_dept_id = getattr(x, 'target_department_id', None)
                     x_cross = bool(
-                        x.teacher and getattr(x.teacher, 'department_id', None) and
-                        basket.academic_class and hasattr(basket.academic_class, 'course') and
-                        getattr(basket.academic_class.course, 'department_id', None) and
-                        x.teacher.department_id != basket.academic_class.course.department_id
+                        (tgt_dept_id and (
+                            (hod_allowed_dept_ids and tgt_dept_id not in hod_allowed_dept_ids)
+                            or (not hod_allowed_dept_ids and c_dept_id and tgt_dept_id != c_dept_id)
+                        ))
+                        or (
+                            not tgt_dept_id and t_dept_id and c_dept_id and t_dept_id != c_dept_id
+                            and (not hod_allowed_dept_ids or t_dept_id not in hod_allowed_dept_ids)
+                        )
                     )
                     assigned_teachers.append({
                         "assignment_id": x.id,
                         "teacher_id": x.teacher_id,
                         "teacher_name": get_teacher_display_name(x.teacher),
                         "is_primary": bool(getattr(x, 'is_primary', True)),
+                        "is_sharing": bool(getattr(x, 'is_sharing', False)),
+                        "target_department_id": tgt_dept_id,
+                        "target_department_name": tgt_dept.name if tgt_dept else None,
+                        "target_department_code": tgt_dept.code if tgt_dept else None,
                         "approval_status": getattr(x, 'approval_status', 'APPROVED'),
                         "is_cross_department": x_cross,
                         "teacher_department": (
@@ -898,12 +1172,21 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                         ),
                     })
 
-                is_cross = bool(
-                    primary_ta and primary_ta.teacher and getattr(primary_ta.teacher, 'department_id', None) and
-                    basket.academic_class and hasattr(basket.academic_class, 'course') and
-                    getattr(basket.academic_class.course, 'department_id', None) and
-                    primary_ta.teacher.department_id != basket.academic_class.course.department_id
+                is_cross = any(t["is_cross_department"] for t in assigned_teachers)
+                is_sharing_item = bool(
+                    any(t.get("is_sharing") or t.get("target_department_id") for t in assigned_teachers)
                 )
+                is_common_flag = bool(getattr(it, 'is_common_subject', False))
+                all_statuses = [t["approval_status"] for t in assigned_teachers]
+                if "PENDING" in all_statuses:
+                    resolved_status = "PENDING"
+                elif "APPROVED" in all_statuses:
+                    resolved_status = "APPROVED"
+                elif all_statuses:
+                    resolved_status = all_statuses[0]
+                else:
+                    resolved_status = None
+
                 item_data = {
                     "id": it.id,
                     "basket_item_id": it.id,
@@ -918,15 +1201,26 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                     "semester_number": basket.semester_number,
                     "admission_batch": basket.academic_class.academic_year.name if (basket.academic_class and basket.academic_class.academic_year) else (batch_name or ""),
                     "is_active": bool(it.is_active),
+                    "is_common": is_common_flag,
+                    "is_common_subject": is_common_flag,
                     "is_allocated": len(item_tas) > 0,
                     "is_mix": len(item_tas) > 1,
+                    "is_sharing": is_sharing_item,
+                    "is_shared": len(item_tas) > 1 or is_cross or is_sharing_item or is_common_flag,
                     "assignment_id": primary_ta.id if primary_ta else None,
                     "primary_teacher_id": primary_ta.teacher_id if primary_ta else None,
                     "primary_teacher_name": get_teacher_display_name(primary_ta.teacher) if primary_ta else None,
                     "assigned_teacher_id": primary_ta.teacher_id if primary_ta else None,
                     "assigned_teacher_name": get_teacher_display_name(primary_ta.teacher) if primary_ta else None,
                     "assigned_teachers": assigned_teachers,
-                    "approval_status": getattr(primary_ta, 'approval_status', 'APPROVED') if primary_ta else None,
+                    "department_mappings": [
+                        {
+                            "teacher_id": t["teacher_id"],
+                            "target_department_id": t["target_department_id"],
+                        }
+                        for t in assigned_teachers
+                    ],
+                    "approval_status": resolved_status,
                     "is_cross_department": is_cross,
                     "teacher_department": (
                         primary_ta.teacher.department.name
@@ -957,12 +1251,16 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             data['year_of_study'] = basket.academic_class.year_number if basket.academic_class else 1
             data['admission_batch'] = basket.academic_class.academic_year.name if (basket.academic_class and basket.academic_class.academic_year) else (batch_name or "")
             data['curriculum_scheme'] = serializer.data.get('curriculum_scheme', '2024 scheme')
+            data['has_common_subjects'] = bool(getattr(basket, 'has_common_subjects', False))
+            data['common_subject_ids'] = [str(it['basket_item_id']) for it in all_items if it.get('is_common_subject')]
             data['total_basket_subjects'] = len(all_items)
             data['allocated_count'] = len(allocated_items)
             data['unallocated_count'] = len(unallocated_items)
             data['has_existing_allocation'] = len(allocated_items) > 0
             data['required_courses_count'] = effective_required
             return Response(data, status=status.HTTP_200_OK)
+        except PermissionDenied:
+            raise
         except Exception as exc:
             logger.error("Error in by_context: %s", exc, exc_info=True)
             return Response(
@@ -983,8 +1281,9 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
         user_role = getattr(user, 'role', '')
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-            dept = get_safe_hod_department(user)
-            if dept and academic_class.course.department_id != dept.id:
+            _, target_depts = get_hod_department_scope(user)
+            allowed_ids = {d.id for d in target_depts}
+            if allowed_ids and academic_class.course.department_id not in allowed_ids:
                 raise PermissionDenied("You cannot reset faculty allocations for a class outside your department.")
         elif not (user.is_superuser or user_role in ['ADMIN']):
             raise PermissionDenied("Unauthorized to reset allocations.")
@@ -1027,12 +1326,13 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         if assignment:
             user_role = getattr(user, 'role', '')
             if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-                dept = get_safe_hod_department(user)
+                _, target_depts = get_hod_department_scope(user)
+                allowed_ids = {d.id for d in target_depts}
                 if (
-                    dept and
+                    allowed_ids and
                     assignment.academic_class and
                     assignment.academic_class.course and
-                    assignment.academic_class.course.department_id != dept.id
+                    assignment.academic_class.course.department_id not in allowed_ids
                 ):
                     raise PermissionDenied("You cannot remove faculty allocations for a class outside your department.")
             elif not (user.is_superuser or user_role in ['ADMIN']):
@@ -1112,16 +1412,22 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
             return qs
 
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-            dept = get_safe_hod_department(user)
-            if not dept:
+            _, target_depts = get_hod_department_scope(user)
+            if not target_depts:
                 return CourseBasketItem.objects.none()
-            return qs.filter(
-                Q(course_basket__academic_class__course__department=dept) |
+            qs = qs.filter(
+                Q(course_basket__academic_class__course__department__in=target_depts) |
                 (
                     Q(course_basket__academic_class__isnull=True) &
-                    (Q(subject__course__department=dept) | Q(subject__course__isnull=True))
+                    (Q(subject__course__department__in=target_depts) | Q(subject__course__isnull=True))
                 )
-            ).distinct()
+            )
+            _, _, scoped_course = resolve_hod_stream_context(user, request=self.request)
+            if scoped_course:
+                qs = qs.filter(
+                    Q(course_basket__academic_class__course=scoped_course) | Q(subject__course=scoped_course)
+                )
+            return qs.distinct()
 
         return CourseBasketItem.objects.none()
 
@@ -1154,8 +1460,9 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("Only authorized HOD or Admin accounts can modify course basket items.")
 
         if basket_item:
-            dept = get_safe_hod_department(user)
-            if not dept:
+            _, target_depts = get_hod_department_scope(user)
+            allowed_ids = {d.id for d in target_depts}
+            if not allowed_ids:
                 raise PermissionDenied("No authorized department found for this HOD profile.")
 
             course_basket = getattr(basket_item, 'course_basket', None)
@@ -1171,9 +1478,9 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
                 subject_dept_id = getattr(subject.course, 'department_id', None)
 
             if class_dept_id is not None:
-                if class_dept_id != dept.id:
+                if class_dept_id not in allowed_ids:
                     raise PermissionDenied("You cannot modify courses outside your assigned department.")
-            elif subject_dept_id is not None and subject_dept_id != dept.id:
+            elif subject_dept_id is not None and subject_dept_id not in allowed_ids:
                 raise PermissionDenied("You cannot modify courses outside your assigned department.")
 
     def perform_create(self, serializer):
@@ -1213,7 +1520,10 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
                     Q(course_basket__academic_class__academic_year_id=ay_id) |
                     Q(course_basket__academic_class__isnull=True)
                 )
-            if dept_id is not None:
+            course_id_scope = getattr(ac, 'course_id', None) if ac else None
+            if course_id_scope is not None:
+                related_qs = related_qs.filter(course_basket__academic_class__course_id=course_id_scope)
+            elif dept_id is not None:
                 related_qs = related_qs.filter(
                     Q(course_basket__academic_class__course__department_id=dept_id) |
                     Q(course_basket__academic_class__isnull=True)
@@ -1367,7 +1677,7 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['get'], url_path='all-allocations')
     def all_allocations(self, request):
         user = request.user
-        dept = get_safe_hod_department(user)
+        _, target_depts = get_hod_department_scope(user)
         TeacherAssignment = self._get_teacher_assignment_model()
         if not TeacherAssignment:
             return Response([], status=status.HTTP_200_OK)
@@ -1379,21 +1689,26 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             'course_basket_item__subject',
             'course_basket_item__course_basket',
             'teacher__user',
-            'teacher__department'
+            'teacher__department',
+            'target_department',
         ).order_by(
             '-academic_class__academic_year__name',
             'academic_class__year_number',
             'course_basket_item__course_basket__semester_number',
             'course_basket_item__subject__code'
         )
-        if dept:
-            qs = qs.filter(academic_class__course__department=dept)
+        if target_depts:
+            qs = qs.filter(academic_class__course__department__in=target_depts)
+        _, _, scoped_course = resolve_hod_stream_context(user, request=request)
+        if scoped_course:
+            qs = qs.filter(academic_class__course=scoped_course)
         qs_list = list(qs)
         item_counts = {}
         for row_ta in qs_list:
             key = (row_ta.academic_class_id, row_ta.course_basket_item_id or row_ta.subject_id)
             item_counts[key] = item_counts.get(key, 0) + 1
 
+        allowed_dept_ids = {d.id for d in target_depts} if target_depts else set()
         results = []
         for a in qs_list:
             item = a.course_basket_item
@@ -1407,6 +1722,18 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             if not sem_num and a.academic_class:
                 sem_num = a.academic_class.year_number * 2 - 1
             mix_key = (a.academic_class_id, a.course_basket_item_id or a.subject_id)
+            tgt_dept = getattr(a, 'target_department', None)
+            tgt_dept_id = getattr(a, 'target_department_id', None)
+            t_dept_id = a.teacher.department_id if a.teacher else None
+            c_dept_id = (
+                a.academic_class.course.department_id
+                if (a.academic_class and a.academic_class.course)
+                else None
+            )
+            is_cross_alloc = bool(
+                (tgt_dept_id and ((allowed_dept_ids and tgt_dept_id not in allowed_dept_ids) or (c_dept_id and tgt_dept_id != c_dept_id)))
+                or (not tgt_dept_id and t_dept_id and c_dept_id and t_dept_id != c_dept_id)
+            )
             results.append({
                 "id": a.id,
                 "assignment_id": a.id,
@@ -1418,14 +1745,12 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                 "teacher_id": a.teacher_id,
                 "teacher_name": get_teacher_display_name(a.teacher),
                 "is_primary": bool(getattr(a, 'is_primary', True)),
+                "is_sharing": bool(getattr(a, 'is_sharing', False)),
                 "is_mix": item_counts.get(mix_key, 1) > 1,
+                "target_department_id": tgt_dept_id,
+                "target_department_name": tgt_dept.name if tgt_dept else None,
                 "teacher_department": a.teacher.department.name if (a.teacher and a.teacher.department) else "—",
-                "is_cross_department": (
-                    bool(a.teacher and a.teacher.department_id and
-                         a.academic_class and a.academic_class.course and
-                         a.academic_class.course.department_id and
-                         a.teacher.department_id != a.academic_class.course.department_id)
-                ),
+                "is_cross_department": is_cross_alloc,
                 "approval_status": getattr(a, 'approval_status', 'APPROVED'),
                 "semester_number": sem_num or 1,
                 "academic_year": a.academic_class.academic_year.name if (a.academic_class and a.academic_class.academic_year) else "—",
@@ -1491,8 +1816,9 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             id=academic_class_id
         )
 
-        dept = get_safe_hod_department(request.user)
-        if dept and hasattr(academic_class.course, 'department') and academic_class.course.department != dept:
+        _, target_depts = get_hod_department_scope(request.user)
+        allowed_ids = {d.id for d in target_depts}
+        if allowed_ids and hasattr(academic_class.course, 'department') and academic_class.course.department_id not in allowed_ids:
             raise PermissionDenied("You cannot allocate faculty to a class outside your assigned department.")
 
         submitted_basket_item_ids = [a['course_basket_item_id'] for a in allocations]
@@ -1530,11 +1856,15 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
         TeacherProfileModel = apps.get_model('faculty', 'TeacherProfile')
         class_dept_id = getattr(academic_class.course, 'department_id', None) or getattr(academic_class, 'department_id', None)
 
+        TimetableSlotModel = apps.get_model('timetable', 'TimetableSlot')
         saved_pairs = []
         with transaction.atomic():
             dropped_qs = cohort_assignments.exclude(
                 course_basket_item_id__in=submitted_basket_item_ids
             )
+            dropped_pending_ids = list(dropped_qs.filter(approval_status='PENDING').values_list('id', flat=True))
+            if dropped_pending_ids:
+                TimetableSlotModel.objects.filter(teacher_assignment_id__in=dropped_pending_ids, is_active=False).delete()
             dropped_qs.filter(approval_status='PENDING').update(is_active=False, is_primary=False, approval_status='REJECTED')
             dropped_qs.exclude(approval_status='PENDING').update(is_active=False, is_primary=False)
 
@@ -1551,41 +1881,79 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                     )
 
                 teacher_entries = item.get('teacher_entries') or [
-                    {"teacher_id": item['teacher_id'], "is_primary": True}
+                    {"teacher_id": item['teacher_id'], "target_department_id": None, "is_primary": True}
                 ]
+                is_sharing_item = bool(item.get('is_sharing'))
                 is_mix_item = bool(item.get('is_mix') or len(teacher_entries) > 1)
-                desired_tids = [int(e['teacher_id']) for e in teacher_entries]
+                desired_keys = {
+                    (int(e['teacher_id']), int(e['target_department_id']) if e.get('target_department_id') else None)
+                    for e in teacher_entries
+                }
 
-                # Deactivate any existing assignments for this basket item whose teacher was removed
-                removed_qs = TeacherAssignment.objects.filter(
+                # Deactivate any existing assignments for this basket item whose (teacher, target_department) pair was removed
+                existing_for_item = TeacherAssignment.objects.filter(
                     academic_class=academic_class,
                     course_basket_item=basket_item,
-                ).exclude(teacher_id__in=desired_tids)
-                removed_qs.filter(approval_status='PENDING').update(is_active=False, is_primary=False, approval_status='REJECTED')
-                removed_qs.exclude(approval_status='PENDING').update(is_active=False, is_primary=False)
+                )
+                removed_ids = [
+                    ea.id for ea in existing_for_item
+                    if (ea.teacher_id, ea.target_department_id) not in desired_keys
+                ]
+                if removed_ids:
+                    removed_qs = TeacherAssignment.objects.filter(id__in=removed_ids)
+                    removed_pending_ids = list(removed_qs.filter(approval_status='PENDING').values_list('id', flat=True))
+                    if removed_pending_ids:
+                        TimetableSlotModel.objects.filter(teacher_assignment_id__in=removed_pending_ids, is_active=False).delete()
+                    removed_qs.filter(approval_status='PENDING').update(is_active=False, is_primary=False, approval_status='REJECTED')
+                    removed_qs.exclude(approval_status='PENDING').update(is_active=False, is_primary=False)
 
                 sub_name = basket_item.subject.name if (basket_item and basket_item.subject) else getattr(basket_item, 'name', '')
                 sub_code = basket_item.subject.code if (basket_item and basket_item.subject) else getattr(basket_item, 'code', '')
 
                 for t_entry in teacher_entries:
                     tid = int(t_entry['teacher_id'])
-                    is_primary_flag = bool(t_entry['is_primary'])
+                    target_dept_id = int(t_entry['target_department_id']) if t_entry.get('target_department_id') else None
+                    is_primary_flag = bool(t_entry.get('is_primary'))
 
                     teacher_profile = TeacherProfileModel.objects.select_related('department').filter(id=tid).first()
                     teacher_dept_id = teacher_profile.department_id if teacher_profile else None
-                    is_cross_dept = bool(teacher_dept_id and class_dept_id and teacher_dept_id != class_dept_id)
+
+                    # External if shared to a target_department outside HOD's scope, using external faculty,
+                    # or explicitly routed for counterpart-stream approval (e.g., BA Comm. English -> BA Literature)
+                    is_target_external = bool(
+                        target_dept_id
+                        and ((allowed_ids and target_dept_id not in allowed_ids) or (not allowed_ids and class_dept_id and target_dept_id != class_dept_id))
+                    )
+                    is_teacher_external = bool(
+                        teacher_dept_id
+                        and ((allowed_ids and teacher_dept_id not in allowed_ids) or (not allowed_ids and class_dept_id and teacher_dept_id != class_dept_id))
+                    )
+                    class_course_blob = (
+                        f"{getattr(academic_class.course, 'code', '')} {getattr(academic_class.course, 'name', '')}"
+                        if academic_class and academic_class.course
+                        else ""
+                    ).upper()
+                    is_lit_cohort = 'LIT' in class_course_blob
+                    is_cross_stream_routed = bool(
+                        t_entry.get('route_for_approval')
+                        or (is_lit_cohort and str(t_entry.get('source_stream') or '').upper() in ('COMM_ENGLISH', 'BA_CE'))
+                    )
+                    is_cross_dept = is_target_external or (not target_dept_id and is_teacher_external) or is_cross_stream_routed
 
                     existing_tuple = TeacherAssignment.objects.filter(
                         teacher_id=tid,
                         academic_class=academic_class,
                         subject=basket_item.subject,
+                        target_department_id=target_dept_id,
                     ).first()
 
-                    is_same_approved_teacher = bool(
-                        existing_tuple and existing_tuple.approval_status == 'APPROVED'
+                    is_currently_approved = bool(
+                        existing_tuple
+                        and existing_tuple.is_active
+                        and existing_tuple.approval_status == 'APPROVED'
                     )
 
-                    if is_same_approved_teacher:
+                    if is_currently_approved:
                         assigned_status = 'APPROVED'
                         approved_by_user = existing_tuple.approved_by or request.user
                         approval_date_val = existing_tuple.approval_date or timezone.now()
@@ -1604,6 +1972,8 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                     if existing_tuple:
                         existing_tuple.course_basket_item = basket_item
                         existing_tuple.is_primary = is_primary_flag
+                        existing_tuple.is_sharing = is_sharing_item
+                        existing_tuple.target_department_id = target_dept_id
                         existing_tuple.is_active = is_active_val
                         existing_tuple.approval_status = assigned_status
                         existing_tuple.approved_by = approved_by_user
@@ -1617,6 +1987,8 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                             subject=basket_item.subject,
                             teacher_id=tid,
                             is_primary=is_primary_flag,
+                            is_sharing=is_sharing_item,
+                            target_department_id=target_dept_id,
                             is_active=is_active_val,
                             approval_status=assigned_status,
                             approved_by=approved_by_user,
@@ -1625,32 +1997,49 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
 
                     if is_cross_dept and assigned_status == 'PENDING':
                         try:
-                            target_dept = teacher_profile.department if teacher_profile else None
-                            if target_dept:
+                            notify_dept = (
+                                Department.objects.filter(id=target_dept_id).first()
+                                if is_target_external
+                                else (teacher_profile.department if teacher_profile else None)
+                            )
+                            if notify_dept:
                                 target_hod_ids = list(DepartmentHODAssignment.objects.filter(
-                                    department=target_dept, is_active=True
+                                    department=notify_dept, is_active=True
                                 ).values_list('hod_id', flat=True))
-                                if not target_hod_ids and target_dept.hod_id:
-                                    target_hod_ids = [target_dept.hod_id]
+                                if not target_hod_ids and notify_dept.hod_id:
+                                    target_hod_ids = [notify_dept.hod_id]
 
                                 teacher_name_str = get_teacher_display_name(assignment.teacher)
-                                dept_code_str = target_dept.code or target_dept.name
+                                dept_code_str = notify_dept.code or notify_dept.name
+                                notif_title = (
+                                    "Shared Subject Allocation Request"
+                                    if is_target_external
+                                    else "Cross-Department Faculty Teaching Request"
+                                )
+                                source_dept_name = (
+                                    academic_class.course.department.name
+                                    if (academic_class and academic_class.course and academic_class.course.department)
+                                    else "Offering Department"
+                                )
 
                                 for hid in target_hod_ids:
                                     recent_notif = Notification.objects.filter(
                                         recipient_id=hid,
                                         notification_type=Notification.NotificationType.SYSTEM,
                                         is_read=False,
-                                        title="Cross-Department Faculty Teaching Request",
+                                        title=notif_title,
                                         message__icontains=str(sub_code)
                                     ).first()
                                     if not recent_notif:
                                         Notification.objects.create(
                                             recipient_id=hid,
                                             sender=request.user,
-                                            title="Cross-Department Faculty Teaching Request",
+                                            title=notif_title,
                                             message=(
-                                                f"A cross-department teaching request has been submitted for faculty member "
+                                                f"{source_dept_name} mapped shared faculty {teacher_name_str} for "
+                                                f"{sub_name} ({sub_code}) to {notify_dept.name} ({dept_code_str}) for approval."
+                                                if is_target_external
+                                                else f"A cross-department teaching request has been submitted for faculty member "
                                                 f"{teacher_name_str} ({dept_code_str}) for course {sub_name} ({sub_code}) in {academic_class}."
                                             ),
                                             notification_type=Notification.NotificationType.SYSTEM,
@@ -1666,7 +2055,10 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                         "teacher_id": tid,
                         "teacher_name": get_teacher_display_name(assignment.teacher),
                         "is_primary": is_primary_flag,
+                        "is_sharing": is_sharing_item,
                         "is_mix": is_mix_item,
+                        "target_department_id": target_dept_id,
+                        "target_department_name": assignment.target_department.name if assignment.target_department_id else None,
                         "is_cross_department": is_cross_dept,
                         "approval_status": assigned_status,
                         "is_active": is_active_val,
@@ -1692,8 +2084,9 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
 
         user_role = getattr(user, 'role', '')
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-            dept = get_safe_hod_department(user)
-            if dept and academic_class.course.department_id != dept.id:
+            _, target_depts = get_hod_department_scope(user)
+            allowed_ids = {d.id for d in target_depts}
+            if allowed_ids and academic_class.course.department_id not in allowed_ids:
                 raise PermissionDenied("You cannot reset faculty allocations for a class outside your department.")
         elif not (user.is_superuser or user_role in ['ADMIN']):
             raise PermissionDenied("Unauthorized to reset allocations.")

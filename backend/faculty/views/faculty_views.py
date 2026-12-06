@@ -84,11 +84,14 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         user_role = str(getattr(user, 'role', '')).upper()
 
         if 'HOD' in user_role:
-            dept = resolve_safe_hod_department(user)
-            if dept:
+            from common.utils import get_hod_managed_departments
+            managed_depts = get_hod_managed_departments(user, raise_exception=False)
+            dept = managed_depts[0] if managed_depts else resolve_safe_hod_department(user)
+            target_depts = managed_depts if managed_depts else ([dept] if dept else [])
+            if target_depts:
                 ensure_hod_teacher_profile(user, dept)
                 active_hod_user_ids = list(DepartmentHODAssignment.objects.filter(
-                    department=dept, is_active=True
+                    department__in=target_depts, is_active=True
                 ).values_list('hod_id', flat=True))
 
                 for hid in active_hod_user_ids:
@@ -98,7 +101,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                             ensure_hod_teacher_profile(h_user, dept)
 
                 return qs.filter(
-                    Q(department=dept) | Q(user=user) | Q(user_id__in=active_hod_user_ids)
+                    Q(department__in=target_depts) | Q(user=user) | Q(user_id__in=active_hod_user_ids)
                 ).filter(is_active=True).distinct()
 
             return qs.filter(user=user, is_active=True)
@@ -149,9 +152,15 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
     def cross_department(self, request):
         self._enforce_staff_role(request, allow_teacher=True)
         dept_id = request.query_params.get('department_id') or request.query_params.get('department')
+        include_own = str(request.query_params.get('include_own') or '').lower().strip() == 'true'
         qs = TeacherProfile.objects.filter(is_active=True).select_related('user', 'department')
-        if dept_id and dept_id != 'all':
+        if dept_id and str(dept_id).lower() != 'all':
             qs = qs.filter(department_id=dept_id)
+        elif not include_own and request.user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
+            own_ids = get_hod_managed_department_ids(request.user, raise_exception=False)
+            if own_ids:
+                qs = qs.exclude(department_id__in=own_ids)
 
         data = []
         for tp in qs.order_by('department__name', 'user__first_name'):
@@ -757,9 +766,28 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         wh_summary = compute_teacher_working_hours(profile)
         lv_summary = compute_teacher_leave_summary(profile)
 
+        from common.utils import (
+            classify_language_department,
+            get_hod_managed_departments,
+            resolve_hod_subject_teacher_status,
+        )
+        from academics.models import Course
+
         full_name = request.user.get_full_name() or request.user.username
         dept_name = profile.department.name if profile.department else ""
         dept_code = profile.department.code if profile.department else ""
+        managed_depts = get_hod_managed_departments(request.user, raise_exception=False) if request.user.role == CustomUser.Role.HOD else []
+        primary_dept = (managed_depts[0] if managed_depts else None) or profile.department
+        dept_courses = list(Course.objects.filter(department__in=managed_depts, is_active=True)) if managed_depts else (
+            list(Course.objects.filter(department=primary_dept, is_active=True)) if primary_dept else []
+        )
+        lang_meta = classify_language_department(primary_dept, courses=dept_courses) if primary_dept else {
+            'is_language_department': False,
+            'is_english_department': False,
+            'is_second_language_department': False,
+            'class_teacher_disabled': False,
+        }
+        has_st_access, approved_subject_count = resolve_hod_subject_teacher_status(request.user, primary_dept)
 
         photo_url = None
         if getattr(profile, 'profile_picture', None):
@@ -772,8 +800,24 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             "last_name": request.user.last_name or "",
             "email": request.user.email or "",
             "phone_number": getattr(request.user, 'phone_number', '') or "",
+            "department_id": primary_dept.id if primary_dept else None,
             "department_name": dept_name,
             "department_code": dept_code,
+            "is_language_department": lang_meta['is_language_department'],
+            "is_english_department": lang_meta['is_english_department'],
+            "is_second_language_department": lang_meta['is_second_language_department'],
+            "class_teacher_disabled": lang_meta['class_teacher_disabled'],
+            "is_subject_teacher": has_st_access or request.user.role == CustomUser.Role.TEACHER,
+            "has_subject_teacher_access": has_st_access or request.user.role == CustomUser.Role.TEACHER,
+            "assigned_subjects_count": approved_subject_count,
+            "managed_departments": [
+                {"id": d.id, "name": d.name, "code": d.code, "is_language_department": d.is_language_department}
+                for d in managed_depts
+            ],
+            "courses": [
+                {"id": c.id, "code": c.code, "name": c.name, "department_id": c.department_id}
+                for c in dept_courses
+            ],
             "employee_id": profile.employee_id or "",
             "designation": getattr(profile, 'designation', '') or ("HOD" if request.user.role == CustomUser.Role.HOD else "Assistant Professor"),
             "qualification": getattr(profile, 'qualification', '') or "",
@@ -846,19 +890,12 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             if not sub or not ac:
                 continue
 
-            if assign.course_basket_item_id:
-                enr_qs = StudentAcademicEnrollment.objects.filter(
-                    status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED,
-                    subject_registrations__course_basket_item=assign.course_basket_item,
-                    subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED
-                ).values_list('student_id', flat=True).distinct()
-            else:
-                enr_qs = StudentAcademicEnrollment.objects.filter(
-                    academic_class=ac,
-                    status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
-                ).values_list('student_id', flat=True).distinct()
-
-            enr_ids = list(enr_qs)
+            from common.utils import get_assignment_target_students_queryset
+            enr_ids = list(
+                get_assignment_target_students_queryset(assign)
+                .values_list('student_id', flat=True)
+                .distinct()
+            )
             unique_student_ids.update(enr_ids)
 
             sem_num = (
@@ -866,7 +903,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 or getattr(sub, 'semester_number', None)
                 or (ac.year_number * 2 - 1 if ac.year_number else 1)
             )
-            course_code = ac.course.code if ac.course else ''
+            course_code = assign.target_department.code if getattr(assign, 'target_department', None) else (ac.course.code if ac.course else '')
             paper_type = assign.course_basket_item.paper_type if assign.course_basket_item else 'CORE'
 
             subj_records = AttendanceRecord.objects.filter(session__assignment=assign)
@@ -1685,18 +1722,9 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
         ).order_by('academic_class__year_number', 'subject__code')
 
         cards = []
+        from common.utils import get_assignment_target_students_queryset
         for assign in assignments:
-            if assign.course_basket_item_id:
-                count = StudentSubjectEnrollment.objects.filter(
-                    course_basket_item=assign.course_basket_item,
-                    status=StudentSubjectEnrollment.Status.REGISTERED,
-                    student_academic_enrollment__status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
-                ).count()
-            else:
-                count = StudentAcademicEnrollment.objects.filter(
-                    academic_class=assign.academic_class,
-                    status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
-                ).count()
+            count = get_assignment_target_students_queryset(assign).count()
 
             sessions_count = AttendanceSession.objects.filter(assignment=assign).count()
 
@@ -1704,10 +1732,13 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 TeacherAssignment.objects.filter(
                     academic_class=assign.academic_class,
                     subject=assign.subject,
+                    target_department_id=getattr(assign, 'target_department_id', None),
                     is_active=True,
                 ).select_related('teacher__user')
             )
             is_shared = len(siblings) > 1
+            is_sharing_mode = bool(getattr(assign, 'is_sharing', False))
+            effective_primary = bool(getattr(assign, 'is_primary', True)) or (is_sharing_mode and len(siblings) <= 1)
             primary_ta = next((st for st in siblings if getattr(st, 'is_primary', True)), assign)
             primary_name = (
                 (primary_ta.teacher.user.get_full_name() or primary_ta.teacher.user.username)
@@ -1715,6 +1746,7 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 else ""
             )
 
+            target_dept_obj = getattr(assign, 'target_department', None)
             cards.append({
                 "id": assign.id,
                 "subject_id": assign.subject.id,
@@ -1722,7 +1754,13 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 "subject_name": assign.subject.name,
                 "credits": getattr(assign.subject, 'credits', 3),
                 "academic_class_id": assign.academic_class.id,
-                "academic_class_name": str(assign.academic_class),
+                "academic_class_name": (
+                    f"{target_dept_obj.name} ({assign.academic_class.academic_year.name if assign.academic_class.academic_year else ''})"
+                    if target_dept_obj
+                    else str(assign.academic_class)
+                ),
+                "target_department_id": assign.target_department_id,
+                "target_department_name": target_dept_obj.name if target_dept_obj else None,
                 "course_name": assign.academic_class.course.name,
                 "year_number": assign.academic_class.year_number,
                 "semester_number": getattr(assign.subject, 'semester_number', assign.academic_class.year_number * 2 - 1),
@@ -1730,9 +1768,10 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 "total_sessions": sessions_count,
                 "is_elective": bool(assign.course_basket_item_id),
                 "paper_type": assign.course_basket_item.paper_type if assign.course_basket_item else "CORE",
-                "is_primary": bool(getattr(assign, 'is_primary', True)),
+                "is_primary": effective_primary,
+                "is_sharing": is_sharing_mode,
                 "is_shared_subject": is_shared,
-                "can_edit_marks": bool(getattr(assign, 'is_primary', True)),
+                "can_edit_marks": effective_primary,
                 "primary_teacher_name": primary_name,
             })
 
@@ -1747,23 +1786,21 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
         is_admin = user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
         is_dept_hod = False
         if user.role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
             dept = resolve_safe_hod_department(user)
-            is_dept_hod = dept and (assignment.academic_class.course.department_id == dept.id)
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or ({dept.id} if dept else set())
+            is_dept_hod = bool(
+                managed_ids & {
+                    assignment.academic_class.course.department_id if assignment.academic_class and assignment.academic_class.course else None,
+                    getattr(assignment, 'target_department_id', None),
+                }
+            )
 
         if not (is_assigned_teacher or is_admin or is_dept_hod):
             raise exceptions.PermissionDenied("You are not authorized to access this subject workspace.")
 
-        if assignment.course_basket_item_id:
-            enrollments = StudentAcademicEnrollment.objects.filter(
-                status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED,
-                subject_registrations__course_basket_item=assignment.course_basket_item,
-                subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED
-            ).select_related('student__user', 'academic_class').distinct().order_by('roll_number')
-        else:
-            enrollments = StudentAcademicEnrollment.objects.filter(
-                academic_class=assignment.academic_class,
-                status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
-            ).select_related('student__user', 'academic_class').order_by('roll_number')
+        from common.utils import get_assignment_target_students_queryset
+        enrollments = get_assignment_target_students_queryset(assignment)
 
         roster = []
         for e in enrollments:
