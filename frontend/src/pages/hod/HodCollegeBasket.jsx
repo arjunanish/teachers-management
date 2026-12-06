@@ -370,12 +370,20 @@ export default function HodCollegeBasket() {
       window.dispatchEvent(new CustomEvent('basket-catalogue-changed'));
       await loadMasterCatalog();
     } catch (err) {
-      showToast(
-        'error',
-        err.response?.data?.detail ||
-          err.response?.data?.error ||
-          'Failed to save basket configuration.'
-      );
+      const resData = err.response?.data;
+      let errMsg =
+        resData?.detail ||
+        resData?.error ||
+        (Array.isArray(resData?.non_field_errors) ? resData.non_field_errors.join(' ') : '');
+      if (!errMsg && resData && typeof resData === 'object') {
+        const parts = [];
+        Object.values(resData).forEach((val) => {
+          if (Array.isArray(val)) parts.push(...val.map(String));
+          else if (typeof val === 'string') parts.push(val);
+        });
+        errMsg = parts.join(' ');
+      }
+      showToast('error', errMsg || err.message || 'Failed to save basket configuration.');
     } finally {
       submitLockRef.current = false;
       setActionLoading(false);

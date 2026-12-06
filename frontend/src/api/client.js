@@ -103,6 +103,15 @@ const apiClient = axios.create({
   },
 });
 
+const setRequestHeader = (headers, key, value) => {
+  if (!headers) return;
+  if (typeof headers.set === 'function') {
+    headers.set(key, value);
+  } else {
+    headers[key] = value;
+  }
+};
+
 // Request Interceptor: Offline Guard + Duplicate Mutation Lock + Tab-Scoped Token
 apiClient.interceptors.request.use(
   (config) => {
@@ -129,14 +138,22 @@ apiClient.interceptors.request.use(
       config._mutationKey = mutationKey;
     }
 
-    // 3. Attach tab-scoped access token and active English HOD stream header
+    // 3. Attach tab-scoped access token and active English HOD stream header (HOD-only)
     const accessToken = sessionStorage.getItem('access_token');
     if (accessToken) {
       config.headers = config.headers || {};
-      config.headers['Authorization'] = `Bearer ${accessToken}`;
-      const streamPref = sessionStorage.getItem('hod_english_stream');
-      if (streamPref) {
-        config.headers['X-HOD-Stream'] = streamPref;
+      setRequestHeader(config.headers, 'Authorization', `Bearer ${accessToken}`);
+      try {
+        const rawUser = sessionStorage.getItem('user');
+        const parsedUser = rawUser ? JSON.parse(rawUser) : null;
+        if (parsedUser?.role === 'HOD') {
+          const streamPref = sessionStorage.getItem('hod_english_stream');
+          if (streamPref) {
+            setRequestHeader(config.headers, 'X-HOD-Stream', streamPref);
+          }
+        }
+      } catch {
+        // Ignore malformed user storage cleanly
       }
     }
 
@@ -195,7 +212,7 @@ apiClient.interceptors.response.use(
       try {
         const newAccessToken = await refreshAccessToken();
         originalRequest.headers = originalRequest.headers || {};
-        originalRequest.headers['Authorization'] = `Bearer ${newAccessToken}`;
+        setRequestHeader(originalRequest.headers, 'Authorization', `Bearer ${newAccessToken}`);
         return apiClient(originalRequest);
       } catch (refreshErr) {
         return Promise.reject(refreshErr);

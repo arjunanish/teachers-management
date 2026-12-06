@@ -437,6 +437,11 @@ export const hodService = {
     return res.data;
   },
 
+  routeAllocationApproval: async (payload) => {
+    const res = await apiClient.post('/academics/subject-allocations/route-approval/', payload);
+    return res.data;
+  },
+
   getAllAllocations: async (params = {}) => {
     const res = await apiClient.get('/academics/subject-allocations/all-allocations/', { params });
     return res.data || [];

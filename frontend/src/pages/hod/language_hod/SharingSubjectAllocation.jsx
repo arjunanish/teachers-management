@@ -21,6 +21,8 @@ import {
   X,
   Pencil,
   Plus,
+  Star,
+  Send,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import { useHodStream } from '../../../context/HodStreamContext';
@@ -43,6 +45,7 @@ export default function SharingSubjectAllocation({
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [routingItemId, setRoutingItemId] = useState(null);
   const [isEditing, setIsEditing] = useState(true);
   const [toast, setToast] = useState(null);
 
@@ -348,11 +351,19 @@ export default function SharingSubjectAllocation({
         setActiveCourses(items);
 
         const initialMap = {};
+        const basketHasCommon = Boolean(res?.has_common_subjects);
         items.forEach((item, idx) => {
           if (item.assigned_teachers.length > 0) {
+            const hasSharing = Boolean(
+              item.is_sharing || item.assigned_teachers.some((t) => Boolean(t.target_department_id))
+            );
+            const isMixMode = Boolean(!hasSharing && (item.is_mix || item.assigned_teachers.length > 1));
+            const primaryT = item.assigned_teachers.find((t) => t.is_primary) || item.assigned_teachers[0];
             initialMap[item.basket_item_id] = {
-              isSharing: Boolean(item.is_sharing || item.assigned_teachers.length > 1),
-              routeForApproval: Boolean(item.approval_status === 'PENDING' && !item.is_sharing),
+              isSharing: hasSharing,
+              isMix: isMixMode,
+              primaryTeacherId: isMixMode && primaryT?.teacher_id ? String(primaryT.teacher_id) : '',
+              routeForApproval: Boolean(resolvedStreamCode === 'LITERATURE' && item.approval_status === 'PENDING' && !hasSharing),
               entries: item.assigned_teachers.map((t, tIdx) => ({
                 rowKey: `${item.basket_item_id}-${tIdx}`,
                 teacherId: t.teacher_id ? String(t.teacher_id) : '',
@@ -363,7 +374,9 @@ export default function SharingSubjectAllocation({
           } else if (item.assigned_teacher_id) {
             initialMap[item.basket_item_id] = {
               isSharing: Boolean(item.is_sharing),
-              routeForApproval: Boolean(item.approval_status === 'PENDING' && !item.is_sharing),
+              isMix: false,
+              primaryTeacherId: String(item.assigned_teacher_id),
+              routeForApproval: Boolean(resolvedStreamCode === 'LITERATURE' && item.approval_status === 'PENDING' && !item.is_sharing),
               entries: [
                 {
                   rowKey: `${item.basket_item_id}-0`,
@@ -375,7 +388,10 @@ export default function SharingSubjectAllocation({
             };
           } else {
             initialMap[item.basket_item_id] = {
-              isSharing: Boolean(item.is_common),
+              isSharing: Boolean(basketHasCommon && item.is_common),
+              isMix: false,
+              primaryTeacherId: '',
+              routeForApproval: false,
               entries: [
                 {
                   rowKey: `${item.basket_item_id}-init-${idx}`,
@@ -418,15 +434,24 @@ export default function SharingSubjectAllocation({
       .map((e) => `${e.teacherId || ''}:${e.targetDeptId || ''}`)
       .sort()
       .join(',');
-    return `${stateObj.isSharing ? 'SHARE' : 'SINGLE'}|${stateObj.routeForApproval ? 'ROUTE' : 'DIRECT'}|${normEntries}`;
+    const modeTag = stateObj.isSharing ? 'SHARE' : stateObj.isMix ? `MIX:${stateObj.primaryTeacherId || ''}` : 'SINGLE';
+    return `${modeTag}|${stateObj.routeForApproval ? 'ROUTE' : 'DIRECT'}|${normEntries}`;
+  };
+
+  const isCourseStateValid = (stateObj) => {
+    const entries = stateObj?.entries || [];
+    if (entries.length === 0 || !entries.every((e) => Boolean(e.teacherId))) return false;
+    if (stateObj?.isMix && !stateObj?.isSharing) {
+      const ids = entries.map((e) => String(e.teacherId));
+      const uniqueIds = new Set(ids);
+      if (uniqueIds.size < 2 || ids.length < 2) return false;
+      if (!stateObj.primaryTeacherId || !uniqueIds.has(String(stateObj.primaryTeacherId))) return false;
+    }
+    return true;
   };
 
   const assignedCount = useMemo(
-    () =>
-      activeCourses.filter((c) => {
-        const entries = sharingAssignments[c.basket_item_id]?.entries || [];
-        return entries.length > 0 && entries.every((e) => Boolean(e.teacherId));
-      }).length,
+    () => activeCourses.filter((c) => isCourseStateValid(sharingAssignments[c.basket_item_id])).length,
     [activeCourses, sharingAssignments]
   );
 
@@ -464,7 +489,7 @@ export default function SharingSubjectAllocation({
   const handleToggleRouteApproval = (basketItemId) => {
     if (!isEditing) return;
     setSharingAssignments((prev) => {
-      const cur = prev[basketItemId] || { isSharing: false, routeForApproval: false, entries: [] };
+      const cur = prev[basketItemId] || { isSharing: false, isMix: false, primaryTeacherId: '', routeForApproval: false, entries: [] };
       return {
         ...prev,
         [basketItemId]: { ...cur, routeForApproval: !cur.routeForApproval },
@@ -472,11 +497,13 @@ export default function SharingSubjectAllocation({
     });
   };
 
-  const handleToggleSharing = (basketItemId) => {
-    if (!isEditing) return;
+  const handleToggleSharing = (basketItemId, sharingAllowed) => {
+    if (!isEditing || !sharingAllowed) return;
     setSharingAssignments((prev) => {
       const cur = prev[basketItemId] || {
         isSharing: false,
+        isMix: false,
+        primaryTeacherId: '',
         entries: [{ rowKey: `${basketItemId}-0`, teacherId: '', targetDeptId: '' }],
       };
       if (cur.isSharing) {
@@ -488,7 +515,10 @@ export default function SharingSubjectAllocation({
         return {
           ...prev,
           [basketItemId]: {
+            ...cur,
             isSharing: false,
+            isMix: false,
+            primaryTeacherId: first.teacherId || '',
             entries: [{ ...first, rowKey: `${basketItemId}-0` }],
           },
         };
@@ -496,9 +526,83 @@ export default function SharingSubjectAllocation({
       return {
         ...prev,
         [basketItemId]: {
+          ...cur,
           isSharing: true,
+          isMix: false,
+          primaryTeacherId: '',
           entries: cur.entries.length > 0 ? cur.entries : [{ rowKey: `${basketItemId}-0`, teacherId: '', targetDeptId: '' }],
         },
+      };
+    });
+  };
+
+  const handleToggleMix = (basketItemId) => {
+    if (!isEditing) return;
+    setSharingAssignments((prev) => {
+      const cur = prev[basketItemId] || {
+        isSharing: false,
+        isMix: false,
+        primaryTeacherId: '',
+        entries: [{ rowKey: `${basketItemId}-0`, teacherId: '', targetDeptId: '' }],
+      };
+      if (cur.isMix) {
+        const chosenId =
+          cur.primaryTeacherId ||
+          cur.entries.find((e) => e.teacherId)?.teacherId ||
+          '';
+        return {
+          ...prev,
+          [basketItemId]: {
+            ...cur,
+            isMix: false,
+            isSharing: false,
+            primaryTeacherId: chosenId,
+            entries: [
+              {
+                rowKey: `${basketItemId}-0`,
+                teacherId: chosenId,
+                targetDeptId: '',
+                approvalStatus: cur.entries[0]?.approvalStatus || null,
+              },
+            ],
+          },
+        };
+      }
+      const existing = (cur.entries || []).map((e, i) => ({
+        ...e,
+        rowKey: e.rowKey || `${basketItemId}-${i}`,
+        targetDeptId: '',
+      }));
+      while (existing.length < 2) {
+        existing.push({
+          rowKey: `${basketItemId}-mix-${Date.now()}-${existing.length}`,
+          teacherId: '',
+          targetDeptId: '',
+          approvalStatus: null,
+        });
+      }
+      const firstId = existing.find((e) => e.teacherId)?.teacherId || '';
+      return {
+        ...prev,
+        [basketItemId]: {
+          ...cur,
+          isMix: true,
+          isSharing: false,
+          primaryTeacherId: cur.primaryTeacherId || firstId,
+          entries: existing,
+        },
+      };
+    });
+  };
+
+  const handleSelectMixPrimary = (basketItemId, teacherId) => {
+    if (!isEditing) return;
+    setSharingAssignments((prev) => {
+      const cur = prev[basketItemId];
+      if (!cur) return prev;
+      return {
+        ...prev,
+        [basketItemId]: { ...cur, primaryTeacherId: String(teacherId) },
       };
     });
   };
@@ -506,12 +610,12 @@ export default function SharingSubjectAllocation({
   const handleAddFacultyDepartmentRow = (basketItemId) => {
     if (!isEditing) return;
     setSharingAssignments((prev) => {
-      const cur = prev[basketItemId] || { isSharing: true, entries: [] };
+      const cur = prev[basketItemId] || { isSharing: false, isMix: false, entries: [] };
       const newKey = `${basketItemId}-${Date.now()}-${cur.entries.length}`;
       return {
         ...prev,
         [basketItemId]: {
-          isSharing: true,
+          ...cur,
           entries: [...cur.entries, { rowKey: newKey, teacherId: '', targetDeptId: '' }],
         },
       };
@@ -539,13 +643,17 @@ export default function SharingSubjectAllocation({
   const handleSelectTeacherForRow = (basketItemId, rowKey, teacherId) => {
     if (!isEditing) return;
     setSharingAssignments((prev) => {
-      const cur = prev[basketItemId] || { isSharing: false, entries: [] };
+      const cur = prev[basketItemId] || { isSharing: false, isMix: false, entries: [] };
       const nextEntries = cur.entries.map((r) =>
         r.rowKey === rowKey ? { ...r, teacherId: String(teacherId) } : r
       );
+      const nextPrimary =
+        cur.isMix && (!cur.primaryTeacherId || !nextEntries.some((e) => String(e.teacherId) === String(cur.primaryTeacherId)))
+          ? String(teacherId)
+          : cur.primaryTeacherId;
       return {
         ...prev,
-        [basketItemId]: { ...cur, entries: nextEntries },
+        [basketItemId]: { ...cur, primaryTeacherId: nextPrimary, entries: nextEntries },
       };
     });
     closePicker();
@@ -565,14 +673,8 @@ export default function SharingSubjectAllocation({
     });
   };
 
-  const handleSaveSharingAllocations = async () => {
-    if (isSaveDisabled) return;
-    if (!activeBasket?.academic_class_id) {
-      showToast('error', 'Missing Context', 'Please re-select batch and semester.');
-      return;
-    }
-
-    const allocationsPayload = activeCourses.map((c) => {
+  const buildAllocationsPayload = () =>
+    activeCourses.map((c) => {
       const state = sharingAssignments[c.basket_item_id];
       const validEntries = (state?.entries || []).filter((e) => Boolean(e.teacherId));
       const teacherIds = validEntries.map((e) => Number(e.teacherId));
@@ -580,27 +682,60 @@ export default function SharingSubjectAllocation({
         teacher_id: Number(e.teacherId),
         target_department_id: e.targetDeptId ? Number(e.targetDeptId) : null,
       }));
-
-      // Note: Primary teacher is intentionally optional in Sharing mode so multiple
-      // shared teachers across departments can manage attendance/marks for their cohorts.
+      const isSharingMode = Boolean(state?.isSharing);
+      const isMixMode = Boolean(!isSharingMode && (state?.isMix || teacherIds.length > 1));
       const routeApproval = Boolean(
-        resolvedStreamCode === 'LITERATURE' && state?.routeForApproval && !state?.isSharing
+        resolvedStreamCode === 'LITERATURE' && state?.routeForApproval && !isSharingMode
       );
-      return {
-        course_basket_item_id: c.basket_item_id,
-        is_sharing: Boolean(state?.isSharing || teacherIds.length > 1),
-        is_mix: Boolean(state?.isSharing || teacherIds.length > 1),
-        ...(resolvedStreamCode === 'LITERATURE' ? { source_stream: 'COMM_ENGLISH' } : {}),
-        ...(routeApproval ? { route_for_approval: true } : {}),
-        teacher_id: teacherIds[0],
-        teacher_ids: teacherIds,
-        department_mappings: deptMappings.map((dm) => ({
-          ...dm,
+
+      if (isSharingMode) {
+        return {
+          course_basket_item_id: c.basket_item_id,
+          is_sharing: true,
+          is_mix: teacherIds.length > 1,
+          ...(resolvedStreamCode === 'LITERATURE' ? { source_stream: 'COMM_ENGLISH' } : {}),
+          teacher_id: teacherIds[0],
+          teacher_ids: teacherIds,
+          department_mappings: deptMappings.map((dm) => ({
+            ...dm,
+            ...(resolvedStreamCode === 'LITERATURE' ? { source_stream: 'COMM_ENGLISH' } : {}),
+          })),
+        };
+      }
+
+      if (isMixMode) {
+        return {
+          course_basket_item_id: c.basket_item_id,
+          is_sharing: false,
+          is_mix: true,
+          primary_teacher_id: state?.primaryTeacherId ? Number(state.primaryTeacherId) : teacherIds[0],
+          teacher_id: teacherIds[0],
+          teacher_ids: teacherIds,
           ...(resolvedStreamCode === 'LITERATURE' ? { source_stream: 'COMM_ENGLISH' } : {}),
           ...(routeApproval ? { route_for_approval: true } : {}),
-        })),
+        };
+      }
+
+      return {
+        course_basket_item_id: c.basket_item_id,
+        is_sharing: false,
+        is_mix: false,
+        primary_teacher_id: teacherIds[0],
+        teacher_id: teacherIds[0],
+        teacher_ids: teacherIds,
+        ...(resolvedStreamCode === 'LITERATURE' ? { source_stream: 'COMM_ENGLISH' } : {}),
+        ...(routeApproval ? { route_for_approval: true } : {}),
       };
     });
+
+  const handleSaveSharingAllocations = async () => {
+    if (isSaveDisabled) return;
+    if (!activeBasket?.academic_class_id) {
+      showToast('error', 'Missing Context', 'Please re-select batch and semester.');
+      return;
+    }
+
+    const allocationsPayload = buildAllocationsPayload();
 
     try {
       setSaving(true);
@@ -609,26 +744,71 @@ export default function SharingSubjectAllocation({
         academic_class_id: activeBasket.academic_class_id,
         semester_number: selectedSemester,
         overwrite: true,
+        defer_approval: true,
         ...(resolvedStreamCode ? { stream: resolvedStreamCode } : {}),
         allocations: allocationsPayload,
       });
       setSavedSnapshot({ ...sharingAssignments });
       setIsEditing(false);
-      window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
       showToast(
         'success',
         'Saved',
-        `Sharing allocations saved for Semester ${selectedSemester} (${selectedBatch}).`
+        `Faculty allocations saved for Semester ${selectedSemester} (${selectedBatch}). Click "Route Approval" on any cross-department/shared row when ready to send for approval.`
+      );
+      await fetchCohortCourses();
+    } catch (err) {
+      const resData = err?.response?.data;
+      showToast(
+        'error',
+        'Save Failed',
+        resData?.detail ||
+          (Array.isArray(resData?.non_field_errors) ? resData.non_field_errors.join(' ') : '') ||
+          'Could not save faculty allocations.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRouteApprovalRow = async (sub) => {
+    if (!activeBasket?.academic_class_id || routingItemId) return;
+    const state = sharingAssignments[sub.basket_item_id];
+    if (!isCourseStateValid(state)) {
+      showToast('error', 'Assign Faculty First', `Complete faculty selection for ${sub.code} before routing for approval.`);
+      return;
+    }
+
+    try {
+      setRoutingItemId(sub.basket_item_id);
+      if (hasUnsavedChanges && isAllAssigned) {
+        await hodService.saveBulkAllocations({
+          academic_class_id: activeBasket.academic_class_id,
+          semester_number: selectedSemester,
+          overwrite: true,
+          defer_approval: true,
+          ...(resolvedStreamCode ? { stream: resolvedStreamCode } : {}),
+          allocations: buildAllocationsPayload(),
+        });
+      }
+      const res = await hodService.routeAllocationApproval({
+        academic_class_id: activeBasket.academic_class_id,
+        course_basket_item_id: sub.basket_item_id,
+      });
+      window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
+      showToast(
+        'success',
+        'Approval Routed',
+        res?.message || `Approval request for ${sub.code} sent to Pending Approvals.`
       );
       await fetchCohortCourses();
     } catch (err) {
       showToast(
         'error',
-        'Save Failed',
-        err?.response?.data?.detail || 'Could not save sharing allocations.'
+        'Route Failed',
+        err?.response?.data?.detail || 'Save allocations first before routing for approval.'
       );
     } finally {
-      setSaving(false);
+      setRoutingItemId(null);
     }
   };
 
@@ -984,7 +1164,7 @@ export default function SharingSubjectAllocation({
           <div className="px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-[11px] text-emerald-950 flex items-center gap-2">
             <Info className="w-3.5 h-3.5 text-[#085447] shrink-0" />
             <span>
-              In <strong>Sharing</strong> mode, map each shared faculty member to a target department without forcing a single Primary teacher—every assigned teacher can manage attendance and marks for their cohort.
+              <strong>Sharing</strong> is enabled only for courses marked in Common Subjects ({activeBasket?.has_common_subjects ? 'Yes' : 'No'}). Use <strong>Mix</strong> with a designated <strong>Primary</strong> teacher for multi-faculty co-teaching on non-common subjects. Cross-department/shared requests route only when you click <strong>Route Approval</strong>.
             </span>
           </div>
 
@@ -1022,6 +1202,8 @@ export default function SharingSubjectAllocation({
                   {activeCourses.map((sub, idx) => {
                     const state = sharingAssignments[sub.basket_item_id] || {
                       isSharing: false,
+                      isMix: false,
+                      primaryTeacherId: '',
                       entries: [{ rowKey: `${sub.basket_item_id}-0`, teacherId: '', targetDeptId: '' }],
                     };
                     const entries = state.entries || [];
@@ -1037,11 +1219,25 @@ export default function SharingSubjectAllocation({
                       openPickerTarget?.basketItemId === sub.basket_item_id &&
                       openPickerTarget?.rowKey === firstEntry.rowKey;
                     const locked = !isEditing;
-                    const isAllRowTeachersSelected =
-                      entries.length > 0 && entries.every((e) => Boolean(e.teacherId));
+                    const sharingAllowed = Boolean(activeBasket?.has_common_subjects && sub.is_common);
+                    const isAllRowTeachersSelected = isCourseStateValid(state);
                     const isChanged =
                       serializeCourseState(state) !==
                       serializeCourseState(savedSnapshot[sub.basket_item_id]);
+                    const hasDraftOrRejected = entries.some(
+                      (e) => e.approvalStatus === 'DRAFT' || e.approvalStatus === 'REJECTED'
+                    );
+                    const hasPendingApproval = entries.some((e) => e.approvalStatus === 'PENDING');
+                    const isCrossDeptRow = entries.some(
+                      (e) =>
+                        (e.targetDeptId && String(e.targetDeptId) !== String(departmentInfo?.id)) ||
+                        crossFacultyList.some((cf) => String(cf.id) === String(e.teacherId))
+                    );
+                    const canShowRouteBtn =
+                      !isChanged &&
+                      isAllRowTeachersSelected &&
+                      (hasDraftOrRejected || (resolvedStreamCode === 'LITERATURE' && state.routeForApproval)) &&
+                      (isCrossDeptRow || state.isSharing || resolvedStreamCode === 'LITERATURE');
 
                     return (
                       <tr key={sub.basket_item_id} className="hover:bg-slate-50/60 align-top">
@@ -1052,6 +1248,11 @@ export default function SharingSubjectAllocation({
                             {(sub.is_common || state.isSharing) && (
                               <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9px] font-extrabold uppercase">
                                 COMMON / SHARED
+                              </span>
+                            )}
+                            {state.isMix && !state.isSharing && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[9px] font-extrabold uppercase">
+                                MIX + PRIMARY
                               </span>
                             )}
                           </div>
@@ -1071,14 +1272,14 @@ export default function SharingSubjectAllocation({
                         <td className="py-2.5 px-2.5 font-bold text-slate-800">{sub.credits}</td>
 
                         <td className="py-2.5 px-3">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5">
                             <div
                               ref={(el) => {
                                 triggerRefs.current[`${sub.basket_item_id}:${firstEntry.rowKey}`] =
                                   el;
                               }}
                               onClick={() => {
-                                if (!locked && !state.isSharing) {
+                                if (!locked && !state.isSharing && !state.isMix) {
                                   handleOpenPicker(
                                     { currentTarget: triggerRefs.current[`${sub.basket_item_id}:${firstEntry.rowKey}`] },
                                     sub.basket_item_id,
@@ -1089,7 +1290,7 @@ export default function SharingSubjectAllocation({
                               className={`flex-1 flex items-center justify-between px-3 py-1.5 rounded-xl border text-xs select-none ${
                                 locked
                                   ? 'bg-slate-50 border-slate-200 text-slate-600 cursor-not-allowed'
-                                  : state.isSharing
+                                  : state.isSharing || state.isMix
                                   ? 'bg-emerald-50/50 border-[#5ec0b5] text-slate-800'
                                   : firstTeacher
                                   ? 'bg-white border-[#5ec0b5] text-slate-800 cursor-pointer'
@@ -1099,11 +1300,13 @@ export default function SharingSubjectAllocation({
                               <span className="truncate font-semibold text-slate-800">
                                 {state.isSharing
                                   ? 'Shared / Sharing Faculty'
+                                  : state.isMix
+                                  ? `${entries.filter((e) => e.teacherId).length} Faculty (Mix)`
                                   : firstTeacher?.name || 'Select faculty member...'}
                               </span>
                               {locked ? (
                                 <Lock className="w-3 h-3 text-slate-400 shrink-0" />
-                              ) : !state.isSharing ? (
+                              ) : !state.isSharing && !state.isMix ? (
                                 <ChevronDown
                                   className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
                                     isFirstOpen ? 'rotate-180' : ''
@@ -1115,9 +1318,30 @@ export default function SharingSubjectAllocation({
                             <button
                               type="button"
                               disabled={locked}
-                              onClick={() => handleToggleSharing(sub.basket_item_id)}
+                              onClick={() => handleToggleMix(sub.basket_item_id)}
+                              title="Enable Mix co-teaching with designated Primary teacher"
                               className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition shrink-0 ${
                                 locked
+                                  ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                  : state.isMix
+                                  ? 'bg-indigo-700 text-white border-indigo-700 cursor-pointer'
+                                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 cursor-pointer'
+                              }`}
+                            >
+                              Mix
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={locked || !sharingAllowed}
+                              onClick={() => handleToggleSharing(sub.basket_item_id, sharingAllowed)}
+                              title={
+                                sharingAllowed
+                                  ? 'Map multiple departments for this common subject'
+                                  : 'Disabled: mark this subject under Common Subjects (Yes) in Department Basket to enable Sharing'
+                              }
+                              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition shrink-0 ${
+                                locked || !sharingAllowed
                                   ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
                                   : state.isSharing
                                   ? 'bg-[#085447] text-white border-[#085447] cursor-pointer'
@@ -1126,24 +1350,88 @@ export default function SharingSubjectAllocation({
                             >
                               Sharing
                             </button>
-                            {resolvedStreamCode === 'LITERATURE' && !state.isSharing && (
-                              <button
-                                type="button"
-                                disabled={locked}
-                                onClick={() => handleToggleRouteApproval(sub.basket_item_id)}
-                                title="Route cross-stream assignment from BA Communicative English for approval"
-                                className={`px-2 py-1.5 rounded-xl border text-[10.5px] font-bold transition shrink-0 ${
-                                  locked
-                                    ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                                    : state.routeForApproval
-                                    ? 'bg-amber-600 text-white border-amber-600 cursor-pointer'
-                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50 cursor-pointer'
-                                }`}
-                              >
-                                {state.routeForApproval ? 'Routes Approval' : 'Route Approval'}
-                              </button>
-                            )}
                           </div>
+
+                          {/* Mix Multi-Faculty + Strict Primary Selection Rows */}
+                          {state.isMix && !state.isSharing && (
+                            <div className="mt-2 space-y-1.5">
+                              {entries.map((row) => {
+                                const rowTeacher = combinedFacultyPool.find(
+                                  (f) => String(f.id) === String(row.teacherId)
+                                );
+                                const isPrimarySelected =
+                                  Boolean(row.teacherId) &&
+                                  String(state.primaryTeacherId) === String(row.teacherId);
+                                const refKey = `${sub.basket_item_id}:${row.rowKey}`;
+                                return (
+                                  <div
+                                    key={row.rowKey}
+                                    className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/90 rounded-xl p-1.5"
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={locked}
+                                      ref={(el) => {
+                                        triggerRefs.current[refKey] = el;
+                                      }}
+                                      onClick={(e) =>
+                                        handleOpenPicker(e, sub.basket_item_id, row.rowKey)
+                                      }
+                                      className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-left text-[11px] font-semibold text-slate-800 flex items-center justify-between gap-1 cursor-pointer disabled:opacity-60"
+                                    >
+                                      <span className="truncate">
+                                        {rowTeacher?.name || 'Choose co-teacher...'}
+                                      </span>
+                                      <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={locked || !row.teacherId}
+                                      onClick={() => handleSelectMixPrimary(sub.basket_item_id, row.teacherId)}
+                                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10.5px] font-bold transition shrink-0 ${
+                                        isPrimarySelected
+                                          ? 'bg-[#085447] text-white border-[#085447]'
+                                          : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'
+                                      } disabled:opacity-50 cursor-pointer`}
+                                      title="Designate as Primary teacher for marks entry"
+                                    >
+                                      <Star className={`w-3 h-3 ${isPrimarySelected ? 'fill-amber-300 text-amber-300' : ''}`} />
+                                      <span>{isPrimarySelected ? 'Primary' : 'Set Primary'}</span>
+                                    </button>
+
+                                    {!locked && entries.length > 2 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleRemoveFacultyDepartmentRow(
+                                            sub.basket_item_id,
+                                            row.rowKey
+                                          )
+                                        }
+                                        className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                        title="Remove co-teacher"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                              {!locked && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleAddFacultyDepartmentRow(sub.basket_item_id)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-indigo-50 border border-slate-200 text-[11px] font-bold text-slate-700 transition cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3 text-indigo-700" />
+                                  <span>Add Co-Teacher</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
 
                           {/* Per-Faculty + Department Mapping Rows when Sharing is active */}
                           {state.isSharing && (
@@ -1200,20 +1488,17 @@ export default function SharingSubjectAllocation({
                                           className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border shrink-0 ${
                                             row.approvalStatus === 'PENDING'
                                               ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                              : row.approvalStatus === 'DRAFT'
+                                              ? 'bg-slate-100 text-slate-700 border-slate-300'
                                               : row.approvalStatus === 'REJECTED'
                                               ? 'bg-rose-50 text-rose-700 border-rose-200'
                                               : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                           }`}
-                                          title={
-                                            row.approvalStatus === 'PENDING'
-                                              ? 'Awaiting Target Department HOD Approval'
-                                              : row.approvalStatus === 'REJECTED'
-                                              ? 'Declined by Target Department HOD'
-                                              : 'Approved & Active'
-                                          }
                                         >
                                           {row.approvalStatus === 'PENDING'
-                                            ? 'Pending'
+                                            ? 'Pending Approval'
+                                            : row.approvalStatus === 'DRAFT'
+                                            ? 'Not Routed'
                                             : row.approvalStatus === 'REJECTED'
                                             ? 'Declined'
                                             : 'Approved'}
@@ -1255,23 +1540,50 @@ export default function SharingSubjectAllocation({
                           )}
                         </td>
 
-                        <td className="py-2.5 px-2.5 text-right">
-                          {isAllRowTeachersSelected ? (
-                            isChanged ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 rounded-full text-[10px] font-bold border border-blue-200">
-                                <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
-                                Modified
-                              </span>
+                        <td className="py-2.5 px-2.5 text-right space-y-1.5">
+                          <div>
+                            {isAllRowTeachersSelected ? (
+                              isChanged ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 rounded-full text-[10px] font-bold border border-blue-200">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                                  Modified
+                                </span>
+                              ) : hasPendingApproval ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-amber-50 text-amber-800 rounded-full text-[10px] font-bold border border-amber-200">
+                                  Pending Approval
+                                </span>
+                              ) : hasDraftOrRejected ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-slate-100 text-slate-700 rounded-full text-[10px] font-bold border border-slate-300">
+                                  Saved (Not Routed)
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-50 text-emerald-800 rounded-full text-[10px] font-bold border border-emerald-200">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                  Saved
+                                </span>
+                              )
                             ) : (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-50 text-emerald-800 rounded-full text-[10px] font-bold border border-emerald-200">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                Saved
+                              <span className="inline-block px-2.5 py-0.5 bg-amber-50 text-amber-700 rounded-full text-[10px] font-medium border border-amber-200">
+                                Unassigned
                               </span>
-                            )
-                          ) : (
-                            <span className="inline-block px-2.5 py-0.5 bg-amber-50 text-amber-700 rounded-full text-[10px] font-medium border border-amber-200">
-                              Unassigned
-                            </span>
+                            )}
+                          </div>
+                          {canShowRouteBtn && (
+                            <div>
+                              <button
+                                type="button"
+                                disabled={routingItemId === sub.basket_item_id}
+                                onClick={() => handleRouteApprovalRow(sub)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold transition cursor-pointer disabled:opacity-50"
+                              >
+                                {routingItemId === sub.basket_item_id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Send className="w-3 h-3" />
+                                )}
+                                <span>Route Approval</span>
+                              </button>
+                            </div>
                           )}
                         </td>
                       </tr>

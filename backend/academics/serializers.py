@@ -759,9 +759,17 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
             if 'curriculum_scheme' in basket_fields and getattr(basket, 'curriculum_scheme', '') != scheme_str:
                 basket.curriculum_scheme = scheme_str
                 basket_updates.append('curriculum_scheme')
+            target_cls_for_name = basket.academic_class or academic_class
             if scheme_str and scheme_str not in basket.name:
-                basket.name = basket_name
-                basket_updates.append('name')
+                has_name_collision = CourseBasket.objects.filter(
+                    academic_class=target_cls_for_name,
+                    semester_number=sem_int,
+                    name=basket_name,
+                    is_active=True,
+                ).exclude(pk=basket.pk).exists()
+                if not has_name_collision:
+                    basket.name = basket_name
+                    basket_updates.append('name')
             if basket_updates:
                 basket.save(update_fields=basket_updates)
 
@@ -774,15 +782,29 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
                 'credits': self.validated_data.get('credits', 4)
             }]
 
+        if not incoming_items:
+            raise serializers.ValidationError({
+                "items": "Please enter at least one subject with both Subject Code and Title."
+            })
+
         saved_basket_items = []
         for it in incoming_items:
             sub_code = str(it.get('code', '')).strip().upper()
             sub_name = str(it.get('name', '')).strip()
             raw_type = it.get('subject_type') or it.get('paper_type') or 'Core'
-            sub_credits = int(it.get('credits', 4))
+            try:
+                sub_credits = max(1, min(20, int(it.get('credits', 4) or 4)))
+            except (TypeError, ValueError):
+                sub_credits = 4
 
             if not sub_code or not sub_name:
-                continue
+                raise serializers.ValidationError({
+                    "items": "Both Subject Code and Title are required for every row."
+                })
+            if len(sub_code) > 20:
+                raise serializers.ValidationError({
+                    "code": f"Subject code '{sub_code}' exceeds 20 characters (max 20)."
+                })
 
             model_type = normalize_subject_type(raw_type)
             paper_type = normalize_paper_type(raw_type)
@@ -918,7 +940,7 @@ class SubjectAllocationItemSerializer(serializers.Serializer):
                     entries.append({
                         "teacher_id": tid_int,
                         "target_department_id": dept_int,
-                        "is_primary": False,
+                        "is_primary": True,
                         "source_stream": str(row.get('source_stream') or attrs.get('source_stream') or '').strip().upper(),
                         "route_for_approval": bool(row.get('route_for_approval', attrs.get('route_for_approval', False))),
                     })
@@ -937,7 +959,7 @@ class SubjectAllocationItemSerializer(serializers.Serializer):
                         entries.append({
                             "teacher_id": tid_int,
                             "target_department_id": None,
-                            "is_primary": False,
+                            "is_primary": True,
                             "source_stream": str(attrs.get('source_stream') or '').strip().upper(),
                             "route_for_approval": bool(attrs.get('route_for_approval', False)),
                         })
@@ -947,11 +969,8 @@ class SubjectAllocationItemSerializer(serializers.Serializer):
                     "At least one faculty member must be mapped in Sharing mode."
                 )
 
-            if len(entries) == 1:
-                entries[0]['is_primary'] = True
-
             attrs['is_sharing'] = True
-            attrs['is_mix'] = len(entries) > 1
+            attrs['is_mix'] = False
             attrs['teacher_ids'] = [e['teacher_id'] for e in entries]
             attrs['primary_teacher_id'] = entries[0]['teacher_id'] if len(entries) == 1 else None
             attrs['teacher_id'] = entries[0]['teacher_id']
@@ -1014,6 +1033,7 @@ class BulkSubjectAllocationSerializer(serializers.Serializer):
     academic_class_id = serializers.IntegerField(required=True)
     semester_number = serializers.IntegerField(required=False, allow_null=True)
     overwrite = serializers.BooleanField(default=False)
+    defer_approval = serializers.BooleanField(required=False, default=False)
     allocations = SubjectAllocationItemSerializer(many=True, required=True)
 
     def validate_allocations(self, value):

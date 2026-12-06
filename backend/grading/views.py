@@ -931,7 +931,7 @@ def _resolve_marks_context(assignment):
     )
     is_shared = len(siblings) > 1
     is_sharing_mode = bool(getattr(assignment, 'is_sharing', False))
-    if is_sharing_mode and len(siblings) <= 1:
+    if is_sharing_mode:
         t_name = (
             (assignment.teacher.user.get_full_name() or assignment.teacher.user.username)
             if (assignment.teacher and assignment.teacher.user)

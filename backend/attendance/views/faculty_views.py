@@ -1122,10 +1122,10 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                     is_active=True,
                 ).select_related('teacher__user')
             )
-            is_shared_subject = len(sibling_tas) > 1
             is_sharing_mode = bool(getattr(a, 'is_sharing', False))
-            effective_primary = bool(getattr(a, 'is_primary', True)) or (is_sharing_mode and len(sibling_tas) <= 1)
-            primary_ta = next((st for st in sibling_tas if getattr(st, 'is_primary', True)), sibling_tas[0] if sibling_tas else a)
+            is_shared_subject = (not is_sharing_mode) and len(sibling_tas) > 1
+            effective_primary = bool(getattr(a, 'is_primary', True)) or is_sharing_mode
+            primary_ta = a if is_sharing_mode else next((st for st in sibling_tas if getattr(st, 'is_primary', True)), sibling_tas[0] if sibling_tas else a)
             primary_teacher_name = (
                 (primary_ta.teacher.user.get_full_name() or primary_ta.teacher.user.username)
                 if (primary_ta and primary_ta.teacher and primary_ta.teacher.user)

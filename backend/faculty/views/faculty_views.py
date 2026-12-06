@@ -913,6 +913,17 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             if total_recs > 0:
                 pct_values.append(subj_pct)
 
+            siblings = list(
+                TeacherAssignment.objects.filter(
+                    academic_class=ac,
+                    subject=sub,
+                    target_department_id=getattr(assign, 'target_department_id', None),
+                    is_active=True,
+                )
+            )
+            is_sharing_mode = bool(getattr(assign, 'is_sharing', False))
+            effective_primary = bool(getattr(assign, 'is_primary', True)) or is_sharing_mode
+
             my_subjects_classes.append({
                 "assignment_id": assign.id,
                 "subject_id": sub.id,
@@ -928,7 +939,10 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 "enrolled_students": len(enr_ids),
                 "attendance_percentage": subj_pct,
                 "sessions_conducted": AttendanceSession.objects.filter(assignment=assign).count(),
-                "is_primary": bool(getattr(assign, 'is_primary', True)),
+                "is_primary": effective_primary,
+                "is_sharing": is_sharing_mode,
+                "is_shared_subject": (not is_sharing_mode) and len(siblings) > 1,
+                "can_edit_marks": effective_primary,
             })
 
             performance_items.append({
@@ -1736,10 +1750,10 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                     is_active=True,
                 ).select_related('teacher__user')
             )
-            is_shared = len(siblings) > 1
             is_sharing_mode = bool(getattr(assign, 'is_sharing', False))
-            effective_primary = bool(getattr(assign, 'is_primary', True)) or (is_sharing_mode and len(siblings) <= 1)
-            primary_ta = next((st for st in siblings if getattr(st, 'is_primary', True)), assign)
+            is_shared = (not is_sharing_mode) and len(siblings) > 1
+            effective_primary = bool(getattr(assign, 'is_primary', True)) or is_sharing_mode
+            primary_ta = assign if is_sharing_mode else next((st for st in siblings if getattr(st, 'is_primary', True)), assign)
             primary_name = (
                 (primary_ta.teacher.user.get_full_name() or primary_ta.teacher.user.username)
                 if (primary_ta and primary_ta.teacher and primary_ta.teacher.user)
@@ -1849,11 +1863,14 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
             TeacherAssignment.objects.filter(
                 academic_class=assignment.academic_class,
                 subject=assignment.subject,
+                target_department_id=getattr(assignment, 'target_department_id', None),
                 is_active=True,
             ).select_related('teacher__user')
         )
-        is_shared = len(siblings) > 1
-        primary_ta = next((st for st in siblings if getattr(st, 'is_primary', True)), assignment)
+        is_sharing_mode = bool(getattr(assignment, 'is_sharing', False))
+        is_shared = (not is_sharing_mode) and len(siblings) > 1
+        effective_primary = bool(getattr(assignment, 'is_primary', True)) or is_sharing_mode
+        primary_ta = assignment if is_sharing_mode else next((st for st in siblings if getattr(st, 'is_primary', True)), assignment)
         primary_name = (
             (primary_ta.teacher.user.get_full_name() or primary_ta.teacher.user.username)
             if (primary_ta and primary_ta.teacher and primary_ta.teacher.user)
@@ -1861,7 +1878,7 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
         )
         can_edit_marks = (
             user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]
-            or (is_assigned_teacher and bool(getattr(assignment, 'is_primary', True)))
+            or (is_assigned_teacher and effective_primary)
         )
 
         return Response({
@@ -1874,12 +1891,14 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 "academic_class_name": str(assignment.academic_class),
                 "is_elective": bool(assignment.course_basket_item_id),
                 "paper_type": assignment.course_basket_item.paper_type if assignment.course_basket_item else "CORE",
-                "is_primary": bool(getattr(assignment, 'is_primary', True)),
+                "is_primary": effective_primary,
+                "is_sharing": is_sharing_mode,
                 "is_shared_subject": is_shared,
                 "can_edit_marks": can_edit_marks,
                 "primary_teacher_name": primary_name,
             },
-            "is_primary": bool(getattr(assignment, 'is_primary', True)),
+            "is_primary": effective_primary,
+            "is_sharing": is_sharing_mode,
             "is_shared_subject": is_shared,
             "can_edit_marks": can_edit_marks,
             "primary_teacher_name": primary_name,

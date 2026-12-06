@@ -320,7 +320,9 @@ export default function SubjectTeacherClasses() {
             }`}
           >
             <span className="font-semibold">
-              {activeSubject.is_primary
+              {activeSubject.is_sharing && activeSubject.is_primary
+                ? 'Shared Subject (Sharing) · Attendance, Log Book & Marks Entry enabled for your assigned cohort.'
+                : activeSubject.is_primary
                 ? 'Shared Subject (Mix) · You are the designated Primary faculty (Attendance, Log Book & Marks Entry enabled).'
                 : `Shared Subject (Mix) · Co-Teacher Mode — Marks Entry is restricted to Primary faculty${
                     activeSubject.primary_teacher_name ? ` (${activeSubject.primary_teacher_name})` : ''

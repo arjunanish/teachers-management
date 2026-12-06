@@ -47,6 +47,7 @@ export default function HodCourseBasket() {
   const [commonModalOpen, setCommonModalOpen] = useState(false);
   const [commonModalCourses, setCommonModalCourses] = useState([]);
   const [savedCommonSubjectIds, setSavedCommonSubjectIds] = useState([]);
+  const [basketHasCommon, setBasketHasCommon] = useState(false);
 
   const showFeedback = useCallback((type, title, text, duration = 5000) => {
     if (feedbackTimerRef.current) {
@@ -202,6 +203,7 @@ export default function HodCourseBasket() {
     setSavedSnapshot('');
     setCurrentBasketId(null);
     setSavedCommonSubjectIds([]);
+    setBasketHasCommon(false);
     setFeedback(null);
     setIsEditing(true);
     loadStructure();
@@ -265,16 +267,31 @@ export default function HodCourseBasket() {
 
         if (res && (res.subjects || res.items)) {
           setCurrentBasketId(res.id || null);
+          setBasketHasCommon(Boolean(res.has_common_subjects));
 
+          const rawItems = res.subjects || res.items || [];
           const semNum = Number(selectedSemester);
           const reqCount = Number(res.required_courses_count);
+          const isLang = Boolean(departmentInfo?.is_language_department || isEnglishDept);
           if (semNum <= 3) {
-            setTargetOfferCount(reqCount > 0 && reqCount <= 5 ? reqCount : 4);
+            setTargetOfferCount(
+              reqCount > 0 && reqCount <= 5
+                ? reqCount
+                : rawItems.length > 0
+                ? Math.min(4, rawItems.length)
+                : 4
+            );
+          } else if (isLang) {
+            setTargetOfferCount(
+              reqCount > 0 && reqCount <= Math.max(1, rawItems.length)
+                ? reqCount
+                : rawItems.length > 0
+                ? Math.min(6, rawItems.length)
+                : 6
+            );
           } else if (reqCount > 0) {
             setTargetOfferCount(reqCount);
           }
-
-          const rawItems = res.subjects || res.items || [];
 
           const mapped = rawItems.map((it) => {
             const isActive = Boolean(it.is_active);
@@ -601,6 +618,7 @@ export default function HodCourseBasket() {
       }
 
       setSavedCommonSubjectIds(hasCommonSubjects ? commonCourseIds : []);
+      setBasketHasCommon(Boolean(hasCommonSubjects && commonCourseIds.length > 0));
       setCommonModalOpen(false);
       setIsEditing(false);
 
@@ -660,7 +678,7 @@ export default function HodCourseBasket() {
         departmentName={departmentInfo.name}
         departmentCode={departmentInfo.code}
         courses={commonModalCourses}
-        initialHasCommon={savedCommonSubjectIds.length > 0}
+        initialHasCommon={basketHasCommon || savedCommonSubjectIds.length > 0}
         initialCommonIds={savedCommonSubjectIds}
         saving={savingCommon}
         onClose={() => setCommonModalOpen(false)}

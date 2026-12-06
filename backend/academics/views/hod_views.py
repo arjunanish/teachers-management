@@ -579,8 +579,20 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
         sem_number = getattr(basket, 'semester_number', 1) or 1
         required_count = getattr(basket, 'required_courses_count', None)
+        dept_obj = (
+            basket.academic_class.course.department
+            if (basket.academic_class and basket.academic_class.course)
+            else None
+        )
+        is_lang_dept = bool(
+            dept_obj
+            and (
+                getattr(dept_obj, 'is_language_department', False)
+                or classify_language_department(dept_obj).get('is_language_department')
+            )
+        )
 
-        if sem_number <= 3:
+        if sem_number <= 3 or is_lang_dept:
             if required_count != len(allocations):
                 basket.required_courses_count = len(allocations)
                 basket.save(update_fields=['required_courses_count'])
@@ -1115,7 +1127,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                     academic_class_id=basket.academic_class_id,
                     course_basket_item__course_basket=basket,
                 ).filter(
-                    Q(is_active=True) | Q(approval_status='PENDING')
+                    Q(is_active=True) | Q(approval_status__in=['PENDING', 'DRAFT'])
                 ).select_related(
                     'teacher__department',
                     'teacher__user',
@@ -1314,7 +1326,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         if not TeacherAssignment:
             return Response({"detail": "TeacherAssignment model not found."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         qs = TeacherAssignment.objects.filter(
-            Q(is_active=True) | Q(approval_status='PENDING')
+            Q(is_active=True) | Q(approval_status__in=['PENDING', 'DRAFT'])
         ).select_related('academic_class__course__department')
         if assignment_id:
             qs = qs.filter(id=assignment_id)
@@ -1682,7 +1694,7 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
         if not TeacherAssignment:
             return Response([], status=status.HTTP_200_OK)
         qs = TeacherAssignment.objects.filter(
-            Q(is_active=True) | Q(approval_status='PENDING')
+            Q(is_active=True) | Q(approval_status__in=['PENDING', 'DRAFT'])
         ).select_related(
             'academic_class__course__department',
             'academic_class__academic_year',
@@ -1773,7 +1785,7 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
         qs = TeacherAssignment.objects.filter(
             academic_class_id=academic_class_id
         ).filter(
-            Q(is_active=True) | Q(approval_status='PENDING')
+            Q(is_active=True) | Q(approval_status__in=['PENDING', 'DRAFT'])
         ).select_related('course_basket_item__subject', 'teacher__user')
         if basket_id:
             qs = qs.filter(course_basket_item__course_basket_id=basket_id)
@@ -1830,7 +1842,7 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             academic_class=academic_class,
             course_basket_item__course_basket_id__in=basket_ids,
         ).filter(
-            Q(is_active=True) | Q(approval_status='PENDING')
+            Q(is_active=True) | Q(approval_status__in=['PENDING', 'DRAFT'])
         ).select_related('course_basket_item__subject', 'teacher__user')
 
         if cohort_assignments.exists() and not overwrite:
@@ -1862,11 +1874,13 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             dropped_qs = cohort_assignments.exclude(
                 course_basket_item_id__in=submitted_basket_item_ids
             )
-            dropped_pending_ids = list(dropped_qs.filter(approval_status='PENDING').values_list('id', flat=True))
+            dropped_pending_ids = list(dropped_qs.filter(approval_status__in=['PENDING', 'DRAFT']).values_list('id', flat=True))
             if dropped_pending_ids:
                 TimetableSlotModel.objects.filter(teacher_assignment_id__in=dropped_pending_ids, is_active=False).delete()
-            dropped_qs.filter(approval_status='PENDING').update(is_active=False, is_primary=False, approval_status='REJECTED')
-            dropped_qs.exclude(approval_status='PENDING').update(is_active=False, is_primary=False)
+            dropped_qs.filter(approval_status__in=['PENDING', 'DRAFT']).update(is_active=False, is_primary=False, approval_status='REJECTED')
+            dropped_qs.exclude(approval_status__in=['PENDING', 'DRAFT']).update(is_active=False, is_primary=False)
+
+            defer_approval = bool(data.get('defer_approval', False))
 
             for item in allocations:
                 basket_item = get_object_or_404(
@@ -1885,6 +1899,12 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                 ]
                 is_sharing_item = bool(item.get('is_sharing'))
                 is_mix_item = bool(item.get('is_mix') or len(teacher_entries) > 1)
+                if is_sharing_item and any(e.get('target_department_id') for e in teacher_entries):
+                    parent_basket = basket_item.course_basket
+                    if not (getattr(parent_basket, 'has_common_subjects', False) and getattr(basket_item, 'is_common_subject', False)):
+                        raise DRFValidationError(
+                            f"Enable Common Subjects in Department Basket for '{basket_item.subject.code}' before using Sharing mode."
+                        )
                 desired_keys = {
                     (int(e['teacher_id']), int(e['target_department_id']) if e.get('target_department_id') else None)
                     for e in teacher_entries
@@ -1901,11 +1921,11 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                 ]
                 if removed_ids:
                     removed_qs = TeacherAssignment.objects.filter(id__in=removed_ids)
-                    removed_pending_ids = list(removed_qs.filter(approval_status='PENDING').values_list('id', flat=True))
+                    removed_pending_ids = list(removed_qs.filter(approval_status__in=['PENDING', 'DRAFT']).values_list('id', flat=True))
                     if removed_pending_ids:
                         TimetableSlotModel.objects.filter(teacher_assignment_id__in=removed_pending_ids, is_active=False).delete()
-                    removed_qs.filter(approval_status='PENDING').update(is_active=False, is_primary=False, approval_status='REJECTED')
-                    removed_qs.exclude(approval_status='PENDING').update(is_active=False, is_primary=False)
+                    removed_qs.filter(approval_status__in=['PENDING', 'DRAFT']).update(is_active=False, is_primary=False, approval_status='REJECTED')
+                    removed_qs.exclude(approval_status__in=['PENDING', 'DRAFT']).update(is_active=False, is_primary=False)
 
                 sub_name = basket_item.subject.name if (basket_item and basket_item.subject) else getattr(basket_item, 'name', '')
                 sub_code = basket_item.subject.code if (basket_item and basket_item.subject) else getattr(basket_item, 'code', '')
@@ -1959,7 +1979,8 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                         approval_date_val = existing_tuple.approval_date or timezone.now()
                         is_active_val = True
                     elif is_cross_dept:
-                        assigned_status = 'PENDING'
+                        # Keep newly saved allocations as DRAFT until HOD explicitly clicks Route Approval
+                        assigned_status = 'DRAFT' if defer_approval else 'PENDING'
                         approved_by_user = None
                         approval_date_val = None
                         is_active_val = False
@@ -2068,6 +2089,156 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             "message": "Subject allocations saved successfully.",
             "total_assigned": len(saved_pairs),
             "saved_pairs": saved_pairs
+        }, status=status.HTTP_200_OK)
+
+    def _notify_cross_dept_approval_request(self, assignment, sender_user, allowed_ids, class_dept_id):
+        try:
+            target_dept_id = getattr(assignment, 'target_department_id', None)
+            teacher_profile = getattr(assignment, 'teacher', None)
+            teacher_dept_id = getattr(teacher_profile, 'department_id', None) if teacher_profile else None
+            is_target_external = bool(
+                target_dept_id
+                and ((allowed_ids and target_dept_id not in allowed_ids) or (not allowed_ids and class_dept_id and target_dept_id != class_dept_id))
+            )
+            notify_dept = (
+                Department.objects.filter(id=target_dept_id).first()
+                if is_target_external
+                else (
+                    teacher_profile.department
+                    if (teacher_profile and teacher_dept_id)
+                    else (
+                        assignment.academic_class.course.department
+                        if (assignment.academic_class and assignment.academic_class.course)
+                        else None
+                    )
+                )
+            )
+            if not notify_dept:
+                return
+            target_hod_ids = list(DepartmentHODAssignment.objects.filter(
+                department=notify_dept, is_active=True
+            ).values_list('hod_id', flat=True))
+            if not target_hod_ids and notify_dept.hod_id:
+                target_hod_ids = [notify_dept.hod_id]
+
+            teacher_name_str = get_teacher_display_name(assignment.teacher)
+            dept_code_str = notify_dept.code or notify_dept.name
+            sub_name = assignment.subject.name if assignment.subject else "Course"
+            sub_code = assignment.subject.code if assignment.subject else ""
+            notif_title = (
+                "Shared Subject Allocation Request"
+                if is_target_external
+                else "Cross-Department Faculty Teaching Request"
+            )
+            source_dept_name = (
+                assignment.academic_class.course.department.name
+                if (assignment.academic_class and assignment.academic_class.course and assignment.academic_class.course.department)
+                else "Offering Department"
+            )
+
+            for hid in target_hod_ids:
+                recent_notif = Notification.objects.filter(
+                    recipient_id=hid,
+                    notification_type=Notification.NotificationType.SYSTEM,
+                    is_read=False,
+                    title=notif_title,
+                    message__icontains=str(sub_code)
+                ).first()
+                if not recent_notif:
+                    Notification.objects.create(
+                        recipient_id=hid,
+                        sender=sender_user,
+                        title=notif_title,
+                        message=(
+                            f"{source_dept_name} mapped shared faculty {teacher_name_str} for "
+                            f"{sub_name} ({sub_code}) to {notify_dept.name} ({dept_code_str}) for approval."
+                            if is_target_external
+                            else f"A cross-department teaching request has been submitted for faculty member "
+                            f"{teacher_name_str} ({dept_code_str}) for course {sub_name} ({sub_code}) in {assignment.academic_class}."
+                        ),
+                        notification_type=Notification.NotificationType.SYSTEM,
+                        status='PUBLISHED'
+                    )
+        except Exception as notif_err:
+            logger.warning(f"Could not create cross-department notification for target HOD: {notif_err}")
+
+    @action(detail=False, methods=['post'], url_path='route-approval')
+    def route_approval(self, request):
+        """
+        POST /api/v1/academics/subject-allocations/route-approval/
+        Explicitly routes saved DRAFT/REJECTED cross-department or cross-stream
+        allocations for approval and dispatches HOD notifications.
+        """
+        course_basket_item_id = request.data.get('course_basket_item_id')
+        assignment_id = request.data.get('assignment_id')
+        academic_class_id = request.data.get('academic_class_id')
+        if not course_basket_item_id and not assignment_id:
+            return Response(
+                {"detail": "course_basket_item_id or assignment_id is required."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        TeacherAssignment = self._get_teacher_assignment_model()
+        if not TeacherAssignment:
+            return Response({"detail": "TeacherAssignment model not found."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        _, target_depts = get_hod_department_scope(request.user)
+        allowed_ids = {d.id for d in target_depts}
+
+        qs = TeacherAssignment.objects.select_related(
+            'teacher__department',
+            'teacher__user',
+            'subject',
+            'academic_class__course__department',
+            'target_department',
+        )
+        if assignment_id:
+            qs = qs.filter(id=assignment_id)
+        else:
+            qs = qs.filter(course_basket_item_id=course_basket_item_id)
+            if academic_class_id:
+                qs = qs.filter(academic_class_id=academic_class_id)
+
+        if allowed_ids:
+            qs = qs.filter(academic_class__course__department_id__in=allowed_ids)
+
+        candidates = list(qs.filter(approval_status__in=['DRAFT', 'REJECTED', 'PENDING']))
+        if not candidates:
+            approved_exist = qs.filter(approval_status='APPROVED', is_active=True).exists()
+            if approved_exist:
+                return Response({
+                    "message": "Allocations for this subject are already approved and active.",
+                    "routed_count": 0,
+                    "approval_status": "APPROVED",
+                }, status=status.HTTP_200_OK)
+            return Response(
+                {"detail": "Save this subject allocation first before routing for approval."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        routed_count = 0
+        with transaction.atomic():
+            for ta in candidates:
+                if ta.approval_status in ('DRAFT', 'REJECTED'):
+                    ta.approval_status = 'PENDING'
+                    ta.is_active = False
+                    ta.approved_by = None
+                    ta.approval_date = None
+                    ta.save(update_fields=['approval_status', 'is_active', 'approved_by', 'approval_date', 'updated_at'])
+                    routed_count += 1
+                elif ta.approval_status == 'PENDING':
+                    routed_count += 1
+                class_dept_id = (
+                    ta.academic_class.course.department_id
+                    if (ta.academic_class and ta.academic_class.course)
+                    else None
+                )
+                self._notify_cross_dept_approval_request(ta, request.user, allowed_ids, class_dept_id)
+
+        return Response({
+            "message": "Approval request routed to Pending Approvals.",
+            "routed_count": routed_count,
+            "approval_status": "PENDING",
         }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['post'], url_path='reset-allocation')

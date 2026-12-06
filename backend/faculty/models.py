@@ -75,6 +75,7 @@ class TeacherAssignment(models.Model):
     approval_status = models.CharField(
         max_length=20,
         choices=[
+            ('DRAFT', 'Saved (Not Routed)'),
             ('APPROVED', 'Approved'),
             ('PENDING', 'Pending Approval'),
             ('REJECTED', 'Rejected'),
