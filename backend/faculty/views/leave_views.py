@@ -895,20 +895,44 @@ def _get_free_teachers_for_slot(
     exclude_leave_id=None,
     academic_class=None,
     semester_number=None,
+    department_id=None,
+    include_all_departments=False,
 ):
     day_code = DAY_TO_CODE.get(target_date.weekday())
     if not day_code:
         return []
 
-    # Ensure active department HODs have TeacherProfile rows so eligible free HODs appear
-    if requester_profile.department_id:
-        dept = requester_profile.department
-        for hu in _resolve_department_hod_users(requester_profile.department_id):
-            ensure_hod_teacher_profile(hu, dept)
+    req_dept_id = getattr(requester_profile, "department_id", None)
+    scoped_dept_id = None
+    if department_id is not None and str(department_id).strip().upper() not in ("", "ALL", "OTHER"):
+        try:
+            scoped_dept_id = int(department_id)
+        except (TypeError, ValueError):
+            scoped_dept_id = None
 
-    candidates = TeacherProfile.objects.filter(is_active=True).exclude(pk=requester_profile.pk)
-    if requester_profile.department_id:
-        candidates = candidates.filter(department_id=requester_profile.department_id)
+    # Ensure active department HODs have TeacherProfile rows so eligible free HODs appear
+    dept_ids_to_ensure = set()
+    if scoped_dept_id:
+        dept_ids_to_ensure.add(scoped_dept_id)
+    elif req_dept_id:
+        dept_ids_to_ensure.add(req_dept_id)
+    for d_id in dept_ids_to_ensure:
+        d_obj = Department.objects.filter(pk=d_id, is_active=True).first()
+        if d_obj:
+            for hu in _resolve_department_hod_users(d_id):
+                ensure_hod_teacher_profile(hu, d_obj)
+
+    candidates = TeacherProfile.objects.filter(is_active=True)
+    if requester_profile and getattr(requester_profile, "pk", None):
+        candidates = candidates.exclude(pk=requester_profile.pk)
+
+    if scoped_dept_id:
+        candidates = candidates.filter(department_id=scoped_dept_id)
+    elif str(department_id or "").strip().upper() == "OTHER":
+        if req_dept_id:
+            candidates = candidates.exclude(department_id=req_dept_id)
+    elif not include_all_departments and req_dept_id:
+        candidates = candidates.filter(department_id=req_dept_id)
 
     on_leave_ids = (
         FacultyLeaveRequest.objects.filter(from_date__lte=target_date, to_date__gte=target_date)
@@ -922,6 +946,8 @@ def _get_free_teachers_for_slot(
         .exclude(substitute_teacher_id__isnull=True)
         .exclude(leave_request__hod_status=ApprovalStatusChoices.REJECTED)
         .exclude(leave_request__principal_status=ApprovalStatusChoices.REJECTED)
+        .exclude(substitution_status=FacultyLeaveSubstitution.SubstitutionStatusChoices.REJECTED)
+        .exclude(target_hod_status=ApprovalStatusChoices.REJECTED)
     )
     if exclude_leave_id:
         busy_sub_qs = busy_sub_qs.exclude(leave_request_id=exclude_leave_id)
@@ -947,7 +973,11 @@ def _get_free_teachers_for_slot(
         if s_id:
             busy_ids.add(s_id)
 
-    free_list = list(candidates.exclude(pk__in=busy_ids).select_related("user").order_by("user__first_name", "user__last_name"))
+    free_list = list(
+        candidates.exclude(pk__in=busy_ids)
+        .select_related("user", "department")
+        .order_by("department__name", "user__first_name", "user__last_name")
+    )
     subj_map = _get_teacher_assigned_subjects_map([tp.id for tp in free_list])
     target_ac_id = getattr(academic_class, "id", None) if academic_class else None
 
@@ -962,6 +992,8 @@ def _get_free_teachers_for_slot(
             target_semester=semester_number,
             target_class_id=target_ac_id,
         )
+        tp_dept = getattr(tp, "department", None)
+        is_cross_dept = bool(req_dept_id and tp.department_id and tp.department_id != req_dept_id)
         results.append(
             {
                 "id": tp.id,
@@ -969,12 +1001,130 @@ def _get_free_teachers_for_slot(
                 "name": full_name,
                 "employee_id": tp.employee_id,
                 "role": user_role,
+                "department_id": tp.department_id,
+                "department_name": tp_dept.name if tp_dept else "",
+                "department_code": tp_dept.code if tp_dept else "",
+                "is_cross_department": is_cross_dept,
                 "assigned_subjects": all_subjs,
                 "context_subjects": ctx_subjs,
                 "context_subjects_label": _format_subjects_label(ctx_subjs),
             }
         )
     return results
+
+
+def _notify_target_hod_for_cross_dept_sub(sub_obj, actor_user):
+    """Routes a Draft cross-department substitution notification to the chosen substitute's HOD."""
+    if not sub_obj or not sub_obj.is_cross_department or not sub_obj.target_department_id:
+        return
+    sub_t = sub_obj.substitute_teacher
+    sub_name = (
+        (sub_t.user.get_full_name() or sub_t.user.username)
+        if (sub_t and sub_t.user)
+        else "Faculty"
+    )
+    req_dept = getattr(getattr(sub_obj.leave_request, "requester", None), "department", None)
+    req_dept_name = req_dept.name if req_dept else "Another Department"
+    req_user = getattr(getattr(sub_obj.leave_request, "requester", None), "user", None)
+    absent_name = (req_user.get_full_name() or req_user.username) if req_user else "Faculty"
+    title = "Cross-Department Substitution Request (Draft)"
+    msg = (
+        f"{req_dept_name} requested {sub_name} as substitute for {absent_name} on "
+        f"{sub_obj.date.isoformat()} (Period {sub_obj.period}, {sub_obj.subject_name or 'Class'}). "
+        f"Review in Pending Approvals -> Cross-Department Approvals to activate."
+    )
+    for hu in _resolve_department_hod_users(sub_obj.target_department_id):
+        _send_notification(
+            recipient=hu,
+            sender=actor_user,
+            title=title,
+            message=msg,
+            due_date=sub_obj.date,
+        )
+
+
+def _assign_substitute_on_row(lr, sub_obj, new_teacher_id, actor_user):
+    """
+    Validates availability and updates a FacultyLeaveSubstitution row.
+    Same-department selections activate immediately (ACTIVE); cross-department selections
+    persist as DRAFT and route to the chosen faculty's HOD for approval.
+    """
+    requester_profile = lr.requester
+    if new_teacher_id in [None, "", "none"]:
+        base_slot = _find_matching_base_slot(requester_profile, sub_obj.date, sub_obj.period, sub_obj.class_name)
+        if base_slot and sub_obj.substitute_teacher_id and base_slot.substitute_teacher_id == sub_obj.substitute_teacher_id:
+            base_slot.substitute_teacher = None
+            base_slot.save(update_fields=["substitute_teacher"])
+        sub_obj.substitute_teacher = None
+        sub_obj.is_cross_department = False
+        sub_obj.target_department = None
+        sub_obj.substitution_status = FacultyLeaveSubstitution.SubstitutionStatusChoices.ACTIVE
+        sub_obj.target_hod_status = ""
+        sub_obj.target_hod_reviewed_by = None
+        sub_obj.target_hod_reviewed_at = None
+        sub_obj.timetable_synced = False
+        sub_obj.notified_at = None
+        sub_obj.save()
+        return None
+
+    try:
+        tid_int = int(new_teacher_id)
+    except (TypeError, ValueError):
+        return Response({"detail": "Invalid substitute_teacher_id."}, status=status.HTTP_400_BAD_REQUEST)
+
+    free_all = _get_free_teachers_for_slot(
+        requester_profile,
+        sub_obj.date,
+        sub_obj.period,
+        exclude_leave_id=lr.id,
+        include_all_departments=True,
+    )
+    free_ids = {t["id"] for t in free_all}
+    if tid_int != sub_obj.substitute_teacher_id and tid_int not in free_ids:
+        return Response(
+            {
+                "detail": (
+                    f"Selected substitute is not free on {sub_obj.date.isoformat()} "
+                    f"Period {sub_obj.period}."
+                )
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    sub_teacher = get_object_or_404(TeacherProfile.objects.select_related("user", "department"), pk=tid_int, is_active=True)
+    req_dept_id = getattr(requester_profile, "department_id", None)
+    is_cross = bool(req_dept_id and sub_teacher.department_id and sub_teacher.department_id != req_dept_id)
+
+    teacher_changed = (sub_obj.substitute_teacher_id != sub_teacher.id)
+    if teacher_changed and sub_obj.substitute_teacher_id:
+        base_slot = _find_matching_base_slot(requester_profile, sub_obj.date, sub_obj.period, sub_obj.class_name)
+        if base_slot and base_slot.substitute_teacher_id == sub_obj.substitute_teacher_id:
+            base_slot.substitute_teacher = None
+            base_slot.save(update_fields=["substitute_teacher"])
+
+    sub_obj.substitute_teacher = sub_teacher
+    if is_cross:
+        sub_obj.is_cross_department = True
+        sub_obj.target_department = sub_teacher.department
+        if teacher_changed or sub_obj.target_hod_status == ApprovalStatusChoices.REJECTED:
+            sub_obj.substitution_status = FacultyLeaveSubstitution.SubstitutionStatusChoices.DRAFT
+            sub_obj.target_hod_status = ApprovalStatusChoices.PENDING
+            sub_obj.target_hod_reviewed_by = None
+            sub_obj.target_hod_reviewed_at = None
+            sub_obj.timetable_synced = False
+            sub_obj.notified_at = None
+    else:
+        sub_obj.is_cross_department = False
+        sub_obj.target_department = None
+        sub_obj.substitution_status = FacultyLeaveSubstitution.SubstitutionStatusChoices.ACTIVE
+        sub_obj.target_hod_status = ""
+        sub_obj.target_hod_reviewed_by = None
+        sub_obj.target_hod_reviewed_at = None
+
+    sub_obj.save()
+    if is_cross and (teacher_changed or sub_obj.target_hod_status == ApprovalStatusChoices.PENDING):
+        _notify_target_hod_for_cross_dept_sub(sub_obj, actor_user)
+    return None
 
 
 def _resolve_sub_record_context(requester_profile, sub, active_slots_by_key=None, hist_slots_by_key=None, requester_tas=None):
@@ -1056,7 +1206,7 @@ def _serialize_leave_request(lr, include_free_teachers=False):
             if hs.period:
                 hist_slots_by_key.setdefault((lr.requester_id, hs.period.day_of_week, hs.period.period_number), []).append(hs)
 
-    for sub in lr.substitutions.select_related("substitute_teacher__user").order_by("date", "period"):
+    for sub in lr.substitutions.select_related("substitute_teacher__user", "substitute_teacher__department", "target_department").order_by("date", "period"):
         day_code = DAY_TO_CODE.get(sub.date.weekday(), "")
         matched_slot, ac, subject_obj, sem_num, yr_num = _resolve_sub_record_context(
             lr.requester, sub, hist_slots_by_key=hist_slots_by_key, requester_tas=requester_tas
@@ -1071,6 +1221,7 @@ def _serialize_leave_request(lr, include_free_teachers=False):
         resolved_sub_code = (subject_obj.code.strip() if subject_obj and getattr(subject_obj, "code", None) else "")
         resolved_cls_name = (sub.class_name or "").strip() or (str(ac) if ac else "")
 
+        sub_dept = getattr(sub.substitute_teacher, "department", None) if sub.substitute_teacher else None
         sub_item = {
             "id": sub.id,
             "date": sub.date.isoformat(),
@@ -1091,6 +1242,13 @@ def _serialize_leave_request(lr, include_free_teachers=False):
                 if (sub.substitute_teacher and sub.substitute_teacher.user)
                 else None
             ),
+            "substitute_department_id": sub.substitute_teacher.department_id if sub.substitute_teacher else None,
+            "substitute_department_name": sub_dept.name if sub_dept else "",
+            "is_cross_department": bool(sub.is_cross_department),
+            "target_department_id": sub.target_department_id,
+            "target_department_name": sub.target_department.name if sub.target_department else "",
+            "substitution_status": sub.substitution_status,
+            "target_hod_status": sub.target_hod_status,
             "timetable_synced": sub.timetable_synced,
             "notified_at": sub.notified_at.isoformat() if sub.notified_at else None,
         }
@@ -1153,9 +1311,26 @@ def _apply_hod_approval_effects(leave_request, hod_user):
     confirmed_summary = []
 
     for sub in leave_request.substitutions.select_related("substitute_teacher__user"):
+        # Cross-department substitutions stay in Draft and must NOT sync/activate until Target HOD approves.
+        is_pending_or_rejected_cross = bool(
+            sub.is_cross_department
+            and (
+                sub.substitution_status != FacultyLeaveSubstitution.SubstitutionStatusChoices.ACTIVE
+                or sub.target_hod_status != ApprovalStatusChoices.APPROVED
+            )
+        )
         base_slot = _find_matching_base_slot(
             leave_request.requester, sub.date, sub.period, sub.class_name
         )
+        if is_pending_or_rejected_cross:
+            if base_slot and sub.substitute_teacher_id and base_slot.substitute_teacher_id == sub.substitute_teacher_id:
+                base_slot.substitute_teacher = None
+                base_slot.save(update_fields=["substitute_teacher"])
+            if sub.timetable_synced:
+                sub.timetable_synced = False
+                sub.save(update_fields=["timetable_synced"])
+            continue
+
         if base_slot:
             base_slot.substitute_teacher = sub.substitute_teacher
             base_slot.save(update_fields=["substitute_teacher"])
@@ -1378,7 +1553,59 @@ class FacultyLeaveAffectedPeriodsView(APIView):
                     }
                 )
 
-        return Response({"periods": periods}, status=status.HTTP_200_OK)
+        other_depts = [
+            {"id": d.id, "name": d.name, "code": d.code}
+            for d in Department.objects.filter(is_active=True).exclude(pk=profile.department_id).order_by("name")
+        ] if profile.department_id else []
+        return Response({"periods": periods, "other_departments": other_depts}, status=status.HTTP_200_OK)
+
+
+class FacultyLeaveCrossDeptTeachersView(APIView):
+    """
+    GET /api/v1/faculty/leaves/cross-department-teachers/?date=YYYY-MM-DD&period=1&department_id=...&leave_request_id=...
+    Returns active external departments and free faculty members in that department for a given slot.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        date_str = request.query_params.get("date")
+        period_raw = request.query_params.get("period")
+        dept_id = request.query_params.get("department_id")
+        exclude_leave_id = request.query_params.get("leave_request_id") or request.query_params.get("exclude_leave_id")
+
+        requester_profile = None
+        if exclude_leave_id and str(exclude_leave_id).isdigit():
+            lr = FacultyLeaveRequest.objects.select_related("requester__department").filter(pk=int(exclude_leave_id)).first()
+            if lr:
+                requester_profile = lr.requester
+        if not requester_profile:
+            requester_profile = _get_teacher_profile(request.user)
+        if not requester_profile:
+            return Response({"detail": "Active faculty profile not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        try:
+            target_date = dt_date.fromisoformat(str(date_str))
+            period_num = int(period_raw)
+        except (TypeError, ValueError):
+            return Response({"detail": "Valid date (YYYY-MM-DD) and period are required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        other_depts_qs = Department.objects.filter(is_active=True).order_by("name")
+        if requester_profile.department_id:
+            other_depts_qs = other_depts_qs.exclude(pk=requester_profile.department_id)
+        departments = [{"id": d.id, "name": d.name, "code": d.code} for d in other_depts_qs]
+
+        if not dept_id:
+            return Response({"departments": departments, "free_teachers": []}, status=status.HTTP_200_OK)
+
+        free_teachers = _get_free_teachers_for_slot(
+            requester_profile,
+            target_date,
+            period_num,
+            exclude_leave_id=int(exclude_leave_id) if exclude_leave_id and str(exclude_leave_id).isdigit() else None,
+            department_id=dept_id,
+            include_all_departments=True,
+        )
+        return Response({"departments": departments, "free_teachers": free_teachers}, status=status.HTTP_200_OK)
 
 
 class FacultyLeaveRequestsView(APIView):
@@ -1469,27 +1696,6 @@ class FacultyLeaveRequestsView(APIView):
                         status=status.HTTP_400_BAD_REQUEST,
                     )
 
-                sub_teacher = None
-                sub_teacher_id = item.get("substitute_teacher_id")
-                if sub_teacher_id:
-                    free_ids = {
-                        t["id"] for t in _get_free_teachers_for_slot(profile, sub_date, period_num, exclude_leave_id=lr.id)
-                    }
-                    if int(sub_teacher_id) not in free_ids:
-                        transaction.set_rollback(True)
-                        return Response(
-                            {
-                                "detail": (
-                                    f"Selected substitute is not free on {sub_date.isoformat()} "
-                                    f"Period {period_num}."
-                                )
-                            },
-                            status=status.HTTP_400_BAD_REQUEST,
-                        )
-                    sub_teacher = get_object_or_404(
-                        TeacherProfile, pk=int(sub_teacher_id), is_active=True
-                    )
-
                 base_slot = _find_matching_base_slot(profile, sub_date, period_num, item.get("class_name") or "")
                 resolved_sub_name = item.get("subject_name") or (
                     base_slot.teacher_assignment.subject.name
@@ -1500,7 +1706,7 @@ class FacultyLeaveRequestsView(APIView):
                     str(base_slot.academic_class) if base_slot and base_slot.academic_class else ""
                 )
 
-                FacultyLeaveSubstitution.objects.update_or_create(
+                sub_obj, _ = FacultyLeaveSubstitution.objects.update_or_create(
                     leave_request=lr,
                     date=sub_date,
                     period=period_num,
@@ -1508,9 +1714,12 @@ class FacultyLeaveRequestsView(APIView):
                         "slot_key": item.get("slot_key") or f"{sub_date.isoformat()}-P{period_num}",
                         "subject_name": resolved_sub_name,
                         "class_name": resolved_cls_name,
-                        "substitute_teacher": sub_teacher,
                     },
                 )
+                err_resp = _assign_substitute_on_row(lr, sub_obj, item.get("substitute_teacher_id"), request.user)
+                if err_resp is not None:
+                    transaction.set_rollback(True)
+                    return err_resp
 
             if profile.department_id:
                 requester_name = request.user.get_full_name() or request.user.username
@@ -1596,31 +1805,10 @@ class FacultyLeaveHodActionView(APIView):
                     if not sub:
                         continue
 
-                    new_teacher_id = item.get("substitute_teacher_id")
-                    if new_teacher_id in [None, "", "none"]:
-                        sub.substitute_teacher = None
-                    else:
-                        free_ids = {
-                            t["id"]
-                            for t in _get_free_teachers_for_slot(
-                                lr.requester, sub.date, sub.period, exclude_leave_id=lr.id
-                            )
-                        }
-                        if int(new_teacher_id) != sub.substitute_teacher_id and int(new_teacher_id) not in free_ids:
-                            transaction.set_rollback(True)
-                            return Response(
-                                {
-                                    "detail": (
-                                        f"Selected substitute is not free on {sub.date.isoformat()} "
-                                        f"Period {sub.period}."
-                                    )
-                                },
-                                status=status.HTTP_400_BAD_REQUEST,
-                            )
-                        sub.substitute_teacher = get_object_or_404(
-                            TeacherProfile, pk=int(new_teacher_id), is_active=True
-                        )
-                    sub.save()
+                    err_resp = _assign_substitute_on_row(lr, sub, item.get("substitute_teacher_id"), request.user)
+                    if err_resp is not None:
+                        transaction.set_rollback(True)
+                        return err_resp
 
             lr.hod_status = ApprovalStatusChoices.APPROVED
             lr.principal_status = ApprovalStatusChoices.PENDING
@@ -1975,31 +2163,10 @@ class FacultyLeaveSubstitutionsUpdateView(APIView):
                 if not sub:
                     continue
 
-                new_teacher_id = item.get("substitute_teacher_id")
-                if new_teacher_id in [None, "", "none"]:
-                    sub.substitute_teacher = None
-                else:
-                    free_ids = {
-                        t["id"]
-                        for t in _get_free_teachers_for_slot(
-                            lr.requester, sub.date, sub.period, exclude_leave_id=lr.id
-                        )
-                    }
-                    if int(new_teacher_id) != sub.substitute_teacher_id and int(new_teacher_id) not in free_ids:
-                        transaction.set_rollback(True)
-                        return Response(
-                            {
-                                "detail": (
-                                    f"Selected substitute is not available on {sub.date.isoformat()} "
-                                    f"Period {sub.period}."
-                                )
-                            },
-                            status=status.HTTP_400_BAD_REQUEST,
-                        )
-                    sub.substitute_teacher = get_object_or_404(
-                        TeacherProfile, pk=int(new_teacher_id), is_active=True
-                    )
-                sub.save()
+                err_resp = _assign_substitute_on_row(lr, sub, item.get("substitute_teacher_id"), request.user)
+                if err_resp is not None:
+                    transaction.set_rollback(True)
+                    return err_resp
 
             # If leave was already approved by HOD, re-sync timetable slots & notify substitutes immediately
             if lr.hod_status == ApprovalStatusChoices.APPROVED:
@@ -2173,13 +2340,22 @@ class FacultySubstitutionListView(APIView):
                 "leave_request__requester__department",
                 "substitute_teacher__user",
                 "substitute_teacher__department",
+                "target_department",
             )
             .order_by("-date", "period", "-id")
         )
 
         if req_scope == "SUBJECT_TEACHER":
             if profile:
-                subs_qs = subs_qs.filter(Q(substitute_teacher=profile) | Q(leave_request__requester=profile))
+                # Only surface active/approved received substitutions for the substitute faculty;
+                # requester still sees their Draft/Pending cross-dept sent substitutions.
+                subs_qs = subs_qs.filter(
+                    Q(
+                        substitute_teacher=profile,
+                        substitution_status=FacultyLeaveSubstitution.SubstitutionStatusChoices.ACTIVE,
+                    )
+                    | Q(leave_request__requester=profile)
+                )
             else:
                 subs_qs = subs_qs.none()
         elif req_scope == "HOD" and not is_admin:
@@ -2338,9 +2514,13 @@ class FacultySubstitutionListView(APIView):
             is_received = bool(profile and sub.substitute_teacher_id == profile.id)
             is_sent = bool(profile and lr.requester_id == profile.id)
 
-            # Exclude rejected leaves from a substitute teacher's Received duties
+            # Exclude rejected leaves and unapproved DRAFT cross-dept requests from Received duties
             if req_scope == "SUBJECT_TEACHER" and is_received and not is_sent:
-                if lr.hod_status == ApprovalStatusChoices.REJECTED or lr.principal_status == ApprovalStatusChoices.REJECTED:
+                if (
+                    lr.hod_status == ApprovalStatusChoices.REJECTED
+                    or lr.principal_status == ApprovalStatusChoices.REJECTED
+                    or sub.substitution_status != FacultyLeaveSubstitution.SubstitutionStatusChoices.ACTIVE
+                ):
                     continue
 
             seen_sub_ids.add(sub.id)
@@ -2375,13 +2555,21 @@ class FacultySubstitutionListView(APIView):
                 if search_param not in haystack:
                     continue
 
-            if lr.hod_status == ApprovalStatusChoices.REJECTED or lr.principal_status == ApprovalStatusChoices.REJECTED:
+            if lr.hod_status == ApprovalStatusChoices.REJECTED or lr.principal_status == ApprovalStatusChoices.REJECTED or sub.substitution_status == FacultyLeaveSubstitution.SubstitutionStatusChoices.REJECTED:
                 status_label = "Rejected"
+            elif sub.is_cross_department and sub.substitution_status == FacultyLeaveSubstitution.SubstitutionStatusChoices.DRAFT:
+                status_label = "Draft"
             elif lr.hod_status == ApprovalStatusChoices.APPROVED:
                 status_label = "Approved"
             else:
                 status_label = "Pending"
 
+            sub_dept = getattr(sub.substitute_teacher, "department", None) if sub.substitute_teacher else None
+            can_modify_sub = bool(
+                req_scope == "HOD"
+                and (is_admin or (req_dept and req_dept.id in hod_dept_ids))
+                and lr.hod_status != ApprovalStatusChoices.REJECTED
+            )
             item_dict = {
                 "id": sub.id,
                 "leave_request_id": lr.id,
@@ -2406,6 +2594,20 @@ class FacultySubstitutionListView(APIView):
                 "absent_faculty_name": absent_faculty_name,
                 "substitute_teacher_id": sub.substitute_teacher_id,
                 "substitute_teacher_name": sub_teacher_name,
+                "substitute_department_id": sub.substitute_teacher.department_id if sub.substitute_teacher else None,
+                "substitute_department_name": sub_dept.name if sub_dept else "",
+                "is_cross_department": bool(sub.is_cross_department),
+                "target_department_id": sub.target_department_id,
+                "target_department_name": sub.target_department.name if sub.target_department else "",
+                "substitution_status": sub.substitution_status,
+                "target_hod_status": sub.target_hod_status,
+                "can_modify": can_modify_sub,
+                "can_approve_target": bool(
+                    req_scope == "HOD"
+                    and sub.is_cross_department
+                    and sub.target_hod_status == ApprovalStatusChoices.PENDING
+                    and (is_admin or (sub.target_department_id in hod_dept_ids))
+                ),
                 "subject_name": resolved_sub_name,
                 "subject_code": resolved_sub_code,
                 "hod_status": lr.hod_status,
@@ -2474,10 +2676,13 @@ class FacultySubstitutionListView(APIView):
                 for tp in fac_list
             ]
 
-        if req_scope == "PRINCIPAL":
+        if req_scope in ("PRINCIPAL", "HOD"):
+            dept_qs = Department.objects.filter(is_active=True).order_by("name")
+            if req_scope == "HOD" and not is_admin:
+                dept_qs = dept_qs.exclude(id__in=hod_dept_ids)
             payload["departments"] = [
                 {"id": d.id, "name": d.name, "code": d.code}
-                for d in Department.objects.filter(is_active=True).order_by("name")
+                for d in dept_qs
             ]
 
         if req_scope == "CLASS_TEACHER":

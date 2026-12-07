@@ -57,19 +57,15 @@ export default function SecondLanguageHodView({
 
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs">
           <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-            <span>MDC &amp; Language Students</span>
+            <span>Total Students</span>
             <GraduationCap className="w-4 h-4 text-[#107b70]" />
           </div>
           <p className="text-2xl font-black text-slate-900 mt-1.5">
             {loading ? '—' : studentCount}
           </p>
-          <button
-            type="button"
-            onClick={() => navigate('/hod/inter-dept-students')}
-            className="mt-1 text-xs font-bold text-[#085447] hover:underline cursor-pointer inline-block"
-          >
-            View Minor / MDC &amp; Attendance &rarr;
-          </button>
+          <p className="text-[11px] text-slate-400 mt-1">
+            Registered in Sem 1–2 Language &amp; Sem 3 MDC offerings
+          </p>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs">
@@ -85,7 +81,7 @@ export default function SecondLanguageHodView({
             Open Sharing Allocation &rarr;
           </button>
           <p className="text-[11px] text-slate-400 mt-1">
-            Assign &amp; approve shared faculty across cohorts
+            Assign &amp; route shared faculty across cohorts
           </p>
         </div>
 
@@ -105,7 +101,7 @@ export default function SecondLanguageHodView({
         <div className="space-y-1.5 min-w-0">
           <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-[#107b70] uppercase tracking-wider">
             <Calendar className="w-3.5 h-3.5" />
-            <span>Admin-Enabled Batches &amp; Semesters</span>
+            <span>Admin-Enabled Batches &amp; Semesters (Sem 1–3 Scope)</span>
           </div>
           {loading ? (
             <p className="text-xs text-slate-400">Syncing active semesters...</p>
@@ -122,7 +118,7 @@ export default function SecondLanguageHodView({
                 >
                   <span>{g.name}:</span>
                   <span className="text-emerald-800">
-                    {(g.enabled_semesters || []).map((s) => `Sem ${s}`).join(', ') || '—'}
+                    {(g.enabled_semesters || []).filter((s) => Number(s) <= 3).map((s) => `Sem ${s}`).join(', ') || '—'}
                   </span>
                 </span>
               ))}
@@ -131,6 +127,20 @@ export default function SecondLanguageHodView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => navigate('/hod/pending-approvals')}
+            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 transition cursor-pointer"
+          >
+            Pending Approvals ({crossDeptCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/hod/timetable')}
+            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 transition cursor-pointer"
+          >
+            Timetable (Sem 1–3)
+          </button>
           <button
             type="button"
             onClick={() => navigate('/hod/college-basket')}

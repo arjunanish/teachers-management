@@ -259,5 +259,154 @@ class DigitalLogBookEntry(models.Model):
     def __str__(self):
         return f"Log #{self.id} | {self.log_date} P{self.period_number} | {self.subject.code if self.subject else ''}"
 
+
+class MovementRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        APPROVED = 'APPROVED', 'Approved'
+        REJECTED = 'REJECTED', 'Rejected'
+
+    student = models.ForeignKey(
+        'students.StudentMaster',
+        on_delete=models.CASCADE,
+        related_name='movement_requests'
+    )
+    enrollment = models.ForeignKey(
+        StudentAcademicEnrollment,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='movement_requests'
+    )
+    department = models.ForeignKey(
+        'academics.Department',
+        on_delete=models.PROTECT,
+        related_name='movement_requests'
+    )
+    academic_class = models.ForeignKey(
+        'academics.AcademicClass',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='movement_requests'
+    )
+    semester_number = models.PositiveSmallIntegerField(null=True, blank=True)
+    movement_date = models.DateField()
+    exit_time = models.TimeField()
+    return_time_or_session = models.CharField(
+        max_length=80,
+        help_text="Expected return time (e.g., 02:30 PM) or session (e.g., Half-day (AN), Half-day (FN))"
+    )
+    reason = models.TextField()
+    status = models.CharField(
+        max_length=15,
+        choices=Status.choices,
+        default=Status.PENDING
+    )
+    allow_department_fallback = models.BooleanField(
+        default=False,
+        help_text="Allows own-department faculty to approve/reject alongside Class Teacher and HOD"
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='created_movement_requests'
+    )
+    created_by_role = models.CharField(max_length=30, blank=True, default='')
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reviewed_movement_requests'
+    )
+    approved_by_role = models.CharField(max_length=40, blank=True, default='')
+    approved_at = models.DateTimeField(null=True, blank=True)
+    approval_remarks = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-movement_date', '-exit_time', '-id']
+        verbose_name = 'Movement Request'
+        verbose_name_plural = 'Movement Requests'
+
     def __str__(self):
-        return f"{self.enrollment.roll_number} - {self.status}"
+        return f"Movement #{self.id} | {self.student_id} | {self.movement_date} ({self.status})"
+
+
+class LateRecord(models.Model):
+    attendance_record = models.OneToOneField(
+        AttendanceRecord,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='late_log'
+    )
+    attendance_session = models.ForeignKey(
+        AttendanceSession,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='late_logs'
+    )
+    student = models.ForeignKey(
+        'students.StudentMaster',
+        on_delete=models.CASCADE,
+        related_name='late_records'
+    )
+    enrollment = models.ForeignKey(
+        StudentAcademicEnrollment,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='late_records'
+    )
+    department = models.ForeignKey(
+        'academics.Department',
+        on_delete=models.PROTECT,
+        related_name='late_records'
+    )
+    academic_class = models.ForeignKey(
+        'academics.AcademicClass',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='late_records'
+    )
+    semester_number = models.PositiveSmallIntegerField(null=True, blank=True)
+    late_date = models.DateField()
+    arrival_time = models.TimeField(null=True, blank=True)
+    late_duration_minutes = models.PositiveIntegerField(null=True, blank=True)
+    period_number = models.PositiveSmallIntegerField(null=True, blank=True)
+    subject = models.ForeignKey(
+        'academics.Subject',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='late_records'
+    )
+    source_type = models.CharField(
+        max_length=20,
+        choices=AttendanceSession.SessionType.choices,
+        default=AttendanceSession.SessionType.CLASS_DAILY
+    )
+    logged_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='logged_late_records'
+    )
+    remarks = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-late_date', '-arrival_time', '-id']
+        verbose_name = 'Late Record'
+        verbose_name_plural = 'Late Records'
+
+    def __str__(self):
+        return f"Late #{self.id} | {self.student_id} | {self.late_date}"

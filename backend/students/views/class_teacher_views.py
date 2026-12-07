@@ -27,30 +27,39 @@ from ..models import (
 from .utils import get_grading_mark_model
 
 
-def get_batch_enabled_semesters(academic_class):
+def get_batch_enabled_semesters(academic_class, role_key='CLASS_TEACHER'):
     """
     Returns sorted list of Admin-enabled semester numbers for the entire batch
-    (across all year_number AcademicClass records of the same course & academic_year).
+    (across all non-archived year_number AcademicClass records of the same course & academic_year).
     """
     if not academic_class:
         return []
-    batch_classes = AcademicClass.objects.filter(
-        course_id=academic_class.course_id,
-        academic_year_id=academic_class.academic_year_id,
-        is_active=True
+    from common.utils import get_admin_enabled_semesters_for_class
+    batch_classes = list(
+        AcademicClass.objects.filter(
+            course_id=academic_class.course_id,
+            academic_year_id=academic_class.academic_year_id,
+            is_active=True,
+            academic_year__is_archived=False,
+        )
     )
     sems = set()
+    has_explicit_governance = False
     for cls in batch_classes:
-        if isinstance(cls.active_semesters, list) and len(cls.active_semesters) > 0:
-            for s in cls.active_semesters:
-                if str(s).isdigit():
-                    sems.add(int(s))
-        elif cls.active_semester:
-            sems.add(int(cls.active_semester))
-    if not sems and academic_class.active_semester:
-        sems.add(int(academic_class.active_semester))
-    if not sems and academic_class.year_number:
-        sems.add(academic_class.year_number * 2 - 1)
+        if (
+            isinstance(getattr(cls, 'active_semesters', None), list)
+            or cls.active_semester is not None
+            or isinstance((getattr(cls, 'portal_sync_config', None) or {}).get('semester_roles'), dict)
+        ):
+            has_explicit_governance = True
+        for sem in get_admin_enabled_semesters_for_class(cls, role_key=role_key):
+            sems.add(int(sem))
+
+    if not sems and not has_explicit_governance:
+        if academic_class.active_semester:
+            sems.add(int(academic_class.active_semester))
+        elif academic_class.year_number:
+            sems.add(academic_class.year_number * 2 - 1)
     return sorted(sems)
 
 
@@ -201,15 +210,20 @@ class ClassTeacherRosterView(APIView):
                 "results": []
             }, status=status.HTTP_200_OK)
 
-        enabled_sems = get_batch_enabled_semesters(active_class)
+        enabled_sems = get_batch_enabled_semesters(active_class, role_key='CLASS_TEACHER')
         populated_sems = get_populated_semesters_for_batch(active_class)
 
-        if requested_sem:
-            effective_sem = requested_sem
+        if requested_sem and (not enabled_sems or int(requested_sem) in enabled_sems):
+            effective_sem = int(requested_sem)
+        elif requested_sem:
+            effective_sem = int(requested_sem)
+        elif enabled_sems:
+            if active_class.active_semester and int(active_class.active_semester) in enabled_sems:
+                effective_sem = int(active_class.active_semester)
+            else:
+                effective_sem = enabled_sems[-1]
         elif active_class.active_semester:
             effective_sem = int(active_class.active_semester)
-        elif enabled_sems:
-            effective_sem = enabled_sems[-1]
         else:
             effective_sem = (active_class.year_number * 2 - 1) if active_class.year_number else 1
 
@@ -301,7 +315,7 @@ class ClassTeacherRosterView(APIView):
         ).first()
         total_basket_papers = (
             CourseBasketItem.objects.filter(course_basket=basket, is_active=True).count()
-            if basket else 6
+            if basket else 0
         )
 
         reg_stats = (
@@ -485,6 +499,7 @@ class ClassTeacherRosterView(APIView):
             "year_number": sem_academic_class.year_number,
             "active_semester": effective_sem,
             "enabled_semesters": enabled_sems,
+            "semesters_available": enabled_sems,
             "populated_semesters": sorted(list(populated_sems)),
             "pending_import_semesters": pending_import_sems,
             "has_pending_imports": len(pending_import_sems) > 0,

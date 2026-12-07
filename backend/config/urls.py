@@ -3,6 +3,7 @@ URL configuration for config project.
 """
 from django.contrib import admin
 from django.urls import path, include
+from attendance.views import ParentLateMovementView
 from config.routers import NoSuffixRouter
 from rest_framework.routers import DefaultRouter
 from accounts.views import (
@@ -29,6 +30,7 @@ urlpatterns = [
     path('api/v1/academics/', include('academics.urls')),
     path('api/v1/faculty/', include('faculty.urls')),
     path('api/v1/attendance/', include('attendance.urls')),
+    path('api/v1/parent/late-movement/', ParentLateMovementView.as_view(), name='parent-late-movement-root'),
     path('api/v1/students/', include('students.urls')),
     path('api/v1/grading/', include('grading.urls')),
     path('api/v1/marks/', include('grading.urls')),

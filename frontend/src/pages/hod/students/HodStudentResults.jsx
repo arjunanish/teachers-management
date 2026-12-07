@@ -76,7 +76,7 @@ export default function HodStudentResults() {
         const filteredBaskets = rawBaskets.filter((b) => {
           const bName = b.admission_batch || b.academic_year_name;
           if (!bName || bName === 'College Level') return false;
-          if (allowedPairs.size > 0) {
+          if (govList.length > 0) {
             return allowedPairs.has(`${bName}::${Number(b.semester_number)}`);
           }
           return true;

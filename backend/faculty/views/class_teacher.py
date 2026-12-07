@@ -240,7 +240,7 @@ class TeacherPendingApprovalsView(APIView):
             },
             "class_info": {
                 "name": class_label,
-                "academic_year": "2026-27"
+                "academic_year": ct_class.academic_year.name if (ct_class and ct_class.academic_year) else ""
             },
             "pending_approvals": pending_approvals,
             "approval_history": approval_history,

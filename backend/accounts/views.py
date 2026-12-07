@@ -100,12 +100,36 @@ def _execute_hod_assignment_atomic(department, candidate_user, actor_user):
             target_departments.append(extra_d)
 
     with transaction.atomic():
-        # Activate candidate user account
+        # Activate candidate user account and promote Teacher -> HOD if appointed directly
+        if candidate_user.role == CustomUser.Role.TEACHER:
+            candidate_user.role = CustomUser.Role.HOD
         candidate_user.account_status = CustomUser.AccountStatus.ACTIVE
         candidate_user.is_active = True
         candidate_user.approved_by = actor_user
         candidate_user.approval_date = timezone.now()
-        candidate_user.save(update_fields=['account_status', 'is_active', 'approved_by', 'approval_date', 'updated_at'])
+        if not dept_info['is_english_department'] or not candidate_user.requested_department_id:
+            candidate_user.requested_department = department
+        candidate_user.save(
+            update_fields=[
+                'role', 'account_status', 'is_active',
+                'approved_by', 'approval_date', 'requested_department', 'updated_at'
+            ]
+        )
+
+        # Keep non-English HOD accounts strictly 1-to-1 with a single department
+        target_dept_ids = [d.id for d in target_departments]
+        if not dept_info['is_english_department']:
+            prior_other_tenures = DepartmentHODAssignment.objects.select_for_update().filter(
+                hod=candidate_user,
+                is_active=True,
+            ).exclude(department_id__in=target_dept_ids)
+            for prev_tenure in prior_other_tenures:
+                prev_tenure.is_active = False
+                prev_tenure.end_date = today
+                prev_tenure.save(update_fields=['is_active', 'end_date', 'updated_at'])
+                if prev_tenure.department and getattr(prev_tenure.department, 'hod_id', None) == candidate_user.id:
+                    prev_tenure.department.hod = None
+                    prev_tenure.department.save(update_fields=['hod', 'updated_at'])
 
         primary_assignment = None
         for idx, target_dept in enumerate(target_departments):
@@ -146,7 +170,8 @@ def _execute_hod_assignment_atomic(department, candidate_user, actor_user):
             department.save(update_fields=['is_language_department', 'updated_at'])
 
         if dept_info['is_language_department'] or any(getattr(d, 'is_language_department', False) for d in target_departments):
-            from academics.views.utils import sync_language_departments_with_admin_semesters
+            from academics.views.utils import ensure_language_department_courses, sync_language_departments_with_admin_semesters
+            ensure_language_department_courses(departments=target_departments)
             sync_language_departments_with_admin_semesters(departments=target_departments)
 
         # Ensure candidate HOD has an active TeacherProfile (direct HOD + Subject Teacher link)
@@ -194,10 +219,77 @@ def _execute_hod_assignment_atomic(department, candidate_user, actor_user):
     return primary_assignment
 
 
+def _roll_sort_key(roll_val, adm_val, name_val):
+    raw = str(roll_val or adm_val or "").strip()
+    import re
+    parts = [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r'(\d+)', raw) if tok]
+    return (0 if parts else 1, [(0, p) if isinstance(p, int) else (1, p) for p in parts], (name_val or "").lower())
+
+
+def _get_department_student_count(dept):
+    from students.models import StudentSubjectEnrollment
+    from common.utils import classify_language_department
+
+    direct_count = (
+        StudentMaster.objects.filter(
+            Q(department=dept)
+            | Q(course__department=dept)
+            | Q(enrollments__academic_class__course__department=dept, enrollments__status__in=['ENROLLED', 'ACTIVE'])
+        )
+        .exclude(academic_status__in=[StudentMaster.AcademicStatus.DISCONTINUED, StudentMaster.AcademicStatus.ALUMNI])
+        .distinct()
+        .count()
+    )
+    if direct_count > 0:
+        return direct_count
+
+    lang_meta = classify_language_department(dept)
+    if lang_meta.get('is_second_language_department') or lang_meta.get('is_language_department'):
+        return (
+            StudentSubjectEnrollment.objects.filter(
+                course_basket_item__subject__course__department=dept,
+                status__in=['REGISTERED', 'ENROLLED', 'ACTIVE'],
+            )
+            .values('student_academic_enrollment__student_id')
+            .distinct()
+            .count()
+        )
+    return 0
+
+
+def _resolve_batch_class_teacher(ac):
+    from faculty.models import ClassTeacherAssignment
+
+    cta = (
+        ClassTeacherAssignment.objects.filter(academic_class=ac)
+        .select_related('faculty__teacher_profile')
+        .first()
+    )
+    if not cta:
+        cta = (
+            ClassTeacherAssignment.objects.filter(
+                academic_class__course_id=ac.course_id,
+                academic_class__academic_year_id=ac.academic_year_id,
+                academic_class__is_active=True,
+            )
+            .select_related('faculty__teacher_profile')
+            .first()
+        )
+    if cta and cta.faculty:
+        tp = getattr(cta.faculty, 'teacher_profile', None)
+        return cta.faculty, tp
+
+    if ac.class_teacher and ac.class_teacher.user:
+        return ac.class_teacher.user, ac.class_teacher
+    return None, None
+
+
 class PrincipalPortalViewSet(viewsets.ViewSet):
     """
     College Principal Operational Portal ViewSet:
     GET  /api/v1/principal/dashboard/
+    GET  /api/v1/principal/departments/
+    GET  /api/v1/principal/departments/<id>/batches-overview/
     GET  /api/v1/principal/hods/
     GET  /api/v1/principal/pending-hods/
     POST /api/v1/principal/<id>/approve-hod/
@@ -206,6 +298,261 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
     POST /api/v1/principal/hods/approve-and-assign/
     """
     permission_classes = [IsAuthenticated, IsPrincipalOrAdmin]
+
+    @action(detail=False, methods=['get'], url_path='departments')
+    def list_departments(self, request):
+        """
+        GET /api/v1/principal/departments/
+        Returns all active departments with live faculty and student counts.
+        """
+        from common.utils import classify_language_department
+
+        departments = Department.objects.filter(is_active=True).order_by('name')
+        results = []
+        for d in departments:
+            assignment = DepartmentHODAssignment.objects.filter(
+                department=d,
+                is_active=True,
+            ).select_related('hod').first()
+            hod_user = assignment.hod if assignment else getattr(d, 'hod', None)
+            lang_meta = classify_language_department(d)
+            results.append({
+                "id": d.id,
+                "department_id": d.id,
+                "name": d.name,
+                "department_name": d.name,
+                "code": d.code,
+                "department_code": d.code,
+                "is_language_department": lang_meta['is_language_department'],
+                "is_english_department": lang_meta['is_english_department'],
+                "is_second_language_department": lang_meta['is_second_language_department'],
+                "total_teachers": TeacherProfile.objects.filter(department=d, is_active=True).count(),
+                "total_students": _get_department_student_count(d),
+                "hod": {
+                    "id": str(hod_user.id),
+                    "full_name": hod_user.get_full_name() or hod_user.username,
+                    "email": hod_user.email,
+                } if hod_user else None,
+            })
+        return Response(results, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path=r'departments/(?P<department_id>\d+)/batches-overview')
+    def department_batches_overview(self, request, department_id=None):
+        """
+        GET /api/v1/principal/departments/<department_id>/batches-overview/
+        Returns currently active/running batches (respecting Admin enabled semesters),
+        each batch's assigned Class Teacher, and all enrolled students with cumulative
+        attendance percentage calculated up to today / latest attendance session.
+        """
+        from attendance.models import AttendanceSession, AttendanceRecord
+        from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
+        from common.utils import classify_language_department, get_admin_enabled_semesters_for_class
+
+        dept = Department.objects.filter(id=department_id, is_active=True).first()
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        today = timezone.localdate()
+        attended_statuses = {'PRESENT', 'LATE', 'EXCUSED'}
+        lang_meta = classify_language_department(dept)
+
+        dept_classes = (
+            AcademicClass.objects.filter(
+                course__department=dept,
+                is_active=True,
+                academic_year__is_archived=False,
+            )
+            .select_related('course', 'academic_year', 'class_teacher__user')
+            .order_by('course__name', 'year_number', '-academic_year__start_date')
+        )
+
+        batches = []
+        for ac in dept_classes:
+            enabled_sems = get_admin_enabled_semesters_for_class(ac)
+            if not enabled_sems:
+                continue
+
+            active_sem = (
+                int(ac.active_semester)
+                if (ac.active_semester and int(ac.active_semester) in enabled_sems)
+                else max(enabled_sems)
+            )
+            year_label = ac.get_year_number_display()
+            semester_label = (
+                f"Sem {active_sem}"
+                if len(enabled_sems) == 1
+                else f"Sem {active_sem} (Active: S{', S'.join(str(s) for s in enabled_sems)})"
+            )
+            batch_label = f"{ac.course.code} · {ac.academic_year.name} · {year_label}"
+
+            ct_user, ct_profile = _resolve_batch_class_teacher(ac)
+            ct_name = (ct_user.get_full_name() or ct_user.username) if ct_user else "Not Assigned"
+            ct_email = (ct_user.email or "") if ct_user else ""
+            ct_payload = {
+                "id": str(ct_user.id),
+                "teacher_profile_id": ct_profile.id if ct_profile else None,
+                "full_name": ct_name,
+                "name": ct_name,
+                "username": ct_user.username,
+                "email": ct_email,
+            } if ct_user else None
+
+            raw_enrs = list(
+                StudentAcademicEnrollment.objects.filter(
+                    academic_class=ac,
+                    status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
+                )
+                .select_related('student__user')
+            )
+            # Deduplicate by student_id cleanly
+            enrs_by_student = {}
+            for enr in raw_enrs:
+                if enr.student_id and enr.student_id not in enrs_by_student:
+                    enrs_by_student[enr.student_id] = enr
+            enrs = list(enrs_by_student.values())
+
+            is_taught_lang_mode = False
+            if not enrs and (lang_meta.get('is_second_language_department') or lang_meta.get('is_language_department')):
+                # For Second Language / shared Language departments without direct cohort students,
+                # gather distinct enrolled students taking this department's subjects in enabled semesters.
+                subj_enrs = list(
+                    StudentSubjectEnrollment.objects.filter(
+                        course_basket_item__subject__course__department=dept,
+                        course_basket_item__course_basket__semester_number__in=enabled_sems,
+                        student_academic_enrollment__academic_class__academic_year_id=ac.academic_year_id,
+                        status__in=['REGISTERED', 'ENROLLED', 'ACTIVE'],
+                    )
+                    .select_related('student_academic_enrollment__student__user')
+                )
+                for se in subj_enrs:
+                    sae = se.student_academic_enrollment
+                    if sae and sae.student_id and sae.student_id not in enrs_by_student:
+                        enrs_by_student[sae.student_id] = sae
+                enrs = list(enrs_by_student.values())
+                is_taught_lang_mode = bool(enrs)
+
+            enr_ids = [e.id for e in enrs]
+            base_sessions_q = (
+                Q(academic_class=ac)
+                | Q(assignment__academic_class=ac)
+                | Q(timetable_slot__academic_class=ac)
+            )
+            if is_taught_lang_mode:
+                base_sessions_q |= (
+                    Q(assignment__subject__course__department=dept, assignment__academic_class__academic_year_id=ac.academic_year_id)
+                )
+
+            all_past_sessions = AttendanceSession.objects.filter(
+                base_sessions_q,
+                session_date__lte=today,
+            ).distinct()
+
+            # Prefer daily sessions scoped to active/enabled semesters, then all daily sessions, then subject lectures.
+            sem_tag_q = Q()
+            for s in enabled_sems:
+                sem_tag_q |= Q(remarks__contains=f"[SEM:{s}]")
+            odd_sem_for_year = (ac.year_number * 2 - 1) if ac.year_number else 1
+
+            daily_qs = all_past_sessions.filter(session_type=AttendanceSession.SessionType.CLASS_DAILY)
+            if not is_taught_lang_mode and daily_qs.exists():
+                sem_daily_q = Q(remarks__contains=f"[SEM:{active_sem}]") | sem_tag_q
+                if active_sem == odd_sem_for_year:
+                    sem_daily_q |= ~Q(remarks__contains="[SEM:")
+                filtered_daily = daily_qs.filter(sem_daily_q)
+                chosen_sessions = filtered_daily if filtered_daily.exists() else daily_qs
+            else:
+                lect_qs = all_past_sessions.filter(session_type=AttendanceSession.SessionType.SUBJECT_LECTURE)
+                sem_lect_qs = lect_qs.filter(
+                    Q(assignment__subject__semester_number__in=enabled_sems)
+                    | Q(assignment__course_basket_item__course_basket__semester_number__in=enabled_sems)
+                )
+                chosen_sessions = sem_lect_qs if sem_lect_qs.exists() else lect_qs
+
+            latest_dt = chosen_sessions.order_by('-session_date').values_list('session_date', flat=True).first()
+            as_on_date = (latest_dt or today).isoformat()
+
+            stats_map = {}
+            if enr_ids and chosen_sessions.exists():
+                recs = AttendanceRecord.objects.filter(
+                    session__in=chosen_sessions,
+                    enrollment_id__in=enr_ids,
+                ).values('enrollment_id', 'status')
+                for r in recs:
+                    eid = r['enrollment_id']
+                    entry = stats_map.setdefault(eid, {'present': 0, 'total': 0})
+                    entry['total'] += 1
+                    if str(r['status']).upper() in attended_statuses:
+                        entry['present'] += 1
+
+            enrs.sort(
+                key=lambda e: _roll_sort_key(
+                    e.roll_number,
+                    e.student.register_number or e.student.admission_number,
+                    (e.student.user.get_full_name() or e.student.user.username) if e.student and e.student.user else "",
+                )
+            )
+
+            student_rows = []
+            pct_sum = 0.0
+            pct_count = 0
+            for e in enrs:
+                st = e.student
+                su = st.user if st else None
+                full_name = (su.get_full_name() or su.username) if su else "Student"
+                st_stat = stats_map.get(e.id, {'present': 0, 'total': 0})
+                p_days = st_stat['present']
+                t_days = st_stat['total']
+                pct = round((p_days / t_days) * 100, 1) if t_days > 0 else 0.0
+                if t_days > 0:
+                    pct_sum += pct
+                    pct_count += 1
+                student_rows.append({
+                    "id": str(st.id),
+                    "enrollment_id": e.id,
+                    "full_name": full_name,
+                    "name": full_name,
+                    "roll_number": e.roll_number or st.register_number or st.admission_number or "",
+                    "register_number": st.register_number or "",
+                    "admission_number": st.admission_number or "",
+                    "present_days": p_days,
+                    "total_days": t_days,
+                    "attendance_percentage": pct,
+                })
+
+            avg_pct = round(pct_sum / pct_count, 1) if pct_count > 0 else 0.0
+            batches.append({
+                "id": ac.id,
+                "batch_id": ac.id,
+                "batch_label": batch_label,
+                "name": batch_label,
+                "course_id": ac.course_id,
+                "course_code": ac.course.code,
+                "course_name": ac.course.name,
+                "academic_year": ac.academic_year.name if ac.academic_year else "",
+                "year_number": ac.year_number,
+                "year_label": year_label,
+                "semester_number": active_sem,
+                "enabled_semesters": enabled_sems,
+                "semester_label": semester_label,
+                "total_students": len(student_rows),
+                "class_teacher_id": str(ct_user.id) if ct_user else None,
+                "class_teacher_name": ct_name,
+                "class_teacher_email": ct_email,
+                "class_teacher": ct_payload,
+                "as_on_date": as_on_date,
+                "average_attendance_percentage": avg_pct,
+                "students": student_rows,
+            })
+
+        return Response({
+            "department": {
+                "id": dept.id,
+                "name": dept.name,
+                "code": dept.code,
+                "total_students": _get_department_student_count(dept),
+            },
+            "batches": batches,
+        }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'], url_path='dashboard')
     def dashboard(self, request):
@@ -273,16 +620,74 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 {"detail": "Unable to aggregate dashboard metrics."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
+    @action(detail=False, methods=['get'], url_path='departments/languages')
+    def language_departments(self, request):
+        """
+        GET /api/v1/principal/departments/languages/
+        Returns all active Other/Second Language departments in PostgreSQL plus
+        standard language presets showing which are already provisioned.
+        """
+        from common.utils import classify_language_department
+
+        active_lang_depts = []
+        by_lang_code = {}
+        for d in Department.objects.filter(is_active=True).order_by('name'):
+            meta = classify_language_department(d)
+            if not meta.get('is_second_language_department'):
+                continue
+            item = {
+                "id": d.id,
+                "name": d.name,
+                "code": d.code,
+                "language_code": meta.get('language_code'),
+                "has_hod": bool(getattr(d, 'hod_id', None) or DepartmentHODAssignment.objects.filter(department=d, is_active=True).exists()),
+            }
+            active_lang_depts.append(item)
+            if meta.get('language_code'):
+                by_lang_code[meta['language_code'].upper()] = item
+
+        preset_specs = [
+            ("Hindi", "HIN"),
+            ("Malayalam", "MAL"),
+            ("Arabic", "ARB"),
+            ("Sanskrit", "SKT"),
+            ("Tamil", "TAM"),
+            ("French", "FRE"),
+            ("German", "GER"),
+            ("Urdu", "URD"),
+        ]
+        presets = []
+        for lang_name, lang_code in preset_specs:
+            matched = by_lang_code.get(lang_code)
+            presets.append({
+                "language": lang_name,
+                "default_name": f"Department of {lang_name}",
+                "default_code": lang_code,
+                "exists": bool(matched),
+                "department_id": matched["id"] if matched else None,
+            })
+
+        return Response({
+            "language_departments": active_lang_depts,
+            "presets": presets,
+        }, status=status.HTTP_200_OK)
+
     @action(detail=False, methods=['post'], url_path='departments/add')
     def add_department(self, request):
         """
         POST /api/v1/principal/departments/add/
-        Payload: { "name": "...", "code": "...", "is_language_department": bool, "department_type": "..." }
+        Payload: { "name": "...", "code": "...", "is_language_department": bool, "department_type": "...", "language_name": "..." }
         """
         from common.utils import classify_language_department, ensure_english_department_streams
 
-        name = request.data.get('name', '').strip()
-        code = request.data.get('code', '').strip().upper()
+        language_name = str(request.data.get('language_name') or '').strip()
+        name = str(request.data.get('name') or '').strip()
+        if not name and language_name:
+            name = language_name if 'department' in language_name.lower() else f"Department of {language_name}"
+        code = str(request.data.get('code') or '').strip().upper()
+        if not code and language_name:
+            clean_alpha = ''.join(ch for ch in language_name.upper() if ch.isalpha())
+            code = clean_alpha[:3] if clean_alpha else ''
         dept_type = str(request.data.get('department_type') or '').strip().upper()
         is_lang_req = bool(request.data.get('is_language_department', False))
 
@@ -298,7 +703,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        is_lang = is_lang_req or dept_type in ('ENGLISH', 'SECOND_LANGUAGE', 'LANGUAGE')
+        is_lang = is_lang_req or dept_type in ('ENGLISH', 'SECOND_LANGUAGE', 'OTHER_LANGUAGE', 'LANGUAGE')
         dept = Department.objects.create(
             name=name,
             code=code,
@@ -315,7 +720,8 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             ensure_english_department_streams(dept)
 
         if dept.is_language_department or cls_info['is_language_department']:
-            from academics.views.utils import sync_language_departments_with_admin_semesters
+            from academics.views.utils import ensure_language_department_courses, sync_language_departments_with_admin_semesters
+            ensure_language_department_courses(departments=[dept])
             sync_language_departments_with_admin_semesters(departments=[dept])
 
         AuditLog.objects.create(
@@ -373,8 +779,8 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                         "account_status": getattr(hod_user, 'account_status', 'ACTIVE'),
                     }
 
-                faculty_count = TeacherProfile.objects.filter(department=d).count()
-                student_count = StudentMaster.objects.filter(department=d).count()
+                faculty_count = TeacherProfile.objects.filter(department=d, is_active=True).count()
+                student_count = _get_department_student_count(d)
                 dept_courses = list(Course.objects.filter(department=d, is_active=True).values('id', 'code', 'name'))
                 from common.utils import classify_language_department
                 lang_meta = classify_language_department(d)
@@ -401,9 +807,30 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             ).select_related('requested_department').order_by('-created_at')
             pending_serializer = PendingHODApprovalSerializer(pending_hods, many=True)
 
+            # Active faculty + pending/unassigned HOD users available for direct Principal appointment
+            candidates_qs = CustomUser.objects.filter(
+                role__in=[CustomUser.Role.HOD, CustomUser.Role.TEACHER],
+                account_status__in=[CustomUser.AccountStatus.PENDING, CustomUser.AccountStatus.ACTIVE],
+            ).select_related('requested_department', 'teacher_profile__department').order_by('first_name', 'last_name', 'username')
+            assignable_candidates = []
+            for cu in candidates_qs:
+                tp = getattr(cu, 'teacher_profile', None)
+                curr_dept = getattr(tp, 'department', None) or cu.requested_department
+                assignable_candidates.append({
+                    "id": str(cu.id),
+                    "username": cu.username,
+                    "full_name": cu.get_full_name() or cu.username,
+                    "email": cu.email,
+                    "role": cu.role,
+                    "account_status": cu.account_status,
+                    "department_id": curr_dept.id if curr_dept else None,
+                    "department_name": curr_dept.name if curr_dept else "",
+                })
+
             return Response({
                 "departments": data,
-                "pending_hod_applications": pending_serializer.data
+                "pending_hod_applications": pending_serializer.data,
+                "assignable_candidates": assignable_candidates,
             }, status=status.HTTP_200_OK)
 
         except Exception as e:
@@ -457,7 +884,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=['post'], url_path='hods/approve-and-assign')
     def approve_and_assign_hod(self, request):
-        """Alternative route allowing user_id and department_id in payload."""
+        """Appoints and approves a pending HOD or active Faculty member to a department."""
         user_id = request.data.get('user_id')
         dept_id = request.data.get('department_id')
 
@@ -465,15 +892,28 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             return Response({"detail": "user_id and department_id are required."}, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            candidate = CustomUser.objects.get(id=user_id, role=CustomUser.Role.HOD)
+            candidate = CustomUser.objects.get(
+                id=user_id,
+                role__in=[CustomUser.Role.HOD, CustomUser.Role.TEACHER],
+            )
             department = Department.objects.get(id=dept_id, is_active=True)
         except (CustomUser.DoesNotExist, Department.DoesNotExist):
-            return Response({"detail": "HOD candidate or active Department not found."}, status=status.HTTP_404_NOT_FOUND)
+            return Response({"detail": "HOD/Faculty candidate or active Department not found."}, status=status.HTTP_404_NOT_FOUND)
 
         _execute_hod_assignment_atomic(department, candidate, request.user)
+        from common.utils import classify_language_department
+        lang_meta = classify_language_department(department)
+        streams = list(Course.objects.filter(department=department, is_active=True).values('id', 'code', 'name'))
 
         return Response({
-            "message": f"Successfully appointed {candidate.get_full_name() or candidate.username} as HOD of {department.name}."
+            "message": f"Successfully appointed {candidate.get_full_name() or candidate.username} as HOD of {department.name}.",
+            "department": {
+                "id": department.id,
+                "name": department.name,
+                "code": department.code,
+            },
+            "streams": streams,
+            **lang_meta,
         }, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['post'], url_path='hods/remove')

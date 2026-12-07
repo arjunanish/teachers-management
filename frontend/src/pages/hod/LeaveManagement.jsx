@@ -40,6 +40,11 @@ export default function LeaveManagement() {
   const [draftSubs, setDraftSubs] = useState({});
   const [editingLeaveSubs, setEditingLeaveSubs] = useState(() => new Set());
   const [savedLeaveSubs, setSavedLeaveSubs] = useState(() => new Set());
+  const [otherDeptsList, setOtherDeptsList] = useState([]);
+  const [crossModeSubs, setCrossModeSubs] = useState({});
+  const [crossDeptBySub, setCrossDeptBySub] = useState({});
+  const [crossFreeBySub, setCrossFreeBySub] = useState({});
+  const [loadingCrossSub, setLoadingCrossSub] = useState({});
   const [feedback, setFeedback] = useState({ type: '', message: '' });
 
   // Leave quota modal state
@@ -177,6 +182,50 @@ export default function LeaveManagement() {
         [subId]: value === '' ? null : Number(value),
       },
     }));
+  };
+
+  const handleToggleOtherDeptSub = async (lr, sub) => {
+    const next = !crossModeSubs[sub.id];
+    setCrossModeSubs((prev) => ({ ...prev, [sub.id]: next }));
+    if (next && otherDeptsList.length === 0) {
+      try {
+        const res = await subjectTeacherService.getCrossDepartmentFreeTeachers({
+          date: sub.date,
+          period: sub.period,
+          leave_request_id: lr.id,
+        });
+        if (Array.isArray(res?.departments)) setOtherDeptsList(res.departments);
+      } catch {
+        // Ignore if lookup fails; dropdown shows empty state
+      }
+    }
+  };
+
+  const handlePickOtherDeptForSub = async (lr, sub, deptId) => {
+    setCrossDeptBySub((prev) => ({ ...prev, [sub.id]: deptId }));
+    handleSubChange(lr.id, sub.id, '');
+    if (!deptId) {
+      setCrossFreeBySub((prev) => ({ ...prev, [sub.id]: [] }));
+      return;
+    }
+    try {
+      setLoadingCrossSub((prev) => ({ ...prev, [sub.id]: true }));
+      const res = await subjectTeacherService.getCrossDepartmentFreeTeachers({
+        date: sub.date,
+        period: sub.period,
+        department_id: deptId,
+        leave_request_id: lr.id,
+      });
+      if (Array.isArray(res?.departments)) setOtherDeptsList(res.departments);
+      setCrossFreeBySub((prev) => ({
+        ...prev,
+        [sub.id]: Array.isArray(res?.free_teachers) ? res.free_teachers : [],
+      }));
+    } catch {
+      setCrossFreeBySub((prev) => ({ ...prev, [sub.id]: [] }));
+    } finally {
+      setLoadingCrossSub((prev) => ({ ...prev, [sub.id]: false }));
+    }
   };
 
   const persistSubstitutions = async (lr) => {
@@ -658,15 +707,21 @@ export default function LeaveManagement() {
                                 ? draftSubs[lr.id][sub.id] ?? ''
                                 : sub.substitute_teacher_id ?? '';
 
+                            const isCrossActive = Boolean(crossModeSubs[sub.id]);
                             const optionsMap = new Map();
                             if (sub.substitute_teacher_id && sub.teacher_name) {
                               optionsMap.set(sub.substitute_teacher_id, {
                                 id: sub.substitute_teacher_id,
-                                full_name: sub.teacher_name,
+                                full_name: sub.substitute_department_name && sub.is_cross_department
+                                  ? `${sub.teacher_name} (${sub.substitute_department_name})`
+                                  : sub.teacher_name,
                                 context_subjects_label: '',
                               });
                             }
-                            (sub.free_teachers || []).forEach((ft) => {
+                            const poolList = isCrossActive
+                              ? crossFreeBySub[sub.id] || []
+                              : sub.free_teachers || [];
+                            poolList.forEach((ft) => {
                               optionsMap.set(ft.id, ft);
                             });
                             const teacherOptions = Array.from(optionsMap.values());
@@ -693,10 +748,50 @@ export default function LeaveManagement() {
                                 </td>
                                 <td className="py-2.5 px-3">
                                   {lr.hod_status !== 'REJECTED' ? (
-                                    <div className="space-y-1 max-w-[260px]">
+                                    <div className="space-y-1 max-w-[280px]">
+                                      {!isSubsLocked && (
+                                        <div className="flex items-center justify-between gap-1.5">
+                                          <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                            {isCrossActive ? 'Other Department' : 'Own Department'}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            disabled={isBusy}
+                                            onClick={() => handleToggleOtherDeptSub(lr, sub)}
+                                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md border cursor-pointer ${
+                                              isCrossActive
+                                                ? 'bg-teal-50 text-[#085447] border-teal-200'
+                                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:text-[#085447]'
+                                            }`}
+                                          >
+                                            {isCrossActive ? 'Own Dept' : 'Choose Another Department'}
+                                          </button>
+                                        </div>
+                                      )}
+
+                                      {!isSubsLocked && isCrossActive && (
+                                        <select
+                                          value={crossDeptBySub[sub.id] || ''}
+                                          disabled={isBusy}
+                                          onChange={(e) => handlePickOtherDeptForSub(lr, sub, e.target.value)}
+                                          className="w-full px-2.5 py-1.5 rounded-lg border border-teal-200 bg-teal-50/40 text-xs font-semibold text-slate-800 focus:outline-none focus:border-teal-600"
+                                        >
+                                          <option value="">— Select Department —</option>
+                                          {otherDeptsList.map((d) => (
+                                            <option key={d.id} value={String(d.id)}>
+                                              {d.name} ({d.code})
+                                            </option>
+                                          ))}
+                                        </select>
+                                      )}
+
                                       <select
                                         value={selectedVal}
-                                        disabled={isSubsLocked || isBusy}
+                                        disabled={
+                                          isSubsLocked ||
+                                          isBusy ||
+                                          (isCrossActive && (!crossDeptBySub[sub.id] || Boolean(loadingCrossSub[sub.id])))
+                                        }
                                         onChange={(e) =>
                                           handleSubChange(lr.id, sub.id, e.target.value)
                                         }
@@ -706,7 +801,9 @@ export default function LeaveManagement() {
                                             : 'border-slate-300 bg-white text-slate-800 focus:border-teal-600'
                                         }`}
                                       >
-                                        <option value="">— Select Free Teacher —</option>
+                                        <option value="">
+                                          {loadingCrossSub[sub.id] ? 'Loading free faculty...' : '— Select Free Teacher —'}
+                                        </option>
                                         {teacherOptions.map((t) => (
                                           <option key={t.id} value={t.id}>
                                             {t.full_name}
@@ -730,7 +827,15 @@ export default function LeaveManagement() {
                                   )}
                                 </td>
                                 <td className="py-2.5 px-3 whitespace-nowrap">
-                                  {sub.timetable_synced ? (
+                                  {sub.is_cross_department && sub.substitution_status === 'DRAFT' ? (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                      Draft · Pending {sub.target_department_name || 'Target'} HOD
+                                    </span>
+                                  ) : sub.is_cross_department && sub.substitution_status === 'REJECTED' ? (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                                      Declined by Target HOD
+                                    </span>
+                                  ) : sub.timetable_synced ? (
                                     <span className="text-emerald-700 font-bold">Synced</span>
                                   ) : (
                                     <span className="text-slate-400">Pending</span>

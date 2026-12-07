@@ -264,14 +264,40 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
 
     def _get_class_teacher_class_ids(self, user):
         ids = set(
-            AcademicClass.objects.filter(class_teacher__user=user, is_active=True).values_list("id", flat=True)
+            AcademicClass.objects.filter(
+                class_teacher__user=user,
+                is_active=True,
+                academic_year__is_archived=False,
+            ).values_list("id", flat=True)
         )
         ids.update(
             ClassTeacherAssignment.objects.filter(
-                faculty=user, academic_class__is_active=True
+                faculty=user,
+                academic_class__is_active=True,
+                academic_class__academic_year__is_archived=False,
             ).values_list("academic_class_id", flat=True)
         )
         return sorted(ids)
+
+    def _filter_by_admin_enabled_semesters(self, qs, role_key):
+        allowed_pairs = set()
+        class_cache = {}
+        for cid, sem in qs.values_list("academic_class_id", "semester_number").distinct():
+            if not cid or not sem:
+                continue
+            if cid not in class_cache:
+                class_cache[cid] = AcademicClass.objects.filter(id=cid, is_active=True, academic_year__is_archived=False).select_related("academic_year").first()
+            ac = class_cache[cid]
+            if not ac:
+                continue
+            if int(sem) in get_admin_enabled_semesters_for_class(ac, role_key=role_key):
+                allowed_pairs.add((cid, int(sem)))
+        if not allowed_pairs:
+            return qs.none()
+        pair_q = Q()
+        for cid, sem in allowed_pairs:
+            pair_q |= Q(academic_class_id=cid, semester_number=sem)
+        return qs.filter(pair_q).distinct()
 
     def get_queryset(self):
         user = self.request.user
@@ -323,25 +349,36 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
             if user.role == CustomUser.Role.HOD:
                 dept = get_active_hod_department(user, raise_exception=True)
                 dept_class_ids = list(
-                    AcademicClass.objects.filter(course__department=dept, is_active=True).values_list("id", flat=True)
+                    AcademicClass.objects.filter(
+                        course__department=dept,
+                        is_active=True,
+                        academic_year__is_archived=False,
+                    ).values_list("id", flat=True)
                 )
                 ct_class_ids = sorted(set(ct_class_ids) | set(dept_class_ids))
             req_class_id = self.request.query_params.get("academic_class_id")
             if req_class_id and str(req_class_id).isdigit() and int(req_class_id) not in ct_class_ids:
                 raise PermissionDenied("You are not authorized to view log books for this class.")
-            return qs.filter(academic_class_id__in=ct_class_ids).distinct()
+            return self._filter_by_admin_enabled_semesters(
+                qs.filter(academic_class_id__in=ct_class_ids).distinct(),
+                role_key="CLASS_TEACHER",
+            )
 
         if scope == "SUBJECT_TEACHER":
-            return qs.filter(
-                Q(faculty__user=user) | Q(absent_faculty__user=user)
-            ).distinct()
+            return self._filter_by_admin_enabled_semesters(
+                qs.filter(Q(faculty__user=user) | Q(absent_faculty__user=user)).distinct(),
+                role_key="SUBJECT_TEACHER",
+            )
 
         if scope == "HOD":
             dept = get_active_hod_department(user, raise_exception=True)
-            return qs.filter(academic_class__course__department=dept).distinct()
+            return self._filter_by_admin_enabled_semesters(
+                qs.filter(academic_class__course__department=dept).distinct(),
+                role_key="HOD",
+            )
 
         if scope == "PRINCIPAL":
-            return qs
+            return self._filter_by_admin_enabled_semesters(qs, role_key="PRINCIPAL")
 
         return DigitalLogBookEntry.objects.none()
 

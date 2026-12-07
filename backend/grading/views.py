@@ -26,7 +26,7 @@ from accounts.models import CustomUser
 
 from faculty.models import TeacherProfile, TeacherAssignment
 
-from faculty.views.utils import resolve_safe_hod_department
+from faculty.views.utils import resolve_safe_hod_department, resolve_active_class_for_class_teacher
 
 from academics.models import AcademicClass
 
@@ -241,7 +241,7 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
         assignment = assessment.assignment
 
-        from common.utils import get_assignment_target_students_queryset
+        from common.utils import get_assignment_target_students_queryset, get_enrollment_department_meta
         enrollments = get_assignment_target_students_queryset(assignment)
 
         # Existing marks map
@@ -261,6 +261,7 @@ class AssessmentViewSet(viewsets.ModelViewSet):
                 "student_name": e.student.user.get_full_name() or e.student.user.username,
                 "username": e.student.user.username,
                 "email": e.student.user.email,
+                **get_enrollment_department_meta(e),
                 "marks_obtained": float(mark_obj.marks_obtained) if mark_obj and mark_obj.marks_obtained is not None else None,
                 "is_absent": getattr(mark_obj, 'is_absent', False) if mark_obj else False,
                 "status": getattr(mark_obj, 'status', 'NOT_ENTERED') if mark_obj else 'NOT_ENTERED',
@@ -598,13 +599,28 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
                 if not is_ct:
                     allowed_subject_ids = set(ta_qs.values_list('subject_id', flat=True))
             else:
-                ct_assign = ClassTeacherAssignment.objects.filter(faculty=user, academic_class__is_active=True).first()
-                if ct_assign:
-                    target_class = ct_assign.academic_class
-                else:
-                    target_class = AcademicClass.objects.filter(class_teacher__user=user, is_active=True).first()
+                target_class = resolve_active_class_for_class_teacher(user)
                 if not target_class:
-                    ta = TeacherAssignment.objects.filter(teacher__user=user, is_active=True, academic_class__is_active=True).first()
+                    ct_assign = ClassTeacherAssignment.objects.filter(
+                        faculty=user,
+                        academic_class__is_active=True,
+                        academic_class__academic_year__is_archived=False,
+                    ).first()
+                    if ct_assign:
+                        target_class = ct_assign.academic_class
+                    else:
+                        target_class = AcademicClass.objects.filter(
+                            class_teacher__user=user,
+                            is_active=True,
+                            academic_year__is_archived=False,
+                        ).first()
+                if not target_class:
+                    ta = TeacherAssignment.objects.filter(
+                        teacher__user=user,
+                        is_active=True,
+                        academic_class__is_active=True,
+                        academic_class__academic_year__is_archived=False,
+                    ).first()
                     if ta:
                         target_class = ta.academic_class
                         allowed_subject_ids = set(
@@ -614,38 +630,102 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
                         )
 
         if not target_class:
-            return Response({"class_id": None, "class_name": "", "students": []}, status=status.HTTP_200_OK)
+            return Response({"class_id": None, "class_name": "", "enabled_semesters": [], "semesters_available": [], "active_semester": None, "students": []}, status=status.HTTP_200_OK)
+
+        from students.views.class_teacher_views import get_batch_enabled_semesters
+        perf_role_key = 'CLASS_TEACHER' if user.role == CustomUser.Role.TEACHER else ('HOD' if user.role == CustomUser.Role.HOD else None)
+        enabled_sems = get_batch_enabled_semesters(target_class, role_key=perf_role_key)
+
+        effective_sem = None
+        if req_semester.isdigit():
+            effective_sem = int(req_semester)
+        elif enabled_sems:
+            effective_sem = (
+                int(target_class.active_semester)
+                if (target_class.active_semester and int(target_class.active_semester) in enabled_sems)
+                else int(enabled_sems[-1])
+            )
+        else:
+            effective_sem = getattr(target_class, 'active_semester', None) or getattr(target_class, 'current_semester', None)
+
+        display_class = target_class
+        if effective_sem:
+            sem_yr = (int(effective_sem) - 1) // 2 + 1
+            sem_cls = AcademicClass.objects.filter(
+                course_id=target_class.course_id,
+                academic_year_id=target_class.academic_year_id,
+                year_number=sem_yr,
+                is_active=True,
+            ).select_related('course', 'academic_year').first()
+            if sem_cls:
+                display_class = sem_cls
 
         enrollments = StudentAcademicEnrollment.objects.filter(
-            academic_class=target_class,
+            academic_class=display_class,
             status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
         ).select_related('student__user').order_by('roll_number')
+        if not enrollments.exists():
+            enrollments = StudentAcademicEnrollment.objects.filter(
+                academic_class__course_id=target_class.course_id,
+                academic_class__academic_year_id=target_class.academic_year_id,
+                status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
+            ).select_related('student__user').order_by('roll_number')
+
+        unique_enrollments = []
+        seen_student_ids = set()
+        for enr in enrollments:
+            if enr.student_id not in seen_student_ids:
+                seen_student_ids.add(enr.student_id)
+                unique_enrollments.append(enr)
+        enrollments = unique_enrollments
+        batch_student_ids = [e.student_id for e in enrollments if e.student_id]
 
         marks_qs = StudentMark.objects.filter(
-            enrollment__academic_class=target_class
-        ).select_related('assessment__assignment__subject', 'assessment__assignment__course_basket_item')
+            enrollment__student_id__in=batch_student_ids,
+            enrollment__academic_class__course_id=target_class.course_id,
+            enrollment__academic_class__academic_year_id=target_class.academic_year_id,
+        ).select_related('enrollment', 'assessment__assignment__subject', 'assessment__assignment__course_basket_item__course_basket')
         if allowed_subject_ids is not None:
             marks_qs = marks_qs.filter(assessment__assignment__subject_id__in=allowed_subject_ids)
+        if effective_sem:
+            marks_qs = marks_qs.filter(
+                Q(assessment__assignment__subject__semester_number=int(effective_sem))
+                | Q(assessment__assignment__course_basket_item__course_basket__semester_number=int(effective_sem))
+            )
 
         assessments_qs = Assessment.objects.filter(
-            assignment__academic_class=target_class
-        ).select_related('assignment__subject', 'assignment__course_basket_item')
+            assignment__academic_class__course_id=target_class.course_id,
+            assignment__academic_class__academic_year_id=target_class.academic_year_id,
+        ).select_related('assignment__subject', 'assignment__course_basket_item__course_basket')
         if allowed_subject_ids is not None:
             assessments_qs = assessments_qs.filter(assignment__subject_id__in=allowed_subject_ids)
+        if effective_sem:
+            assessments_qs = assessments_qs.filter(
+                Q(assignment__subject__semester_number=int(effective_sem))
+                | Q(assignment__course_basket_item__course_basket__semester_number=int(effective_sem))
+            )
 
         fyugp_qs = FYUGPMarkRecord.objects.filter(
-            enrollment__academic_class=target_class
+            enrollment__student_id__in=batch_student_ids,
+            enrollment__academic_class__course_id=target_class.course_id,
+            enrollment__academic_class__academic_year_id=target_class.academic_year_id,
         ).select_related(
+            'enrollment',
             'assignment__subject',
-            'assignment__course_basket_item',
+            'assignment__course_basket_item__course_basket',
             'assignment__fyugp_mark_config'
         )
         if allowed_subject_ids is not None:
             fyugp_qs = fyugp_qs.filter(assignment__subject_id__in=allowed_subject_ids)
+        if effective_sem:
+            fyugp_qs = fyugp_qs.filter(
+                Q(assignment__subject__semester_number=int(effective_sem))
+                | Q(assignment__course_basket_item__course_basket__semester_number=int(effective_sem))
+            )
 
         student_marks_map = {}
         for m in marks_qs:
-            student_marks_map.setdefault(m.enrollment_id, []).append(m)
+            student_marks_map.setdefault(m.enrollment.student_id, []).append(m)
 
         assessments_by_subj = {}
         subject_objs_by_id = {}
@@ -660,7 +740,7 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
 
         student_fyugp_map = {}
         for fr in fyugp_qs:
-            student_fyugp_map.setdefault(fr.enrollment_id, []).append(fr)
+            student_fyugp_map.setdefault(fr.enrollment.student_id, []).append(fr)
 
         roster = []
         for e in enrollments:
@@ -668,7 +748,7 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
             student_name = f"{su.first_name} {su.last_name}".strip() or su.username if su else "Student"
             roll_no = e.roll_number or (e.student.admission_number if e.student else "N/A")
 
-            s_marks = student_marks_map.get(e.id, [])
+            s_marks = student_marks_map.get(e.student_id, [])
             valid_marks = [m for m in s_marks if m.marks_obtained is not None]
             total_obtained = sum(float(m.marks_obtained) for m in valid_marks)
             total_max = sum(float(m.assessment.max_marks or 50) for m in valid_marks)
@@ -733,7 +813,7 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
                     subject_internals[item_id] = int_entry
 
             # Include FYUGP CCA + ESE records (also supplying internal fallback if no StudentMark exists)
-            s_fyugp = student_fyugp_map.get(e.id, [])
+            s_fyugp = student_fyugp_map.get(e.student_id, [])
             fyugp_eval_count = 0
             for fr in s_fyugp:
                 ta = fr.assignment
@@ -827,9 +907,12 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
             })
 
         return Response({
-            "class_id": str(target_class.id),
-            "class_name": str(target_class),
-            "year_number": target_class.year_number,
+            "class_id": str(display_class.id),
+            "class_name": str(display_class),
+            "year_number": display_class.year_number,
+            "active_semester": effective_sem,
+            "enabled_semesters": enabled_sems,
+            "semesters_available": enabled_sems,
             "students": roster
         }, status=status.HTTP_200_OK)
 

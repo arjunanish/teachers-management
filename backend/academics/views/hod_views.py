@@ -2320,7 +2320,14 @@ class DepartmentPapersView(APIView):
             )
 
         items_qs = CourseBasketItem.objects.filter(
-            is_active=True
+            is_active=True,
+            course_basket__is_active=True,
+        ).filter(
+            Q(course_basket__academic_class__isnull=True)
+            | (
+                Q(course_basket__academic_class__is_active=True)
+                & Q(course_basket__academic_class__academic_year__is_archived=False)
+            )
         ).filter(
             Q(course_basket__academic_class__course__department=dept) |
             Q(subject__course__department=dept)
@@ -2331,9 +2338,7 @@ class DepartmentPapersView(APIView):
         ).select_related('subject', 'course_basket')
 
         if sem_int:
-            sem_items = items_qs.filter(course_basket__semester_number=sem_int)
-            if sem_items.exists():
-                items_qs = sem_items
+            items_qs = items_qs.filter(course_basket__semester_number=sem_int)
 
         items_list = list(items_qs)
         item_ids = [it.id for it in items_list]

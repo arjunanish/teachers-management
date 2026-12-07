@@ -44,6 +44,11 @@ export default function LeaveRequest() {
   const [historyList, setHistoryList] = useState([]);
   const [affectedPeriods, setAffectedPeriods] = useState([]);
   const [freeTeachersByPeriod, setFreeTeachersByPeriod] = useState({});
+  const [otherDepartments, setOtherDepartments] = useState([]);
+  const [crossDeptModeBySlot, setCrossDeptModeBySlot] = useState({});
+  const [crossDeptIdBySlot, setCrossDeptIdBySlot] = useState({});
+  const [crossFreeBySlot, setCrossFreeBySlot] = useState({});
+  const [loadingCrossSlot, setLoadingCrossSlot] = useState({});
   const [selectedSubstitutes, setSelectedSubstitutes] = useState({});
   const [showSubstitutions, setShowSubstitutions] = useState(true);
   const [loadingPeriods, setLoadingPeriods] = useState(false);
@@ -113,6 +118,7 @@ export default function LeaveRequest() {
         });
         const periods = Array.isArray(res?.periods) ? res.periods : [];
         setAffectedPeriods(periods);
+        setOtherDepartments(Array.isArray(res?.other_departments) ? res.other_departments : []);
 
         const freeMap = {};
         const preselected = {};
@@ -126,6 +132,9 @@ export default function LeaveRequest() {
         });
         setFreeTeachersByPeriod(freeMap);
         setSelectedSubstitutes(preselected);
+        setCrossDeptModeBySlot({});
+        setCrossDeptIdBySlot({});
+        setCrossFreeBySlot({});
       } else {
         setAffectedPeriods([]);
         setFreeTeachersByPeriod({});
@@ -199,6 +208,48 @@ export default function LeaveRequest() {
       ...prev,
       [slotKey]: teacherId,
     }));
+  };
+
+  const handleToggleCrossDeptSlot = (slotKey, p) => {
+    const nextMode = !crossDeptModeBySlot[slotKey];
+    setCrossDeptModeBySlot((prev) => ({ ...prev, [slotKey]: nextMode }));
+    setSelectedSubstitutes((prev) => ({ ...prev, [slotKey]: '' }));
+    if (!nextMode) {
+      setCrossDeptIdBySlot((prev) => ({ ...prev, [slotKey]: '' }));
+    } else if (otherDepartments.length === 0 && p?.date && p?.period) {
+      subjectTeacherService
+        .getCrossDepartmentFreeTeachers({ date: p.date, period: p.period })
+        .then((res) => {
+          if (Array.isArray(res?.departments)) setOtherDepartments(res.departments);
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleSelectOtherDeptForSlot = async (slotKey, p, deptId) => {
+    setCrossDeptIdBySlot((prev) => ({ ...prev, [slotKey]: deptId }));
+    setSelectedSubstitutes((prev) => ({ ...prev, [slotKey]: '' }));
+    if (!deptId) {
+      setCrossFreeBySlot((prev) => ({ ...prev, [slotKey]: [] }));
+      return;
+    }
+    try {
+      setLoadingCrossSlot((prev) => ({ ...prev, [slotKey]: true }));
+      const res = await subjectTeacherService.getCrossDepartmentFreeTeachers({
+        date: p.date || fromDate,
+        period: p.period,
+        department_id: deptId,
+      });
+      if (Array.isArray(res?.departments)) setOtherDepartments(res.departments);
+      setCrossFreeBySlot((prev) => ({
+        ...prev,
+        [slotKey]: Array.isArray(res?.free_teachers) ? res.free_teachers : [],
+      }));
+    } catch {
+      setCrossFreeBySlot((prev) => ({ ...prev, [slotKey]: [] }));
+    } finally {
+      setLoadingCrossSlot((prev) => ({ ...prev, [slotKey]: false }));
+    }
   };
 
   const handleSubmitLeave = async (e) => {
@@ -495,27 +546,84 @@ export default function LeaveRequest() {
                             </p>
                           </div>
 
-                          <div className="sm:w-64 space-y-1">
-                            <select
-                              value={selectedSubstitutes[slotKey] || ''}
-                              onChange={(e) => handleSubstituteChange(slotKey, e.target.value)}
-                              aria-label={`Substitute for Period ${p.period}`}
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
-                            >
-                              <option value="">None (Free Hour)</option>
-                              {freeList.map((ft) => (
-                                <option key={ft.id ?? ft.teacher_id} value={String(ft.id ?? ft.teacher_id)}>
-                                  {ft.full_name || ft.name || ft.username}
-                                  {ft.context_subjects_label ? ` — ${ft.context_subjects_label}` : ''}
-                                </option>
-                              ))}
-                            </select>
-                            {selectedSubObj?.context_subjects_label && (
-                              <p className="text-[10px] font-medium text-teal-800">
-                                {p.semester_number ? `Sem ${p.semester_number}` : 'Context'} subjects:{' '}
-                                {selectedSubObj.context_subjects_label}
-                              </p>
+                          <div className="sm:w-72 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                {crossDeptModeBySlot[slotKey] ? 'Another Department' : 'Own Department'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCrossDeptSlot(slotKey, p)}
+                                className={`text-[10.5px] font-bold px-2 py-0.5 rounded-lg border cursor-pointer transition ${
+                                  crossDeptModeBySlot[slotKey]
+                                    ? 'bg-teal-50 text-[#085447] border-teal-200'
+                                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:text-[#085447]'
+                                }`}
+                              >
+                                {crossDeptModeBySlot[slotKey] ? 'Use Own Dept' : 'Choose Another Department'}
+                              </button>
+                            </div>
+
+                            {crossDeptModeBySlot[slotKey] && (
+                              <select
+                                value={crossDeptIdBySlot[slotKey] || ''}
+                                onChange={(e) => handleSelectOtherDeptForSlot(slotKey, p, e.target.value)}
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-teal-200 bg-teal-50/40 text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
+                              >
+                                <option value="">— Select Department —</option>
+                                {otherDepartments.map((d) => (
+                                  <option key={d.id} value={String(d.id)}>
+                                    {d.name} ({d.code})
+                                  </option>
+                                ))}
+                              </select>
                             )}
+
+                            {(() => {
+                              const activeList = crossDeptModeBySlot[slotKey]
+                                ? crossFreeBySlot[slotKey] || []
+                                : freeList;
+                              const pickedSub = activeList.find(
+                                (ft) => String(ft.id ?? ft.teacher_id) === String(selectedSubstitutes[slotKey] || '')
+                              );
+                              return (
+                                <>
+                                  <select
+                                    value={selectedSubstitutes[slotKey] || ''}
+                                    onChange={(e) => handleSubstituteChange(slotKey, e.target.value)}
+                                    disabled={
+                                      crossDeptModeBySlot[slotKey] &&
+                                      (!crossDeptIdBySlot[slotKey] || Boolean(loadingCrossSlot[slotKey]))
+                                    }
+                                    aria-label={`Substitute for Period ${p.period}`}
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447] disabled:bg-slate-100"
+                                  >
+                                    <option value="">
+                                      {loadingCrossSlot[slotKey]
+                                        ? 'Loading free faculty...'
+                                        : 'None (Free Hour)'}
+                                    </option>
+                                    {activeList.map((ft) => (
+                                      <option key={ft.id ?? ft.teacher_id} value={String(ft.id ?? ft.teacher_id)}>
+                                        {ft.full_name || ft.name || ft.username}
+                                        {ft.context_subjects_label ? ` — ${ft.context_subjects_label}` : ''}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {crossDeptModeBySlot[slotKey] && selectedSubstitutes[slotKey] && (
+                                    <p className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5">
+                                      Draft · Pending selected department HOD approval
+                                    </p>
+                                  )}
+                                  {pickedSub?.context_subjects_label && (
+                                    <p className="text-[10px] font-medium text-teal-800">
+                                      {p.semester_number ? `Sem ${p.semester_number}` : 'Context'} subjects:{' '}
+                                      {pickedSub.context_subjects_label}
+                                    </p>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </div>
                         </div>
                       );
@@ -581,7 +689,17 @@ export default function LeaveRequest() {
 
                       const subsText = Array.isArray(item.substitutes) && item.substitutes.length > 0
                         ? item.substitutes
-                            .map((s) => s.teacher_name || s.name || s.substitute_name)
+                            .map((s) => {
+                              const tName = s.teacher_name || s.name || s.substitute_name;
+                              if (!tName) return null;
+                              if (s.is_cross_department && s.substitution_status === 'DRAFT') {
+                                return `${tName} (Draft · Pending HOD)`;
+                              }
+                              if (s.is_cross_department && s.substitution_status === 'REJECTED') {
+                                return `${tName} (Declined)`;
+                              }
+                              return tName;
+                            })
                             .filter(Boolean)
                             .join(', ')
                         : item.substitutes_assigned || 'None (Free Hours)';

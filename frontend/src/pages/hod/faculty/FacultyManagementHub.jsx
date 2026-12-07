@@ -13,15 +13,23 @@ import {
   CheckCircle2,
   BookOpenCheck,
   Repeat,
+  ExternalLink,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import { useAuth } from '../../../context/AuthContext';
+import { useHodStream } from '../../../context/HodStreamContext';
 import AddFacultyModal from '../../../components/hod/AddFacultyModal';
 
 export default function FacultyManagementHub() {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const classTeacherDisabled = Boolean(user?.class_teacher_disabled);
+  const { classTeacherDisabled: streamCtDisabled, isSecondLanguageDept } = useHodStream();
+  const classTeacherDisabled = Boolean(
+    user?.class_teacher_disabled ||
+      user?.is_second_language_department ||
+      streamCtDisabled ||
+      isSecondLanguageDept
+  );
   const [faculty, setFaculty] = useState([]);
   const [assignments, setAssignments] = useState([]);
   const [classes, setClasses] = useState([]);
@@ -124,6 +132,18 @@ export default function FacultyManagementHub() {
       icon: BookOpenCheck,
       path: '/hod/faculty/log-book',
     },
+    ...(isSecondLanguageDept
+      ? []
+      : [
+          {
+            key: 'external',
+            title: 'External',
+            subtitle: 'View outgoing students in Language, MDC, Minor 1 & Minor 2 courses.',
+            badge: 'Outgoing',
+            icon: ExternalLink,
+            path: '/hod/external-students',
+          },
+        ]),
   ];
 
   return (

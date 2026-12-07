@@ -551,6 +551,10 @@ class ClassTeacherAssignmentSerializer(serializers.ModelSerializer):
     year_number = serializers.IntegerField(source='academic_class.year_number', read_only=True)
     active_semester = serializers.IntegerField(source='academic_class.active_semester', read_only=True)
     active_semesters = serializers.JSONField(source='academic_class.active_semesters', read_only=True)
+    enabled_semesters = serializers.SerializerMethodField()
+    is_active_semester = serializers.SerializerMethodField()
+    effective_semester = serializers.SerializerMethodField()
+    current_semester = serializers.SerializerMethodField()
 
     class Meta:
         model = ClassTeacherAssignment
@@ -571,12 +575,39 @@ class ClassTeacherAssignmentSerializer(serializers.ModelSerializer):
             'year_number',
             'active_semester',
             'active_semesters',
+            'enabled_semesters',
+            'is_active_semester',
+            'effective_semester',
+            'current_semester',
         ]
+
+    def get_enabled_semesters(self, obj):
+        ac = getattr(obj, 'academic_class', None)
+        if not ac or not getattr(ac, 'is_active', True):
+            return []
+        if getattr(ac, 'academic_year', None) and getattr(ac.academic_year, 'is_archived', False):
+            return []
+        from common.utils import get_admin_enabled_semesters_for_class
+        return get_admin_enabled_semesters_for_class(ac, role_key='CLASS_TEACHER')
+
+    def get_is_active_semester(self, obj):
+        return len(self.get_enabled_semesters(obj)) > 0
+
+    def get_effective_semester(self, obj):
+        ac = getattr(obj, 'academic_class', None)
+        enabled = self.get_enabled_semesters(obj)
+        if not enabled:
+            return None
+        if ac and ac.active_semester in enabled:
+            return int(ac.active_semester)
+        return int(enabled[-1])
+
+    def get_current_semester(self, obj):
+        return self.get_effective_semester(obj)
 
     def get_faculty_name(self, obj):
         fac = getattr(obj, 'faculty', None)
         if fac:
-          
             user = getattr(fac, 'user', fac)
             name = f"{getattr(user, 'first_name', '')} {getattr(user, 'last_name', '')}".strip()
             return name or getattr(user, 'username', 'Faculty')
@@ -604,7 +635,14 @@ class ClassTeacherAssignmentSerializer(serializers.ModelSerializer):
         if not ac:
             return 0
         from students.models import StudentAcademicEnrollment
-        return StudentAcademicEnrollment.objects.filter(
+        direct_count = StudentAcademicEnrollment.objects.filter(
             academic_class=ac,
             status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
         ).count()
+        if direct_count > 0:
+            return direct_count
+        return StudentAcademicEnrollment.objects.filter(
+            academic_class__course_id=ac.course_id,
+            academic_class__academic_year_id=ac.academic_year_id,
+            status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED,
+        ).values('student_id').distinct().count()

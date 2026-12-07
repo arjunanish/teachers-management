@@ -605,6 +605,45 @@ export const hodService = {
     const res = await apiClient.patch(`/attendance/sessions/${sessionId}/lock/`);
     return res.data;
   },
+
+  // HOD Calendar-Wise Daily Attendance & Class Teacher Marking Status
+  getDailyAttendanceSession: async (params = {}) => {
+    const res = await apiClient.get('/attendance/daily-session/', { params });
+    return res.data;
+  },
+
+  markDailyAttendanceSession: async (payload) => {
+    const res = await apiClient.post('/attendance/daily-session/mark/', payload);
+    return res.data;
+  },
+
+  // HOD Semester & Calendar Subject-Wise Attendance
+  getHodSubjectOptions: async (params = {}) => {
+    const res = await apiClient.get('/attendance/sessions/subject-options/', {
+      params: { scope: 'hod_subject', ...params },
+    });
+    return res.data;
+  },
+
+  getHodSubjectAttendance: async (params = {}) => {
+    const res = await apiClient.get('/attendance/sessions/hod-subject-attendance/', { params });
+    return res.data;
+  },
+
+  getHodPeriodAttendance: async (params = {}) => {
+    const res = await apiClient.get('/attendance/sessions/hod-period-attendance/', { params });
+    return res.data;
+  },
+
+  createSubjectAttendanceSession: async (payload) => {
+    const res = await apiClient.post('/attendance/sessions/', payload);
+    return res.data;
+  },
+
+  updateSubjectAttendanceSession: async (sessionId, payload) => {
+    const res = await apiClient.patch(`/attendance/sessions/${sessionId}/`, payload);
+    return res.data;
+  },
 };
 
 export default hodService;

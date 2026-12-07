@@ -354,7 +354,7 @@ export default function HodInterDeptStudents() {
           </div>
         </div>
 
-        {/* Semester Dropdown (FYUGP: Semesters 1, 2, 3 only) */}
+        {/* Semester Dropdown (Dynamically driven by Admin-enabled semesters) */}
         <div className="flex flex-col gap-1 min-w-[120px]">
           <label className="text-[11px] font-semibold text-slate-500">
             Semester
@@ -369,7 +369,7 @@ export default function HodInterDeptStudents() {
               }}
               className="w-full appearance-none bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 rounded-xl px-3 py-2 pr-8 focus:outline-none focus:ring-2 focus:ring-[#0F4C3A]"
             >
-              <option value="ALL">All Semesters (S1–S3)</option>
+              <option value="ALL">All Active Semesters</option>
               {filterOptions.semesters.map((s) => (
                 <option key={s} value={s}>Semester {s}</option>
               ))}

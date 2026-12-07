@@ -19,13 +19,13 @@ import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
 import MarksResultSheet from '../../../components/marks/MarksResultSheet';
 
-export default function TeacherMarks({ classId, cohortName, initialStudents = [], initialSemester = '5', onBack }) {
+export default function TeacherMarks({ classId, cohortName, initialStudents = [], initialSemester = '', onBack }) {
   const [viewMode, setViewMode] = useState('list'); // 'list' | 'drilldown'
 
   // Master Academic Datasets
   const [selectedClassId, setSelectedClassId] = useState(classId || '');
-  const [selectedSemester, setSelectedSemester] = useState(initialSemester || '5');
-  const [availableSemesters, setAvailableSemesters] = useState([Number(initialSemester) || 5]);
+  const [selectedSemester, setSelectedSemester] = useState(initialSemester ? String(initialSemester) : '');
+  const [availableSemesters, setAvailableSemesters] = useState(initialSemester ? [Number(initialSemester)] : []);
   const [subjects, setSubjects] = useState([]);
   const [students, setStudents] = useState(initialStudents || []);
   const [loading, setLoading] = useState(false);
@@ -56,25 +56,32 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
 
         let currentStudents = initialStudents;
         let activeCId = classId || selectedClassId;
+        let resolvedSem = selectedSemester;
 
+        const rosterRes = await teacherService.getClassRoster(
+          resolvedSem ? { semester: resolvedSem } : {}
+        );
         if (!currentStudents || currentStudents.length === 0) {
-          const rosterRes = await teacherService.getClassRoster();
           currentStudents = rosterRes?.students || rosterRes?.results || [];
-          if (!activeCId) activeCId = rosterRes?.class_id || rosterRes?.id;
-          if (isMounted) {
-            const semList =
-              Array.isArray(rosterRes?.enabled_semesters) && rosterRes.enabled_semesters.length > 0
-                ? rosterRes.enabled_semesters.map(Number)
-                : Array.isArray(rosterRes?.semesters_available) && rosterRes.semesters_available.length > 0
-                ? rosterRes.semesters_available.map(Number)
-                : rosterRes?.year_number
-                ? [Number(rosterRes.year_number) * 2 - 1, Number(rosterRes.year_number) * 2]
-                : [];
-            if (semList.length > 0) {
-              setAvailableSemesters(semList);
-              if (!semList.includes(Number(selectedSemester))) {
-                setSelectedSemester(String(semList[0]));
-              }
+        }
+        if (rosterRes?.class_id) activeCId = rosterRes.class_id;
+
+        if (isMounted) {
+          const semList =
+            Array.isArray(rosterRes?.enabled_semesters) && rosterRes.enabled_semesters.length > 0
+              ? rosterRes.enabled_semesters.map(Number)
+              : Array.isArray(rosterRes?.semesters_available) && rosterRes.semesters_available.length > 0
+              ? rosterRes.semesters_available.map(Number)
+              : rosterRes?.active_semester
+              ? [Number(rosterRes.active_semester)]
+              : rosterRes?.year_number
+              ? [Number(rosterRes.year_number) * 2 - 1, Number(rosterRes.year_number) * 2]
+              : [];
+          if (semList.length > 0) {
+            setAvailableSemesters(semList);
+            if (!resolvedSem || !semList.includes(Number(resolvedSem))) {
+              resolvedSem = String(rosterRes?.active_semester || semList[0]);
+              setSelectedSemester(resolvedSem);
             }
           }
         }
@@ -82,19 +89,21 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
         if (activeCId && isMounted) setSelectedClassId(String(activeCId));
 
         // 1. Fetch allocated course basket subjects
-        const auditRes = await teacherService.getCourseRegistrationAudit().catch(() => null);
+        const auditRes = await teacherService.getCourseRegistrationAudit(
+          resolvedSem ? { semester: resolvedSem } : {}
+        ).catch(() => null);
         let rawSubs = auditRes?.baskets?.[0]?.available_papers || [];
 
-        if (rawSubs.length === 0) {
+        if (rawSubs.length === 0 && activeCId) {
           const subsRes = await apiClient.get('/academics/course-baskets/by-context/', {
-            params: { academic_class_id: activeCId, semester: selectedSemester }
+            params: { academic_class_id: activeCId, semester: resolvedSem || selectedSemester }
           }).catch(() => null);
           rawSubs = subsRes?.data?.subjects || subsRes?.data?.allocated_subjects || [];
         }
 
         const mappedSubs = rawSubs.map((s, idx) => ({
           id: String(s.subject_id || s.item_id || s.basket_item_id || s.id || idx + 1),
-          code: s.code || s.subject_code || `BCA50${idx + 1}`,
+          code: s.code || s.subject_code || `SUB-${idx + 1}`,
           name: s.name || s.subject_name || `Subject ${idx + 1}`,
           max_marks: Number(s.max_marks || 80),
           pass_marks: Number(s.pass_marks || 32)
@@ -102,7 +111,10 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
 
         // 2. Fetch live class performance from real grading API
         const perfRes = await apiClient.get('/grading/marks/class-performance/', {
-          params: { class_id: activeCId }
+          params: {
+            class_id: activeCId || undefined,
+            semester: resolvedSem || undefined,
+          }
         }).catch(() => null);
 
         const perfMap = {};

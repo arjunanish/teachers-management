@@ -1,29 +1,39 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  UserCheck,
-  CheckCircle2,
-  XCircle,
-  Loader2,
   Building2,
-  Clock,
+  UserCheck,
   RefreshCw,
-  AlertCircle,
   Plus,
   Trash2,
   X,
+  Globe,
+  Search,
+  Users,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  Sparkles,
 } from 'lucide-react';
 import { principalService } from '../../api/principalService';
+import DepartmentHubCards from '../../components/principal/DepartmentHubCards';
 
-export default function PrincipalHODs() {
-  const [hodList, setHodList] = useState([]);
-  const [pendingList, setPendingList] = useState([]);
+export default function PrincipalDepartments() {
+  const [hodRoster, setHodRoster] = useState([]);
   const [departments, setDepartments] = useState([]);
-  const [selectedDepts, setSelectedDepts] = useState({});
+  const [languagePresets, setLanguagePresets] = useState([]);
+  const [assignableCandidates, setAssignableCandidates] = useState([]);
+
+  const [activeDepartment, setActiveDepartment] = useState(null);
+  const [activeDeptSection, setActiveDeptSection] = useState(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState('ALL'); // ALL | STANDARD | ENGLISH | OTHER_LANGUAGE
+
   const [loading, setLoading] = useState(true);
   const [actionId, setActionId] = useState(null);
   const [feedback, setFeedback] = useState({ type: '', message: '' });
 
-  // Add Department Modal State
+  // Add Department / Other Language Modal
   const [showAddModal, setShowAddModal] = useState(false);
   const [deptForm, setDeptForm] = useState({
     name: '',
@@ -31,57 +41,139 @@ export default function PrincipalHODs() {
     description: '',
     department_type: 'STANDARD',
   });
+  const [customLangMode, setCustomLangMode] = useState(false);
   const [modalLoading, setModalLoading] = useState(false);
   const [modalError, setModalError] = useState('');
 
-  const loadAll = async () => {
+  // Assign & Approve HOD Modal
+  const [showAssignModal, setShowAssignModal] = useState(false);
+  const [assignForm, setAssignForm] = useState({
+    category: 'STANDARD',
+    department_id: '',
+    user_id: '',
+  });
+  const [assignNewLangOpen, setAssignNewLangOpen] = useState(false);
+  const [assignNewLang, setAssignNewLang] = useState({ name: '', code: '' });
+  const [assignLoading, setAssignLoading] = useState(false);
+  const [assignError, setAssignError] = useState('');
+
+  const classifyDeptKind = (dept) => {
+    if (dept?.is_english_department) return 'ENGLISH';
+    if (dept?.is_second_language_department || dept?.is_language_department) {
+      return 'OTHER_LANGUAGE';
+    }
+    return 'STANDARD';
+  };
+
+  const loadAll = useCallback(async () => {
     try {
       setLoading(true);
       setFeedback({ type: '', message: '' });
-      const [hods, pending, depts] = await Promise.all([
-        principalService.getHODs().catch(() => []),
-        principalService.getPendingHODs().catch(() => []),
+
+      const [hods, depts, langRes] = await Promise.all([
+        principalService.getHODs().catch(() => ({})),
         principalService.getDepartments().catch(() => []),
+        principalService.getLanguageDepartments().catch(() => ({})),
       ]);
 
       const validHods = Array.isArray(hods) ? hods : hods?.departments || [];
-      const validPending =
-        Array.isArray(pending) && pending.length > 0
-          ? pending
-          : Array.isArray(hods?.pending_hod_applications)
-          ? hods.pending_hod_applications
-          : Array.isArray(pending)
-          ? pending
-          : [];
       const validDepts = Array.isArray(depts) ? depts.filter((d) => d.is_active !== false) : [];
+      const validCandidates = Array.isArray(hods?.assignable_candidates)
+        ? hods.assignable_candidates
+        : [];
+      const presets = Array.isArray(langRes?.presets) ? langRes.presets : [];
 
-      setHodList(validHods);
-      setPendingList(validPending);
+      setHodRoster(validHods);
       setDepartments(validDepts);
-
-      if (validDepts.length > 0) {
-        const init = {};
-        validPending.forEach((p) => {
-          init[p.id] = p.requested_department_id || validDepts[0].id;
-        });
-        setSelectedDepts(init);
-      }
+      setAssignableCandidates(validCandidates);
+      setLanguagePresets(presets);
     } catch (err) {
-      console.error('Failed to load HODs', err);
-      setFeedback({ type: 'error', message: 'Failed to load HOD management data.' });
+      console.error('Failed to load departments & HODs:', err);
+      setFeedback({ type: 'error', message: 'Failed to load department and HOD records.' });
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadAll();
-  }, []);
+  }, [loadAll]);
+
+  const departmentCards = useMemo(() => {
+    const rosterById = new Map();
+    hodRoster.forEach((item) => {
+      const id = item.department_id ?? item.id;
+      if (id !== undefined && id !== null) {
+        rosterById.set(Number(id), item);
+      }
+    });
+
+    const baseList =
+      departments.length > 0
+        ? departments.map((dept) => {
+            const matched = rosterById.get(Number(dept.id)) || {};
+            const kind = classifyDeptKind({ ...dept, ...matched });
+            return {
+              department_id: dept.id,
+              department_name: dept.name || matched.department_name || 'Department',
+              department_code: dept.code || matched.department_code || '',
+              description: dept.description || matched.description || '',
+              is_english_department: Boolean(
+                dept.is_english_department || matched.is_english_department
+              ),
+              is_language_department: Boolean(
+                dept.is_language_department || matched.is_language_department
+              ),
+              is_second_language_department: Boolean(
+                dept.is_second_language_department || matched.is_second_language_department
+              ),
+              total_teachers: matched.total_teachers ?? dept.total_teachers ?? 0,
+              total_students: matched.total_students ?? dept.total_students ?? null,
+              hod: matched.hod || null,
+              kind,
+            };
+          })
+        : hodRoster.map((item) => ({
+            ...item,
+            department_id: item.department_id ?? item.id,
+            kind: classifyDeptKind(item),
+          }));
+
+    const q = searchQuery.trim().toLowerCase();
+    return baseList.filter((card) => {
+      const matchesType = typeFilter === 'ALL' || card.kind === typeFilter;
+      if (!matchesType) return false;
+      if (!q) return true;
+      const hodName = card.hod?.full_name || card.hod?.username || '';
+      return `${card.department_name} ${card.department_code} ${hodName} ${card.description}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [departments, hodRoster, searchQuery, typeFilter]);
+
+  const otherLanguageDepts = useMemo(
+    () => departmentCards.filter((d) => d.kind === 'OTHER_LANGUAGE'),
+    [departmentCards]
+  );
+
+  const standardAndEngDepts = useMemo(
+    () => departmentCards.filter((d) => d.kind !== 'OTHER_LANGUAGE'),
+    [departmentCards]
+  );
+
+  const handleSelectLanguagePresetInAddModal = (preset) => {
+    setCustomLangMode(false);
+    setDeptForm((prev) => ({
+      ...prev,
+      department_type: 'SECOND_LANGUAGE',
+      name: preset.default_name,
+      code: preset.default_code,
+    }));
+  };
 
   const handleCreateDepartment = async (e) => {
     e.preventDefault();
     setModalError('');
-
     if (!deptForm.name.trim() || !deptForm.code.trim()) {
       setModalError('Department Name and Code are required.');
       return;
@@ -98,331 +190,549 @@ export default function PrincipalHODs() {
       });
       setShowAddModal(false);
       setDeptForm({ name: '', code: '', description: '', department_type: 'STANDARD' });
+      setCustomLangMode(false);
       setFeedback({
         type: 'success',
         message: `Department '${deptForm.code.trim().toUpperCase()}' created successfully.`,
       });
       await loadAll();
     } catch (err) {
-      setModalError(err.response?.data?.detail || 'Failed to create department.');
+      setModalError(err?.response?.data?.detail || 'Failed to create department.');
     } finally {
       setModalLoading(false);
     }
   };
 
-  const handleApprove = async (cand) => {
-    const deptId = selectedDepts[cand.id];
-    if (!deptId) {
-      alert('Please assign a department.');
+  const handleOpenAssignModal = (deptCard = null) => {
+    setAssignError('');
+    setAssignNewLangOpen(false);
+    setAssignNewLang({ name: '', code: '' });
+
+    if (deptCard) {
+      setAssignForm({
+        category: deptCard.kind === 'OTHER_LANGUAGE' ? 'OTHER_LANGUAGE' : 'STANDARD',
+        department_id: String(deptCard.department_id),
+        user_id: '',
+      });
+    } else {
+      const firstDept = standardAndEngDepts[0] || otherLanguageDepts[0] || null;
+      setAssignForm({
+        category: firstDept?.kind === 'OTHER_LANGUAGE' ? 'OTHER_LANGUAGE' : 'STANDARD',
+        department_id: firstDept ? String(firstDept.department_id) : '',
+        user_id: '',
+      });
+    }
+    setShowAssignModal(true);
+  };
+
+  const handleCreateLanguageInAssignModal = async () => {
+    setAssignError('');
+    const cleanName = assignNewLang.name.trim();
+    const cleanCode = assignNewLang.code.trim().toUpperCase();
+    if (!cleanName || !cleanCode) {
+      setAssignError('Language name and code are required.');
       return;
     }
+
     try {
-      setActionId(cand.id);
-      const res = await principalService.approveHOD(cand.id, deptId);
-      setFeedback({ type: 'success', message: res.message || 'HOD approved and assigned.' });
-      await loadAll();
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: err.response?.data?.detail || 'Failed to approve HOD.',
+      setAssignLoading(true);
+      const deptName = cleanName.toLowerCase().includes('department')
+        ? cleanName
+        : `Department of ${cleanName}`;
+      const res = await principalService.createDepartment({
+        name: deptName,
+        code: cleanCode,
+        language_name: cleanName,
+        department_type: 'SECOND_LANGUAGE',
+        is_language_department: true,
       });
+      const createdId = res?.department?.id;
+      setAssignNewLangOpen(false);
+      setAssignNewLang({ name: '', code: '' });
+      await loadAll();
+      if (createdId) {
+        setAssignForm((prev) => ({
+          ...prev,
+          category: 'OTHER_LANGUAGE',
+          department_id: String(createdId),
+        }));
+      }
+    } catch (err) {
+      setAssignError(err?.response?.data?.detail || 'Failed to create language department.');
     } finally {
-      setActionId(null);
+      setAssignLoading(false);
     }
   };
 
-  const handleReject = async (cand) => {
-    const reason = window.prompt(`Enter rejection reason for ${cand.username}:`);
-    if (!reason) return;
+  const handleSubmitAssignModal = async (e) => {
+    e.preventDefault();
+    setAssignError('');
+    if (!assignForm.department_id || !assignForm.user_id) {
+      setAssignError('Please select both a department and a faculty / HOD candidate.');
+      return;
+    }
+
     try {
-      setActionId(cand.id);
-      await principalService.rejectHOD(cand.id, reason);
-      setFeedback({ type: 'success', message: `HOD candidate ${cand.username} rejected.` });
+      setAssignLoading(true);
+      const res = await principalService.assignAndApproveHOD(
+        assignForm.user_id,
+        assignForm.department_id
+      );
+      setShowAssignModal(false);
+      setFeedback({
+        type: 'success',
+        message: res?.message || 'HOD assigned and approved successfully.',
+      });
       await loadAll();
     } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: err.response?.data?.detail || 'Failed to reject HOD.',
-      });
+      setAssignError(err?.response?.data?.detail || 'Failed to assign and approve HOD.');
     } finally {
-      setActionId(null);
+      setAssignLoading(false);
     }
   };
 
   const handleRemoveHOD = async (departmentId, deptName) => {
-    if (
-      !window.confirm(
-        `Are you sure you want to revoke the active HOD appointment for ${deptName}?`
-      )
-    ) {
-      return;
-    }
+    if (!window.confirm(`Revoke the active HOD assignment for ${deptName}?`)) return;
     try {
       setActionId(`remove-${departmentId}`);
       await principalService.removeHOD(departmentId);
-      setFeedback({ type: 'success', message: `Active HOD for ${deptName} has been revoked.` });
+      setFeedback({ type: 'success', message: `Revoked active HOD for ${deptName}.` });
       await loadAll();
     } catch (err) {
       setFeedback({
         type: 'error',
-        message: err.response?.data?.detail || 'Failed to remove HOD.',
+        message: err?.response?.data?.detail || 'Failed to revoke HOD.',
       });
     } finally {
       setActionId(null);
     }
   };
 
+  const getKindBadge = (kind) => {
+    if (kind === 'ENGLISH') {
+      return {
+        label: 'English · Comm. Eng & Literature',
+        cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      };
+    }
+    if (kind === 'OTHER_LANGUAGE') {
+      return {
+        label: 'Other Language · Individual HOD',
+        cls: 'bg-teal-50 text-[#085447] border-teal-200',
+      };
+    }
+    return {
+      label: 'Academic Department',
+      cls: 'bg-slate-100 text-slate-700 border-slate-200',
+    };
+  };
+
+  const assignModalDeptPool =
+    assignForm.category === 'OTHER_LANGUAGE'
+      ? otherLanguageDepts
+      : standardAndEngDepts.length > 0
+      ? standardAndEngDepts
+      : departmentCards;
+
+  const formatCandidateOptionLabel = (cand) => {
+    const name = cand.full_name || cand.username || 'Candidate';
+    const deptLabel = cand.department_name
+      ? `${cand.department_name}${cand.department_code ? ` (${cand.department_code})` : ''}`
+      : 'Department Unassigned';
+    const roleLabel = cand.role || 'FACULTY';
+    return `${name} — ${deptLabel} · ${roleLabel}`;
+  };
+
+  const handleOpenDepartmentHub = (card) => {
+    setActiveDepartment(card);
+    setActiveDeptSection(null);
+  };
+
+  if (activeDepartment) {
+    return (
+      <DepartmentHubCards
+        department={activeDepartment}
+        activeSection={activeDeptSection}
+        onSelectSection={(sectionKey) => setActiveDeptSection(sectionKey)}
+        onBackToDepartments={() => {
+          setActiveDepartment(null);
+          setActiveDeptSection(null);
+        }}
+      />
+    );
+  }
+
   return (
-    <div className="max-w-[1600px] mx-auto space-y-6 pb-12 animate-fadeIn">
-      {/* Top Banner, Add Department & Refresh */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-6 pb-12 animate-fadeIn">
+      {/* Header & Primary Actions */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs">
         <div>
-          <h2 className="text-sm font-bold text-slate-900">Head of Department Governance</h2>
-          <p className="text-xs text-slate-400">
-            Department assignments and candidate approval queue
+          <p className="text-[10px] font-bold uppercase tracking-widest text-[#0d7363]">
+            Principal Governance
+          </p>
+          <h2 className="text-xl font-black text-slate-900 tracking-tight mt-0.5">
+            Departments
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Click a department card to open its Faculty, Students, and Timetable cards.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-2">
           <button
+            type="button"
+            onClick={() => handleOpenAssignModal(null)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold transition shadow-2xs cursor-pointer"
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>Assign HOD</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowAddModal(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#128073] hover:bg-[#0d695e] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0d7363] hover:bg-[#095c4f] text-white text-xs font-bold transition shadow-2xs cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Add Department</span>
+            <span>Add Department / Language</span>
           </button>
+
           <button
+            type="button"
             onClick={loadAll}
             disabled={loading}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50 transition shadow-2xs cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 transition cursor-pointer disabled:opacity-60"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 text-[#085447] ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
       </div>
 
+      {/* Status Banner */}
       {feedback.message && (
         <div
-          className={`p-3 rounded-xl text-xs font-bold flex items-center gap-2 border ${
+          className={`p-3.5 rounded-2xl text-xs font-bold flex items-center justify-between gap-2 border ${
             feedback.type === 'error'
               ? 'bg-rose-50 text-rose-800 border-rose-200'
-              : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              : 'bg-emerald-50 text-emerald-900 border-emerald-200'
           }`}
         >
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{feedback.message}</span>
+          <div className="flex items-center gap-2">
+            {feedback.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-[#085447] shrink-0" />
+            )}
+            <span>{feedback.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback({ type: '', message: '' })}
+            className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      {/* 1. Pending Registrations */}
-      <div className="bg-white rounded-2xl border border-slate-100 shadow-2xs p-5 space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-amber-600" />
-            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-              Pending HOD Registration Queue ({pendingList.length})
-            </h3>
+      {/* Departments Cards Grid */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-5 space-y-5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-teal-50 text-[#085447] flex items-center justify-center">
+              <Building2 className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-black text-slate-900">
+                All Departments ({departmentCards.length})
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Select any department card to enter its view
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+              {[
+                { key: 'ALL', label: 'All' },
+                { key: 'STANDARD', label: 'Departments' },
+                { key: 'ENGLISH', label: 'English' },
+                { key: 'OTHER_LANGUAGE', label: 'Other Languages' },
+              ].map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setTypeFilter(tab.key)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                    typeFilter === tab.key
+                      ? 'bg-[#085447] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative min-w-[210px]">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search department or HOD..."
+                className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:bg-white focus:border-[#085447]"
+              />
+            </div>
           </div>
         </div>
 
-        {pendingList.length === 0 ? (
-          <p className="py-6 text-center text-slate-400 text-xs">No pending HOD applications.</p>
+        {loading ? (
+          <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-400">
+            <Loader2 className="w-5 h-5 animate-spin text-[#085447]" />
+            <span>Loading department cards...</span>
+          </div>
+        ) : departmentCards.length === 0 ? (
+          <div className="py-12 text-center space-y-2 border border-dashed border-slate-200 rounded-2xl bg-slate-50/40">
+            <p className="text-xs font-bold text-slate-700">No departments match your filter</p>
+            <p className="text-[11px] text-slate-400">
+              Click &ldquo;Add Department / Language&rdquo; above to create one.
+            </p>
+          </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase">
-                  <th className="pb-2">Candidate</th>
-                  <th className="pb-2">Username / Contact</th>
-                  <th className="pb-2">Requested Dept</th>
-                  <th className="pb-2">Assign Department</th>
-                  <th className="pb-2 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {pendingList.map((c) => (
-                  <tr key={c.id}>
-                    <td className="py-3 font-bold text-slate-900">
-                      {c.first_name ? `${c.first_name} ${c.last_name || ''}` : c.username}
-                    </td>
-                    <td className="py-3 text-slate-500">
-                      <div>{c.username}</div>
-                      <div className="text-[10px] text-slate-400">{c.email}</div>
-                    </td>
-                    <td className="py-3">
-                      {c.requested_department_name ? (
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                            c.is_english_department
-                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                              : c.is_language_department
-                              ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                              : 'bg-teal-50 text-teal-700 border border-teal-200'
-                          }`}
-                        >
-                          {c.requested_department_name} ({c.requested_department_code})
-                          {c.is_english_department
-                            ? ' · Comm. Eng & Literature'
-                            : c.is_second_language_department
-                            ? ' · HOD + Subject Teacher'
-                            : ''}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400 text-[10px] italic">Unspecified</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {departmentCards.map((card) => {
+              const badge = getKindBadge(card.kind);
+
+              return (
+                <div
+                  key={card.department_id}
+                  onClick={() => handleOpenDepartmentHub(card)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleOpenDepartmentHub(card);
+                    }
+                  }}
+                  className="rounded-2xl border border-slate-200/80 bg-gradient-to-b from-white to-slate-50/60 p-4 flex flex-col justify-between gap-4 hover:border-teal-300 transition shadow-2xs cursor-pointer"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-mono text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-[#085447]/10 text-[#085447]">
+                        {card.department_code || 'DEPT'}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${badge.cls}`}
+                      >
+                        {badge.label}
+                      </span>
+                    </div>
+
+                    <div>
+                      <h4 className="text-sm font-black text-slate-900 leading-snug">
+                        {card.department_name}
+                      </h4>
+                      {card.description && (
+                        <p className="text-[11px] text-slate-500 line-clamp-2 mt-1">
+                          {card.description}
+                        </p>
                       )}
-                    </td>
-                    <td className="py-3">
-                      <select
-                        value={selectedDepts[c.id] || ''}
-                        onChange={(e) =>
-                          setSelectedDepts({ ...selectedDepts, [c.id]: e.target.value })
-                        }
-                        className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-semibold outline-none"
-                      >
-                        {departments.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.name} ({d.code})
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="py-3 text-right space-x-1.5 whitespace-nowrap">
-                      <button
-                        onClick={() => handleReject(c)}
-                        disabled={actionId === c.id}
-                        className="px-2.5 py-1 border border-rose-200 text-rose-600 hover:bg-rose-50 rounded-lg text-xs font-bold transition disabled:opacity-50 cursor-pointer"
-                      >
-                        Reject
-                      </button>
-                      <button
-                        onClick={() => handleApprove(c)}
-                        disabled={actionId === c.id}
-                        className="px-3 py-1 bg-teal-700 hover:bg-teal-800 text-white rounded-lg text-xs font-bold transition inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                      >
-                        {actionId === c.id && <Loader2 className="w-3 h-3 animate-spin" />}
-                        Approve &amp; Assign
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </div>
+
+                    <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-600 pt-1">
+                      <span className="inline-flex items-center gap-1">
+                        <Users className="w-3.5 h-3.5 text-[#0d7363]" />
+                        {card.total_teachers ?? 0} Faculty
+                      </span>
+                      {card.total_students !== null && card.total_students !== undefined && (
+                        <span>· {card.total_students} Students</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* HOD Assignment Section on Card */}
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="pt-3 border-t border-slate-200/70 cursor-default"
+                  >
+                    {card.hod ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-full bg-[#085447] text-white font-bold flex items-center justify-center text-xs shrink-0">
+                            {(card.hod.full_name || card.hod.username || 'HD')
+                              .slice(0, 2)
+                              .toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-[#0d7363]">
+                              Assigned HOD
+                            </p>
+                            <p className="text-xs font-bold text-slate-900 truncate">
+                              {card.hod.full_name || card.hod.username}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenAssignModal(card)}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+                          >
+                            Reassign
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveHOD(card.department_id, card.department_name)}
+                            disabled={actionId === `remove-${card.department_id}`}
+                            title="Revoke HOD"
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                          >
+                            {actionId === `remove-${card.department_id}` ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-amber-700">
+                          HOD Not Assigned
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAssignModal(card)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold transition cursor-pointer"
+                        >
+                          <UserCheck className="w-3.5 h-3.5" />
+                          <span>Assign HOD</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* 2. Department-Wise Active HOD Directory */}
-      <div className="bg-white rounded-2xl border border-slate-100 shadow-2xs p-5 space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2">
-            <Building2 className="w-4 h-4 text-teal-700" />
-            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-              Department HOD Roster ({hodList.length} Departments)
-            </h3>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-          {hodList.map((item) => (
-            <div
-              key={item.department_id}
-              className="p-4 rounded-xl border border-slate-100 bg-slate-50/50 flex flex-col justify-between space-y-3"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[10px] font-bold text-teal-800 tracking-wider uppercase font-mono">
-                      {item.department_code}
-                    </span>
-                    {item.is_english_department && (
-                      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                        BA Comm. Eng &amp; Lit
-                      </span>
-                    )}
-                    {!item.is_english_department && item.is_language_department && (
-                      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
-                        Second Language · Subject Teacher
-                      </span>
-                    )}
-                  </div>
-                  <h4 className="text-sm font-bold text-slate-900 leading-tight mt-0.5">
-                    {item.department_name}
-                  </h4>
-                </div>
-                <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-white border border-slate-200 text-slate-600 shrink-0">
-                  {item.total_teachers ?? 0} Faculty
-                </span>
-              </div>
-
-              <div className="pt-2 border-t border-slate-200/60">
-                {item.hod ? (
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-full bg-teal-700 text-white font-bold flex items-center justify-center text-xs shrink-0">
-                        {(item.hod.full_name || item.hod.username || 'HD')
-                          .slice(0, 2)
-                          .toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-800 truncate">
-                          {item.hod.full_name || item.hod.username}
-                        </p>
-                        <p className="text-[10px] text-slate-400 truncate">{item.hod.email}</p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => handleRemoveHOD(item.department_id, item.department_name)}
-                      disabled={actionId === `remove-${item.department_id}`}
-                      title="Revoke active HOD"
-                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition shrink-0 cursor-pointer"
-                    >
-                      {actionId === `remove-${item.department_id}` ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between text-xs text-amber-700 font-semibold py-1">
-                    <span>No active HOD assigned</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* 3. Add Department Modal */}
+      {/* Add Department / Other Language Modal */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl border border-slate-100 animate-scaleUp">
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-xl border border-slate-200 animate-scaleUp">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">Add New Department</h3>
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[#085447]" />
+                <h3 className="text-base font-black text-slate-900">
+                  Add Department or Language
+                </h3>
+              </div>
               <button
+                type="button"
                 onClick={() => setShowAddModal(false)}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {modalError && (
-              <p className="text-xs text-rose-600 font-semibold bg-rose-50 p-2.5 rounded-lg border border-rose-100">
+              <p className="text-xs text-rose-700 font-semibold bg-rose-50 p-2.5 rounded-xl border border-rose-200">
                 {modalError}
               </p>
             )}
 
             <form onSubmit={handleCreateDepartment} className="space-y-3.5 text-xs">
               <div>
+                <label className="block text-slate-700 font-bold mb-1">Category</label>
+                <select
+                  value={deptForm.department_type}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    setCustomLangMode(false);
+                    setDeptForm((prev) => ({
+                      ...prev,
+                      department_type: nextType,
+                      name: nextType === 'SECOND_LANGUAGE' ? '' : prev.name,
+                      code: nextType === 'SECOND_LANGUAGE' ? '' : prev.code,
+                    }));
+                  }}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+                >
+                  <option value="STANDARD">Standard Department</option>
+                  <option value="ENGLISH">Department of English (Comm. English &amp; Literature)</option>
+                  <option value="SECOND_LANGUAGE">
+                    Other Language (Hindi / Malayalam / Arabic / Sanskrit / Custom)
+                  </option>
+                </select>
+              </div>
+
+              {deptForm.department_type === 'SECOND_LANGUAGE' && (
+                <div className="p-3 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-[#085447] inline-flex items-center gap-1.5">
+                      <Globe className="w-3.5 h-3.5" />
+                      Choose Language or Add New Language
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomLangMode(true);
+                        setDeptForm((prev) => ({ ...prev, name: '', code: '' }));
+                      }}
+                      className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-white border border-teal-300 text-[#085447] hover:bg-teal-100 cursor-pointer"
+                    >
+                      + Add Language
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {languagePresets.map((pr) => (
+                      <button
+                        key={pr.default_code}
+                        type="button"
+                        disabled={pr.exists}
+                        onClick={() => handleSelectLanguagePresetInAddModal(pr)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                          pr.exists
+                            ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                            : deptForm.code === pr.default_code
+                            ? 'bg-[#085447] text-white border-[#085447] cursor-pointer'
+                            : 'bg-white text-slate-700 border-teal-200 hover:bg-teal-100 cursor-pointer'
+                        }`}
+                      >
+                        {pr.language} ({pr.default_code}){pr.exists ? ' · Added' : ''}
+                      </button>
+                    ))}
+                  </div>
+
+                  {customLangMode && (
+                    <p className="text-[10.5px] text-[#085447] font-medium">
+                      Enter a custom language department name and code below.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div>
                 <label className="block text-slate-700 font-bold mb-1">Department Name *</label>
                 <input
                   type="text"
-                  placeholder="e.g. Department of Physics"
+                  placeholder={
+                    deptForm.department_type === 'SECOND_LANGUAGE'
+                      ? 'e.g. Department of Sanskrit'
+                      : 'e.g. Department of Computer Applications'
+                  }
                   value={deptForm.name}
                   onChange={(e) => setDeptForm({ ...deptForm, name: e.target.value })}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-medium"
                 />
               </div>
 
@@ -430,42 +740,23 @@ export default function PrincipalHODs() {
                 <label className="block text-slate-700 font-bold mb-1">Department Code *</label>
                 <input
                   type="text"
-                  placeholder="e.g. PHY"
+                  placeholder={deptForm.department_type === 'SECOND_LANGUAGE' ? 'e.g. SKT' : 'e.g. BCA'}
                   value={deptForm.code}
                   onChange={(e) =>
                     setDeptForm({ ...deptForm, code: e.target.value.toUpperCase() })
                   }
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono font-bold"
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-mono font-bold uppercase"
                 />
-              </div>
-
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">
-                  Department Classification
-                </label>
-                <select
-                  value={deptForm.department_type}
-                  onChange={(e) => setDeptForm({ ...deptForm, department_type: e.target.value })}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-semibold text-slate-800 cursor-pointer"
-                >
-                  <option value="STANDARD">Standard Academic Department</option>
-                  <option value="ENGLISH">
-                    Department of English (BA Comm. English &amp; BA Literature)
-                  </option>
-                  <option value="SECOND_LANGUAGE">
-                    Second Language (Malayalam / Hindi / Arabic · Subject Teacher Linked)
-                  </option>
-                </select>
               </div>
 
               <div>
                 <label className="block text-slate-700 font-bold mb-1">Description (Optional)</label>
                 <textarea
                   rows={2}
-                  placeholder="Academic scope, degree offerings..."
+                  placeholder="Optional notes for this department"
                   value={deptForm.description}
                   onChange={(e) => setDeptForm({ ...deptForm, description: e.target.value })}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-medium"
                 />
               </div>
 
@@ -473,17 +764,184 @@ export default function PrincipalHODs() {
                 <button
                   type="button"
                   onClick={() => setShowAddModal(false)}
-                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl font-bold text-slate-700 transition cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={modalLoading}
-                  className="px-4 py-2 bg-[#128073] hover:bg-[#0d695e] text-white rounded-xl font-bold transition disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {modalLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Create Department</span>
+                  <span>Save Department</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Assign HOD Modal with Department Shown Clearly in Candidate Dropdown */}
+      {showAssignModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-xl border border-slate-200 animate-scaleUp">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-[#085447]" />
+                <h3 className="text-base font-black text-slate-900">Assign &amp; Approve HOD</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAssignModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {assignError && (
+              <p className="text-xs text-rose-700 font-semibold bg-rose-50 p-2.5 rounded-xl border border-rose-200">
+                {assignError}
+              </p>
+            )}
+
+            <form onSubmit={handleSubmitAssignModal} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">Department Type</label>
+                <select
+                  value={assignForm.category}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    const nextPool =
+                      nextCat === 'OTHER_LANGUAGE'
+                        ? otherLanguageDepts
+                        : standardAndEngDepts.length > 0
+                        ? standardAndEngDepts
+                        : departmentCards;
+                    setAssignForm((prev) => ({
+                      ...prev,
+                      category: nextCat,
+                      department_id: nextPool[0]?.department_id
+                        ? String(nextPool[0].department_id)
+                        : '',
+                    }));
+                  }}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+                >
+                  <option value="STANDARD">Standard / English Department</option>
+                  <option value="OTHER_LANGUAGE">Other Language Department</option>
+                </select>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-slate-700 font-bold">Target Department *</label>
+                  {assignForm.category === 'OTHER_LANGUAGE' && (
+                    <button
+                      type="button"
+                      onClick={() => setAssignNewLangOpen((prev) => !prev)}
+                      className="text-[11px] font-bold text-[#085447] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add Language</span>
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  value={assignForm.department_id}
+                  onChange={(e) =>
+                    setAssignForm((prev) => ({ ...prev, department_id: e.target.value }))
+                  }
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+                >
+                  <option value="">— Select Department —</option>
+                  {assignModalDeptPool.map((d) => (
+                    <option key={d.department_id} value={String(d.department_id)}>
+                      {d.department_name} ({d.department_code})
+                    </option>
+                  ))}
+                </select>
+
+                {assignForm.category === 'OTHER_LANGUAGE' && assignNewLangOpen && (
+                  <div className="mt-2 p-3 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2">
+                    <p className="text-[11px] font-bold text-[#085447]">New Language Department</p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder="Language (e.g. Urdu)"
+                        value={assignNewLang.name}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          const autoCode = v.replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase();
+                          setAssignNewLang((prev) => ({
+                            name: v,
+                            code: prev.code && prev.name ? prev.code : autoCode,
+                          }));
+                        }}
+                        className="flex-1 p-2 bg-white border border-slate-200 rounded-lg text-xs font-semibold outline-none focus:border-[#085447]"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Code"
+                        value={assignNewLang.code}
+                        onChange={(e) =>
+                          setAssignNewLang((prev) => ({
+                            ...prev,
+                            code: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="w-20 p-2 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold uppercase outline-none focus:border-[#085447]"
+                      />
+                      <button
+                        type="button"
+                        disabled={assignLoading}
+                        onClick={handleCreateLanguageInAssignModal}
+                        className="px-3 py-2 rounded-lg bg-[#085447] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">
+                  Select Faculty or HOD Candidate (Department Shown) *
+                </label>
+                <select
+                  value={assignForm.user_id}
+                  onChange={(e) =>
+                    setAssignForm((prev) => ({ ...prev, user_id: e.target.value }))
+                  }
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+                >
+                  <option value="">— Select Candidate &amp; Department —</option>
+                  {assignableCandidates.map((cand) => (
+                    <option key={cand.id} value={cand.id}>
+                      {formatCandidateOptionLabel(cand)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowAssignModal(false)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={assignLoading}
+                  className="px-4 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {assignLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Approve &amp; Assign</span>
                 </button>
               </div>
             </form>

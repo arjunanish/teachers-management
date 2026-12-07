@@ -13,10 +13,20 @@ import {
   CalendarDays,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
+import { useAuth } from '../../../context/AuthContext';
+import { useHodStream } from '../../../context/HodStreamContext';
 import SquareTimetableGrid from '../../../components/timetable/SquareTimetableGrid';
 
 export default function WorkloadManagement() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const { isSecondLanguageDept, classTeacherDisabled } = useHodStream();
+  const hideClassTeacherTab = Boolean(
+    classTeacherDisabled ||
+      isSecondLanguageDept ||
+      user?.class_teacher_disabled ||
+      user?.is_second_language_department
+  );
 
   // Mode: 'SUMMARY_LIST' | 'DETAILED_VIEW'
   const [viewMode, setViewMode] = useState('SUMMARY_LIST');
@@ -263,13 +273,15 @@ export default function WorkloadManagement() {
         >
           Subject Allocation
         </button>
-        <button
-          type="button"
-          onClick={() => navigate('/hod/faculty/class-teacher')}
-          className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
-        >
-          Class Teacher Assignment
-        </button>
+        {!hideClassTeacherTab && (
+          <button
+            type="button"
+            onClick={() => navigate('/hod/faculty/class-teacher')}
+            className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+          >
+            Class Teacher Assignment
+          </button>
+        )}
         <button
           type="button"
           onClick={() => navigate('/hod/faculty/leave')}

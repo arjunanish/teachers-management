@@ -27,7 +27,13 @@ import AddFacultyModal from '../../../components/hod/AddFacultyModal';
 export default function TeachersProfiles() {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { isEnglishDept } = useHodStream();
+  const { isEnglishDept, isSecondLanguageDept, classTeacherDisabled } = useHodStream();
+  const hideClassTeacherTab = Boolean(
+    classTeacherDisabled ||
+      isSecondLanguageDept ||
+      user?.class_teacher_disabled ||
+      user?.is_second_language_department
+  );
 
   // Mode: 'DIRECTORY' | 'DETAIL'
   const [viewMode, setViewMode] = useState('DIRECTORY');
@@ -273,13 +279,15 @@ export default function TeachersProfiles() {
         >
           Subject Allocation
         </button>
-        <button
-          type="button"
-          onClick={() => navigate('/hod/faculty/class-teacher')}
-          className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
-        >
-          Class Teacher Assignment
-        </button>
+        {!hideClassTeacherTab && (
+          <button
+            type="button"
+            onClick={() => navigate('/hod/faculty/class-teacher')}
+            className="pb-3 hover:text-slate-800 transition cursor-pointer whitespace-nowrap"
+          >
+            Class Teacher Assignment
+          </button>
+        )}
         <button
           type="button"
           onClick={() => navigate('/hod/faculty/leave')}

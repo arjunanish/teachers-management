@@ -29,7 +29,7 @@ import SharingSubjectAllocation from './language_hod/SharingSubjectAllocation';
 export default function HodSubjectAllocation() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { isEnglishDept, activeCourse, activeStream, streamLabel } = useHodStream();
+  const { isLanguageDept, isEnglishDept, isSecondLanguageDept, activeCourse, activeStream, streamLabel } = useHodStream();
 
   const initialBatchParam = searchParams.get('batch') || '';
   const initialSemParam = searchParams.get('semester') ? Number(searchParams.get('semester')) : '';
@@ -816,7 +816,7 @@ export default function HodSubjectAllocation() {
       }
     : null;
 
-  if (departmentInfo?.is_language_department) {
+  if (departmentInfo?.is_language_department || isLanguageDept || isSecondLanguageDept) {
     return (
       <SharingSubjectAllocation
         streamCode={isEnglishDept ? activeStream : ''}

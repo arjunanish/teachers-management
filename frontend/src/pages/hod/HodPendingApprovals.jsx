@@ -790,7 +790,11 @@ export default function HodPendingApprovals() {
                             className="px-3.5 py-1.5 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-40"
                           >
                             {isProcessing && <Loader2 className="w-3 h-3 animate-spin" />}
-                            <span>Approve Allocation</span>
+                            <span>
+                              {item.type_key === 'CROSS_DEPT_SUBSTITUTION'
+                                ? 'Approve Substitution'
+                                : 'Approve Allocation'}
+                            </span>
                           </button>
                         </td>
                       </tr>

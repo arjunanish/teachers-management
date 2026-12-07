@@ -35,18 +35,17 @@ const principalService = {
     return res.data;
   },
 
-  assignAndApproveHOD: async (id, departmentId) => {
-    try {
-      const res = await apiClient.post(`/principal/${id}/approve-hod/`, {
-        department_id: Number(departmentId),
-      });
-      return res.data;
-    } catch {
-      const res = await apiClient.post(`/principal-portal/approvals/hods/${id}/assign-and-approve/`, {
-        department_id: Number(departmentId),
-      });
-      return res.data;
-    }
+  assignAndApproveHOD: async (userId, departmentId) => {
+    const res = await apiClient.post('/principal/hods/approve-and-assign/', {
+      user_id: userId,
+      department_id: Number(departmentId),
+    });
+    return res.data;
+  },
+
+  getLanguageDepartments: async () => {
+    const res = await apiClient.get('/principal/departments/languages/');
+    return res.data;
   },
 
   // Revoke active HOD appointment
@@ -81,6 +80,18 @@ const principalService = {
     const res = await apiClient.get('/academics/departments/');
     const list = Array.isArray(res.data) ? res.data : res.data.results || [];
     return list.filter((d) => d.is_active !== false);
+  },
+
+  getPrincipalDepartments: async () => {
+    const res = await apiClient.get('/principal/departments/');
+    return Array.isArray(res.data) ? res.data : res.data.results || [];
+  },
+
+  getDepartmentBatchesOverview: async (departmentId) => {
+    const res = await apiClient.get(
+      `/principal/departments/${Number(departmentId)}/batches-overview/`
+    );
+    return res.data;
   },
 
   createDepartment: async (payload) => {

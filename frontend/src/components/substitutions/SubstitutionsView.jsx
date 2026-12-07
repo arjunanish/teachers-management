@@ -18,6 +18,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import { subjectTeacherService } from '../../api/subjectTeacher';
+import { hodService } from '../../api/hodService';
 
 const ROLE_CONFIG = {
   SUBJECT_TEACHER: {
@@ -117,6 +118,10 @@ export default function SubstitutionsView({ role = 'SUBJECT_TEACHER', config = {
   const [draftSubs, setDraftSubs] = useState({});
   const [editingRowIds, setEditingRowIds] = useState(() => new Set());
   const [savedLockIds, setSavedLockIds] = useState(() => new Set());
+  const [crossModeRows, setCrossModeRows] = useState({});
+  const [crossDeptByRow, setCrossDeptByRow] = useState({});
+  const [crossFreeByRow, setCrossFreeByRow] = useState({});
+  const [loadingCrossRow, setLoadingCrossRow] = useState({});
   const [savingRowId, setSavingRowId] = useState(null);
   const [reviewingLeaveId, setReviewingLeaveId] = useState(null);
 
@@ -370,8 +375,89 @@ export default function SubstitutionsView({ role = 'SUBJECT_TEACHER', config = {
     }
   };
 
+  const handleTargetHodDecision = async (item, decision) => {
+    setSavingRowId(item.id);
+    setFeedback({ type: '', message: '' });
+    try {
+      const res = await hodService.actionCrossDeptFacultyRequest(
+        `sub-${item.id}`,
+        decision,
+        'CROSS_DEPT_SUBSTITUTION'
+      );
+      window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
+      await loadSubstitutions();
+      setFeedback({
+        type: 'success',
+        message:
+          res?.message ||
+          (decision === 'APPROVE'
+            ? 'Cross-department substitution approved and activated.'
+            : 'Cross-department substitution declined.'),
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err?.response?.data?.detail || 'Failed to process target HOD decision.',
+      });
+    } finally {
+      setSavingRowId(null);
+    }
+  };
+
+  const handleToggleRowCrossDept = async (item) => {
+    const next = !crossModeRows[item.id];
+    setCrossModeRows((prev) => ({ ...prev, [item.id]: next }));
+    if (next && departments.length === 0) {
+      try {
+        const res = await subjectTeacherService.getCrossDepartmentFreeTeachers({
+          date: item.date,
+          period: item.period,
+          leave_request_id: item.leave_request_id,
+        });
+        if (Array.isArray(res?.departments)) setDepartments(res.departments);
+      } catch {
+        // Ignore empty department fallback
+      }
+    }
+  };
+
+  const handleSelectRowCrossDept = async (item, deptId) => {
+    setCrossDeptByRow((prev) => ({ ...prev, [item.id]: deptId }));
+    setDraftSubs((prev) => ({ ...prev, [item.id]: '' }));
+    if (!deptId) {
+      setCrossFreeByRow((prev) => ({ ...prev, [item.id]: [] }));
+      return;
+    }
+    try {
+      setLoadingCrossRow((prev) => ({ ...prev, [item.id]: true }));
+      const res = await subjectTeacherService.getCrossDepartmentFreeTeachers({
+        date: item.date,
+        period: item.period,
+        department_id: deptId,
+        leave_request_id: item.leave_request_id,
+      });
+      if (Array.isArray(res?.departments)) setDepartments(res.departments);
+      setCrossFreeByRow((prev) => ({
+        ...prev,
+        [item.id]: Array.isArray(res?.free_teachers) ? res.free_teachers : [],
+      }));
+    } catch {
+      setCrossFreeByRow((prev) => ({ ...prev, [item.id]: [] }));
+    } finally {
+      setLoadingCrossRow((prev) => ({ ...prev, [item.id]: false }));
+    }
+  };
+
   const getStatusBadge = (item) => {
     const label = item.status_label || 'Pending';
+    if (label === 'Draft') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+          Draft · Pending {item.target_department_name || 'Target'} HOD
+        </span>
+      );
+    }
     if (label === 'Approved') {
       return (
         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-[#e4f7f4] text-[#085447] border border-teal-200 whitespace-nowrap">
@@ -745,15 +831,21 @@ export default function SubstitutionsView({ role = 'SUBJECT_TEACHER', config = {
                     ? draftSubs[item.id] ?? ''
                     : item.substitute_teacher_id ?? '';
 
+                  const isCrossRowMode = Boolean(crossModeRows[item.id]);
                   const teacherOptionsMap = new Map();
                   if (item.substitute_teacher_id && item.substitute_teacher_name) {
                     teacherOptionsMap.set(item.substitute_teacher_id, {
                       id: item.substitute_teacher_id,
-                      full_name: item.substitute_teacher_name,
+                      full_name: item.is_cross_department && item.substitute_department_name
+                        ? `${item.substitute_teacher_name} (${item.substitute_department_name})`
+                        : item.substitute_teacher_name,
                       context_subjects_label: '',
                     });
                   }
-                  (item.free_teachers || []).forEach((ft) => {
+                  const rowFreePool = isCrossRowMode
+                    ? crossFreeByRow[item.id] || []
+                    : item.free_teachers || [];
+                  rowFreePool.forEach((ft) => {
                     teacherOptionsMap.set(ft.id, ft);
                   });
                   const teacherOptions = Array.from(teacherOptionsMap.values());
@@ -762,7 +854,9 @@ export default function SubstitutionsView({ role = 'SUBJECT_TEACHER', config = {
                   );
 
                   const isBusy = savingRowId === item.id || reviewingLeaveId === item.leave_request_id;
-                  const canHodModify = cfg.showHodActions && item.hod_status !== 'REJECTED';
+                  const canHodModify =
+                    cfg.showHodActions &&
+                    (item.can_modify !== undefined ? item.can_modify : item.hod_status !== 'REJECTED');
                   const hasSavedAssignment =
                     Boolean(item.substitute_teacher_id) || savedLockIds.has(item.id);
                   const isEditing = editingRowIds.has(item.id);
@@ -833,10 +927,48 @@ export default function SubstitutionsView({ role = 'SUBJECT_TEACHER', config = {
                       {!isSubjectReceived && (
                         <td className="py-3 px-3">
                           {canHodModify ? (
-                            <div className="space-y-1 max-w-[240px]">
+                            <div className="space-y-1 max-w-[260px]">
+                              {!isLocked && (
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="text-[9.5px] font-bold uppercase text-slate-400">
+                                    {isCrossRowMode ? 'Other Dept' : 'Own Dept'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleToggleRowCrossDept(item)}
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-md border cursor-pointer ${
+                                      isCrossRowMode
+                                        ? 'bg-teal-50 text-[#085447] border-teal-200'
+                                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:text-[#085447]'
+                                    }`}
+                                  >
+                                    {isCrossRowMode ? 'Own Dept' : 'Choose Another Dept'}
+                                  </button>
+                                </div>
+                              )}
+                              {!isLocked && isCrossRowMode && (
+                                <select
+                                  value={crossDeptByRow[item.id] || ''}
+                                  disabled={isBusy}
+                                  onChange={(e) => handleSelectRowCrossDept(item, e.target.value)}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-teal-200 bg-teal-50/40 text-xs font-semibold text-slate-800 focus:outline-none focus:border-teal-600"
+                                >
+                                  <option value="">— Select Department —</option>
+                                  {departments.map((d) => (
+                                    <option key={d.id} value={String(d.id)}>
+                                      {d.name} ({d.code})
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
                               <select
                                 value={selectedDraftVal}
-                                disabled={isLocked || isBusy}
+                                disabled={
+                                  isLocked ||
+                                  isBusy ||
+                                  (isCrossRowMode && (!crossDeptByRow[item.id] || Boolean(loadingCrossRow[item.id])))
+                                }
                                 onChange={(e) =>
                                   setDraftSubs((prev) => ({
                                     ...prev,
@@ -849,7 +981,9 @@ export default function SubstitutionsView({ role = 'SUBJECT_TEACHER', config = {
                                     : 'bg-white border-slate-300 text-slate-800 focus:border-teal-600'
                                 }`}
                               >
-                                <option value="">— Select Substitute —</option>
+                                <option value="">
+                                  {loadingCrossRow[item.id] ? 'Loading free faculty...' : '— Select Substitute —'}
+                                </option>
                                 {teacherOptions.map((t) => (
                                   <option key={t.id} value={t.id}>
                                     {t.full_name}
@@ -954,7 +1088,30 @@ export default function SubstitutionsView({ role = 'SUBJECT_TEACHER', config = {
                               </>
                             )}
 
-                            {item.hod_status === 'PENDING' && (
+                            {item.can_approve_target && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleTargetHodDecision(item, 'APPROVE')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#107b70] hover:bg-[#0d685f] text-white cursor-pointer disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Approve Cross-Dept</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleTargetHodDecision(item, 'REJECT')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer disabled:opacity-50"
+                                >
+                                  <XCircle className="w-3 h-3" />
+                                  <span>Decline</span>
+                                </button>
+                              </>
+                            )}
+
+                            {canHodModify && item.hod_status === 'PENDING' && (
                               <>
                                 <button
                                   type="button"

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Users, CheckCircle2, XCircle, AlertTriangle, Calendar,
@@ -9,6 +9,11 @@ import {
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
 import { useAuth } from '../../../context/AuthContext';
+import DepartmentFilterTabs, {
+  extractRosterDepartments,
+  filterAndSortRosterByDepartment,
+  StudentDepartmentBadge,
+} from '../../../components/subject_teacher/DepartmentFilterTabs';
 
 export default function TeacherAttendance() {
   const navigate = useNavigate();
@@ -26,8 +31,12 @@ export default function TeacherAttendance() {
 
   const getTodayISO = () => {
     const d = new Date();
-    return d.toISOString().split('T')[0];
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
   };
+  const todayISO = getTodayISO();
 
   const [selectedDate, setSelectedDate] = useState(getTodayISO());
 
@@ -63,20 +72,110 @@ export default function TeacherAttendance() {
   // PART 2: SUBJECT LECTURE ATTENDANCE STATE
   // -------------------------------------------------------------
   const [myAssignments, setMyAssignments] = useState([]);
+  const [lectureSemesters, setLectureSemesters] = useState([]);
+  const [selectedLectureSemester, setSelectedLectureSemester] = useState('');
   const [selectedAssignmentId, setSelectedAssignmentId] = useState('');
   const [lectureDate, setLectureDate] = useState(getTodayISO());
   const [lecturePeriod, setLecturePeriod] = useState(1);
+  const lecturePeriodOverrideRef = useRef(null);
+  const [lecturePeriodMeta, setLecturePeriodMeta] = useState({
+    autoDetectedPeriod: null,
+    periodSource: null,
+    autoDetectedReason: '',
+    scheduledPeriods: [],
+    configuredPeriods: [],
+    recordedPeriodsOnDate: [],
+    periodTiming: '',
+  });
   const [lectureRemarks, setLectureRemarks] = useState('');
   const [lectureStudents, setLectureStudents] = useState([]);
   const [lectureRecords, setLectureRecords] = useState({});
+  const [lectureRosterMeta, setLectureRosterMeta] = useState({
+    sessionId: null,
+    canEdit: true,
+    isRecorded: false,
+    isLocked: false,
+    isOwnAssignment: true,
+    isActiveSemester: true,
+    isClassTeacherReadonly: false,
+    assignedTeacherName: '',
+    blockedByLeave: false,
+    blockedReason: '',
+  });
+  const [lectureHistory, setLectureHistory] = useState([]);
+  const [loadingLectureHistory, setLoadingLectureHistory] = useState(false);
+  const [lectureDepartment, setLectureDepartment] = useState('ALL');
   const [lectureSearch, setLectureSearch] = useState('');
   const [lectureLoading, setLectureLoading] = useState(false);
 
   // Whether the user is viewing a previous semester (read-only historical mode)
   const isViewingPreviousSemester = useMemo(() => {
+    if (dailySessionData?.class_info?.is_active_semester === false) return true;
     if (!selectedSemester || !activeCurrentSemester) return false;
     return Number(selectedSemester) < Number(activeCurrentSemester);
-  }, [selectedSemester, activeCurrentSemester]);
+  }, [dailySessionData, selectedSemester, activeCurrentSemester]);
+
+  const combinedLectureSemesters = useMemo(() => {
+    const map = new Map();
+    enabledSemesters.forEach((s) => {
+      const sNum = Number(s);
+      const isAct = activeCurrentSemester ? sNum >= Number(activeCurrentSemester) : true;
+      map.set(sNum, {
+        semester_number: sNum,
+        label: `Semester ${sNum}`,
+        is_active_semester: isAct,
+      });
+    });
+    (lectureSemesters || []).forEach((item) => {
+      const sNum = Number(item.semester_number);
+      if (!sNum) return;
+      const existing = map.get(sNum);
+      map.set(sNum, {
+        semester_number: sNum,
+        label: item.label || `Semester ${sNum}`,
+        is_active_semester:
+          item.is_active_semester !== undefined
+            ? Boolean(item.is_active_semester)
+            : existing
+            ? existing.is_active_semester
+            : true,
+      });
+    });
+    return Array.from(map.values()).sort((a, b) => a.semester_number - b.semester_number);
+  }, [enabledSemesters, activeCurrentSemester, lectureSemesters]);
+
+  const filteredLectureAssignments = useMemo(() => {
+    const list = selectedLectureSemester
+      ? myAssignments.filter((a) => Number(a.semester_number) === Number(selectedLectureSemester))
+      : myAssignments;
+    return [...list].sort((a, b) => {
+      const ownA = a.is_own_assignment !== false ? 0 : 1;
+      const ownB = b.is_own_assignment !== false ? 0 : 1;
+      if (ownA !== ownB) return ownA - ownB;
+      return String(a.subject_name || '').localeCompare(String(b.subject_name || ''));
+    });
+  }, [myAssignments, selectedLectureSemester]);
+
+  const selectedLectureAssignment = useMemo(
+    () =>
+      filteredLectureAssignments.find((a) => String(a.id ?? a.assignment_id) === String(selectedAssignmentId)) ||
+      myAssignments.find((a) => String(a.id ?? a.assignment_id) === String(selectedAssignmentId)) ||
+      null,
+    [filteredLectureAssignments, myAssignments, selectedAssignmentId]
+  );
+
+  const isDailyToday = selectedDate === todayISO;
+  const isLectureToday = lectureDate === todayISO;
+
+  const canEditLecture = useMemo(() => {
+    if (!selectedLectureAssignment) return false;
+    if (selectedLectureAssignment.is_own_assignment === false) return false;
+    if (selectedLectureAssignment.is_active_semester === false) return false;
+    if (selectedLectureAssignment.is_attendance_enabled === false) return false;
+    if (!isLectureToday) return false;
+    if (lectureRosterMeta && lectureRosterMeta.canEdit === false) return false;
+    return true;
+  }, [selectedLectureAssignment, isLectureToday, lectureRosterMeta]);
 
   // -------------------------------------------------------------
   // DATA FETCHING: GOVERNANCE SEMESTERS + DAILY ATTENDANCE
@@ -127,6 +226,9 @@ export default function TeacherAttendance() {
       if (dailyRes) {
         setDailySessionData(dailyRes);
         setDailyClassInfo(dailyRes.class_info || rosterRes?.data || null);
+        if (dailyRes.blocked_by_leave) {
+          setViewMode('register');
+        }
 
         const initialMap = {};
         (dailyRes.records || []).forEach((r) => {
@@ -185,66 +287,170 @@ export default function TeacherAttendance() {
   // -------------------------------------------------------------
   // DATA FETCHING: SUBJECT LECTURE ASSIGNMENTS & ROSTER
   // -------------------------------------------------------------
-  const fetchLectureAssignments = async () => {
+  const fetchLectureAssignments = useCallback(async () => {
     try {
-      const assignments = await teacherService.getMyAssignments();
-      const validAssignments = Array.isArray(assignments) ? assignments : assignments?.results || [];
+      const data = await teacherService.getClassSubjectOptions();
+      const validAssignments = Array.isArray(data?.subjects)
+        ? data.subjects
+        : Array.isArray(data)
+        ? data
+        : [];
+      const sems = Array.isArray(data?.semesters) ? data.semesters : [];
       setMyAssignments(validAssignments);
+      setLectureSemesters(sems);
 
-      if (validAssignments.length > 0 && !selectedAssignmentId) {
-        setSelectedAssignmentId(String(validAssignments[0].id));
+      const defaultSemObj =
+        sems.find((s) => s.is_active_semester) ||
+        sems[sems.length - 1] ||
+        null;
+      if (!selectedLectureSemester) {
+        if (selectedSemester) {
+          setSelectedLectureSemester(String(selectedSemester));
+        } else if (defaultSemObj) {
+          setSelectedLectureSemester(String(defaultSemObj.semester_number));
+        } else if (validAssignments.length > 0 && validAssignments[0].semester_number) {
+          setSelectedLectureSemester(String(validAssignments[0].semester_number));
+        }
       }
     } catch (err) {
       console.error('Failed to load assignments:', err);
     }
-  };
+  }, [selectedLectureSemester, selectedSemester]);
 
-  const fetchLectureRoster = async (assignmentId, semOverride = null) => {
-    if (!assignmentId) return;
+  const fetchLectureRoster = useCallback(async (assignmentId, targetDateStr, targetPeriod = null) => {
+    if (!assignmentId) {
+      setLectureStudents([]);
+      setLectureRecords({});
+      setLectureHistory([]);
+      return;
+    }
+    const effDate = targetDateStr || getTodayISO();
+    if (effDate > getTodayISO()) {
+      setError('Future dates cannot be selected for lecture attendance.');
+      return;
+    }
     try {
       setLectureLoading(true);
-      const assignment = myAssignments.find((a) => String(a.id) === String(assignmentId));
-      const classId = assignment?.academic_class || assignment?.academic_class_id || assignment?.class_id;
+      setLoadingLectureHistory(true);
+      const rosterReq = {
+        assignmentId,
+        date: effDate,
+      };
+      if (targetPeriod) {
+        rosterReq.periodNumber = targetPeriod;
+      }
+      const [rosterData, histRes] = await Promise.all([
+        teacherService.getSubjectRoster(rosterReq),
+        teacherService.getMyAttendanceHistory({ assignment_id: assignmentId }).catch(() => []),
+      ]);
 
-      if (!classId) return;
+      const resolvedPeriodNum = Number(rosterData?.period_number || targetPeriod || 1);
+      setLecturePeriod(resolvedPeriodNum);
+      setLecturePeriodMeta({
+        autoDetectedPeriod: rosterData?.auto_detected_period ?? null,
+        periodSource: rosterData?.period_source ?? null,
+        autoDetectedReason: rosterData?.auto_detected_reason || '',
+        scheduledPeriods: Array.isArray(rosterData?.scheduled_periods) ? rosterData.scheduled_periods : [],
+        configuredPeriods: Array.isArray(rosterData?.configured_periods) ? rosterData.configured_periods : [],
+        recordedPeriodsOnDate: Array.isArray(rosterData?.recorded_periods_on_date) ? rosterData.recorded_periods_on_date : [],
+        periodTiming: rosterData?.period_timing || '',
+      });
 
-      const params = { class_id: classId };
-      if (semOverride) params.semester = semOverride;
-
-      const res = await apiClient.get('/students/class-roster/', { params });
-
-      const students = res.data?.students || [];
+      const students = Array.isArray(rosterData?.roster) ? rosterData.roster : [];
       setLectureStudents(students);
+      setLectureDepartment('ALL');
 
+      const recorded = Boolean(rosterData?.is_recorded);
       const initLectureMap = {};
       students.forEach((st) => {
-        initLectureMap[st.enrollment_id || st.id] = {
-          status: null,
-          late_time: '',
-          remarks: ''
-        };
+        const key = st.enrollment_id || st.id;
+        initLectureMap[key] = recorded
+          ? {
+              status: st.status || null,
+              late_time: st.late_time || '',
+              remarks: st.remarks || '',
+            }
+          : {
+              status: null,
+              late_time: '',
+              remarks: '',
+            };
       });
       setLectureRecords(initLectureMap);
+
+      setLectureRosterMeta({
+        sessionId: rosterData?.session_id || null,
+        canEdit: Boolean(rosterData?.can_edit),
+        isRecorded: recorded,
+        isLocked: Boolean(rosterData?.is_locked),
+        isOwnAssignment: rosterData?.is_own_assignment !== false,
+        isActiveSemester: rosterData?.is_active_semester !== false,
+        isClassTeacherReadonly: Boolean(rosterData?.is_class_teacher_readonly),
+        assignedTeacherName: rosterData?.assigned_teacher_name || '',
+        blockedByLeave: Boolean(rosterData?.blocked_by_leave),
+        blockedReason: rosterData?.blocked_reason || '',
+      });
+
+      const histList = Array.isArray(histRes) ? [...histRes] : [];
+      histList.sort((a, b) => {
+        const dCmp = String(b.session_date || '').localeCompare(String(a.session_date || ''));
+        if (dCmp !== 0) return dCmp;
+        const pCmp = Number(b.period_number || 0) - Number(a.period_number || 0);
+        if (pCmp !== 0) return pCmp;
+        return Number(b.id || 0) - Number(a.id || 0);
+      });
+      setLectureHistory(histList);
     } catch (err) {
       console.error('Failed to load lecture roster:', err);
+      setError(err?.response?.data?.detail || 'Failed to load lecture roster.');
     } finally {
       setLectureLoading(false);
+      setLoadingLectureHistory(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchDailyAttendance(selectedDate, selectedSemester || null);
-    fetchLectureAssignments();
   }, [selectedDate, fetchDailyAttendance]);
 
   useEffect(() => {
-    if (selectedAssignmentId && myAssignments.length > 0) {
-      fetchLectureRoster(selectedAssignmentId, selectedSemester || null);
+    fetchLectureAssignments();
+  }, [fetchLectureAssignments]);
+
+  useEffect(() => {
+    if (!selectedLectureSemester && selectedSemester) {
+      setSelectedLectureSemester(String(selectedSemester));
     }
-  }, [selectedAssignmentId, myAssignments, selectedSemester]);
+  }, [selectedSemester, selectedLectureSemester]);
+
+  useEffect(() => {
+    if (filteredLectureAssignments.length === 0) {
+      setSelectedAssignmentId('');
+      setLectureStudents([]);
+      setLectureRecords({});
+      setLectureHistory([]);
+      return;
+    }
+    const stillValid = filteredLectureAssignments.some(
+      (a) => String(a.id ?? a.assignment_id) === String(selectedAssignmentId)
+    );
+    if (!stillValid) {
+      setSelectedAssignmentId(String(filteredLectureAssignments[0].id ?? filteredLectureAssignments[0].assignment_id));
+    }
+  }, [filteredLectureAssignments, selectedAssignmentId]);
+
+  useEffect(() => {
+    if (selectedAssignmentId) {
+      const explicitPeriod = lecturePeriodOverrideRef.current;
+      lecturePeriodOverrideRef.current = null;
+      fetchLectureRoster(selectedAssignmentId, lectureDate, explicitPeriod);
+    }
+  }, [selectedAssignmentId, lectureDate, fetchLectureRoster]);
 
   const handleSemesterChange = (newSem) => {
     setSelectedSemester(newSem);
+    setSelectedLectureSemester(newSem);
+    lecturePeriodOverrideRef.current = null;
     setCurrentPage(1);
     if (activeCurrentSemester && Number(newSem) < Number(activeCurrentSemester)) {
       setViewMode('register');
@@ -252,17 +458,71 @@ export default function TeacherAttendance() {
     fetchDailyAttendance(selectedDate, newSem);
   };
 
+  const handleLectureSemesterChange = (newSem) => {
+    lecturePeriodOverrideRef.current = null;
+    setSelectedLectureSemester(newSem);
+    setLectureSearch('');
+  };
+
   // Helpers
+  const handleDailyDateChange = (nextDate) => {
+    if (!nextDate) return;
+    if (nextDate > todayISO) {
+      setError('Future dates cannot be selected for attendance.');
+      setSelectedDate(todayISO);
+      return;
+    }
+    setError(null);
+    setSelectedDate(nextDate);
+    if (nextDate < todayISO) {
+      setViewMode('register');
+    }
+  };
+
+  const handleLectureDateChange = (nextDate) => {
+    if (!nextDate) return;
+    if (nextDate > todayISO) {
+      setError('Future dates cannot be selected for lecture attendance.');
+      lecturePeriodOverrideRef.current = null;
+      setLectureDate(todayISO);
+      return;
+    }
+    setError(null);
+    lecturePeriodOverrideRef.current = null;
+    setLectureDate(nextDate);
+  };
+
+  const handleManualLecturePeriodChange = (nextPeriodNum) => {
+    const pNum = parseInt(nextPeriodNum, 10);
+    if (!pNum) return;
+    setLecturePeriod(pNum);
+    if (selectedAssignmentId) {
+      fetchLectureRoster(selectedAssignmentId, lectureDate, pNum);
+    }
+  };
+
   const changeDateBy = (days) => {
-    const curr = new Date(selectedDate);
+    const [y, m, d] = selectedDate.split('-').map(Number);
+    const curr = new Date(y, (m || 1) - 1, d || 1);
     curr.setDate(curr.getDate() + days);
-    setSelectedDate(curr.toISOString().split('T')[0]);
+    const nextISO = `${curr.getFullYear()}-${String(curr.getMonth() + 1).padStart(2, '0')}-${String(curr.getDate()).padStart(2, '0')}`;
+    if (nextISO > todayISO) {
+      setError('Future dates cannot be selected for attendance.');
+      setSelectedDate(todayISO);
+      return;
+    }
+    setError(null);
+    setSelectedDate(nextISO);
+    if (nextISO < todayISO) {
+      setViewMode('register');
+    }
   };
 
   const formatDateDisplay = (isoStr) => {
     try {
-      const d = new Date(isoStr);
-      return d.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+      const [y, m, d] = String(isoStr).split('-').map(Number);
+      const dt = new Date(y, (m || 1) - 1, d || 1);
+      return dt.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
     } catch {
       return isoStr;
     }
@@ -346,6 +606,17 @@ export default function TeacherAttendance() {
       setSaving(true);
       setError(null);
 
+      if (dailySessionData?.blocked_by_leave) {
+        throw new Error(
+          dailySessionData?.blocked_reason ||
+            'You are on approved leave for this date and cannot mark or edit daily attendance.'
+        );
+      }
+
+      if (selectedDate !== todayISO) {
+        throw new Error("Class Teachers can only mark or edit daily attendance for today's date.");
+      }
+
       const targetClassId = dailyClassInfo?.id || registerData.class_info?.id;
       if (!targetClassId) {
         throw new Error('Target academic class not identified.');
@@ -389,6 +660,7 @@ export default function TeacherAttendance() {
   // SUBJECT LECTURE ATTENDANCE ACTIONS
   // -------------------------------------------------------------
   const handleLectureMarkAll = (status) => {
+    if (!canEditLecture) return;
     const nowStr = new Date().toTimeString().slice(0, 5);
     setLectureRecords((prev) => {
       const updated = { ...prev };
@@ -404,6 +676,7 @@ export default function TeacherAttendance() {
   };
 
   const handleLectureSingleStatus = (enrollmentId, status) => {
+    if (!canEditLecture) return;
     const nowStr = new Date().toTimeString().slice(0, 5);
     setLectureRecords((prev) => ({
       ...prev,
@@ -416,6 +689,7 @@ export default function TeacherAttendance() {
   };
 
   const handleLectureLateTime = (enrollmentId, late_time) => {
+    if (!canEditLecture) return;
     setLectureRecords((prev) => ({
       ...prev,
       [enrollmentId]: {
@@ -426,6 +700,7 @@ export default function TeacherAttendance() {
   };
 
   const handleLectureSingleRemark = (enrollmentId, remarks) => {
+    if (!canEditLecture) return;
     setLectureRecords((prev) => ({
       ...prev,
       [enrollmentId]: {
@@ -442,6 +717,12 @@ export default function TeacherAttendance() {
 
       if (!selectedAssignmentId) {
         throw new Error('Please select a subject assignment.');
+      }
+      if (!canEditLecture) {
+        throw new Error('This subject session is in Read-Only mode and cannot be modified.');
+      }
+      if (lectureDate !== todayISO) {
+        throw new Error("Class Teachers can only mark or edit lecture attendance for today's date.");
       }
 
       const unmarkedStudents = Object.entries(lectureRecords).filter(([_, rec]) => !rec.status);
@@ -461,13 +742,20 @@ export default function TeacherAttendance() {
         remarks: rec.remarks || ''
       }));
 
-      await teacherService.submitAttendance({
-        assignment: parseInt(selectedAssignmentId, 10),
-        session_date: lectureDate,
-        period_number: parseInt(lecturePeriod, 10),
-        remarks: lectureRemarks,
-        records: recordsPayload
-      });
+      if (lectureRosterMeta?.sessionId) {
+        await teacherService.updateAttendanceSession(lectureRosterMeta.sessionId, {
+          remarks: lectureRemarks,
+          records: recordsPayload
+        });
+      } else {
+        await teacherService.submitAttendance({
+          assignment: parseInt(selectedAssignmentId, 10),
+          session_date: lectureDate,
+          period_number: parseInt(lecturePeriod, 10),
+          remarks: lectureRemarks,
+          records: recordsPayload
+        });
+      }
 
       setSuccessMsg(`Lecture attendance for Period ${lecturePeriod} recorded and synced to Digital Log Book!`);
       setShowLogBookShortcut(true);
@@ -476,6 +764,7 @@ export default function TeacherAttendance() {
         setShowLogBookShortcut(false);
       }, 8000);
       setLectureRemarks('');
+      await fetchLectureRoster(selectedAssignmentId, lectureDate, lecturePeriod);
     } catch (err) {
       setError(err?.response?.data?.detail || err.message || 'Failed to submit lecture attendance.');
     } finally {
@@ -538,20 +827,44 @@ export default function TeacherAttendance() {
     return { present, rawPresent, absent, late, excused, unmarked, total, rate };
   }, [lectureRecords]);
 
+  const hasMultipleLectureDepartments = useMemo(
+    () => extractRosterDepartments(lectureStudents).length > 1,
+    [lectureStudents]
+  );
+
   const filteredLectureStudents = useMemo(() => {
-    if (!lectureSearch.trim()) return lectureStudents;
+    const deptScoped = filterAndSortRosterByDepartment(lectureStudents, lectureDepartment);
+    if (!lectureSearch.trim()) return deptScoped;
     const q = lectureSearch.toLowerCase();
-    return lectureStudents.filter((s) =>
+    return deptScoped.filter((s) =>
       (s.name && s.name.toLowerCase().includes(q)) ||
       (s.full_name && s.full_name.toLowerCase().includes(q)) ||
       String(s.roll_number || '').includes(q) ||
       String(s.admission_number || '').toLowerCase().includes(q)
     );
-  }, [lectureStudents, lectureSearch]);
+  }, [lectureStudents, lectureDepartment, lectureSearch]);
+
+  const sortedDateWiseHistory = useMemo(() => {
+    const list = Array.isArray(registerData?.date_wise_history)
+      ? [...registerData.date_wise_history]
+      : [];
+    return list.sort((a, b) => {
+      const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+      if (dateCmp !== 0) return dateCmp;
+      const periodCmp = Number(b.period || 0) - Number(a.period || 0);
+      if (periodCmp !== 0) return periodCmp;
+      return Number(b.session_id || 0) - Number(a.session_id || 0);
+    });
+  }, [registerData?.date_wise_history]);
 
   const kpi = registerData.kpi || {};
   const currentClassInfo = dailyClassInfo || registerData.class_info || {};
-  const canEditDaily = dailySessionData?.can_edit !== false && !isViewingPreviousSemester;
+  const isDailyBlockedByLeave = Boolean(dailySessionData?.blocked_by_leave);
+  const canEditDaily =
+    dailySessionData?.can_edit !== false &&
+    !isDailyBlockedByLeave &&
+    !isViewingPreviousSemester &&
+    isDailyToday;
   const isDailyRecorded = Boolean(dailySessionData?.is_recorded);
 
   return (
@@ -695,13 +1008,22 @@ export default function TeacherAttendance() {
                 </button>
                 <div className="flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-bold text-slate-700">
                   <Calendar className="w-3.5 h-3.5 text-teal-700 shrink-0" />
-                  <span className="whitespace-nowrap">{formatDateDisplay(selectedDate)}</span>
+                  <input
+                    type="date"
+                    min={viewMode === 'marking' ? todayISO : undefined}
+                    max={todayISO}
+                    value={selectedDate}
+                    onChange={(e) => handleDailyDateChange(e.target.value)}
+                    aria-label="Daily Attendance Date"
+                    className="bg-transparent text-xs font-bold text-slate-700 focus:outline-none cursor-pointer"
+                  />
                 </div>
                 <button
                   type="button"
+                  disabled={selectedDate >= todayISO}
                   onClick={() => changeDateBy(1)}
-                  className="p-2.5 sm:p-2 hover:bg-slate-200 text-slate-600 border-l border-slate-200 transition cursor-pointer"
-                  title="Next Day"
+                  className="p-2.5 sm:p-2 hover:bg-slate-200 text-slate-600 border-l border-slate-200 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                  title={selectedDate >= todayISO ? 'Future dates disabled' : 'Next Day'}
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -709,7 +1031,24 @@ export default function TeacherAttendance() {
 
               {/* View Switch Button */}
               {!isViewingPreviousSemester && (
-                viewMode === 'marking' ? (
+                isDailyBlockedByLeave ? (
+                  <span className="inline-flex items-center gap-2 px-4 py-2.5 sm:py-2 bg-rose-50 text-rose-800 border border-rose-200 rounded-xl text-xs font-bold">
+                    <Ban className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>Approved Leave · Marking Disabled</span>
+                  </span>
+                ) : !isDailyToday ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedDate(todayISO);
+                      setError(null);
+                    }}
+                    className="flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                  >
+                    <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>Read-Only Past Date · Jump to Today</span>
+                  </button>
+                ) : viewMode === 'marking' ? (
                   <button
                     type="button"
                     onClick={() => setViewMode('register')}
@@ -832,8 +1171,9 @@ export default function TeacherAttendance() {
                         <Calendar className="w-3.5 h-3.5 text-teal-700 shrink-0" />
                         <input
                           type="date"
+                          max={todayISO}
                           value={selectedDate}
-                          onChange={(e) => setSelectedDate(e.target.value)}
+                          onChange={(e) => handleDailyDateChange(e.target.value)}
                           className="bg-transparent text-xs font-bold text-slate-700 focus:outline-none cursor-pointer w-full sm:w-auto"
                         />
                       </div>
@@ -1061,14 +1401,14 @@ export default function TeacherAttendance() {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {(!registerData.date_wise_history || registerData.date_wise_history.length === 0) ? (
+                            {sortedDateWiseHistory.length === 0 ? (
                               <tr>
                                 <td colSpan={5} className="py-8 text-center text-slate-400">
                                   No daily sessions recorded yet for {selectedSemester ? `Semester ${selectedSemester}` : 'this period'}.
                                 </td>
                               </tr>
                             ) : (
-                              registerData.date_wise_history.map((sess) => (
+                              sortedDateWiseHistory.map((sess) => (
                                 <tr key={sess.session_id || sess.date} className="hover:bg-slate-50 transition">
                                   <td className="py-3 px-3 sm:px-4 font-bold text-slate-800 whitespace-nowrap">{sess.date}</td>
                                   <td className="py-3 px-3 sm:px-4 text-slate-600">
@@ -1202,14 +1542,14 @@ export default function TeacherAttendance() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 text-slate-700 font-medium">
-                          {(!registerData.date_wise_history || registerData.date_wise_history.length === 0) ? (
+                          {sortedDateWiseHistory.length === 0 ? (
                             <tr>
                               <td colSpan={3} className="py-4 text-center text-slate-400">
                                 No recent daily sessions found.
                               </td>
                             </tr>
                           ) : (
-                            registerData.date_wise_history.slice(0, 4).map((row, idx) => (
+                            sortedDateWiseHistory.slice(0, 4).map((row, idx) => (
                               <tr key={idx} className="hover:bg-slate-50">
                                 <td className="py-2.5 px-3 text-slate-600">{row.date}</td>
                                 <td className="py-2.5 px-3 text-center font-bold text-slate-800">{row.present}</td>
@@ -1250,7 +1590,13 @@ export default function TeacherAttendance() {
                 <div className="p-3.5 sm:p-4 bg-amber-50 border border-amber-300 text-amber-900 rounded-2xl flex items-start sm:items-center gap-3 shadow-xs">
                   <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
                   <div className="text-xs leading-relaxed">
-                    <span className="font-bold">Attendance Session Locked:</span> The 24-hour editing window for this date has expired, or you are viewing a previous semester archive.
+                    <span className="font-bold">
+                      {isDailyBlockedByLeave ? 'Blocked by Approved Leave:' : 'Attendance Session Locked:'}
+                    </span>{' '}
+                    {isDailyBlockedByLeave
+                      ? dailySessionData?.blocked_reason ||
+                        'You are on approved leave for this date and cannot mark or edit daily attendance.'
+                      : 'The 24-hour editing window for this date has expired, or you are viewing a previous semester archive.'}
                   </div>
                 </div>
               )}
@@ -1717,28 +2063,76 @@ export default function TeacherAttendance() {
         <div className="space-y-4 sm:space-y-6">
           {/* Lecture Setup Card */}
           <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-            <div className="flex items-center gap-2 text-xs font-bold text-teal-700 uppercase tracking-wider">
-              <BookOpen className="w-4 h-4 shrink-0" />
-              <span>Subject Lecture Period Configuration</span>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-teal-700 uppercase tracking-wider">
+                <BookOpen className="w-4 h-4 shrink-0" />
+                <span>Subject Lecture Period Configuration</span>
+                {selectedLectureAssignment && (
+                  canEditLecture ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 normal-case tracking-normal">
+                      Editable · Assigned to You
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 normal-case tracking-normal">
+                      Read-Only Mode
+                    </span>
+                  )
+                )}
+              </div>
+
+              {/* Admin-Enabled Semester Selector (Matching Daily Attendance) */}
+              {combinedLectureSemesters.length > 0 && (
+                <div className="flex items-center justify-between sm:justify-start gap-2 bg-teal-50/70 border border-teal-200 rounded-xl px-3 py-2 sm:py-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                    <span className="text-[11px] font-bold text-teal-800">Semester:</span>
+                  </div>
+                  <select
+                    value={selectedLectureSemester}
+                    onChange={(e) => handleLectureSemesterChange(e.target.value)}
+                    aria-label="Subject Lecture Semester"
+                    className="bg-transparent text-xs font-extrabold text-teal-950 outline-none cursor-pointer"
+                  >
+                    {combinedLectureSemesters.map((sem) => (
+                      <option key={sem.semester_number} value={sem.semester_number}>
+                        Semester {sem.semester_number}{' '}
+                        {sem.is_active_semester ? '(Active)' : '(Inactive · View Only)'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3.5 sm:gap-4">
-              {/* Assignment Select */}
+              {/* Assignment Select (Own subjects + Other class subjects in selected semester) */}
               <div className="sm:col-span-2 space-y-1">
-                <label className="text-xs font-bold text-slate-700">Teaching Subject &amp; Class Cohort</label>
+                <label className="text-xs font-bold text-slate-700">Subject &amp; Assigned Faculty</label>
                 <select
                   value={selectedAssignmentId}
                   onChange={(e) => setSelectedAssignmentId(e.target.value)}
                   className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
                 >
-                  {myAssignments.length === 0 ? (
-                    <option value="">No subject assignments allocated</option>
+                  {filteredLectureAssignments.length === 0 ? (
+                    <option value="">
+                      No subject assignments found{selectedLectureSemester ? ` for Semester ${selectedLectureSemester}` : ''}
+                    </option>
                   ) : (
-                    myAssignments.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.subject_code || a.subject?.code} - {a.subject_name || a.subject?.name} &bull; {a.class_name || a.academic_class_name || 'Class Cohort'}
-                      </option>
-                    ))
+                    filteredLectureAssignments.map((a) => {
+                      const aId = a.id ?? a.assignment_id;
+                      const isOwn = a.is_own_assignment !== false;
+                      const facLabel = isOwn
+                        ? 'Your Subject'
+                        : `Faculty: ${a.assigned_teacher_name || a.teacher_name || 'Assigned'} · View Only`;
+                      const semTag = a.is_active_semester === false ? ' · Inactive Sem' : '';
+                      return (
+                        <option key={aId} value={aId}>
+                          {a.subject_code || a.subject?.code} - {a.subject_name || a.subject?.name} •{' '}
+                          {a.class_name || a.academic_class_name || 'Class Cohort'} ({facLabel}
+                          {semTag})
+                        </option>
+                      );
+                    })
                   )}
                 </select>
               </div>
@@ -1748,24 +2142,64 @@ export default function TeacherAttendance() {
                 <label className="text-xs font-bold text-slate-700">Lecture Date</label>
                 <input
                   type="date"
+                  max={todayISO}
                   value={lectureDate}
-                  onChange={(e) => setLectureDate(e.target.value)}
+                  onChange={(e) => handleLectureDateChange(e.target.value)}
                   className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
                 />
               </div>
 
-              {/* Period Select */}
+              {/* Period Select (Auto-detected from Timetable/Substitutions + Manual Override) */}
               <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Period Slot</label>
+                <div className="flex items-center justify-between gap-1.5">
+                  <label className="text-xs font-bold text-slate-700">Period Slot</label>
+                  {(lecturePeriodMeta.periodSource === 'timetable' ||
+                    lecturePeriodMeta.periodSource === 'substitution') && (
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200 whitespace-nowrap"
+                      title={lecturePeriodMeta.autoDetectedReason || 'Auto-detected from timetable'}
+                    >
+                      {lecturePeriodMeta.periodSource === 'substitution' ? 'Sub · Timetable' : 'Auto · Timetable'}
+                    </span>
+                  )}
+                  {lecturePeriodMeta.periodSource === 'manual' &&
+                    lecturePeriodMeta.autoDetectedPeriod &&
+                    Number(lecturePeriod) !== Number(lecturePeriodMeta.autoDetectedPeriod) && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">
+                        Override (Scheduled: P{lecturePeriodMeta.autoDetectedPeriod})
+                      </span>
+                    )}
+                </div>
                 <select
                   value={lecturePeriod}
-                  onChange={(e) => setLecturePeriod(parseInt(e.target.value, 10))}
+                  onChange={(e) => handleManualLecturePeriodChange(e.target.value)}
+                  aria-label="Lecture Period Slot"
                   className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
                 >
-                  {[1, 2, 3, 4, 5, 6, 7, 8].map((p) => (
-                    <option key={p} value={p}>Period {p}</option>
-                  ))}
+                  {(lecturePeriodMeta.configuredPeriods?.length > 0
+                    ? lecturePeriodMeta.configuredPeriods
+                    : [1, 2, 3, 4, 5, 6, 7, 8].map((p) => ({ period_number: p, name: `Period ${p}`, timing: '' }))
+                  ).map((pObj) => {
+                    const pNum = pObj.period_number;
+                    const isSched = pObj.is_scheduled || lecturePeriodMeta.scheduledPeriods?.some((sp) => Number(sp.period_number) === Number(pNum));
+                    const isRecOnDate = lecturePeriodMeta.recordedPeriodsOnDate?.some((rp) => Number(rp.period_number) === Number(pNum));
+                    const tags = [];
+                    if (isSched) tags.push(pObj.is_substitution ? 'Substitution' : 'Timetable');
+                    if (isRecOnDate) tags.push('Recorded');
+                    const timingStr = pObj.timing ? ` · ${pObj.timing}` : '';
+                    const tagStr = tags.length > 0 ? ` [${tags.join(' / ')}]` : '';
+                    return (
+                      <option key={pNum} value={pNum}>
+                        {pObj.name || `Period ${pNum}`}{timingStr}{tagStr}
+                      </option>
+                    );
+                  })}
                 </select>
+                {lecturePeriodMeta.autoDetectedReason && (
+                  <p className="text-[10.5px] font-medium text-teal-700 truncate" title={lecturePeriodMeta.autoDetectedReason}>
+                    {lecturePeriodMeta.autoDetectedReason}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1774,13 +2208,147 @@ export default function TeacherAttendance() {
               <label className="text-xs font-bold text-slate-700">Topic / Lecture Remarks (Optional)</label>
               <input
                 type="text"
-                placeholder="e.g. Module 3: Cyber Security Vulnerability Analysis & Buffer Overflows"
+                disabled={!canEditLecture}
+                placeholder={
+                  canEditLecture
+                    ? 'e.g. Module 3: Cyber Security Vulnerability Analysis & Buffer Overflows'
+                    : 'View-Only mode: topic entry disabled'
+                }
                 value={lectureRemarks}
                 onChange={(e) => setLectureRemarks(e.target.value)}
-                className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition"
+                className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition disabled:opacity-60 disabled:cursor-not-allowed"
               />
             </div>
           </div>
+
+          {/* Read-Only Permission Banner */}
+          {selectedLectureAssignment && !canEditLecture && (
+            <div className="p-3.5 sm:p-4 bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-start sm:items-center gap-3">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+                <div className="text-xs leading-relaxed">
+                  <span className="font-bold">Read-Only Mode: </span>
+                  {selectedLectureAssignment.is_own_assignment === false
+                    ? `This subject is assigned to ${
+                        selectedLectureAssignment.assigned_teacher_name ||
+                        lectureRosterMeta.assignedTeacherName ||
+                        'another faculty member'
+                      }. As Class Teacher, you can inspect recorded sessions and student attendance, while marking is restricted to the assigned teacher.`
+                    : !isLectureToday
+                    ? `Viewing past date (${formatDateDisplay(lectureDate)}). Class Teachers can only mark or edit lecture attendance for today's date (${todayISO}).`
+                    : selectedLectureAssignment.is_active_semester === false
+                    ? `Semester ${selectedLectureAssignment.semester_number} is currently turned off or archived in Admin settings. You can view recorded attendance, while marking is disabled.`
+                    : lectureRosterMeta.blockedByLeave
+                    ? lectureRosterMeta.blockedReason || 'You are on approved leave for this period.'
+                    : lectureRosterMeta.isLocked
+                    ? 'This attendance session is locked (24-hour edit window expired or locked by HOD).'
+                    : 'Attendance marking is disabled for this session.'}
+                </div>
+              </div>
+              {!isLectureToday && (
+                <button
+                  type="button"
+                  onClick={() => handleLectureDateChange(todayISO)}
+                  className="self-start sm:self-auto px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-bold transition cursor-pointer shrink-0"
+                >
+                  Jump to Today
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Recorded Lecture Sessions History (Chronological, Newest Date First) */}
+          {selectedAssignmentId && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+              <div className="px-4 sm:px-5 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-teal-700" />
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+                    Recorded Lecture Sessions ({lectureHistory.length})
+                  </h3>
+                </div>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  {selectedLectureAssignment?.subject_code} · {selectedLectureAssignment?.assigned_teacher_name || 'Faculty'}
+                </span>
+              </div>
+              {loadingLectureHistory ? (
+                <div className="py-6 text-center text-xs text-slate-400">Loading recorded lecture sessions...</div>
+              ) : lectureHistory.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  No lecture attendance sessions recorded yet for this subject.
+                </div>
+              ) : (
+                <div className="overflow-x-auto max-h-56">
+                  <table className="w-full text-left text-xs min-w-[540px]">
+                    <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-100 sticky top-0">
+                      <tr>
+                        <th className="py-2 px-4">Date</th>
+                        <th className="py-2 px-3">Period</th>
+                        <th className="py-2 px-3">Present / Total</th>
+                        <th className="py-2 px-3">Rate</th>
+                        <th className="py-2 px-4 text-right">Inspect</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {lectureHistory.map((sess) => {
+                        const isSelectedSess =
+                          sess.session_date === lectureDate &&
+                          Number(sess.period_number) === Number(lecturePeriod);
+                        return (
+                          <tr
+                            key={sess.id}
+                            className={isSelectedSess ? 'bg-teal-50/70' : 'hover:bg-slate-50/70'}
+                          >
+                            <td className="py-2 px-4 font-bold text-slate-800 whitespace-nowrap">
+                              {sess.session_date}
+                            </td>
+                            <td className="py-2 px-3 font-semibold text-slate-700">
+                              Period {sess.period_number}
+                            </td>
+                            <td className="py-2 px-3 text-slate-700">
+                              <span className="font-bold text-emerald-700">
+                                {(sess.present_count || 0) + (sess.late_count || 0)}
+                              </span>{' '}
+                              / {sess.total_students || 0}
+                            </td>
+                            <td className="py-2 px-3 font-bold text-teal-700">
+                              {sess.attendance_percentage ?? 0}%
+                            </td>
+                            <td className="py-2 px-4 text-right">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const targetP = sess.period_number ? Number(sess.period_number) : null;
+                                  if (sess.session_date === lectureDate && targetP) {
+                                    handleManualLecturePeriodChange(targetP);
+                                  } else {
+                                    lecturePeriodOverrideRef.current = targetP;
+                                    if (targetP) setLecturePeriod(targetP);
+                                    setError(null);
+                                    setLectureDate(sess.session_date);
+                                  }
+                                }}
+                                className="px-2.5 py-1 rounded-lg border border-teal-200 bg-teal-50 hover:bg-teal-100 text-[#085447] text-[11px] font-bold transition cursor-pointer"
+                              >
+                                {isSelectedSess ? 'Viewing' : 'View Sheet'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Multi-Department Filter Tabs (when students span multiple departments) */}
+          <DepartmentFilterTabs
+            roster={lectureStudents}
+            selectedDepartment={lectureDepartment}
+            onSelectDepartment={setLectureDepartment}
+          />
 
           {/* Quick Action Bar for Lecture */}
           <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 sm:gap-4">
@@ -1799,16 +2367,18 @@ export default function TeacherAttendance() {
               <span className="text-xs font-bold text-slate-600 mr-1 hidden sm:inline">Quick Mark:</span>
               <button
                 type="button"
+                disabled={!canEditLecture}
                 onClick={() => handleLectureMarkAll('PRESENT')}
-                className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold shadow-2xs transition cursor-pointer whitespace-nowrap"
+                className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 bg-teal-700 hover:bg-teal-800 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-2xs transition cursor-pointer whitespace-nowrap"
               >
                 <Check className="w-3.5 h-3.5" />
                 All Present
               </button>
               <button
                 type="button"
+                disabled={!canEditLecture}
                 onClick={() => handleLectureMarkAll('ABSENT')}
-                className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 bg-rose-50 hover:bg-rose-100 disabled:bg-slate-100 disabled:text-slate-400 disabled:border-slate-200 disabled:cursor-not-allowed text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap"
               >
                 <X className="w-3.5 h-3.5" />
                 All Absent
@@ -1846,9 +2416,12 @@ export default function TeacherAttendance() {
                             </div>
                           )}
                           <div className="min-w-0">
-                            <div className="font-bold text-xs text-slate-900 truncate">{st.name || st.full_name}</div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <div className="font-bold text-xs text-slate-900 truncate">{st.name || st.full_name}</div>
+                              <StudentDepartmentBadge student={st} visible={hasMultipleLectureDepartments} />
+                            </div>
                             <div className="text-[10px] text-slate-400 font-mono truncate">
-                              Roll: {st.roll_number} &bull; {st.admission_number || st.studentId}
+                              Roll: {st.roll_number} &bull; {st.admission_number || st.student_id || st.studentId}
                             </div>
                           </div>
                         </div>
@@ -1889,8 +2462,9 @@ export default function TeacherAttendance() {
                           <button
                             key={stKey}
                             type="button"
+                            disabled={!canEditLecture}
                             onClick={() => handleLectureSingleStatus(enrId, stKey)}
-                            className={`py-2 rounded-lg font-bold text-[11px] transition cursor-pointer ${
+                            className={`py-2 rounded-lg font-bold text-[11px] transition disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
                               currentRec.status === stKey
                                 ? stKey === 'PRESENT'
                                   ? 'bg-emerald-600 text-white shadow-2xs'
@@ -1915,9 +2489,10 @@ export default function TeacherAttendance() {
                           </div>
                           <input
                             type="time"
+                            disabled={!canEditLecture}
                             value={currentRec.late_time || ''}
                             onChange={(e) => handleLectureLateTime(enrId, e.target.value)}
-                            className="px-2 py-1 text-xs font-semibold bg-white border border-amber-300 rounded text-amber-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                            className="px-2 py-1 text-xs font-semibold bg-white border border-amber-300 rounded text-amber-900 focus:outline-none focus:ring-1 focus:ring-amber-500 disabled:opacity-60"
                             required
                           />
                         </div>
@@ -1925,10 +2500,11 @@ export default function TeacherAttendance() {
 
                       <input
                         type="text"
+                        disabled={!canEditLecture}
                         placeholder="Lecture notes..."
                         value={currentRec.remarks || ''}
                         onChange={(e) => handleLectureSingleRemark(enrId, e.target.value)}
-                        className="w-full text-xs px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-teal-600 focus:bg-white transition"
+                        className="w-full text-xs px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-teal-600 focus:bg-white transition disabled:opacity-60"
                       />
                     </div>
                   );
@@ -1985,8 +2561,13 @@ export default function TeacherAttendance() {
                                 </div>
                               )}
                               <div>
-                                <div className="font-bold text-slate-900">{st.name || st.full_name}</div>
-                                <div className="text-[10px] text-slate-400 font-mono">Admission: {st.admission_number || st.studentId}</div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <div className="font-bold text-slate-900">{st.name || st.full_name}</div>
+                                  <StudentDepartmentBadge student={st} visible={hasMultipleLectureDepartments} />
+                                </div>
+                                <div className="text-[10px] text-slate-400 font-mono">
+                                  Admission: {st.admission_number || st.student_id || st.studentId}
+                                </div>
                               </div>
                             </div>
                           </td>
@@ -1994,8 +2575,9 @@ export default function TeacherAttendance() {
                             <div className="inline-flex p-1 bg-slate-100 rounded-xl gap-1">
                               <button
                                 type="button"
+                                disabled={!canEditLecture}
                                 onClick={() => handleLectureSingleStatus(enrId, 'PRESENT')}
-                                className={`px-3 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
+                                className={`px-3 py-1 rounded-lg font-bold text-xs transition disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
                                   currentRec.status === 'PRESENT'
                                     ? 'bg-emerald-600 text-white shadow-2xs'
                                     : 'text-slate-600 hover:bg-white hover:text-emerald-700'
@@ -2006,8 +2588,9 @@ export default function TeacherAttendance() {
 
                               <button
                                 type="button"
+                                disabled={!canEditLecture}
                                 onClick={() => handleLectureSingleStatus(enrId, 'ABSENT')}
-                                className={`px-3 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
+                                className={`px-3 py-1 rounded-lg font-bold text-xs transition disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
                                   currentRec.status === 'ABSENT'
                                     ? 'bg-rose-600 text-white shadow-2xs'
                                     : 'text-slate-600 hover:bg-white hover:text-rose-700'
@@ -2018,8 +2601,9 @@ export default function TeacherAttendance() {
 
                               <button
                                 type="button"
+                                disabled={!canEditLecture}
                                 onClick={() => handleLectureSingleStatus(enrId, 'LATE')}
-                                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
+                                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
                                   currentRec.status === 'LATE'
                                     ? 'bg-amber-500 text-white shadow-2xs'
                                     : 'text-slate-600 hover:bg-white hover:text-amber-700'
@@ -2030,8 +2614,9 @@ export default function TeacherAttendance() {
 
                               <button
                                 type="button"
+                                disabled={!canEditLecture}
                                 onClick={() => handleLectureSingleStatus(enrId, 'EXCUSED')}
-                                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${
+                                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
                                   currentRec.status === 'EXCUSED'
                                     ? 'bg-sky-600 text-white shadow-2xs'
                                     : 'text-slate-600 hover:bg-white hover:text-sky-700'
@@ -2047,9 +2632,10 @@ export default function TeacherAttendance() {
                                 <span className="text-[10px] font-bold text-amber-800 shrink-0">Arrival Time:</span>
                                 <input
                                   type="time"
+                                  disabled={!canEditLecture}
                                   value={currentRec.late_time || ''}
                                   onChange={(e) => handleLectureLateTime(enrId, e.target.value)}
-                                  className="px-2 py-0.5 text-xs font-semibold bg-white border border-amber-300 rounded text-amber-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                                  className="px-2 py-0.5 text-xs font-semibold bg-white border border-amber-300 rounded text-amber-900 focus:outline-none focus:ring-1 focus:ring-amber-500 disabled:opacity-60"
                                   required
                                 />
                               </div>
@@ -2058,10 +2644,11 @@ export default function TeacherAttendance() {
                           <td className="py-3 px-4">
                             <input
                               type="text"
+                              disabled={!canEditLecture}
                               placeholder="Lecture notes..."
                               value={currentRec.remarks || ''}
                               onChange={(e) => handleLectureSingleRemark(enrId, e.target.value)}
-                              className="w-full text-xs px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-teal-600 focus:bg-white transition"
+                              className="w-full text-xs px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-teal-600 focus:bg-white transition disabled:opacity-60"
                             />
                           </td>
                           <td className="py-3 px-4 text-center">
@@ -2117,12 +2704,20 @@ export default function TeacherAttendance() {
 
               <button
                 type="button"
-                disabled={saving || !selectedAssignmentId || lectureStudents.length === 0}
+                disabled={saving || !canEditLecture || !selectedAssignmentId || lectureStudents.length === 0}
                 onClick={handleSubmitLectureAttendance}
                 className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-2.5 bg-teal-700 hover:bg-teal-800 disabled:bg-slate-400 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
               >
                 <Save className="w-4 h-4 shrink-0" />
-                <span>{saving ? 'Recording Period Attendance...' : `Submit Period ${lecturePeriod} Attendance`}</span>
+                <span>
+                  {!canEditLecture
+                    ? 'View-Only (Marking Disabled)'
+                    : saving
+                    ? 'Recording Period Attendance...'
+                    : lectureRosterMeta?.sessionId
+                    ? `Update Period ${lecturePeriod} Attendance`
+                    : `Submit Period ${lecturePeriod} Attendance`}
+                </span>
               </button>
             </div>
           </div>

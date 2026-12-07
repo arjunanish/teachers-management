@@ -2,146 +2,126 @@ import React, { useState, useEffect } from 'react';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
-  CheckSquare,
-  FileText,
+  ClipboardCheck,
+  FileSpreadsheet,
+  Calendar,
   BookOpen,
-  User,
+  UserCircle,
   TrendingUp,
-  ShieldCheck,
-  BookMarked,
+  ShieldAlert,
+  FileText,
+  Bell,
   LogOut,
   Menu,
   X,
-  Calendar,
   GraduationCap,
-  Bell,
-  NotebookPen,
+  Clock,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import studentService from '../api/studentService';
-import NotificationBell from '../components/NotificationBell';
 import AdminSemesterPopup from '../components/AdminSemesterPopup';
+
+const NAV_ITEMS = [
+  { label: 'Dashboard', to: '/student/dashboard', icon: LayoutDashboard },
+  { label: 'Attendance', to: '/student/attendance', icon: ClipboardCheck },
+  { label: 'Late & Movement', to: '/student/late-movement', icon: Clock },
+  { label: 'Class Log Book', to: '/student/log-book', icon: FileText },
+  { label: 'Marks & Results', to: '/student/marks', icon: FileSpreadsheet },
+  { label: 'Timetable', to: '/student/timetable', icon: Calendar },
+  { label: 'Course Registration', to: '/student/course-registration', icon: BookOpen },
+  { label: 'Notes & Materials', to: '/student/notes', icon: FileText },
+  { label: 'Progress Report', to: '/student/progress-report', icon: TrendingUp },
+  { label: 'Disciplinary', to: '/student/disciplinary', icon: ShieldAlert },
+  { label: 'Notices', to: '/student/notices', icon: Bell, showBadge: true },
+  { label: 'Profile', to: '/student/profile', icon: UserCircle },
+];
 
 export default function StudentLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [studentInfo, setStudentInfo] = useState({
-    name: user?.full_name || user?.username || 'Student',
-    admission_number: '',
-    roll_number: '',
-    department: '',
-    class_name: '',
-    academic_year: '',
-    photo: '',
-  });
+  const [profile, setProfile] = useState(null);
+  const [unreadNoticesCount, setUnreadNoticesCount] = useState(0);
 
   useEffect(() => {
-    let isMounted = true;
-    studentService
-      .getDashboard()
-      .then((d) => {
-        if (!isMounted) return;
-        if (d) {
-          setStudentInfo({
-            name: d.student?.name || user?.full_name || user?.username || 'Student',
-            admission_number: d.student?.admission_number || '',
-            roll_number: d.student?.roll_number || '',
-            department: d.student?.department || '',
-            class_name: d.class_info?.name || '',
-            academic_year: d.class_info?.academic_year || '',
-            photo: d.student?.photo || '',
-          });
-        }
-      })
-      .catch(() => {
-        studentService
-          .getProfile()
-          .then((p) => {
-            if (!isMounted) return;
-            if (p) {
-              setStudentInfo((prev) => ({
-                ...prev,
-                name: p.user?.full_name || p.user?.username || prev.name,
-                admission_number: p.admission_number || prev.admission_number,
-                roll_number: p.roll_number || prev.roll_number,
-                department: p.department?.name || prev.department,
-              }));
-            }
-          })
-          .catch(() => {});
-      });
-
+    let active = true;
+    Promise.all([
+      studentService.getProfile().catch(() => null),
+      studentService.getNotices({ unread_only: true }).catch(() => []),
+    ]).then(([profData, noticesData]) => {
+      if (!active) return;
+      if (profData) setProfile(profData);
+      if (Array.isArray(noticesData)) {
+        const unread = noticesData.filter((n) => n && n.is_read === false).length || noticesData.length;
+        setUnreadNoticesCount(unread);
+      }
+    });
     return () => {
-      isMounted = false;
+      active = false;
     };
-  }, [user]);
+  }, [location.pathname]);
 
   useEffect(() => {
     setSidebarOpen(false);
   }, [location.pathname]);
 
-  const navItems = [
-    { name: 'Dashboard', path: '/student/dashboard', icon: LayoutDashboard },
-    { name: 'Attendance', path: '/student/attendance', icon: CheckSquare },
-    { name: 'Topics Covered', path: '/student/log-book', icon: NotebookPen },
-    { name: 'Marks', path: '/student/marks', icon: FileText },
-    { name: 'Timetable', path: '/student/timetable', icon: Calendar },
-    { name: 'Course Registration', path: '/student/course-registration', icon: BookOpen },
-    { name: 'Profile', path: '/student/profile', icon: User },
-    { name: 'Progress Report', path: '/student/progress-report', icon: TrendingUp },
-    { name: 'Disciplinary Records', path: '/student/disciplinary', icon: ShieldCheck },
-    { name: 'Lecture Notes', path: '/student/notes', icon: BookMarked },
-    { name: 'Notices', path: '/student/notices', icon: Bell },
-  ];
-
-  const currentDateStr = new Date().toLocaleDateString('en-GB', {
-    weekday: 'short',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
-
-  const getPageTitle = () => {
-    const active = navItems.find((item) => location.pathname.startsWith(item.path));
-    return active ? active.name : 'Dashboard';
+  const handleLogout = () => {
+    if (logout) {
+      logout();
+    } else {
+      navigate('/login', { replace: true });
+    }
   };
 
-  const handleLogout = async () => {
-    await logout();
-    navigate('/login', { replace: true });
-  };
+  const fullName =
+    profile?.full_name ||
+    profile?.name ||
+    [user?.first_name, user?.last_name].filter(Boolean).join(' ').trim() ||
+    user?.username ||
+    'Student';
+
+  const initials =
+    fullName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0].toUpperCase())
+      .join('') || 'ST';
+
+  const cohortMeta = [
+    profile?.class_name || profile?.course || profile?.department_name || '',
+    profile?.admission_number || profile?.roll_number || '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const currentNav = NAV_ITEMS.find((item) => location.pathname.startsWith(item.to));
 
   return (
-    <div className="flex h-screen w-screen bg-[#f3f6f5] text-slate-800 font-sans overflow-hidden">
-      {/* Mobile Backdrop */}
+    <div className="h-screen overflow-hidden bg-[#f4f7f6] text-slate-900 flex font-sans">
       {sidebarOpen && (
         <div
+          className="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-xs lg:hidden"
           onClick={() => setSidebarOpen(false)}
-          className="fixed inset-0 bg-slate-950/60 z-40 lg:hidden backdrop-blur-xs transition-opacity"
         />
       )}
 
-      {/* Fixed Sidebar */}
+      {/* Left Sidebar (Student Portal Teal Theme) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-60 bg-[#07382F] text-white flex flex-col justify-between shrink-0 shadow-2xl transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 select-none ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        className={`fixed lg:static inset-y-0 left-0 z-50 h-screen w-64 shrink-0 bg-[#085447] text-white flex flex-col justify-between shadow-2xl transition-transform duration-200 ease-out ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="flex flex-col min-h-0">
-          {/* Brand Header */}
-          <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between shrink-0">
+        <div className="p-4 flex-1 min-h-0 flex flex-col justify-between overflow-hidden">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-white/10 border border-white/20 flex items-center justify-center text-emerald-300 shrink-0">
-                <GraduationCap className="w-4 h-4" />
+              <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/15 flex items-center justify-center shrink-0">
+                <GraduationCap className="w-5 h-5 text-emerald-200" />
               </div>
               <div className="min-w-0">
-                <h1 className="text-xs font-bold tracking-tight text-white leading-tight truncate">
-                  CHMM College
-                </h1>
-                <p className="text-[10px] text-emerald-200/80 font-medium truncate">
+                <p className="text-sm font-black tracking-tight text-white truncate">CHMM College</p>
+                <p className="text-[11px] text-emerald-200/80 font-medium truncate">
                   Student Portal
                 </p>
               </div>
@@ -149,143 +129,154 @@ export default function StudentLayout() {
             <button
               type="button"
               onClick={() => setSidebarOpen(false)}
-              className="lg:hidden text-emerald-200 hover:text-white p-1"
+              className="lg:hidden p-1.5 rounded-lg hover:bg-white/10 text-emerald-100 cursor-pointer"
+              aria-label="Close navigation"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Student Context Strip */}
-          {(studentInfo.class_name || studentInfo.admission_number) && (
-            <div className="mx-3 mt-3 px-3 py-2 bg-black/20 rounded-xl border border-white/10 shrink-0">
-              <span className="block text-[9px] font-extrabold uppercase tracking-wider text-emerald-300">
-                STUDENT MODULE
-              </span>
-              <div className="text-[11px] font-bold text-white truncate mt-0.5">
-                {studentInfo.class_name}
-              </div>
-              {studentInfo.admission_number && (
-                <div className="text-[10px] text-emerald-200/80 font-mono truncate">
-                  {studentInfo.admission_number}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Navigation Items */}
-          <nav className="p-3 space-y-0.5 shrink-0">
-            {navItems.map((item) => {
+          <nav className="mt-3 space-y-1 flex-1 overflow-y-auto pr-0.5">
+            {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               return (
                 <NavLink
-                  key={item.path}
-                  to={item.path}
+                  key={item.to}
+                  to={item.to}
+                  onClick={() => setSidebarOpen(false)}
                   className={({ isActive }) =>
-                    `flex items-center gap-2.5 px-3 py-2 rounded-xl text-[11px] font-semibold tracking-wide transition-all ${
+                    `flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                       isActive
-                        ? 'bg-[#126857] text-white shadow-xs'
-                        : 'text-emerald-100/75 hover:bg-white/5 hover:text-white'
+                        ? 'bg-[#137a6b] text-white font-bold shadow-xs'
+                        : 'text-emerald-100/80 hover:bg-white/10 hover:text-white'
                     }`
                   }
                 >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{item.name}</span>
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0 opacity-90" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.showBadge && unreadNoticesCount > 0 && (
+                    <span className="px-2 py-0.5 text-[10px] font-black rounded-full bg-amber-400 text-slate-950 shrink-0">
+                      {unreadNoticesCount > 9 ? '9+' : unreadNoticesCount}
+                    </span>
+                  )}
                 </NavLink>
               );
             })}
           </nav>
         </div>
 
-        {/* Footer: Logout & Student Pill */}
-        <div className="p-3 border-t border-white/10 space-y-2 shrink-0">
+        {/* Student Profile Footer & Logout */}
+        <div className="p-3 border-t border-white/10 space-y-2">
           <button
             type="button"
             onClick={handleLogout}
-            className="w-full flex items-center gap-2 px-3 py-1.5 text-[11px] font-semibold text-emerald-200 hover:text-white hover:bg-white/10 rounded-xl transition cursor-pointer"
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-emerald-100/80 hover:text-rose-200 hover:bg-rose-500/15 transition cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <LogOut className="w-4 h-4 shrink-0" />
             <span>Logout</span>
           </button>
 
-          <div
-            onClick={() => navigate('/student/profile')}
-            className="flex items-center gap-2.5 p-2 bg-black/20 hover:bg-white/10 rounded-xl border border-white/5 cursor-pointer transition"
+          <NavLink
+            to="/student/profile"
+            className="flex items-center gap-2.5 p-2 rounded-xl bg-black/15 border border-white/10 hover:bg-black/25 transition cursor-pointer"
           >
-            {studentInfo.photo ? (
+            {profile?.photo_url ? (
               <img
-                src={studentInfo.photo}
-                alt={studentInfo.name}
-                className="w-7 h-7 rounded-full object-cover border border-white/20 shrink-0"
+                src={profile.photo_url}
+                alt={fullName}
+                className="w-8 h-8 rounded-full object-cover shrink-0 border border-white/25"
               />
             ) : (
-              <div className="w-7 h-7 rounded-full bg-[#126857] text-emerald-100 flex items-center justify-center text-[10px] font-bold shrink-0">
-                {studentInfo.name.charAt(0).toUpperCase()}
+              <div className="w-8 h-8 rounded-full bg-emerald-100 text-[#085447] text-xs font-black flex items-center justify-center shrink-0">
+                {initials}
               </div>
             )}
-            <div className="min-w-0 flex-1">
-              <p className="text-[11px] font-bold text-white truncate leading-tight">
-                {studentInfo.name}
-              </p>
-              <p className="text-[9px] text-emerald-200/75 truncate">
-                {studentInfo.admission_number || studentInfo.roll_number || 'Student'}
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-white truncate leading-tight">{fullName}</p>
+              <p className="text-[10px] text-emerald-200/80 truncate">
+                {cohortMeta || 'Student Account'}
               </p>
             </div>
-          </div>
+          </NavLink>
         </div>
       </aside>
 
-      {/* Main Container */}
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        <header className="h-14 px-4 sm:px-6 bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0 z-20">
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 h-screen flex flex-col overflow-hidden">
+        <header className="h-14 shrink-0 bg-white/95 backdrop-blur-xs border-b border-slate-200/80 px-4 sm:px-6 flex items-center justify-between gap-3 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-1.5 text-slate-600 hover:bg-slate-100 rounded-lg border border-slate-200 transition shrink-0"
-              aria-label="Open sidebar"
+              className="lg:hidden p-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
+              aria-label="Open navigation"
             >
               <Menu className="w-4 h-4" />
             </button>
-
             <div className="min-w-0">
-              <p className="text-[9px] font-bold tracking-wider text-emerald-700 uppercase">
-                STUDENT PORTAL · {currentDateStr}
+              <p className="text-[10px] font-bold uppercase tracking-wider text-teal-700 truncate">
+                Student Portal{profile?.batch ? ` · ${profile.batch}` : ''}
               </p>
-              <h2 className="text-sm sm:text-base font-black text-slate-900 tracking-tight leading-none mt-0.5 truncate">
-                {getPageTitle()}
-              </h2>
+              <h1 className="text-sm sm:text-base font-black text-slate-900 tracking-tight truncate">
+                {currentNav?.label || 'Dashboard'}
+              </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            {studentInfo.academic_year && (
-              <div className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-700">
-                <Calendar className="w-3 h-3 text-[#085447] shrink-0" />
-                <span>{studentInfo.academic_year}</span>
-              </div>
-            )}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('/student/notices')}
+              className="relative p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 transition cursor-pointer"
+              title="Student Notices"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNoticesCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-amber-500 text-white text-[9px] font-black flex items-center justify-center">
+                  {unreadNoticesCount > 9 ? '9+' : unreadNoticesCount}
+                </span>
+              )}
+            </button>
 
-            <NotificationBell />
-
-            {studentInfo.photo ? (
-              <img
-                src={studentInfo.photo}
-                alt={studentInfo.name}
-                className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0"
-              />
-            ) : (
-              <div className="w-7 h-7 rounded-full bg-[#085447] text-white flex items-center justify-center text-[10px] font-bold shrink-0">
-                {studentInfo.name.charAt(0).toUpperCase()}
+            <button
+              type="button"
+              onClick={() => navigate('/student/profile')}
+              className="flex items-center gap-2.5 pl-2.5 border-l border-slate-200 cursor-pointer text-left"
+              title="Open Student Profile"
+            >
+              {profile?.photo_url ? (
+                <img
+                  src={profile.photo_url}
+                  alt={fullName}
+                  className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
+                />
+              ) : (
+                <div className="w-8 h-8 rounded-full bg-[#085447] text-white text-xs font-black flex items-center justify-center shrink-0">
+                  {initials}
+                </div>
+              )}
+              <div className="hidden md:block leading-tight">
+                <p className="text-xs font-bold text-slate-900 truncate max-w-[160px]">
+                  {fullName}
+                </p>
+                <p className="text-[10px] text-slate-500 truncate max-w-[160px]">
+                  {profile?.admission_number || profile?.department_name || 'Student'}
+                </p>
               </div>
-            )}
+            </button>
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-3.5 py-3.5 sm:px-6 sm:py-4 pb-10 min-w-0">
-          <Outlet />
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="max-w-[1600px] w-full mx-auto">
+            <Outlet />
+          </div>
         </main>
-        <AdminSemesterPopup />
       </div>
+
+      <AdminSemesterPopup />
     </div>
   );
 }

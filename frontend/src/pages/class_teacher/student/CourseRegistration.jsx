@@ -23,6 +23,10 @@ import {
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
+import SecondLanguageSelector, {
+  buildDynamicLanguageOptions,
+  resolveLanguageGroupForPaper,
+} from '../../../components/common/SecondLanguageSelector';
 
 export default function CourseRegistration({
   onBack,
@@ -104,7 +108,9 @@ export default function CourseRegistration({
       setAuditData(auditRes);
 
       let semList = [];
-      if (Array.isArray(auditRes?.semesters_available) && auditRes.semesters_available.length > 0) {
+      if (Array.isArray(auditRes?.enabled_semesters) && auditRes.enabled_semesters.length > 0) {
+        semList = auditRes.enabled_semesters.map(Number).filter(Boolean);
+      } else if (Array.isArray(auditRes?.semesters_available) && auditRes.semesters_available.length > 0) {
         semList = auditRes.semesters_available.map(Number).filter(Boolean);
       } else if (Array.isArray(auditRes?.baskets) && auditRes.baskets.length > 0) {
         semList = auditRes.baskets.map(b => Number(b.semester_number)).filter(Boolean);
@@ -283,14 +289,12 @@ export default function CourseRegistration({
     return list;
   }, [modalConfig]);
 
-  // Second Language Options (Sem 1 & 2)
+  // Second Language Options (Sem 1 & 2, dynamic across active language departments)
   const languageOptions = useMemo(() => {
-    const all = modalConfig?.second_language_papers || [];
-    return [
-      { id: 'MAL', label: 'Malayalam', papers: all.filter(p => p.code?.toUpperCase().includes('MAL') || p.name?.toUpperCase().includes('MALAYALAM')) },
-      { id: 'HIN', label: 'Hindi', papers: all.filter(p => p.code?.toUpperCase().includes('HIN') || p.name?.toUpperCase().includes('HINDI')) },
-      { id: 'ARB', label: 'Arabic', papers: all.filter(p => p.code?.toUpperCase().includes('ARB') || p.name?.toUpperCase().includes('ARABIC')) }
-    ];
+    return buildDynamicLanguageOptions(
+      modalConfig?.second_language_groups,
+      modalConfig?.second_language_papers || []
+    );
   }, [modalConfig]);
 
   const activeLanguagePapers = useMemo(() => {
@@ -397,25 +401,30 @@ export default function CourseRegistration({
             setSelectedEnglishId('');
           }
 
-          // Resolve Second Language for Sem 1 & 2
+          // Resolve Second Language dynamically across all active language departments for Sem 1 & 2
+          const dynLangGroups = buildDynamicLanguageOptions(
+            cfg?.second_language_groups,
+            cfg?.second_language_papers || []
+          );
           const secLangs = cfg?.second_language_papers || [];
           const existingLang = secLangs.find(l => registeredIds.includes(String(l.item_id)));
           if (existingLang) {
-            const code = (existingLang.code || '').toUpperCase();
-            if (code.includes('MAL')) setSelectedLanguageDept('MAL');
-            else if (code.includes('HIN')) setSelectedLanguageDept('HIN');
-            else if (code.includes('ARB')) setSelectedLanguageDept('ARB');
+            const matchedDept = resolveLanguageGroupForPaper(dynLangGroups, existingLang);
+            setSelectedLanguageDept(matchedDept);
             setSelectedSecondLangId(String(existingLang.item_id));
-          } else if (secLangs.length > 0) {
-            const first = secLangs[0];
-            const code = (first.code || '').toUpperCase();
-            if (code.includes('MAL')) setSelectedLanguageDept('MAL');
-            else if (code.includes('HIN')) setSelectedLanguageDept('HIN');
-            else if (code.includes('ARB')) setSelectedLanguageDept('ARB');
-            setSelectedSecondLangId(String(first.item_id));
           } else {
-            setSelectedLanguageDept('');
-            setSelectedSecondLangId('');
+            const firstWithPaper = dynLangGroups.find(g => (g.papers || []).length > 0);
+            if (firstWithPaper) {
+              setSelectedLanguageDept(firstWithPaper.id);
+              setSelectedSecondLangId(String(firstWithPaper.papers[0].item_id || firstWithPaper.papers[0].id));
+            } else if (secLangs.length > 0) {
+              const first = secLangs[0];
+              setSelectedLanguageDept(resolveLanguageGroupForPaper(dynLangGroups, first));
+              setSelectedSecondLangId(String(first.item_id));
+            } else {
+              setSelectedLanguageDept('');
+              setSelectedSecondLangId('');
+            }
           }
         } else {
           // Reset Sem 1 & 2 language states when opening Sem 3
@@ -649,7 +658,7 @@ export default function CourseRegistration({
         if (selectedSecondLangId) {
           finalIds.push(selectedSecondLangId);
         } else {
-          alert("Please select a Second Language (Malayalam / Hindi / Arabic).");
+          alert("Please select a Second Language paper.");
           return;
         }
       }
@@ -1408,60 +1417,13 @@ export default function CourseRegistration({
                     </div>
 
                     {/* Cascading Second Language */}
-                    <div className="p-4 bg-slate-50/90 rounded-2xl border border-slate-200 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                          <Languages className="w-4 h-4 text-indigo-600" />
-                          3. Second Language Choice (Malayalam / Hindi / Arabic)
-                        </h4>
-                        {selectedSecondLangId && (
-                          <span className="text-[10px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                            Selected ✓
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                            Step 1: Choose Language
-                          </label>
-                          <select
-                            className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
-                            value={selectedLanguageDept}
-                            onChange={(e) => handleLanguageStreamChange(e.target.value)}
-                          >
-                            <option value="">-- Select Language Stream --</option>
-                            {languageOptions.map((lang) => (
-                              <option key={`lang-opt-${lang.id}`} value={lang.id}>
-                                {lang.label} ({lang.papers.length} Papers)
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                            Step 2: Language Subject
-                          </label>
-                          <select
-                            className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer disabled:bg-slate-100 disabled:cursor-not-allowed"
-                            disabled={!selectedLanguageDept}
-                            value={selectedSecondLangId}
-                            onChange={(e) => setSelectedSecondLangId(e.target.value)}
-                          >
-                            <option value="">
-                              {!selectedLanguageDept ? "-- Choose Language First --" : "-- Select Language Paper --"}
-                            </option>
-                            {activeLanguagePapers.map((p) => (
-                              <option key={`lang-sub-${p.item_id}`} value={p.item_id}>
-                                {p.code} - {p.name} ({p.credits || 3} Credits)
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-                    </div>
+                    <SecondLanguageSelector
+                      languageOptions={languageOptions}
+                      selectedLanguageDept={selectedLanguageDept}
+                      selectedSecondLangId={selectedSecondLangId}
+                      onSelectLanguage={handleLanguageStreamChange}
+                      onSelectPaper={setSelectedSecondLangId}
+                    />
                   </>
                 )}
 

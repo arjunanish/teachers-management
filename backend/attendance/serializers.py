@@ -1,6 +1,7 @@
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 from django.db import transaction
+from django.utils import timezone
 
 from accounts.models import CustomUser
 from faculty.models import ApprovalStatusChoices, FacultyLeaveSubstitution, TeacherAssignment
@@ -12,6 +13,7 @@ from .services import (
     resolve_period_timing,
     resolve_substitution_context,
     sync_digital_logbook_entry,
+    sync_late_records_for_session,
 )
 
 
@@ -138,6 +140,21 @@ class BulkAttendanceCreateSerializer(serializers.ModelSerializer):
 
         if not session_date:
             raise serializers.ValidationError({'session_date': 'Session date is required.'})
+        today_local = timezone.localdate()
+        if session_date > today_local:
+            raise serializers.ValidationError({'session_date': 'Attendance cannot be recorded or edited for a future date.'})
+        if user and user.role == CustomUser.Role.TEACHER:
+            if not instance and session_date != today_local:
+                raise PermissionDenied("Teachers can only mark lecture attendance for today's date.")
+            if instance and session_date != today_local:
+                now_ts = timezone.now()
+                unlocked_valid = bool(
+                    not instance.is_locked
+                    and instance.unlocked_at
+                    and now_ts <= instance.unlocked_at + timezone.timedelta(hours=24)
+                )
+                if not unlocked_valid:
+                    raise PermissionDenied("Previous dates are Read-Only unless unlocked by HOD. Only today's attendance can be modified.")
         attrs['session_date'] = session_date
 
         # Resolve assignment/date/period when substitution_id is supplied directly
@@ -296,6 +313,7 @@ class BulkAttendanceCreateSerializer(serializers.ModelSerializer):
             ]
             AttendanceRecord.objects.bulk_create(record_objects)
             sync_digital_logbook_entry(session)
+            sync_late_records_for_session(session)
         return session
 
     def update(self, instance, validated_data):
@@ -340,4 +358,5 @@ class BulkAttendanceCreateSerializer(serializers.ModelSerializer):
                         )
 
             sync_digital_logbook_entry(instance)
+            sync_late_records_for_session(instance)
         return instance

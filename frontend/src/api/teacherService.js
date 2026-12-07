@@ -45,6 +45,23 @@ export const teacherService = {
     return Array.isArray(res.data) ? res.data : res.data?.results || [];
   },
 
+  getClassSubjectOptions: async (params = {}) => {
+    const res = await apiClient.get('/attendance/sessions/subject-options/', {
+      params: { scope: 'class_teacher', ...params },
+    });
+    return res.data;
+  },
+
+  getSubjectRoster: async ({ assignmentId, date, sessionId, periodNumber } = {}) => {
+    const params = {};
+    if (assignmentId) params.assignment_id = assignmentId;
+    if (date) params.date = date;
+    if (sessionId) params.session_id = sessionId;
+    if (periodNumber) params.period_number = periodNumber;
+    const res = await apiClient.get('/attendance/sessions/subject-roster/', { params });
+    return res.data;
+  },
+
   // Class Teacher Student Roster & Dossier
   getClassRoster: async () => {
     const res = await apiClient.get('/students/class-roster/');

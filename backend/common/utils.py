@@ -125,9 +125,17 @@ def classify_language_department(dept, courses=None):
         ('MAL', ('MAL', 'MALAYALAM')),
         ('HIN', ('HIN', 'HINDI')),
         ('ARB', ('ARB', 'ARABIC')),
-        ('SKT', ('SKT', 'SANSKRIT')),
+        ('SKT', ('SKT', 'SAN', 'SANSKRIT')),
         ('TAM', ('TAM', 'TAMIL')),
         ('FRE', ('FRE', 'FRENCH')),
+        ('GER', ('GER', 'GERMAN')),
+        ('URD', ('URD', 'URDU')),
+        ('KAN', ('KAN', 'KANNADA')),
+        ('TEL', ('TEL', 'TELUGU')),
+        ('BEN', ('BEN', 'BENGALI')),
+        ('SPA', ('SPA', 'SPANISH')),
+        ('KOR', ('KOR', 'KOREAN')),
+        ('JPN', ('JPN', 'JAPANESE')),
     ]
     matched_lang_code = None
     for lang_key, hints in second_lang_tokens:
@@ -135,9 +143,16 @@ def classify_language_department(dept, courses=None):
             matched_lang_code = lang_key
             break
 
+    # Any non-English department flagged with is_language_department=True (including newly added languages)
+    # is treated as an Other/Second Language department.
     is_second_language = bool(
         not is_english_dept
-        and (matched_lang_code is not None or (is_lang_flag and 'LANGUAGE' in name_up and not courses))
+        and (matched_lang_code is not None or is_lang_flag)
+    )
+    resolved_lang_code = (
+        'ENG'
+        if is_english_dept
+        else (matched_lang_code or (code_up[:10] if (is_second_language and code_up) else None))
     )
 
     is_any_language = bool(is_lang_flag or is_english_dept or is_second_language)
@@ -146,7 +161,7 @@ def classify_language_department(dept, courses=None):
         "is_english_department": is_english_dept,
         "is_second_language_department": is_second_language,
         "class_teacher_disabled": is_second_language,
-        "language_code": 'ENG' if is_english_dept else matched_lang_code,
+        "language_code": resolved_lang_code,
     }
 
 
@@ -251,6 +266,23 @@ def resolve_hod_stream_context(user, request=None):
             return managed_depts, 'COMM_ENGLISH', default_ce
 
     return managed_depts, '', None
+
+
+def get_enrollment_department_meta(enrollment):
+    """
+    Extracts normalized home department metadata from a StudentAcademicEnrollment record.
+    """
+    acad_class = getattr(enrollment, 'academic_class', None)
+    course = getattr(acad_class, 'course', None) if acad_class else None
+    dept = getattr(course, 'department', None) if course else None
+    raw_name = str(getattr(dept, 'name', '') or '').strip()
+    clean_name = raw_name.replace('Department of ', '').replace('Dept. of ', '').strip() or raw_name
+    return {
+        'department_id': getattr(dept, 'id', None),
+        'department_code': str(getattr(dept, 'code', '') or '').strip(),
+        'department_name': clean_name or str(getattr(course, 'code', '') or acad_class or 'General'),
+        'academic_class_name': str(acad_class) if acad_class else '',
+    }
 
 
 def get_assignment_target_students_queryset(assignment):

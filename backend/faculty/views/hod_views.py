@@ -54,7 +54,12 @@ from ..serializers import (
     TeacherProfileSerializer,
     HodDirectAddFacultySerializer,
 )
-from .leave_views import _resolve_sub_record_context, expire_stale_leave_and_sub_notifications
+from .leave_views import (
+    _resolve_sub_record_context,
+    expire_stale_leave_and_sub_notifications,
+    _find_matching_base_slot,
+    _send_notification,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -319,7 +324,42 @@ class ClassTeacherAssignmentView(APIView):
         elif role == CustomUser.Role.HOD:
             assignments = qs.filter(academic_class__course__department_id__in=managed_dept_ids)
         else:
-            assignments = qs.filter(faculty=user)
+            from common.utils import get_admin_enabled_semesters_for_class
+            raw_assignments = list(qs.filter(faculty=user))
+            if archived_param in ('true', 'only', '1'):
+                assignments = raw_assignments
+            else:
+                enabled_by_batch = {}
+                for row in raw_assignments:
+                    ac = row.academic_class
+                    if not ac:
+                        continue
+                    b_key = (ac.course_id, ac.academic_year_id)
+                    if ac.is_active and get_admin_enabled_semesters_for_class(ac, role_key='CLASS_TEACHER'):
+                        enabled_by_batch.setdefault(b_key, []).append(row)
+
+                filtered = []
+                seen_unconfigured_batches = set()
+                for row in raw_assignments:
+                    ac = row.academic_class
+                    if not ac:
+                        continue
+                    b_key = (ac.course_id, ac.academic_year_id)
+                    if enabled_by_batch.get(b_key):
+                        if row in enabled_by_batch[b_key]:
+                            filtered.append(row)
+                    elif b_key not in seen_unconfigured_batches:
+                        seen_unconfigured_batches.add(b_key)
+                        filtered.append(row)
+                filtered.sort(
+                    key=lambda r: (
+                        1 if get_admin_enabled_semesters_for_class(r.academic_class, role_key='CLASS_TEACHER') else 0,
+                        max(get_admin_enabled_semesters_for_class(r.academic_class, role_key='CLASS_TEACHER') or [0]),
+                        getattr(r.academic_class, 'year_number', 0) or 0,
+                    ),
+                    reverse=True,
+                )
+                assignments = filtered
 
         serializer = ClassTeacherAssignmentSerializer(assignments, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -618,7 +658,20 @@ class HODDashboardSummaryView(APIView):
             Q(academic_class__course__department__in=target_depts) |
             Q(source_department__in=target_depts)
         ).distinct().count()
-        cross_dept_pending_count = cross_dept_pending_qs.count() + ct_pending_count
+        cross_sub_pending_qs = FacultyLeaveSubstitution.objects.filter(
+            is_cross_department=True,
+            target_hod_status='PENDING',
+            target_department__in=target_depts,
+        ).exclude(
+            leave_request__hod_status=ApprovalStatusChoices.REJECTED
+        ).exclude(
+            leave_request__principal_status=ApprovalStatusChoices.REJECTED
+        ).select_related(
+            'leave_request__requester__user',
+            'leave_request__requester__department',
+            'substitute_teacher__user',
+        ).distinct().order_by('-id')
+        cross_dept_pending_count = cross_dept_pending_qs.count() + ct_pending_count + cross_sub_pending_qs.count()
 
         pending_leaves_qs = FacultyLeaveRequest.objects.filter(
             requester__department__in=target_depts,
@@ -656,6 +709,22 @@ class HODDashboardSummaryView(APIView):
                 "submitted_by": f"{t_name} (Requested by {req_dept})",
                 "meta": f"Teaching Request · {ta.created_at.strftime('%b %d') if hasattr(ta, 'created_at') and ta.created_at else 'Recent'}",
                 "status": "Pending",
+                "is_cross_dept": True
+            })
+
+        for csub in cross_sub_pending_qs[:5]:
+            sub_t = csub.substitute_teacher
+            sub_t_name = (sub_t.user.get_full_name() or sub_t.user.username) if (sub_t and sub_t.user) else "Faculty"
+            req_dept_obj = getattr(getattr(csub.leave_request, 'requester', None), 'department', None)
+            req_dept = req_dept_obj.name if req_dept_obj else "External Department"
+            pending_items.append({
+                "id": f"sub-{csub.id}",
+                "item_type": "CROSS_DEPT",
+                "type_key": "CROSS_DEPT_SUBSTITUTION",
+                "request_type": f"Cross-Dept Substitution (P{csub.period})",
+                "submitted_by": f"{sub_t_name} (Requested by {req_dept})",
+                "meta": f"{csub.date.isoformat() if csub.date else ''} · {csub.subject_name or 'Class'}",
+                "status": "Draft",
                 "is_cross_dept": True
             })
 
@@ -1310,14 +1379,17 @@ class HODDashboardSummaryView(APIView):
             try:
                 from django.db.models import Count as DjCount
                 seen_stream_rows = set()
-                home_enrs = list(
-                    StudentAcademicEnrollment.objects.filter(
-                        academic_class__course__department__in=target_depts,
-                        status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED,
+                if not lang_meta['is_second_language_department']:
+                    home_enrs = list(
+                        StudentAcademicEnrollment.objects.filter(
+                            academic_class__course__department__in=target_depts,
+                            status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED,
+                        )
+                        .select_related('student__user', 'academic_class__course', 'academic_class__academic_year')
+                        .order_by('academic_class__course__code', 'roll_number', 'id')
                     )
-                    .select_related('student__user', 'academic_class__course', 'academic_class__academic_year')
-                    .order_by('academic_class__course__code', 'roll_number', 'id')
-                )
+                else:
+                    home_enrs = []
                 home_att_map = {}
                 if home_enrs:
                     home_ids = [e.id for e in home_enrs]
@@ -1354,15 +1426,21 @@ class HODDashboardSummaryView(APIView):
                         "attendance_percentage": home_att_map.get(enr.id),
                     })
 
+                offered_sub_q = (
+                    Q(course_basket_item__subject__course__department__in=target_depts)
+                    | Q(course_basket_item__course_basket__academic_class__course__department__in=target_depts)
+                )
+                if not lang_meta['is_second_language_department']:
+                    offered_sub_q |= Q(
+                        course_basket_item__teacher_assignments__teacher__department__in=target_depts,
+                        course_basket_item__teacher_assignments__is_active=True,
+                    )
                 offered_sub_regs = list(
                     StudentSubjectEnrollment.objects.filter(
                         status=StudentSubjectEnrollment.Status.REGISTERED,
                         student_academic_enrollment__status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED,
                     )
-                    .filter(
-                        Q(course_basket_item__subject__course__department__in=target_depts)
-                        | Q(course_basket_item__teacher_assignments__teacher__department__in=target_depts, course_basket_item__teacher_assignments__is_active=True)
-                    )
+                    .filter(offered_sub_q)
                     .select_related(
                         'student_academic_enrollment__student__user',
                         'student_academic_enrollment__academic_class__course',
@@ -1417,7 +1495,90 @@ class HODDashboardSummaryView(APIView):
                             "attendance_percentage": sub_att_map.get((enr.id, sub.id)),
                         })
 
-                if total_students == 0 and stream_students:
+                if lang_meta['is_second_language_department']:
+                    # For Other Language HODs, Total Students must strictly reflect distinct students
+                    # registered into the language offerings (Sem 1-2 Second Language, Sem 3 MDC) they actually teach.
+                    from common.utils import get_assignment_target_students_queryset
+                    active_lang_tas = list(
+                        TeacherAssignment.objects.filter(is_active=True)
+                        .filter(
+                            Q(approval_status__in=['APPROVED', 'ACTIVE'])
+                            | Q(approval_status__isnull=True)
+                            | Q(approval_status='')
+                        )
+                        .filter(
+                            Q(academic_class__course__department__in=target_depts)
+                            | Q(subject__course__department__in=target_depts)
+                        )
+                        .select_related(
+                            'subject__course',
+                            'course_basket_item__course_basket',
+                            'academic_class__course',
+                            'academic_class__academic_year',
+                            'target_department',
+                        )
+                    )
+                    if active_lang_tas:
+                        stream_students = [
+                            row for row in stream_students if not row.get('is_minor_or_elective')
+                        ]
+                        seen_taught_pairs = set()
+                        taught_enr_ids = set()
+                        taught_sub_ids = set()
+                        taught_rows_raw = []
+                        for lta in active_lang_tas:
+                            lsub = getattr(lta, 'subject', None) or (
+                                getattr(lta.course_basket_item, 'subject', None)
+                                if getattr(lta, 'course_basket_item', None)
+                                else None
+                            )
+                            if not lsub:
+                                continue
+                            target_qs = get_assignment_target_students_queryset(lta)
+                            for enr in target_qs:
+                                pair_k = (enr.id, lsub.id)
+                                if pair_k in seen_taught_pairs:
+                                    continue
+                                seen_taught_pairs.add(pair_k)
+                                taught_enr_ids.add(enr.id)
+                                taught_sub_ids.add(lsub.id)
+                                taught_rows_raw.append((lta, lsub, enr))
+
+                        sub_att_map = {}
+                        if taught_enr_ids and taught_sub_ids:
+                            for row in AttendanceRecord.objects.filter(
+                                enrollment_id__in=list(taught_enr_ids),
+                                session__assignment__subject_id__in=list(taught_sub_ids),
+                            ).values('enrollment_id', 'session__assignment__subject_id').annotate(
+                                tot=DjCount('id'),
+                                pres=DjCount('id', filter=Q(status__in=['PRESENT', 'LATE'])),
+                            ):
+                                tot_cnt = row['tot'] or 0
+                                sub_att_map[(row['enrollment_id'], row['session__assignment__subject_id'])] = (
+                                    round((row['pres'] / tot_cnt * 100), 1) if tot_cnt > 0 else None
+                                )
+
+                        for lta, lsub, enr in taught_rows_raw:
+                            cbi = getattr(lta, 'course_basket_item', None)
+                            stu_u = enr.student.user
+                            stream_students.append({
+                                "id": str(enr.student_id),
+                                "enrollment_id": enr.id,
+                                "full_name": stu_u.get_full_name() or stu_u.username,
+                                "roll_number": enr.roll_number or "",
+                                "course_code": getattr(getattr(enr.academic_class, 'course', None), 'code', ''),
+                                "course_name": getattr(getattr(enr.academic_class, 'course', None), 'name', ''),
+                                "class_name": str(enr.academic_class),
+                                "stream_key": 'SECOND_LANGUAGE',
+                                "paper_type": cbi.paper_type if cbi else "LANGUAGE",
+                                "subject_code": lsub.code,
+                                "subject_name": lsub.name,
+                                "is_minor_or_elective": True,
+                                "attendance_percentage": sub_att_map.get((enr.id, lsub.id)),
+                            })
+
+                    total_students = len({r['id'] for r in stream_students})
+                elif total_students == 0 and stream_students:
                     total_students = len({r['id'] for r in stream_students})
             except Exception:
                 pass
@@ -1483,6 +1644,65 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
                 "specialization": getattr(p, 'specialization', '') or 'General',
                 "applied_date": p.created_at.strftime("%d %b %Y") if hasattr(p, 'created_at') and p.created_at else "Recent",
                 "status": "PENDING"
+            })
+
+        pending_sub_qs = FacultyLeaveSubstitution.objects.filter(
+            is_cross_department=True,
+            target_hod_status='PENDING',
+        ).exclude(
+            leave_request__hod_status=ApprovalStatusChoices.REJECTED
+        ).exclude(
+            leave_request__principal_status=ApprovalStatusChoices.REJECTED
+        )
+        if not is_admin_or_principal:
+            pending_sub_qs = pending_sub_qs.filter(target_department__in=target_depts)
+        pending_sub_qs = pending_sub_qs.select_related(
+            'leave_request__requester__user',
+            'leave_request__requester__department',
+            'substitute_teacher__user',
+            'substitute_teacher__department',
+            'target_department',
+        ).distinct().order_by('-id')
+
+        for psub in pending_sub_qs:
+            lr_obj = psub.leave_request
+            req_prof = getattr(lr_obj, 'requester', None)
+            req_dept_obj = getattr(req_prof, 'department', None) if req_prof else None
+            req_u = getattr(req_prof, 'user', None) if req_prof else None
+            absent_name = (req_u.get_full_name() or req_u.username) if req_u else "Faculty"
+            sub_t = psub.substitute_teacher
+            sub_u = getattr(sub_t, 'user', None) if sub_t else None
+            sub_name = (sub_u.get_full_name() or sub_u.username) if sub_u else "Substitute Faculty"
+            data.append({
+                "id": f"sub-{psub.id}",
+                "assignment_id": psub.id,
+                "type_key": "CROSS_DEPT_SUBSTITUTION",
+                "request_kind": "CROSS_DEPT_SUBSTITUTION",
+                "is_sharing": False,
+                "target_department_id": psub.target_department_id,
+                "target_department_name": psub.target_department.name if psub.target_department else None,
+                "teacher_id": psub.substitute_teacher_id,
+                "teacher_name": sub_name,
+                "teacher_email": getattr(sub_u, 'email', ''),
+                "employee_id": getattr(sub_t, 'employee_id', '') if sub_t else '',
+                "requesting_department": req_dept_obj.name if req_dept_obj else "External Department",
+                "class_name": psub.class_name or "Class Cohort",
+                "academic_batch": f"{psub.date.isoformat() if psub.date else ''} · Period {psub.period}",
+                "subject_code": f"SUB P{psub.period}",
+                "subject_name": f"{psub.subject_name or 'Class'} (Covering for {absent_name})",
+                "paper_type": "SUBSTITUTION",
+                "credits": 0,
+                "submitted_on": psub.date.strftime("%d %b %Y") if psub.date else "Recent",
+                "approval_status": "PENDING",
+                "pending_slots_count": 1,
+                "pending_slots": [
+                    {
+                        "slot_id": psub.id,
+                        "day_of_week": psub.date.strftime("%a").upper() if psub.date else "",
+                        "period_number": psub.period,
+                        "classroom": "",
+                    }
+                ],
             })
 
         return Response(data, status=status.HTTP_200_OK)
@@ -1723,6 +1943,65 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
                 "pending_slots": [],
             })
 
+        pending_sub_qs = FacultyLeaveSubstitution.objects.filter(
+            is_cross_department=True,
+            target_hod_status='PENDING',
+        ).exclude(
+            leave_request__hod_status=ApprovalStatusChoices.REJECTED
+        ).exclude(
+            leave_request__principal_status=ApprovalStatusChoices.REJECTED
+        )
+        if not is_admin_or_principal:
+            pending_sub_qs = pending_sub_qs.filter(target_department__in=target_depts)
+        pending_sub_qs = pending_sub_qs.select_related(
+            'leave_request__requester__user',
+            'leave_request__requester__department',
+            'substitute_teacher__user',
+            'substitute_teacher__department',
+            'target_department',
+        ).distinct().order_by('-id')
+
+        for psub in pending_sub_qs:
+            lr_obj = psub.leave_request
+            req_prof = getattr(lr_obj, 'requester', None)
+            req_dept_obj = getattr(req_prof, 'department', None) if req_prof else None
+            req_u = getattr(req_prof, 'user', None) if req_prof else None
+            absent_name = (req_u.get_full_name() or req_u.username) if req_u else "Faculty"
+            sub_t = psub.substitute_teacher
+            sub_u = getattr(sub_t, 'user', None) if sub_t else None
+            sub_name = (sub_u.get_full_name() or sub_u.username) if sub_u else "Substitute Faculty"
+            data.append({
+                "id": f"sub-{psub.id}",
+                "assignment_id": psub.id,
+                "type_key": "CROSS_DEPT_SUBSTITUTION",
+                "request_kind": "CROSS_DEPT_SUBSTITUTION",
+                "is_sharing": False,
+                "target_department_id": psub.target_department_id,
+                "target_department_name": psub.target_department.name if psub.target_department else None,
+                "teacher_id": psub.substitute_teacher_id,
+                "teacher_name": sub_name,
+                "teacher_email": getattr(sub_u, 'email', ''),
+                "employee_id": getattr(sub_t, 'employee_id', '') if sub_t else '',
+                "requesting_department": req_dept_obj.name if req_dept_obj else "External Department",
+                "class_name": psub.class_name or "Class Cohort",
+                "academic_batch": f"{psub.date.isoformat() if psub.date else ''} · Period {psub.period}",
+                "subject_code": f"SUB P{psub.period}",
+                "subject_name": f"{psub.subject_name or 'Class'} (Covering for {absent_name})",
+                "paper_type": "SUBSTITUTION",
+                "credits": 0,
+                "submitted_on": psub.date.strftime("%d %b %Y") if psub.date else "Recent",
+                "approval_status": "PENDING",
+                "pending_slots_count": 1,
+                "pending_slots": [
+                    {
+                        "slot_id": psub.id,
+                        "day_of_week": psub.date.strftime("%a").upper() if psub.date else "",
+                        "period_number": psub.period,
+                        "classroom": "",
+                    }
+                ],
+            })
+
         return Response(data, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['post'], url_path='add-faculty')
@@ -1797,8 +2076,132 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
         if action_choice not in ['APPROVE', 'REJECT']:
             return Response({"detail": "action must be APPROVE or REJECT."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Support counterpart-stream Class Teacher approval routing cleanly
+        # Support cross-department substitution approval routing cleanly
         raw_pk = str(pk)
+        if type_key == 'CROSS_DEPT_SUBSTITUTION' or raw_pk.startswith('sub-'):
+            sub_pk = int(raw_pk.replace('sub-', ''))
+            sub_obj = get_object_or_404(
+                FacultyLeaveSubstitution.objects.select_related(
+                    'leave_request__requester__user',
+                    'leave_request__requester__department',
+                    'substitute_teacher__user',
+                    'target_department',
+                ),
+                pk=sub_pk,
+            )
+            if getattr(request.user, 'role', '') == CustomUser.Role.HOD:
+                if not managed_ids or sub_obj.target_department_id not in managed_ids:
+                    raise PermissionDenied("You can only action cross-department substitutions targeting your own department.")
+            lr_obj = sub_obj.leave_request
+            req_dept = getattr(getattr(lr_obj, 'requester', None), 'department', None)
+            sub_t = sub_obj.substitute_teacher
+            sub_t_name = (
+                (sub_t.user.get_full_name() or sub_t.user.username)
+                if (sub_t and sub_t.user)
+                else "Substitute Faculty"
+            )
+            now_dt = timezone.now()
+
+            if action_choice == 'APPROVE':
+                with transaction.atomic():
+                    sub_obj.substitution_status = FacultyLeaveSubstitution.SubstitutionStatusChoices.ACTIVE
+                    sub_obj.target_hod_status = ApprovalStatusChoices.APPROVED
+                    sub_obj.target_hod_reviewed_by = request.user
+                    sub_obj.target_hod_reviewed_at = now_dt
+
+                    base_slot = _find_matching_base_slot(
+                        lr_obj.requester, sub_obj.date, sub_obj.period, sub_obj.class_name
+                    )
+                    leave_is_active = (
+                        lr_obj.hod_status == ApprovalStatusChoices.APPROVED
+                        and lr_obj.principal_status != ApprovalStatusChoices.REJECTED
+                    )
+                    if leave_is_active and base_slot and sub_t:
+                        base_slot.substitute_teacher = sub_t
+                        base_slot.save(update_fields=['substitute_teacher'])
+                        sub_obj.timetable_synced = True
+                        sub_obj.notified_at = now_dt
+
+                    sub_obj.save()
+
+                    if leave_is_active and sub_t and sub_t.user:
+                        _send_notification(
+                            recipient=sub_t.user,
+                            sender=request.user,
+                            title="Substitute Class Assigned",
+                            message=(
+                                f"You have been approved and assigned substitute duty on "
+                                f"{sub_obj.date.isoformat()} (Period {sub_obj.period}) for "
+                                f"{sub_obj.class_name} {sub_obj.subject_name}."
+                            ).strip(),
+                            due_date=sub_obj.date,
+                        )
+                    if req_dept:
+                        for hid in DepartmentHODAssignment.objects.filter(
+                            department=req_dept, is_active=True
+                        ).values_list('hod_id', flat=True):
+                            _send_notification(
+                                recipient_id=hid,
+                                sender=request.user,
+                                title="Cross-Department Substitution Approved",
+                                message=(
+                                    f"{sub_obj.target_department.name if sub_obj.target_department else 'Target Department'} "
+                                    f"approved {sub_t_name} for Period {sub_obj.period} on {sub_obj.date.isoformat()}."
+                                ),
+                                due_date=sub_obj.date,
+                            )
+                return Response({
+                    "message": f"Cross-department substitution for {sub_t_name} approved.",
+                    "approval_status": "APPROVED",
+                    "substitution_status": sub_obj.substitution_status,
+                }, status=status.HTTP_200_OK)
+            else:
+                with transaction.atomic():
+                    sub_obj.substitution_status = FacultyLeaveSubstitution.SubstitutionStatusChoices.REJECTED
+                    sub_obj.target_hod_status = ApprovalStatusChoices.REJECTED
+                    sub_obj.target_hod_reviewed_by = request.user
+                    sub_obj.target_hod_reviewed_at = now_dt
+                    sub_obj.timetable_synced = False
+                    base_slot = _find_matching_base_slot(
+                        lr_obj.requester, sub_obj.date, sub_obj.period, sub_obj.class_name
+                    )
+                    if base_slot and sub_obj.substitute_teacher_id and base_slot.substitute_teacher_id == sub_obj.substitute_teacher_id:
+                        base_slot.substitute_teacher = None
+                        base_slot.save(update_fields=['substitute_teacher'])
+                    sub_obj.save()
+
+                    if lr_obj.requester and lr_obj.requester.user:
+                        _send_notification(
+                            recipient=lr_obj.requester.user,
+                            sender=request.user,
+                            title="Cross-Department Substitution Declined",
+                            message=(
+                                f"Your cross-department substitute request for {sub_t_name} on "
+                                f"{sub_obj.date.isoformat()} (Period {sub_obj.period}) was declined."
+                            ),
+                            due_date=sub_obj.date,
+                        )
+                    if req_dept:
+                        for hid in DepartmentHODAssignment.objects.filter(
+                            department=req_dept, is_active=True
+                        ).values_list('hod_id', flat=True):
+                            _send_notification(
+                                recipient_id=hid,
+                                sender=request.user,
+                                title="Cross-Department Substitution Declined",
+                                message=(
+                                    f"{sub_obj.target_department.name if sub_obj.target_department else 'Target Department'} "
+                                    f"declined {sub_t_name} for Period {sub_obj.period} on {sub_obj.date.isoformat()}."
+                                ),
+                                due_date=sub_obj.date,
+                            )
+                return Response({
+                    "message": f"Cross-department substitution for {sub_t_name} declined.",
+                    "approval_status": "REJECTED",
+                    "substitution_status": sub_obj.substitution_status,
+                }, status=status.HTTP_200_OK)
+
+        # Support counterpart-stream Class Teacher approval routing cleanly
         if type_key == 'CROSS_STREAM_CLASS_TEACHER' or raw_pk.startswith('ct-'):
             ct_pk = int(raw_pk.replace('ct-', ''))
             ct_assign = get_object_or_404(
@@ -2063,6 +2466,65 @@ class HODFacultyManagementViewSet(viewsets.ViewSet):
                     for a in active_assignments
                 ]
             })
+        pending_sub_qs = FacultyLeaveSubstitution.objects.filter(
+            is_cross_department=True,
+            target_hod_status='PENDING',
+        ).exclude(
+            leave_request__hod_status=ApprovalStatusChoices.REJECTED
+        ).exclude(
+            leave_request__principal_status=ApprovalStatusChoices.REJECTED
+        )
+        if not is_admin_or_principal:
+            pending_sub_qs = pending_sub_qs.filter(target_department__in=target_depts)
+        pending_sub_qs = pending_sub_qs.select_related(
+            'leave_request__requester__user',
+            'leave_request__requester__department',
+            'substitute_teacher__user',
+            'substitute_teacher__department',
+            'target_department',
+        ).distinct().order_by('-id')
+
+        for psub in pending_sub_qs:
+            lr_obj = psub.leave_request
+            req_prof = getattr(lr_obj, 'requester', None)
+            req_dept_obj = getattr(req_prof, 'department', None) if req_prof else None
+            req_u = getattr(req_prof, 'user', None) if req_prof else None
+            absent_name = (req_u.get_full_name() or req_u.username) if req_u else "Faculty"
+            sub_t = psub.substitute_teacher
+            sub_u = getattr(sub_t, 'user', None) if sub_t else None
+            sub_name = (sub_u.get_full_name() or sub_u.username) if sub_u else "Substitute Faculty"
+            data.append({
+                "id": f"sub-{psub.id}",
+                "assignment_id": psub.id,
+                "type_key": "CROSS_DEPT_SUBSTITUTION",
+                "request_kind": "CROSS_DEPT_SUBSTITUTION",
+                "is_sharing": False,
+                "target_department_id": psub.target_department_id,
+                "target_department_name": psub.target_department.name if psub.target_department else None,
+                "teacher_id": psub.substitute_teacher_id,
+                "teacher_name": sub_name,
+                "teacher_email": getattr(sub_u, 'email', ''),
+                "employee_id": getattr(sub_t, 'employee_id', '') if sub_t else '',
+                "requesting_department": req_dept_obj.name if req_dept_obj else "External Department",
+                "class_name": psub.class_name or "Class Cohort",
+                "academic_batch": f"{psub.date.isoformat() if psub.date else ''} · Period {psub.period}",
+                "subject_code": f"SUB P{psub.period}",
+                "subject_name": f"{psub.subject_name or 'Class'} (Covering for {absent_name})",
+                "paper_type": "SUBSTITUTION",
+                "credits": 0,
+                "submitted_on": psub.date.strftime("%d %b %Y") if psub.date else "Recent",
+                "approval_status": "PENDING",
+                "pending_slots_count": 1,
+                "pending_slots": [
+                    {
+                        "slot_id": psub.id,
+                        "day_of_week": psub.date.strftime("%a").upper() if psub.date else "",
+                        "period_number": psub.period,
+                        "classroom": "",
+                    }
+                ],
+            })
+
         return Response(data, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['post'], url_path='add-faculty')

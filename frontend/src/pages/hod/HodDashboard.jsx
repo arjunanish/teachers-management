@@ -257,6 +257,14 @@ export default function HodDashboard() {
       dashboardData?.department?.is_english_department ||
       dashboardData?.department?.is_second_language_department
   );
+  if (loading && (user?.is_language_department || user?.is_second_language_department || user?.is_english_department)) {
+    return (
+      <div className="py-24 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
+        <RefreshCw className="w-5 h-5 animate-spin text-[#085447]" />
+        <span>Loading language department dashboard...</span>
+      </div>
+    );
+  }
   if (!loading && isLanguageHod) {
     return (
       <LanguageHodDashboard
@@ -433,7 +441,11 @@ export default function HodDashboard() {
               <h3 className="text-xs font-bold text-slate-900 leading-tight">
                 Today&apos;s late comers
               </h3>
-              <p className="text-[9.5px] text-slate-400">Daily arrival logs</p>
+              <p className="text-[9.5px] text-slate-400">
+                <Link to="/hod/late-movement" className="text-teal-700 font-semibold hover:underline">
+                  View Late &amp; Movement →
+                </Link>
+              </p>
             </div>
             <span className="px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-amber-50 text-amber-700 border border-amber-100 shrink-0">
               {lateComers.length} late

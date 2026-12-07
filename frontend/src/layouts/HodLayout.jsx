@@ -18,6 +18,8 @@ import {
   UserCircle,
   BookOpenCheck,
   Repeat,
+  ExternalLink,
+  Clock,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { HodStreamContext, resolveCourseForStream } from '../context/HodStreamContext';
@@ -193,28 +195,39 @@ export default function HodLayout() {
     navigate('/subject-teacher/dashboard');
   };
 
-  const navItems = [
-    { name: 'Dashboard', path: '/hod/dashboard', icon: LayoutDashboard },
-    { name: 'College Basket', path: '/hod/college-basket', icon: ShoppingBag },
-    { name: 'Department Basket', path: '/hod/course-basket', icon: Layers },
-    { name: 'Students', path: '/hod/students', icon: GraduationCap },
-    { name: 'Inter-Dept. Students', path: '/hod/inter-dept-students', icon: ArrowLeftRight },
-    { name: 'Faculty', path: '/hod/faculty', icon: Users },
-    { name: 'Substitutions', path: '/hod/faculty/substitutions', icon: Repeat },
-    { name: 'Log Book', path: '/hod/faculty/log-book', icon: BookOpenCheck },
-    { name: 'Timetable', path: '/hod/timetable', icon: Calendar },
-    {
-      name: 'Pending Approvals',
-      path: '/hod/pending-approvals',
-      icon: CheckSquare,
-      badge: pendingCount > 0 ? pendingCount : null,
-    },
-    { name: 'Announcements', path: '/hod/announcements', icon: Megaphone },
-  ];
+  const navItems = useMemo(() => {
+    const items = [
+      { name: 'Dashboard', path: '/hod/dashboard', icon: LayoutDashboard },
+      { name: 'College Basket', path: '/hod/college-basket', icon: ShoppingBag },
+      { name: 'Department Basket', path: '/hod/course-basket', icon: Layers },
+      ...(deptInfo.isSecondLanguageDept
+        ? []
+        : [
+            { name: 'Students', path: '/hod/students', icon: GraduationCap },
+            { name: 'Inter-Dept. Students', path: '/hod/inter-dept-students', icon: ArrowLeftRight },
+            { name: 'External', path: '/hod/external-students', icon: ExternalLink },
+            { name: 'Late & Movement', path: '/hod/late-movement', icon: Clock },
+          ]),
+      { name: 'Faculty', path: '/hod/faculty', icon: Users },
+      { name: 'Substitutions', path: '/hod/faculty/substitutions', icon: Repeat },
+      { name: 'Log Book', path: '/hod/faculty/log-book', icon: BookOpenCheck },
+      { name: 'Timetable', path: '/hod/timetable', icon: Calendar },
+      {
+        name: 'Pending Approvals',
+        path: '/hod/pending-approvals',
+        icon: CheckSquare,
+        badge: pendingCount > 0 ? pendingCount : null,
+      },
+      { name: 'Announcements', path: '/hod/announcements', icon: Megaphone },
+    ];
+    return items;
+  }, [deptInfo.isSecondLanguageDept, pendingCount]);
 
   const getHeaderTitle = () => {
     const path = location.pathname.toLowerCase();
     if (path.includes('/hod/inter-dept-students')) return 'Inter-Departmental Students';
+    if (path.includes('/hod/external-students')) return 'External Outgoing Students';
+    if (path.includes('/hod/late-movement')) return 'Late & Movement Tracking';
     if (path.includes('/hod/profile')) return 'My Profile';
     if (path.includes('/hod/announcements')) return 'Announcements';
     if (path.includes('/hod/faculty/log-book') || path.includes('/hod/log-book')) {

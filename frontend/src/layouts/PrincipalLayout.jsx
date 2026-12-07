@@ -13,7 +13,9 @@ import {
   Menu,
   X,
   ShieldCheck,
-  MoreHorizontal
+  MoreHorizontal,
+  ExternalLink,
+  Clock,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import AdminSemesterPopup from '../components/AdminSemesterPopup';
@@ -32,12 +34,14 @@ export default function PrincipalLayout() {
 
   const navItems = [
     { name: 'Dashboard', path: '/principal/dashboard', icon: LayoutDashboard },
-    { name: 'Departments', path: '/principal/departments', icon: Building2 },
+    { name: 'Departments & HOD', path: '/principal/departments', icon: Building2 },
     { name: 'HODs & Approvals', path: '/principal/hods', icon: UserCheck },
     { name: 'Faculty Oversight', path: '/principal/faculty', icon: Users },
     { name: 'Master Timetable', path: '/principal/timetable', icon: Calendar },
     { name: 'Substitutions', path: '/principal/substitutions', icon: Repeat },
     { name: 'Student Roster', path: '/principal/students', icon: GraduationCap },
+    { name: 'External', path: '/principal/external-students', icon: ExternalLink },
+    { name: 'Late & Movement', path: '/principal/late-movement', icon: Clock },
   ];
 
   const getPageTitle = () => {
@@ -47,6 +51,8 @@ export default function PrincipalLayout() {
     if (path.includes('faculty')) return 'College-Wide Faculty Directory';
     if (path.includes('timetable')) return 'Master Timetable (Semesters 1–3)';
     if (path.includes('substitutions')) return 'Faculty Substitution Oversight';
+    if (path.includes('external-students')) return 'External Outgoing Students';
+    if (path.includes('late-movement')) return 'Late & Movement Tracking';
     if (path.includes('students')) return 'Institutional Student Records';
     return 'Executive Overview';
   };

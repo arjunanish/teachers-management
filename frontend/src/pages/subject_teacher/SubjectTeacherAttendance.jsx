@@ -22,6 +22,12 @@ import {
   Clock,
 } from 'lucide-react';
 import { subjectTeacherService } from '../../api/subjectTeacher';
+import DepartmentFilterTabs, {
+  extractRosterDepartments,
+  filterAndSortRosterByDepartment,
+  getStudentDepartmentInfo,
+  StudentDepartmentBadge,
+} from '../../components/subject_teacher/DepartmentFilterTabs';
 
 const STATUS_OPTIONS = [
   { key: 'PRESENT', label: 'Present', badge: 'P', activeClass: 'bg-emerald-600 text-white border-emerald-600' },
@@ -153,9 +159,18 @@ export default function SubjectTeacherAttendance() {
   const [historyPage, setHistoryPage] = useState(1);
   const [historyPageSize, setHistoryPageSize] = useState(10);
 
+  const getLocalTodayISO = () => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+  const todayISO = getLocalTodayISO();
+
   // 'HISTORY' | 'MARKING'
   const [viewMode, setViewMode] = useState('HISTORY');
-  const [sessionDate, setSessionDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [sessionDate, setSessionDate] = useState(() => getLocalTodayISO());
   const [periodNumber, setPeriodNumber] = useState(1);
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [activeSubstitutionId, setActiveSubstitutionId] = useState(null);
@@ -173,9 +188,16 @@ export default function SubjectTeacherAttendance() {
     absentTeacherName: null,
     periodTiming: '',
     logEntryId: null,
+    autoDetectedPeriod: null,
+    periodSource: null,
+    autoDetectedReason: '',
+    scheduledPeriods: [],
+    configuredPeriods: [],
+    recordedPeriodsOnDate: [],
   });
   const [roster, setRoster] = useState([]);
   const [loadingRoster, setLoadingRoster] = useState(false);
+  const [selectedDepartment, setSelectedDepartment] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [rosterPage, setRosterPage] = useState(1);
   const [rosterPageSize, setRosterPageSize] = useState(15);
@@ -311,7 +333,15 @@ export default function SubjectTeacherAttendance() {
       try {
         setLoadingRoster(true);
         setFeedback(null);
-        const effDate = targetDate || new Date().toISOString().split('T')[0];
+        const effDate = targetDate || getLocalTodayISO();
+        if (effDate > getLocalTodayISO()) {
+          setFeedback({
+            type: 'error',
+            message: 'Future dates cannot be selected for attendance.',
+          });
+          setLoadingRoster(false);
+          return;
+        }
         const data = await subjectTeacherService.getSubjectRoster({
           assignmentId: substitutionId || sessionId ? undefined : targetAssignmentId,
           date: substitutionId || sessionId ? undefined : effDate,
@@ -338,8 +368,15 @@ export default function SubjectTeacherAttendance() {
           absentTeacherName: data?.absent_teacher_name || null,
           periodTiming: data?.period_timing || '',
           logEntryId: data?.log_entry_id || null,
+          autoDetectedPeriod: data?.auto_detected_period ?? null,
+          periodSource: data?.period_source ?? null,
+          autoDetectedReason: data?.auto_detected_reason || '',
+          scheduledPeriods: Array.isArray(data?.scheduled_periods) ? data.scheduled_periods : [],
+          configuredPeriods: Array.isArray(data?.configured_periods) ? data.configured_periods : [],
+          recordedPeriodsOnDate: Array.isArray(data?.recorded_periods_on_date) ? data.recorded_periods_on_date : [],
         });
         setRoster(Array.isArray(data?.roster) ? data.roster : []);
+        setSelectedDepartment('ALL');
         setSearchQuery('');
         setRosterPage(1);
         setViewMode('MARKING');
@@ -379,12 +416,17 @@ export default function SubjectTeacherAttendance() {
 
   const handleQuickMark = (bulkStatus) => {
     if (!rosterMeta.canEdit) return;
+    const visibleIds = new Set(filteredRoster.map((st) => st.enrollment_id));
     setRoster((prev) =>
-      prev.map((st) => ({
-        ...st,
-        status: bulkStatus === 'RESET' ? 'PRESENT' : bulkStatus,
-        remarks: bulkStatus === 'RESET' ? '' : st.remarks,
-      }))
+      prev.map((st) =>
+        visibleIds.has(st.enrollment_id)
+          ? {
+              ...st,
+              status: bulkStatus === 'RESET' ? 'PRESENT' : bulkStatus,
+              remarks: bulkStatus === 'RESET' ? '' : st.remarks,
+            }
+          : st
+      )
     );
   };
 
@@ -471,21 +513,28 @@ export default function SubjectTeacherAttendance() {
     }
   };
 
+  const hasMultipleDepartments = useMemo(
+    () => extractRosterDepartments(roster).length > 1,
+    [roster]
+  );
+
   const filteredRoster = useMemo(() => {
+    const deptScoped = filterAndSortRosterByDepartment(roster, selectedDepartment);
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return roster;
-    return roster.filter(
+    if (!q) return deptScoped;
+    return deptScoped.filter(
       (st) =>
         (st.name || '').toLowerCase().includes(q) ||
         String(st.roll_number || '').toLowerCase().includes(q) ||
-        String(st.student_id || '').toLowerCase().includes(q)
+        String(st.student_id || '').toLowerCase().includes(q) ||
+        getStudentDepartmentInfo(st).label.toLowerCase().includes(q)
     );
-  }, [roster, searchQuery]);
+  }, [roster, selectedDepartment, searchQuery]);
 
-  // Reset roster pagination on search change
+  // Reset roster pagination on filter or search change
   useEffect(() => {
     setRosterPage(1);
-  }, [searchQuery]);
+  }, [searchQuery, selectedDepartment]);
 
   const paginatedRoster = useMemo(() => {
     const start = (rosterPage - 1) * rosterPageSize;
@@ -937,16 +986,26 @@ export default function SubjectTeacherAttendance() {
                 <Calendar className="w-3.5 h-3.5 text-slate-400" />
                 <input
                   type="date"
+                  max={todayISO}
                   value={sessionDate}
                   disabled={Boolean(activeSessionId) || Boolean(activeSubstitutionId) || !rosterMeta.canEdit}
                   onChange={(e) => {
                     const nextDate = e.target.value;
+                    if (!nextDate) return;
+                    if (nextDate > todayISO) {
+                      setFeedback({
+                        type: 'error',
+                        message: 'Future dates cannot be selected for attendance.',
+                      });
+                      setSessionDate(todayISO);
+                      return;
+                    }
                     setSessionDate(nextDate);
                     if (!activeSessionId && !activeSubstitutionId) {
                       openAttendanceEditor({
                         sessionId: null,
                         targetDate: nextDate,
-                        periodNumOverride: periodNumber,
+                        periodNumOverride: null,
                       });
                     }
                   }}
@@ -954,27 +1013,59 @@ export default function SubjectTeacherAttendance() {
                 />
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-bold text-slate-500">Period:</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
+                <select
                   value={periodNumber}
                   disabled={Boolean(activeSessionId) || Boolean(activeSubstitutionId)}
                   onChange={(e) => {
-                    const nextPeriod = e.target.value;
+                    const nextPeriod = Number(e.target.value);
                     setPeriodNumber(nextPeriod);
                     if (!activeSessionId && !activeSubstitutionId && nextPeriod) {
                       openAttendanceEditor({
                         sessionId: null,
                         targetDate: sessionDate,
-                        periodNumOverride: Number(nextPeriod),
+                        periodNumOverride: nextPeriod,
                       });
                     }
                   }}
-                  className="w-16 px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-800 disabled:bg-slate-50"
-                />
+                  aria-label="Subject Period"
+                  className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-800 bg-white disabled:bg-slate-50 cursor-pointer"
+                >
+                  {(rosterMeta.configuredPeriods?.length > 0
+                    ? rosterMeta.configuredPeriods
+                    : [1, 2, 3, 4, 5, 6, 7, 8].map((p) => ({ period_number: p, name: `Period ${p}`, timing: '' }))
+                  ).map((pObj) => {
+                    const pNum = pObj.period_number;
+                    const isSched = pObj.is_scheduled || rosterMeta.scheduledPeriods?.some((sp) => Number(sp.period_number) === Number(pNum));
+                    const isRecOnDate = rosterMeta.recordedPeriodsOnDate?.some((rp) => Number(rp.period_number) === Number(pNum));
+                    const tags = [];
+                    if (isSched) tags.push(pObj.is_substitution ? 'Substitution' : 'Timetable');
+                    if (isRecOnDate) tags.push('Recorded');
+                    const timingStr = pObj.timing ? ` · ${pObj.timing}` : '';
+                    const tagStr = tags.length > 0 ? ` [${tags.join(' / ')}]` : '';
+                    return (
+                      <option key={pNum} value={pNum}>
+                        {pObj.name || `Period ${pNum}`}{timingStr}{tagStr}
+                      </option>
+                    );
+                  })}
+                </select>
+                {(rosterMeta.periodSource === 'timetable' || rosterMeta.periodSource === 'substitution') && (
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200 whitespace-nowrap"
+                    title={rosterMeta.autoDetectedReason || 'Matched from timetable'}
+                  >
+                    {rosterMeta.periodSource === 'substitution' ? 'Sub · Timetable' : 'Auto · Timetable'}
+                  </span>
+                )}
+                {rosterMeta.periodSource === 'manual' &&
+                  rosterMeta.autoDetectedPeriod &&
+                  Number(periodNumber) !== Number(rosterMeta.autoDetectedPeriod) && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">
+                      Override (Scheduled: P{rosterMeta.autoDetectedPeriod})
+                    </span>
+                  )}
               </div>
 
               {rosterMeta.isLocked && (
@@ -1028,6 +1119,13 @@ export default function SubjectTeacherAttendance() {
               )}
             </div>
           )}
+
+          {/* Multi-Department Filter Tabs (auto-shown when students come from multiple departments) */}
+          <DepartmentFilterTabs
+            roster={roster}
+            selectedDepartment={selectedDepartment}
+            onSelectDepartment={setSelectedDepartment}
+          />
 
           {/* Search & Quick Mark Toolbar */}
           <div className="bg-white rounded-2xl border border-slate-200/80 px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1123,7 +1221,10 @@ export default function SubjectTeacherAttendance() {
                                   {initials}
                                 </div>
                                 <div className="min-w-0">
-                                  <p className="font-bold text-slate-900 truncate">{st.name}</p>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="font-bold text-slate-900 truncate">{st.name}</p>
+                                    <StudentDepartmentBadge student={st} visible={hasMultipleDepartments} />
+                                  </div>
                                   {st.student_id && (
                                     <p className="text-[10px] text-slate-400">ID: {st.student_id}</p>
                                   )}

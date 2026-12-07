@@ -348,8 +348,15 @@ class AcademicClass(models.Model):
     @property
     def current_semester(self):
         # Always prioritize the true configured active semester directly from the database
-        if self.active_semester:
+        valid_enabled = [
+            int(s)
+            for s in (self.active_semesters or [])
+            if str(s).isdigit() and (not self.year_number or ((int(s) - 1) // 2 + 1) == self.year_number)
+        ]
+        if self.active_semester and (not valid_enabled or int(self.active_semester) in valid_enabled):
             return self.active_semester
+        if valid_enabled:
+            return max(valid_enabled)
 
         # Check if configured with an active CourseBasket
         try:

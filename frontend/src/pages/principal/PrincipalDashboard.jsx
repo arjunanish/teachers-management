@@ -1,317 +1,475 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Building2,
-  UserCheck,
   Users,
   GraduationCap,
-  BookOpen,
-  Layers,
-  AlertCircle,
-  ArrowUpRight,
-  ShieldCheck,
-  Loader2,
+  Clock,
+  Check,
+  X,
+  Eye,
   Megaphone,
-  Send,
+  CalendarClock,
+  TrendingUp,
+  RefreshCw,
+  AlertCircle,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
-import { principalService } from '../../api/principalService';
-import apiClient from '../../api/client';
+import principalApi from '../../api/principalApi';
 
-export default function PrincipalDashboard() {
-  const [counts, setCounts] = useState(null);
+export default function PrincipalDashboard({ academicYear = '2026-27' }) {
+  const navigate = useNavigate();
+
   const [loading, setLoading] = useState(true);
-  const [officialNotices, setOfficialNotices] = useState([]);
-  const [noticeForm, setNoticeForm] = useState({
-    title: '',
-    message: '',
-    priority: 'NORMAL',
-    due_date: '',
-    is_pinned: true,
-  });
-  const [publishingNotice, setPublishingNotice] = useState(false);
-  const [noticeFeedback, setNoticeFeedback] = useState({ type: '', text: '' });
+  const [error, setError] = useState('');
+  const [actionLoadingId, setActionLoadingId] = useState(null);
 
-  const loadOfficialNotices = async () => {
+  const [summary, setSummary] = useState({
+    totalDepartments: 0,
+    departmentMeta: '',
+    totalFaculty: 0,
+    facultyMeta: '',
+    totalStudents: 0,
+    studentsMeta: '',
+    pendingApprovalsCount: 0,
+    approvalsMeta: '',
+    departmentStrength: [],
+    semester1Attendance: null,
+    semester3Attendance: null,
+    attendanceComparisonText: '',
+  });
+
+  const [todayTimetable, setTodayTimetable] = useState([]);
+  const [pendingApprovals, setPendingApprovals] = useState([]);
+  const [notices, setNotices] = useState([]);
+
+  const loadDashboardData = useCallback(async () => {
     try {
-      const res = await apiClient.get('/notifications/', { params: { scope: 'manage' } });
-      const list = Array.isArray(res.data) ? res.data : res.data?.results || [];
-      setOfficialNotices(list);
-    } catch {
-      setOfficialNotices([]);
+      setLoading(true);
+      setError('');
+
+      const [summaryRes, timetableRes, approvalsRes, noticesRes] = await Promise.all([
+        principalApi.getDashboardSummary({ academic_year: academicYear }).catch(() => null),
+        principalApi.getTodayTimetable({ academic_year: academicYear }).catch(() => []),
+        principalApi
+          .getPendingApprovals({ academic_year: academicYear, status: 'pending' })
+          .catch(() => []),
+        principalApi.getNotices({ academic_year: academicYear, limit: 5 }).catch(() => []),
+      ]);
+
+      if (summaryRes) {
+        setSummary({
+          totalDepartments: Number(summaryRes.total_departments ?? 0),
+          departmentMeta: summaryRes.department_meta || '',
+          totalFaculty: Number(summaryRes.total_faculty ?? 0),
+          facultyMeta: summaryRes.faculty_meta || '',
+          totalStudents: Number(summaryRes.total_students ?? 0),
+          studentsMeta: summaryRes.students_meta || '',
+          pendingApprovalsCount: Number(summaryRes.pending_approvals_count ?? 0),
+          approvalsMeta: summaryRes.approvals_meta || '',
+          departmentStrength: Array.isArray(summaryRes.department_strength)
+            ? summaryRes.department_strength
+            : [],
+          semester1Attendance:
+            summaryRes.semester_1_attendance !== undefined &&
+            summaryRes.semester_1_attendance !== null
+              ? Number(summaryRes.semester_1_attendance)
+              : null,
+          semester3Attendance:
+            summaryRes.semester_3_attendance !== undefined &&
+            summaryRes.semester_3_attendance !== null
+              ? Number(summaryRes.semester_3_attendance)
+              : null,
+          attendanceComparisonText: summaryRes.attendance_comparison_text || '',
+        });
+      }
+
+      setTodayTimetable(
+        Array.isArray(timetableRes) ? timetableRes : timetableRes?.results || []
+      );
+      setPendingApprovals(
+        Array.isArray(approvalsRes) ? approvalsRes : approvalsRes?.results || []
+      );
+      setNotices(Array.isArray(noticesRes) ? noticesRes : noticesRes?.results || []);
+    } catch (err) {
+      setError(err?.response?.data?.detail || err?.message || 'Failed to load dashboard data.');
+    } finally {
+      setLoading(false);
     }
-  };
+  }, [academicYear]);
 
   useEffect(() => {
-    const fetchStats = async () => {
-      try {
-        setLoading(true);
-        const [res] = await Promise.all([
-          principalService.getDashboardSummary(),
-          loadOfficialNotices(),
-        ]);
-        setCounts(res.counts || {});
-      } catch (err) {
-        console.error('Failed to load principal dashboard stats', err);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchStats();
-  }, []);
+    loadDashboardData();
+  }, [loadDashboardData]);
 
-  const handlePublishOfficialNotice = async (e) => {
-    e.preventDefault();
-    if (!noticeForm.title.trim() || !noticeForm.message.trim()) return;
+  const handleReviewApproval = async (itemId, decision) => {
+    if (!itemId || actionLoadingId) return;
     try {
-      setPublishingNotice(true);
-      setNoticeFeedback({ type: '', text: '' });
-      await apiClient.post('/notifications/create-notice/', {
-        title: noticeForm.title.trim(),
-        message: noticeForm.message.trim(),
-        priority: noticeForm.priority,
-        due_date: noticeForm.due_date || null,
-        is_pinned: noticeForm.is_pinned,
-        target_audience: 'COLLEGE_ALL',
-        recipient_groups: ['COLLEGE_ALL'],
-        status: 'PUBLISHED',
-      });
-      setNoticeForm({
-        title: '',
-        message: '',
-        priority: 'NORMAL',
-        due_date: '',
-        is_pinned: true,
-      });
-      setNoticeFeedback({ type: 'success', text: 'Official college notice broadcast to all portals.' });
-      await loadOfficialNotices();
+      setActionLoadingId(itemId);
+      await principalApi.reviewApproval(itemId, decision);
+      setPendingApprovals((prev) => prev.filter((row) => row.id !== itemId));
+      setSummary((prev) => ({
+        ...prev,
+        pendingApprovalsCount: Math.max(0, prev.pendingApprovalsCount - 1),
+      }));
     } catch (err) {
-      setNoticeFeedback({
-        type: 'error',
-        text: err?.response?.data?.detail || 'Failed to broadcast official notice.',
-      });
+      setError(err?.response?.data?.detail || `Could not ${decision} request.`);
     } finally {
-      setPublishingNotice(false);
+      setActionLoadingId(null);
     }
   };
 
-  if (loading) {
-    return (
-      <div className="h-full flex items-center justify-center text-slate-400 gap-2 text-xs">
-        <Loader2 className="w-5 h-5 animate-spin text-teal-700" />
-        <span>Loading institutional overview...</span>
-      </div>
-    );
-  }
-
-  const statCards = [
-    { label: 'Active Departments', value: counts?.departments ?? 0, icon: Building2, color: 'text-teal-700 bg-teal-50', link: '/principal/departments' },
-    { label: 'Assigned HODs', value: counts?.hods ?? 0, icon: UserCheck, color: 'text-sky-700 bg-sky-50', link: '/principal/hods' },
-    { label: 'College Faculty', value: counts?.faculty ?? 0, icon: Users, color: 'text-indigo-700 bg-indigo-50', link: '/principal/faculty' },
-    { label: 'Enrolled Students', value: counts?.students ?? 0, icon: GraduationCap, color: 'text-emerald-700 bg-emerald-50', link: '/principal/students' },
-    { label: 'Active Courses', value: counts?.courses ?? 0, icon: BookOpen, color: 'text-amber-700 bg-amber-50' },
-    { label: 'Active Batches / Classes', value: counts?.classes ?? 0, icon: Layers, color: 'text-rose-700 bg-rose-50' },
-  ];
+  const maxDeptCount = summary.departmentStrength.reduce(
+    (max, d) => Math.max(max, Number(d.student_count || 0)),
+    1
+  );
 
   return (
-    <div className="max-w-[1600px] mx-auto space-y-6">
-      {/* Alert Banner if Approvals Pending */}
-      {((counts?.pending_hods || 0) > 0 || (counts?.pending_teachers || 0) > 0) && (
-        <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex items-center justify-between text-xs">
-          <div className="flex items-center gap-3">
-            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
-            <div>
-              <p className="font-bold text-amber-900">Administrative Actions Pending</p>
-              <p className="text-amber-700">
-                You have {counts?.pending_hods || 0} HOD candidates and {counts?.pending_teachers || 0} teachers awaiting department verification.
-              </p>
-            </div>
-          </div>
-          <Link
-            to="/principal/hods"
-            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold transition flex items-center gap-1 shadow-xs"
-          >
-            Review HODs <ArrowUpRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-      )}
-
-      {/* Primary KPI Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
-        {statCards.map((c) => {
-          const Icon = c.icon;
-          return (
-            <div
-              key={c.label}
-              className="bg-white rounded-2xl p-4 border border-slate-100 shadow-[0_1px_6px_rgba(0,0,0,0.02)] flex flex-col justify-between"
-            >
-              <div className="flex items-center justify-between mb-2">
-                <div className={`w-8 h-8 rounded-xl ${c.color} flex items-center justify-center`}>
-                  <Icon className="w-4 h-4" />
-                </div>
-                {c.link && (
-                  <Link to={c.link} className="text-slate-300 hover:text-teal-700 transition">
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                  </Link>
-                )}
-              </div>
-              <div>
-                <h3 className="text-2xl font-black text-slate-800 leading-none">{c.value}</h3>
-                <p className="text-[11px] font-semibold text-slate-400 mt-1 truncate">{c.label}</p>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* College Directives & Operational Panels */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <div>
-              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Department Governance</h3>
-              <p className="text-[11px] text-slate-400">Head of Department assignment protocol</p>
-            </div>
-            <Link to="/principal/hods" className="text-xs font-bold text-teal-700 hover:text-teal-800 flex items-center gap-0.5">
-              Manage HODs <ArrowUpRight className="w-3 h-3" />
-            </Link>
-          </div>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            The institution enforces strict single-tenure department governance: every academic department is led by a single active Head of Department appointed by the Principal. Tenures preserve historical audit records automatically upon re-assignment.
+    <div className="space-y-5 pb-10">
+      {/* Page Title & Refresh Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+            Dashboard
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Academic overview for session {academicYear}
           </p>
         </div>
 
-        <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <div>
-              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Access & Database Integrity</h3>
-              <p className="text-[11px] text-slate-400">Active PostgreSQL Role Architecture</p>
+        <button
+          type="button"
+          onClick={loadDashboardData}
+          disabled={loading}
+          className="self-start sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 transition cursor-pointer disabled:opacity-60"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 text-teal-700 ${loading ? 'animate-spin' : ''}`} />
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      {error && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Top 4 KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="w-9 h-9 rounded-xl bg-teal-50 text-[#085447] flex items-center justify-center">
+              <Building2 className="w-4 h-4" />
             </div>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-              Enforced
+            <span className="text-[11px] font-semibold text-slate-500 text-right truncate">
+              {summary.departmentMeta || 'Active departments'}
             </span>
           </div>
-          <ul className="text-xs text-slate-600 space-y-1.5">
-            <li className="flex items-center gap-2">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>Atomic transactions prevent concurrent double-active assignments.</span>
-            </li>
-            <li className="flex items-center gap-2">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>JWT SimpleToken validation prevents unapproved HODs from accessing dashboards.</span>
-            </li>
-          </ul>
+          <div>
+            <p className="text-2xl font-black text-slate-900">
+              {loading ? '—' : summary.totalDepartments}
+            </p>
+            <p className="text-xs font-semibold text-slate-500 mt-0.5">Total Departments</p>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+              <Users className="w-4 h-4" />
+            </div>
+            <span className="text-[11px] font-semibold text-slate-500 text-right truncate">
+              {summary.facultyMeta || 'Teaching staff'}
+            </span>
+          </div>
+          <div>
+            <p className="text-2xl font-black text-slate-900">
+              {loading ? '—' : summary.totalFaculty}
+            </p>
+            <p className="text-xs font-semibold text-slate-500 mt-0.5">Total Faculty</p>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="w-9 h-9 rounded-xl bg-cyan-50 text-cyan-800 flex items-center justify-center">
+              <GraduationCap className="w-4 h-4" />
+            </div>
+            <span className="text-[11px] font-semibold text-slate-500 text-right truncate">
+              {summary.studentsMeta || 'Enrolled students'}
+            </span>
+          </div>
+          <div>
+            <p className="text-2xl font-black text-slate-900">
+              {loading ? '—' : summary.totalStudents.toLocaleString()}
+            </p>
+            <p className="text-xs font-semibold text-slate-500 mt-0.5">Total Students</p>
+          </div>
+        </div>
+
+        <div
+          onClick={() => navigate('/principal/approvals')}
+          className="bg-white rounded-2xl p-5 border border-slate-200/80 hover:border-teal-300 shadow-2xs space-y-3 transition cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+              <Clock className="w-4 h-4" />
+            </div>
+            <span className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-lg truncate">
+              {summary.approvalsMeta || 'Awaiting review'}
+            </span>
+          </div>
+          <div>
+            <p className="text-2xl font-black text-slate-900">
+              {loading ? '—' : summary.pendingApprovalsCount}
+            </p>
+            <p className="text-xs font-semibold text-slate-500 mt-0.5">Pending Approvals</p>
+          </div>
         </div>
       </div>
 
-      {/* Official College Notice Dispatch */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+      {/* Middle Grid: Department Strength, Academic Performance, Today's Timetable & Activities, Pending Approvals */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+        {/* Department-wise Student Strength */}
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs flex flex-col justify-between space-y-4">
+          <div className="space-y-3">
             <div>
-              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                <Megaphone className="w-3.5 h-3.5 text-teal-700" />
-                Broadcast Official College Notice
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Appears in Subject Teacher, Class Teacher, HOD, and Student Notices & Dashboards
+              <h3 className="text-sm font-black text-slate-900">Department-wise Student Strength</h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Live student distribution by department
               </p>
             </div>
+
+            {loading ? (
+              <p className="text-xs text-slate-400 py-8 text-center">Loading...</p>
+            ) : summary.departmentStrength.length === 0 ? (
+              <p className="text-xs text-slate-400 py-8 text-center">
+                No department strength records available yet.
+              </p>
+            ) : (
+              <div className="space-y-3 pt-1">
+                {summary.departmentStrength.map((dept) => {
+                  const count = Number(dept.student_count || 0);
+                  const pct = Math.min(100, Math.round((count / maxDeptCount) * 100));
+                  return (
+                    <div key={dept.code || dept.name} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+                        <span className="truncate">{dept.name || dept.code}</span>
+                        <span className="font-mono text-slate-900 shrink-0">{count}</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#0d7363] transition-all duration-300"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
-
-          {noticeFeedback.text && (
-            <div
-              className={`px-3 py-2 rounded-lg text-xs font-semibold ${
-                noticeFeedback.type === 'success'
-                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                  : 'bg-rose-50 text-rose-700 border border-rose-200'
-              }`}
-            >
-              {noticeFeedback.text}
-            </div>
-          )}
-
-          <form onSubmit={handlePublishOfficialNotice} className="space-y-2.5">
-            <input
-              type="text"
-              required
-              value={noticeForm.title}
-              onChange={(e) => setNoticeForm((f) => ({ ...f, title: e.target.value }))}
-              placeholder="Official Notice Title"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
-            />
-            <textarea
-              rows={3}
-              required
-              value={noticeForm.message}
-              onChange={(e) => setNoticeForm((f) => ({ ...f, message: e.target.value }))}
-              placeholder="Circular message for faculty and students..."
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs"
-            />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <select
-                value={noticeForm.priority}
-                onChange={(e) => setNoticeForm((f) => ({ ...f, priority: e.target.value }))}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs bg-white"
-              >
-                <option value="NORMAL">Normal</option>
-                <option value="URGENT">Urgent</option>
-                <option value="EVENT">Event / Deadline</option>
-              </select>
-              <input
-                type="date"
-                value={noticeForm.due_date}
-                onChange={(e) => setNoticeForm((f) => ({ ...f, due_date: e.target.value }))}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs"
-              />
-            </div>
-            <div className="flex items-center justify-between pt-1">
-              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={noticeForm.is_pinned}
-                  onChange={(e) => setNoticeForm((f) => ({ ...f, is_pinned: e.target.checked }))}
-                  className="rounded border-slate-300 text-teal-700"
-                />
-                Pin circular
-              </label>
-              <button
-                type="submit"
-                disabled={publishingNotice}
-                className="px-4 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-              >
-                {publishingNotice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                Broadcast Notice
-              </button>
-            </div>
-          </form>
         </div>
 
-        <div className="bg-white rounded-2xl p-5 border border-slate-100 shadow-2xs space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+        {/* Academic Performance (Semester 1 & Semester 3 Attendance) */}
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs flex flex-col justify-between space-y-4">
+          <div className="space-y-4">
             <div>
-              <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Recent Official Notices</h3>
-              <p className="text-[11px] text-slate-400">Latest institution-wide circulars</p>
+              <h3 className="text-sm font-black text-slate-900">Academic Performance</h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Attendance overview for active &amp; enabled semesters
+              </p>
             </div>
-            <span className="text-[11px] font-bold text-slate-400">{officialNotices.length}</span>
-          </div>
-          {officialNotices.length === 0 ? (
-            <p className="text-xs text-slate-400 py-6 text-center">No college circulars published yet.</p>
-          ) : (
-            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-              {officialNotices.slice(0, 6).map((n) => (
-                <div key={n.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-100 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-900 truncate">{n.title}</span>
-                    <span className="text-[10px] font-semibold text-teal-700 shrink-0">
-                      {n.created_at_formatted || n.created_at?.slice(0, 10)}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-600 line-clamp-2">{n.message}</p>
+
+            <div className="space-y-3">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-bold text-slate-500 uppercase">Semester 1</p>
+                  <p className="text-xs font-semibold text-slate-700 mt-0.5">Average Attendance</p>
                 </div>
-              ))}
+                <span className="text-lg font-black text-[#085447]">
+                  {summary.semester1Attendance !== null
+                    ? `${summary.semester1Attendance}%`
+                    : '—'}
+                </span>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-bold text-slate-500 uppercase">Semester 3</p>
+                  <p className="text-xs font-semibold text-slate-700 mt-0.5">Average Attendance</p>
+                </div>
+                <span className="text-lg font-black text-teal-800">
+                  {summary.semester3Attendance !== null
+                    ? `${summary.semester3Attendance}%`
+                    : '—'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {summary.attendanceComparisonText && (
+            <div className="pt-2 border-t border-slate-100 flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700">
+              <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{summary.attendanceComparisonText}</span>
             </div>
           )}
         </div>
+
+        {/* Today's Timetable & College Activities */}
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs flex flex-col justify-between space-y-3">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-black text-slate-900">
+                  Today&apos;s Timetable &amp; College Activities
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Scheduled sessions &amp; campus activities
+                </p>
+              </div>
+              <CalendarClock className="w-4 h-4 text-teal-700 shrink-0" />
+            </div>
+
+            {loading ? (
+              <p className="text-xs text-slate-400 py-8 text-center">Loading...</p>
+            ) : todayTimetable.length === 0 ? (
+              <p className="text-xs text-slate-400 py-8 text-center">
+                No timetable slots or activities scheduled for today.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto pr-1">
+                {todayTimetable.map((slot, idx) => (
+                  <div key={slot.id || idx} className="py-2.5 flex items-start justify-between gap-2.5">
+                    <span className="text-[11px] font-mono font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded-md shrink-0">
+                      {slot.time_label || slot.start_time || '—'}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-slate-800 truncate">
+                        {slot.title || slot.subject_name || slot.activity_title}
+                      </p>
+                      {(slot.subtitle || slot.department_name) && (
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {slot.subtitle || slot.department_name}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Pending Approvals & Requests */}
+        <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs flex flex-col justify-between space-y-3">
+          <div className="space-y-3">
+            <div>
+              <h3 className="text-sm font-black text-slate-900">Pending Approvals &amp; Requests</h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Requests awaiting Principal action
+              </p>
+            </div>
+
+            {loading ? (
+              <p className="text-xs text-slate-400 py-8 text-center">Loading...</p>
+            ) : pendingApprovals.length === 0 ? (
+              <p className="text-xs text-slate-400 py-8 text-center">
+                No pending approval requests.
+              </p>
+            ) : (
+              <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                {pendingApprovals.map((req) => (
+                  <div
+                    key={req.id}
+                    className="p-2.5 rounded-xl border border-slate-200/80 bg-slate-50/60 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-slate-900 truncate">
+                        {req.requester_name || req.title || 'Request'}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {req.subtitle || req.category || ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/principal/approvals?request=${req.id}`)}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                        title="Review"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionLoadingId === req.id}
+                        onClick={() => handleReviewApproval(req.id, 'approve')}
+                        className="p-1.5 rounded-lg bg-[#085447] hover:bg-[#064237] text-white cursor-pointer disabled:opacity-50"
+                        title="Approve"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionLoadingId === req.id}
+                        onClick={() => handleReviewApproval(req.id, 'reject')}
+                        className="p-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
+                        title="Reject"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Row: Notice Board & Announcements (Events Calendar intentionally omitted) */}
+      <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Megaphone className="w-4 h-4 text-teal-700" />
+            <h3 className="text-sm font-black text-slate-900">Notice Board &amp; Announcements</h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/principal/notices')}
+            className="text-xs font-bold text-[#085447] hover:underline cursor-pointer"
+          >
+            View all
+          </button>
+        </div>
+
+        {loading ? (
+          <p className="text-xs text-slate-400 py-6 text-center">Loading notices...</p>
+        ) : notices.length === 0 ? (
+          <p className="text-xs text-slate-400 py-6 text-center">
+            No notices or announcements published yet.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {notices.map((notice) => (
+              <div
+                key={notice.id}
+                className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 truncate">{notice.title}</p>
+                  {notice.posted_by && (
+                    <p className="text-[11px] text-slate-500 truncate">{notice.posted_by}</p>
+                  )}
+                </div>
+                {notice.time_ago && (
+                  <span className="text-[11px] text-slate-400 shrink-0">{notice.time_ago}</span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

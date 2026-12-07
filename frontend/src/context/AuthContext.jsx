@@ -25,6 +25,11 @@ export const AuthProvider = ({ children }) => {
     const response = await apiClient.post('/auth/login/', { username, password });
     const { access, refresh, user: userData } = response.data;
 
+    sessionStorage.removeItem('role_choice_confirmed');
+    sessionStorage.removeItem('hod_english_stream');
+    localStorage.removeItem('hod_active_mode');
+    localStorage.removeItem('teacher_active_mode');
+
     // Save tokens and user info isolated to this browser tab
     sessionStorage.setItem('access_token', access);
     sessionStorage.setItem('refresh_token', refresh);

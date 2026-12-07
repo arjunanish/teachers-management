@@ -1137,16 +1137,28 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
                 if not teacher:
                     return Response({"detail": "Teacher profile not found."}, status=status.HTTP_404_NOT_FOUND)
                 from faculty.models import ClassTeacherAssignment
+                from faculty.views.utils import resolve_active_class_for_class_teacher
+
+                resolved_primary = resolve_active_class_for_class_teacher(user, teacher)
 
                 assigned_class_ids = set(
-                    AcademicClass.objects.filter(class_teacher=teacher, is_active=True).values_list('id', flat=True)
+                    AcademicClass.objects.filter(
+                        class_teacher=teacher,
+                        is_active=True,
+                        academic_year__is_archived=False,
+                    ).values_list('id', flat=True)
                 ) | set(
-                    ClassTeacherAssignment.objects.filter(faculty=user, academic_class__is_active=True).values_list('academic_class_id', flat=True)
+                    ClassTeacherAssignment.objects.filter(
+                        faculty=user,
+                        academic_class__is_active=True,
+                        academic_class__academic_year__is_archived=False,
+                    ).values_list('academic_class_id', flat=True)
                 )
 
                 candidate_classes = AcademicClass.objects.filter(
                     id__in=assigned_class_ids,
-                    is_active=True
+                    is_active=True,
+                    academic_year__is_archived=False,
                 ).select_related('course__department', 'academic_year', 'class_teacher__user').annotate(
                     enrolled_count=Count('student_roster', filter=Q(student_roster__status='ENROLLED'))
                 )
@@ -1164,6 +1176,7 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
 
                 if not academic_class:
                     academic_class = (
+                        resolved_primary or
                         candidate_classes.filter(enrolled_count__gt=0).order_by('-enrolled_count', '-year_number').first() or
                         candidate_classes.filter(course_baskets__is_active=True).order_by('-year_number').first() or
                         candidate_classes.order_by('-year_number').first()
@@ -1187,34 +1200,43 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN
             )
 
+        from students.views.class_teacher_views import get_batch_enabled_semesters
+        role_key_audit = 'CLASS_TEACHER' if user.role == CustomUser.Role.TEACHER else ('HOD' if user.role == CustomUser.Role.HOD else None)
+        batch_enabled_sems = get_batch_enabled_semesters(academic_class, role_key=role_key_audit)
+
         batch_classes = AcademicClass.objects.filter(
             course=academic_class.course,
             academic_year=academic_class.academic_year,
-            is_active=True
+            is_active=True,
+            academic_year__is_archived=False,
         )
         batch_baskets = CourseBasket.objects.filter(
             academic_class__in=batch_classes,
             is_active=True
         ).order_by('semester_number')
 
-        batch_sem_numbers = list(batch_baskets.values_list('semester_number', flat=True).distinct())
+        basket_sem_numbers = list(batch_baskets.values_list('semester_number', flat=True).distinct())
+        if batch_enabled_sems:
+            batch_sem_numbers = sorted(list(set(batch_enabled_sems)))
+        else:
+            batch_sem_numbers = sorted(list(set(basket_sem_numbers)))
 
-        current_sem = getattr(academic_class, 'current_semester', None) or (academic_class.year_number * 2 - 1)
-        if current_sem and current_sem not in batch_sem_numbers:
-            batch_sem_numbers.append(current_sem)
-        batch_sem_numbers = sorted(list(set(batch_sem_numbers)))
-
-        if not batch_sem_numbers:
-            batch_sem_numbers = [current_sem] if current_sem else [1]
+        current_sem = (
+            academic_class.active_semester
+            if (academic_class.active_semester and academic_class.active_semester in batch_sem_numbers)
+            else (batch_sem_numbers[-1] if batch_sem_numbers else getattr(academic_class, 'current_semester', None))
+        )
 
         if requested_semester and requested_semester in batch_sem_numbers:
             active_semester = requested_semester
         elif requested_semester:
             active_semester = requested_semester
-        elif current_sem in batch_sem_numbers:
+        elif current_sem:
             active_semester = current_sem
-        else:
+        elif batch_sem_numbers:
             active_semester = batch_sem_numbers[-1]
+        else:
+            active_semester = None
 
         baskets = CourseBasket.objects.filter(
             academic_class__in=batch_classes,
@@ -1363,6 +1385,7 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
             "course_name": academic_class.course.name if academic_class.course else '',
             "batch_name": academic_class.academic_year.name if academic_class.academic_year else '',
             "active_semester": active_semester,
+            "enabled_semesters": batch_sem_numbers,
             "semesters_available": batch_sem_numbers,
             "total_students": total_students,
             "metrics": {
@@ -1545,8 +1568,12 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
 
         def get_teacher_name_for_item(b_item):
             assign = TeacherAssignment.objects.filter(
-                course_basket_item=b_item, is_active=True
+                course_basket_item=b_item, is_active=True, approval_status='APPROVED'
             ).select_related('teacher__user').first()
+            if not assign:
+                assign = TeacherAssignment.objects.filter(
+                    course_basket_item=b_item, is_active=True
+                ).select_related('teacher__user').first()
             if not assign and b_item.subject_id and acad_class:
                 assign = TeacherAssignment.objects.filter(
                     academic_class=acad_class, subject=b_item.subject, is_active=True
@@ -1861,43 +1888,18 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
                         "is_mandatory": False
                     })
 
-        if semester_int in [1, 2] and student_dept and acad_class:
-            seen_cfg_ids = {str(x['item_id']) for x in all_available_papers}
-            for m_ta in TeacherAssignment.objects.filter(
-                target_department=student_dept,
-                is_active=True,
-                approval_status='APPROVED',
-                course_basket_item__isnull=False,
-                course_basket_item__is_active=True,
-                course_basket_item__course_basket__semester_number=semester_int,
-                academic_class__academic_year=acad_class.academic_year,
-            ).select_related('course_basket_item__subject__course__department', 'teacher__user'):
-                mit = m_ta.course_basket_item
-                sub = mit.subject if mit else None
-                if not mit or not sub or str(mit.id) in seen_cfg_ids:
-                    continue
-                canonical_type = str(mit.paper_type or 'AEC').upper().strip()
-                t_u = m_ta.teacher.user if (m_ta.teacher and getattr(m_ta.teacher, 'user', None)) else None
-                t_n = f"{t_u.first_name} {t_u.last_name}".strip() or t_u.username if t_u else "Faculty Assigned"
-                m_dict = {
-                    "item_id": str(mit.id),
-                    "basket_item_id": str(mit.id),
-                    "subject_id": str(sub.id),
-                    "code": sub.code,
-                    "name": sub.name,
-                    "paper_type": canonical_type,
-                    "credits": getattr(sub, 'credits', 4) or 4,
-                    "faculty_name": t_n,
-                    "department": sub.course.department.name if (sub.course and sub.course.department) else "Language Department",
-                    "is_mandatory": False,
-                }
-                all_available_papers.append(m_dict)
-                seen_cfg_ids.add(str(mit.id))
-                sub_code_upper = (sub.code or '').upper()
-                if canonical_type in ('SECOND_LANG', 'LANGUAGE') or any(sub_code_upper.startswith(p) for p in ('MAL', 'HIN', 'ARB')):
-                    second_language_papers.append(m_dict)
-                else:
-                    english_papers.append(m_dict)
+        second_language_groups = []
+        if semester_int in [1, 2] and acad_class:
+            from .utils import collect_sem12_language_papers
+            second_language_groups = collect_sem12_language_papers(
+                acad_class=acad_class,
+                student_dept=student_dept,
+                semester_int=semester_int,
+                get_teacher_name_for_item=get_teacher_name_for_item,
+                available_papers=all_available_papers,
+                english_papers=english_papers,
+                second_language_papers=second_language_papers,
+            )
 
         return Response({
             "is_senior": False,
@@ -1909,6 +1911,7 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
             "core_papers": core_papers,
             "english_papers": english_papers,
             "second_language_papers": second_language_papers,
+            "second_language_groups": second_language_groups,
             "eligible_departments": eligible_departments,
             "minor_1_departments": minor_1_departments,
             "minor_2_departments": minor_2_departments,

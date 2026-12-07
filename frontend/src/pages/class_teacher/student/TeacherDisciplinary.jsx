@@ -16,7 +16,7 @@ import {
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
 
-export default function TeacherDisciplinary({ classId, initialSemester = '5', onBack }) {
+export default function TeacherDisciplinary({ classId, initialSemester = '', onBack }) {
   const [incidents, setIncidents] = useState([]);
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -25,7 +25,7 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIncidentType, setSelectedIncidentType] = useState('ALL');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
-  const [selectedSemester, setSelectedSemester] = useState(initialSemester || '5');
+  const [selectedSemester, setSelectedSemester] = useState(initialSemester ? String(initialSemester) : '');
 
   // Pagination (8 records per page)
   const [currentPage, setCurrentPage] = useState(1);
@@ -53,6 +53,16 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
       const rosterStudents = rosterRes?.students || rosterRes?.results || [];
       setStudents(rosterStudents);
 
+      const resolvedSem =
+        selectedSemester ||
+        (rosterRes?.active_semester ? String(rosterRes.active_semester) : '') ||
+        (Array.isArray(rosterRes?.enabled_semesters) && rosterRes.enabled_semesters.length > 0
+          ? String(rosterRes.enabled_semesters[rosterRes.enabled_semesters.length - 1])
+          : '');
+      if (resolvedSem && !selectedSemester) {
+        setSelectedSemester(resolvedSem);
+      }
+
       if (rosterStudents.length > 0 && !newIncidentForm.studentId) {
         setNewIncidentForm(prev => ({
           ...prev,
@@ -61,7 +71,10 @@ export default function TeacherDisciplinary({ classId, initialSemester = '5', on
       }
 
       const res = await apiClient.get('/students/disciplinary/', {
-        params: { semester: selectedSemester, academic_class: classId || rosterRes?.class_id }
+        params: {
+          semester: resolvedSem || undefined,
+          academic_class: classId || rosterRes?.class_id,
+        }
       });
 
       const rawRecords = res?.data?.records || res?.data?.results || [];

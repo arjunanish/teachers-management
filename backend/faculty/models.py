@@ -329,6 +329,11 @@ class FacultyLeaveRequest(models.Model):
 
 
 class FacultyLeaveSubstitution(models.Model):
+    class SubstitutionStatusChoices(models.TextChoices):
+        ACTIVE = 'ACTIVE', 'Active'
+        DRAFT = 'DRAFT', 'Draft (Pending Target HOD)'
+        REJECTED = 'REJECTED', 'Rejected'
+
     leave_request = models.ForeignKey(
         FacultyLeaveRequest,
         on_delete=models.CASCADE,
@@ -347,6 +352,34 @@ class FacultyLeaveSubstitution(models.Model):
         blank=True,
         related_name='assigned_leave_substitutions',
     )
+    is_cross_department = models.BooleanField(default=False)
+    target_department = models.ForeignKey(
+        Department,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='incoming_leave_substitutions',
+    )
+    substitution_status = models.CharField(
+        max_length=20,
+        choices=SubstitutionStatusChoices.choices,
+        default=SubstitutionStatusChoices.ACTIVE,
+        db_index=True,
+    )
+    target_hod_status = models.CharField(
+        max_length=20,
+        blank=True,
+        default='',
+        db_index=True,
+    )
+    target_hod_reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='reviewed_cross_dept_substitutions',
+    )
+    target_hod_reviewed_at = models.DateTimeField(null=True, blank=True)
     timetable_synced = models.BooleanField(default=False)
     notified_at = models.DateTimeField(null=True, blank=True)
 

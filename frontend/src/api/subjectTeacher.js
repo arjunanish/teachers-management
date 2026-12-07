@@ -217,9 +217,17 @@ export const subjectTeacherService = {
       });
       return res.data;
     } catch (err) {
-      if (err?.response?.status === 404) return { periods: [] };
+      if (err?.response?.status === 404) return { periods: [], other_departments: [] };
       throw err;
     }
+  },
+
+  getCrossDepartmentFreeTeachers: async ({ date, period, department_id, leave_request_id }) => {
+    const params = { date, period };
+    if (department_id) params.department_id = department_id;
+    if (leave_request_id) params.leave_request_id = leave_request_id;
+    const res = await apiClient.get('/faculty/leaves/cross-department-teachers/', { params });
+    return res.data;
   },
 
   submitLeaveRequest: async (payload) => {

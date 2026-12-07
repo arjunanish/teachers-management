@@ -10,7 +10,8 @@ from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import CustomUser
 from academics.models import AcademicClass, CourseBasket
-from faculty.models import ApprovalStatusChoices, FacultyLeaveRequest
+from common.utils import get_admin_enabled_semesters_for_class
+from faculty.models import ApprovalStatusChoices, ClassTeacherAssignment, FacultyLeaveRequest
 from students.models import StudentAcademicEnrollment
 from ..models import AttendanceSession, AttendanceRecord
 from .utils import _resolve_target_class_for_daily_attendance
@@ -70,20 +71,180 @@ def _filter_daily_session_for_semester(qs, target_class, sem_num):
     return qs.none()
 
 
-def _is_teacher_on_approved_leave(user, target_date):
-    """Return True if a TEACHER user has an active HOD-approved leave covering target_date."""
-    if not user or user.role != CustomUser.Role.TEACHER or not target_date:
-        return False
+def _get_teacher_approved_leave(user, target_date):
+    """Return active approved FacultyLeaveRequest for user covering target_date, or None."""
+    if not user or not target_date:
+        return None
     return (
         FacultyLeaveRequest.objects.filter(
             requester__user=user,
-            hod_status=ApprovalStatusChoices.APPROVED,
             from_date__lte=target_date,
             to_date__gte=target_date,
         )
+        .filter(
+            Q(hod_status=ApprovalStatusChoices.APPROVED)
+            | Q(principal_status=ApprovalStatusChoices.APPROVED)
+        )
+        .exclude(hod_status=ApprovalStatusChoices.REJECTED)
         .exclude(principal_status=ApprovalStatusChoices.REJECTED)
-        .exists()
+        .order_by('-id')
+        .first()
     )
+
+
+def _is_teacher_on_approved_leave(user, target_date):
+    """Return True if a TEACHER user has an active approved leave covering target_date."""
+    if not user or user.role != CustomUser.Role.TEACHER or not target_date:
+        return False
+    return _get_teacher_approved_leave(user, target_date) is not None
+
+
+def _resolve_designated_class_teacher_user(target_class):
+    """Resolve the assigned Class Teacher user for target_class or sibling year cohort."""
+    if not target_class:
+        return None
+    ct_obj = getattr(target_class, 'class_teacher', None)
+    ct_user = getattr(ct_obj, 'user', None) if ct_obj else None
+    if ct_user:
+        return ct_user
+
+    ct_map = (
+        ClassTeacherAssignment.objects.filter(academic_class=target_class)
+        .select_related('faculty')
+        .order_by('-updated_at', '-id')
+        .first()
+    )
+    if ct_map and ct_map.faculty:
+        return ct_map.faculty
+
+    if target_class.course_id and target_class.academic_year_id:
+        sibling_map = (
+            ClassTeacherAssignment.objects.filter(
+                academic_class__course_id=target_class.course_id,
+                academic_class__academic_year_id=target_class.academic_year_id,
+                academic_class__year_number=target_class.year_number,
+            )
+            .select_related('faculty')
+            .order_by('-updated_at', '-id')
+            .first()
+        )
+        if sibling_map and sibling_map.faculty:
+            return sibling_map.faculty
+
+        sibling_cls = (
+            AcademicClass.objects.filter(
+                course_id=target_class.course_id,
+                academic_year_id=target_class.academic_year_id,
+                year_number=target_class.year_number,
+                class_teacher__isnull=False,
+            )
+            .select_related('class_teacher__user')
+            .first()
+        )
+        if sibling_cls and sibling_cls.class_teacher and sibling_cls.class_teacher.user:
+            return sibling_cls.class_teacher.user
+
+    return None
+
+
+def _build_daily_class_teacher_meta(target_class, target_date, session, is_recorded):
+    """Build Class Teacher assignment, approved-leave status, and marking metadata."""
+    ct_user = _resolve_designated_class_teacher_user(target_class)
+    designated_ct_name = (
+        (ct_user.get_full_name() or ct_user.username)
+        if ct_user
+        else None
+    )
+    ct_leave = _get_teacher_approved_leave(ct_user, target_date) if ct_user else None
+    class_teacher_on_leave = bool(ct_leave)
+    if not ct_user:
+        ct_leave_status = 'UNASSIGNED'
+    elif class_teacher_on_leave:
+        ct_leave_status = 'ON_LEAVE'
+    else:
+        ct_leave_status = 'PRESENT'
+
+    ct_leave_info = (
+        {
+            "id": ct_leave.id,
+            "leave_type": ct_leave.leave_type,
+            "leave_type_display": ct_leave.get_leave_type_display(),
+            "from_date": ct_leave.from_date.isoformat(),
+            "to_date": ct_leave.to_date.isoformat(),
+            "hod_status": ct_leave.hod_status,
+            "principal_status": ct_leave.principal_status,
+        }
+        if ct_leave
+        else None
+    )
+
+    marked_by_user = session.marked_by if (session and is_recorded) else None
+    marked_by_name = (
+        (marked_by_user.get_full_name() or marked_by_user.username)
+        if marked_by_user
+        else None
+    )
+    marked_by_role = getattr(marked_by_user, 'role', None) if marked_by_user else None
+    marked_ts = (session.updated_at or session.created_at) if (session and is_recorded) else None
+    marked_at_display = (
+        timezone.localtime(marked_ts).strftime("%I:%M %p, %d %b %Y").lstrip("0")
+        if marked_ts
+        else None
+    )
+    marked_by_is_ct = bool(
+        is_recorded
+        and marked_by_user
+        and (
+            (ct_user and marked_by_user.id == ct_user.id)
+            or marked_by_role == CustomUser.Role.TEACHER
+        )
+    )
+
+    if not is_recorded:
+        ct_status = 'NOT_MARKED'
+        if class_teacher_on_leave:
+            hod_action_required = True
+            ct_name_display = designated_ct_name or 'Assigned Class Teacher'
+            ct_status_label = (
+                f"Class Teacher ({ct_name_display}) is on Leave — HOD Action Required to Mark Daily Attendance"
+            )
+        else:
+            hod_action_required = False
+            ct_status_label = 'Not Marked by Class Teacher yet'
+    elif marked_by_is_ct:
+        ct_status = 'MARKED'
+        hod_action_required = False
+        ct_status_label = (
+            f"Marked by Class Teacher ({marked_by_name}"
+            f"{f' · {marked_at_display}' if marked_at_display else ''})"
+        )
+    else:
+        ct_status = 'MARKED_BY_HOD'
+        hod_action_required = False
+        role_lbl = (
+            'HOD'
+            if marked_by_role == CustomUser.Role.HOD
+            else ('Principal' if marked_by_role == CustomUser.Role.PRINCIPAL else 'Admin')
+        )
+        ct_status_label = (
+            f"Marked by {role_lbl} ({marked_by_name})"
+            f"{f' · {marked_at_display}' if marked_at_display else ''}"
+        )
+
+    return {
+        "marked_by": marked_by_name,
+        "marked_by_role": marked_by_role,
+        "marked_at": marked_ts.isoformat() if marked_ts else None,
+        "marked_at_display": marked_at_display,
+        "marked_by_is_class_teacher": marked_by_is_ct,
+        "designated_class_teacher_name": designated_ct_name,
+        "class_teacher_on_leave": class_teacher_on_leave,
+        "class_teacher_leave_status": ct_leave_status,
+        "class_teacher_leave": ct_leave_info,
+        "hod_action_required": hod_action_required,
+        "class_teacher_status": ct_status,
+        "class_teacher_status_label": ct_status_label,
+    }
 
 
 class DailyAttendanceSessionView(APIView):
@@ -112,6 +273,12 @@ class DailyAttendanceSessionView(APIView):
             target_date = date.fromisoformat(date_str) if date_str else timezone.localdate()
         except ValueError:
             target_date = timezone.localdate()
+
+        if target_date > timezone.localdate():
+            return Response(
+                {"detail": "Attendance cannot be viewed or marked for a future date."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
         base_session_qs = AttendanceSession.objects.filter(
             academic_class=target_class,
@@ -190,16 +357,36 @@ class DailyAttendanceSessionView(APIView):
         )
 
         now = timezone.now()
-        can_edit = True
-        if session:
-            can_edit = (not session.is_locked) and (now <= (session.unlocked_at or session.created_at) + timedelta(hours=24))
+        today_local = timezone.localdate()
+        is_privileged = user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
+        has_gov_cfg = bool(
+            getattr(target_class, 'active_semesters', None)
+            or getattr(target_class, 'active_semester', None) is not None
+            or getattr(target_class, 'portal_sync_config', None)
+        )
+        enabled_for_cls = get_admin_enabled_semesters_for_class(target_class, role_key='CLASS_TEACHER')
+        is_active_semester = True if not has_gov_cfg else (sem_num in enabled_for_cls)
+        if not getattr(target_class, 'is_active', True) or (
+            getattr(target_class, 'academic_year', None) and getattr(target_class.academic_year, 'is_archived', False)
+        ):
+            is_active_semester = False
+
+        # Class Teachers can only mark or edit attendance for today's date; HOD/Admin/Principal can manage past dates
+        if is_privileged:
+            can_edit = bool(target_date <= today_local)
+        else:
+            can_edit = bool(is_active_semester and target_date == today_local)
+            if session and can_edit:
+                can_edit = (not session.is_locked) and (now <= (session.unlocked_at or session.created_at) + timedelta(hours=24))
 
         blocked_by_leave = False
         blocked_reason = ""
-        if _is_teacher_on_approved_leave(user, target_date):
+        if user.role == CustomUser.Role.TEACHER and _is_teacher_on_approved_leave(user, target_date):
             blocked_by_leave = True
             blocked_reason = "You are on approved leave for this date and cannot mark or edit attendance."
             can_edit = False
+
+        ct_meta = _build_daily_class_teacher_meta(target_class, target_date, session, is_recorded)
 
         return Response({
             "class_info": {
@@ -207,6 +394,7 @@ class DailyAttendanceSessionView(APIView):
                 "name": str(target_class),
                 "year_number": target_class.year_number,
                 "semester": sem_num,
+                "is_active_semester": is_active_semester,
                 "academic_year": str(target_class.academic_year) if target_class.academic_year else "",
                 "total_students": total_students
             },
@@ -218,7 +406,7 @@ class DailyAttendanceSessionView(APIView):
             "can_edit": can_edit,
             "blocked_by_leave": blocked_by_leave,
             "blocked_reason": blocked_reason,
-            "marked_by": session.marked_by.get_full_name() if (session and session.marked_by) else None,
+            **ct_meta,
             "statistics": {
                 "total_students": total_students,
                 "present": (present_count + late_count) if is_recorded else 0,
@@ -260,6 +448,18 @@ class DailyAttendanceMarkView(APIView):
         except ValueError:
             return Response({"detail": "Invalid date format. Use YYYY-MM-DD."}, status=status.HTTP_400_BAD_REQUEST)
 
+        today_local = timezone.localdate()
+        if target_date > today_local:
+            return Response(
+                {"detail": "Attendance cannot be recorded or edited for a future date."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if user.role == CustomUser.Role.TEACHER and target_date != today_local:
+            raise PermissionDenied(
+                "Class Teachers can only mark or edit daily attendance for today's date. Previous dates are Read-Only."
+            )
+
         base_class, err = _resolve_target_class_for_daily_attendance(user, class_id)
         if err:
             return Response(
@@ -267,10 +467,23 @@ class DailyAttendanceMarkView(APIView):
                 status=status.HTTP_400_BAD_REQUEST if "not found" in err else status.HTTP_403_FORBIDDEN
             )
 
-        if _is_teacher_on_approved_leave(user, target_date):
+        if user.role == CustomUser.Role.TEACHER and _is_teacher_on_approved_leave(user, target_date):
             raise PermissionDenied("You cannot mark or edit attendance while on approved leave for this date.")
 
         target_class, sem_num = _resolve_semester_scoped_class(base_class, requested_sem)
+        if user.role == CustomUser.Role.TEACHER:
+            has_gov_cfg = bool(
+                getattr(target_class, 'active_semesters', None)
+                or getattr(target_class, 'active_semester', None) is not None
+                or getattr(target_class, 'portal_sync_config', None)
+            )
+            enabled_for_cls = get_admin_enabled_semesters_for_class(target_class, role_key='CLASS_TEACHER')
+            if (
+                not getattr(target_class, 'is_active', True)
+                or (getattr(target_class, 'academic_year', None) and getattr(target_class.academic_year, 'is_archived', False))
+                or (has_gov_cfg and sem_num not in enabled_for_cls)
+            ):
+                raise PermissionDenied(f"Semester {sem_num} is currently inactive or archived in Admin settings. Attendance marking is disabled.")
 
         if not records_data:
             return Response({"detail": "records list cannot be empty."}, status=status.HTTP_400_BAD_REQUEST)
@@ -296,6 +509,14 @@ class DailyAttendanceMarkView(APIView):
                 status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
             ).values_list('id', flat=True)
         )
+        if not valid_enrollment_ids:
+            valid_enrollment_ids = set(
+                StudentAcademicEnrollment.objects.filter(
+                    academic_class__course_id=target_class.course_id,
+                    academic_class__academic_year_id=target_class.academic_year_id,
+                    status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
+                ).values_list('id', flat=True)
+            )
 
         sem_tag = f"[SEM:{sem_num}]"
         raw_remarks = str(data.get('remarks') or '').strip()
@@ -324,9 +545,11 @@ class DailyAttendanceMarkView(APIView):
 
             for rec in records_data:
                 enr_id = rec.get('enrollment_id') or rec.get('enrollment')
-                status_val = rec.get('status', 'PRESENT')
+                status_val = str(rec.get('status') or 'PRESENT').upper()
+                if status_val not in ('PRESENT', 'ABSENT', 'LATE', 'EXCUSED'):
+                    status_val = 'PRESENT'
                 late_time_val = rec.get('late_time') if status_val == 'LATE' else None
-                remarks_val = rec.get('remarks', '')
+                remarks_val = str(rec.get('remarks') or '')
 
                 if not enr_id or int(enr_id) not in valid_enrollment_ids:
                     continue
@@ -349,6 +572,9 @@ class DailyAttendanceMarkView(APIView):
                     )
                     saved_count += 1
 
+            from ..services import sync_late_records_for_session
+            sync_late_records_for_session(session_obj)
+
             try:
                 from common.models import AuditLog
                 AuditLog.objects.create(
@@ -370,10 +596,18 @@ class DailyAttendanceMarkView(APIView):
             except Exception:
                 pass
 
+        ct_meta = _build_daily_class_teacher_meta(
+            target_class,
+            target_date,
+            session_obj,
+            bool(session_obj and session_obj.records.exists()),
+        )
+
         return Response({
             "message": f"Daily class attendance for Semester {sem_num} recorded successfully.",
             "session_id": session_obj.id,
             "semester": sem_num,
             "session_date": target_date.isoformat(),
-            "records_count": saved_count
-        }, status=status.HTTP_200_OK)   
+            "records_count": saved_count,
+            **ct_meta,
+        }, status=status.HTTP_200_OK)

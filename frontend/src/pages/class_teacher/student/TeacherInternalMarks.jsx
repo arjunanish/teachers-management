@@ -14,7 +14,7 @@ import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
 import InternalMarksDetailSheet from '../../../components/marks/InternalMarksDetailSheet';
 
-export default function TeacherInternalMarks({ classId, initialStudents = [], initialSemester = '5', onBack }) {
+export default function TeacherInternalMarks({ classId, initialStudents = [], initialSemester = '', onBack }) {
   const [viewMode, setViewMode] = useState('list'); // 'list' | 'drilldown'
   const [selectedClassId, setSelectedClassId] = useState(classId || '');
   const [selectedYear, setSelectedYear] = useState('ALL');
@@ -93,13 +93,16 @@ export default function TeacherInternalMarks({ classId, initialStudents = [], in
 
         const mappedSubs = rawSubs.map((s, idx) => ({
           id: String(s.subject_id || s.item_id || s.basket_item_id || s.id || idx + 1),
-          code: s.code || s.subject_code || `BCA50${idx + 1}`,
+          code: s.code || s.subject_code || `SUB-${idx + 1}`,
           name: s.name || s.subject_name || `Subject Course ${idx + 1}`
         }));
 
         // 2. Fetch live performance & internal marks from backend
         const perfRes = await apiClient.get('/grading/marks/class-performance/', {
-          params: { class_id: cId }
+          params: {
+            class_id: cId || undefined,
+            semester: resolvedSem || undefined,
+          }
         }).catch(() => null);
 
         const perfMap = {};

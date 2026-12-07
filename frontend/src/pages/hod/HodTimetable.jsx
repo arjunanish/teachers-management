@@ -25,7 +25,7 @@ import SquareTimetableGrid from '../../components/timetable/SquareTimetableGrid'
 
 export default function HodTimetable() {
   const { user } = useAuth();
-  const { isEnglishDept, activeCourse, activeStream } = useHodStream();
+  const { isEnglishDept, isSecondLanguageDept, activeCourse, activeStream } = useHodStream();
   const [viewMode, setViewMode] = useState('class');
 
   // Master Academic Datasets
@@ -206,11 +206,11 @@ export default function HodTimetable() {
     if (Array.isArray(activeClass.semesters)) {
       return [...activeClass.semesters]
         .map(Number)
-        .filter((n) => !isNaN(n) && n > 0)
+        .filter((n) => !isNaN(n) && n > 0 && (!isSecondLanguageDept || n <= 3))
         .sort((a, b) => a - b);
     }
     return [];
-  }, [selectedClassId, activeClass]);
+  }, [selectedClassId, activeClass, isSecondLanguageDept]);
 
   useEffect(() => {
     if (availableSemesters.length > 0) {
@@ -242,7 +242,9 @@ export default function HodTimetable() {
         const configRes = await hodService.getTimetableConfig({
           academic_class: selectedClassId,
           semester: selectedSemester,
-          scope: 'hod'
+          scope: 'hod',
+          ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+          ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
         });
         const semEnabled = Boolean(configRes?.is_semester_enabled);
         setIsSemesterEnabled(semEnabled);
@@ -442,9 +444,22 @@ export default function HodTimetable() {
         return;
       }
 
+      const pType = String(matchedAssigned?.paper_type || '').toUpperCase();
+      const hasBasketItem = Boolean(matchedAssigned?.course_basket_item_id || matchedAssigned?.basket_item_id);
+      const isBasketElectiveSlot = Boolean(
+        hasBasketItem &&
+          (matchedAssigned?.is_sharing ||
+            pType.includes('MDC') ||
+            pType.includes('MINOR') ||
+            pType.includes('SECOND_LANG') ||
+            pType.includes('LANGUAGE') ||
+            pType.includes('ELECTIVE') ||
+            pType.includes('MULTI'))
+      );
+
       const payload = {
         period: Number(targetPeriod.id),
-        slot_type: 'CORE',
+        slot_type: isBasketElectiveSlot ? 'BASKET_ELECTIVE' : 'CORE',
         academic_class: Number(matchedAssigned?.assignment_class_id || selectedClassId),
         teacher_assignment: Number(selectedAssignmentId),
         course_basket_item: matchedAssigned?.course_basket_item_id || matchedAssigned?.basket_item_id || null,

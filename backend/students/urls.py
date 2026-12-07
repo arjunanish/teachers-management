@@ -21,6 +21,7 @@ from .views import (
     StudentSelfCourseRegistrationView,
     StudentMarksResultSheetView,
     StudentInternalDetailsView,
+    ExternalOutgoingStudentsView,
 )
 
 router = NoSuffixRouter()
@@ -52,6 +53,11 @@ urlpatterns = [
         'inter-departmental/',
         HODInterDepartmentalStudentsView.as_view(),
         name='hod-inter-departmental-students'
+    ),
+    path(
+        'external-outgoing/',
+        ExternalOutgoingStudentsView.as_view(),
+        name='external-outgoing-students'
     ),
     path(
         'hod/<str:student_id>/modules/',

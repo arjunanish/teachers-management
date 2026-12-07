@@ -244,20 +244,93 @@ class DepartmentHODAssignmentSerializer(serializers.ModelSerializer):
 
 class PublicDepartmentSerializer(serializers.ModelSerializer):
     """Minimal department representation for unauthenticated registration dropdowns."""
+    is_english_department = serializers.SerializerMethodField()
+    is_second_language_department = serializers.SerializerMethodField()
+    language_code = serializers.SerializerMethodField()
 
     class Meta:
         model = Department
-        fields = ['id', 'name', 'code', 'is_language_department', 'is_active']
+        fields = [
+            'id', 'name', 'code', 'is_language_department',
+            'is_english_department', 'is_second_language_department', 'language_code', 'is_active',
+        ]
         read_only_fields = fields
+
+    def _get_lang_meta(self, obj):
+        from common.utils import classify_language_department
+        return classify_language_department(obj)
+
+    def get_is_english_department(self, obj):
+        return self._get_lang_meta(obj)['is_english_department']
+
+    def get_is_second_language_department(self, obj):
+        return self._get_lang_meta(obj)['is_second_language_department']
+
+    def get_language_code(self, obj):
+        return self._get_lang_meta(obj)['language_code']
 
 
 class DepartmentSerializer(serializers.ModelSerializer):
     current_hod = serializers.SerializerMethodField()
+    is_english_department = serializers.SerializerMethodField()
+    is_second_language_department = serializers.SerializerMethodField()
+    language_code = serializers.SerializerMethodField()
+    total_teachers = serializers.SerializerMethodField()
+    total_students = serializers.SerializerMethodField()
 
     class Meta:
         model = Department
-        fields = ['id', 'name', 'code', 'is_language_department', 'current_hod', 'is_active', 'created_at', 'updated_at']
+        fields = [
+            'id', 'name', 'code', 'is_language_department',
+            'is_english_department', 'is_second_language_department', 'language_code',
+            'current_hod', 'total_teachers', 'total_students',
+            'is_active', 'created_at', 'updated_at',
+        ]
         read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def _get_lang_meta(self, obj):
+        from common.utils import classify_language_department
+        return classify_language_department(obj)
+
+    def get_is_english_department(self, obj):
+        return self._get_lang_meta(obj)['is_english_department']
+
+    def get_is_second_language_department(self, obj):
+        return self._get_lang_meta(obj)['is_second_language_department']
+
+    def get_language_code(self, obj):
+        return self._get_lang_meta(obj)['language_code']
+
+    def get_total_teachers(self, obj):
+        from faculty.models import TeacherProfile
+        return TeacherProfile.objects.filter(department=obj, is_active=True).count()
+
+    def get_total_students(self, obj):
+        from students.models import StudentMaster, StudentSubjectEnrollment
+        direct_count = (
+            StudentMaster.objects.filter(
+                Q(department=obj)
+                | Q(course__department=obj)
+                | Q(enrollments__academic_class__course__department=obj, enrollments__status__in=['ENROLLED', 'ACTIVE'])
+            )
+            .exclude(academic_status__in=[StudentMaster.AcademicStatus.DISCONTINUED, StudentMaster.AcademicStatus.ALUMNI])
+            .distinct()
+            .count()
+        )
+        if direct_count > 0:
+            return direct_count
+        lang_meta = self._get_lang_meta(obj)
+        if lang_meta.get('is_second_language_department') or lang_meta.get('is_language_department'):
+            return (
+                StudentSubjectEnrollment.objects.filter(
+                    course_basket_item__subject__course__department=obj,
+                    status__in=['REGISTERED', 'ENROLLED', 'ACTIVE'],
+                )
+                .values('student_academic_enrollment__student_id')
+                .distinct()
+                .count()
+            )
+        return 0
 
     def get_current_hod(self, obj):
         assignment = obj.current_hod_assignment

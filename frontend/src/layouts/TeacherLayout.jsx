@@ -17,6 +17,8 @@ import {
   X,
   ArrowLeftRight,
   FileText,
+  ExternalLink,
+  Clock,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { teacherService } from '../api/teacherService';
@@ -39,7 +41,7 @@ export default function TeacherLayout() {
     academicYear: '',
     teacherName: '',
     department: '',
-    designation: 'Faculty Member'
+    designation: 'Faculty Member',
   });
 
   const refreshApprovalCounts = useCallback(async () => {
@@ -64,7 +66,7 @@ export default function TeacherLayout() {
         const [summaryRes, approvalsRes, assignmentRes] = await Promise.all([
           teacherService.getDashboardSummary().catch(() => null),
           teacherService.getPendingApprovals().catch(() => null),
-          apiClient.get('/faculty/class-teacher-assignments/').catch(() => null)
+          apiClient.get('/faculty/class-teacher-assignments/').catch(() => null),
         ]);
 
         const rawAssignments = assignmentRes?.data?.results || assignmentRes?.data || [];
@@ -73,73 +75,128 @@ export default function TeacherLayout() {
           user?.id,
           user?.user_id,
           user?.teacher_profile?.id,
-          user?.profile_id
-        ].filter(Boolean).map(id => String(id));
+          user?.profile_id,
+        ]
+          .filter(Boolean)
+          .map((id) => String(id));
 
         const currentUsername = (user?.username || '').toLowerCase().trim();
         const currentFirstName = (user?.first_name || '').toLowerCase().trim();
 
-        const myAssignments = rawAssignments.filter(a => {
+        const myAssignments = rawAssignments.filter((a) => {
           const facId = String(a.faculty_id || a.faculty || a.teacher_id || a.teacher || '');
           const facName = (a.faculty_name || a.teacher_name || '').toLowerCase();
 
           const idMatch = targetIds.length > 0 && targetIds.includes(facId);
-          const nameMatch = (currentUsername && facName.includes(currentUsername)) ||
-                            (currentFirstName && facName.includes(currentFirstName));
+          const nameMatch =
+            (currentUsername && facName.includes(currentUsername)) ||
+            (currentFirstName && facName.includes(currentFirstName));
           return idMatch || nameMatch;
         });
 
+        const summaryClass = summaryRes?.class_summary || null;
+        const summaryClassId = summaryClass?.class_id ? String(summaryClass.class_id) : null;
+
         let selectedAssignment = null;
         if (myAssignments.length > 0) {
-          selectedAssignment = myAssignments.reduce((prev, current) => {
-            const extractSem = (obj) => {
-              if (obj.semester) return parseInt(obj.semester, 10);
-              if (obj.semester_number) return parseInt(obj.semester_number, 10);
-              if (obj.current_semester) return parseInt(obj.current_semester, 10);
-              const nameMatch = String(obj.class_name || obj.name || '').match(/S(\d+)/i);
-              return nameMatch ? parseInt(nameMatch[1], 10) : 0;
-            };
+          const activeAssignments = myAssignments.filter(
+            (a) =>
+              a.is_active_semester === true ||
+              (Array.isArray(a.enabled_semesters) && a.enabled_semesters.length > 0)
+          );
+          const pool = activeAssignments.length > 0 ? activeAssignments : myAssignments;
 
-            const prevSem = extractSem(prev);
-            const currentSem = extractSem(current);
-            return currentSem >= prevSem ? current : prev;
-          }, myAssignments[0]);
+          if (summaryClassId) {
+            selectedAssignment =
+              pool.find((a) => String(a.academic_class) === summaryClassId) || null;
+          }
+          if (!selectedAssignment) {
+            selectedAssignment = pool.reduce((prev, current) => {
+              const extractSem = (obj) => {
+                if (obj.effective_semester) return parseInt(obj.effective_semester, 10);
+                if (obj.semester) return parseInt(obj.semester, 10);
+                if (obj.semester_number) return parseInt(obj.semester_number, 10);
+                if (obj.current_semester) return parseInt(obj.current_semester, 10);
+                if (obj.active_semester) return parseInt(obj.active_semester, 10);
+                return 0;
+              };
+
+              const prevSem = extractSem(prev);
+              const currentSem = extractSem(current);
+              return currentSem >= prevSem ? current : prev;
+            }, pool[0]);
+          }
         }
 
         const profile = summaryRes?.teacher_profile || {};
-        const realDepartment = profile.department_name ||
-                               profile.department?.name ||
-                               user?.department_name ||
-                               user?.department?.name ||
-                               (typeof user?.department === 'string' ? user.department : '') ||
-                               'Faculty';
+        const realDepartment =
+          profile.department_name ||
+          profile.department?.name ||
+          user?.department_name ||
+          user?.department?.name ||
+          (typeof user?.department === 'string' ? user.department : '') ||
+          'Faculty';
 
         let isClassTeacher = false;
         let resolvedClassName = 'No Class Assigned';
         let resolvedYear = '';
         let resolvedStudentCount = 0;
 
-        if (selectedAssignment) {
+        if (summaryClass && (summaryClass.active_semester || summaryClass.semester_number)) {
           isClassTeacher = true;
-          const course = selectedAssignment.course_code ||
-                         selectedAssignment.course_name ||
-                         selectedAssignment.course?.code ||
-                         realDepartment;
-
-          let semNum = selectedAssignment.semester ||
-                       selectedAssignment.semester_number ||
-                       selectedAssignment.current_semester;
-          if (!semNum) {
-            const match = String(selectedAssignment.class_name || selectedAssignment.name || '').match(/S(\d+)/i);
-            semNum = match ? match[1] : '';
-          }
-
-          const batch = selectedAssignment.admission_batch || selectedAssignment.batch || selectedAssignment.academic_year || '';
+          const course =
+            summaryClass.course_code ||
+            selectedAssignment?.course_code ||
+            selectedAssignment?.course_name ||
+            realDepartment;
+          const semNum = summaryClass.active_semester || summaryClass.semester_number;
+          const batch =
+            summaryClass.admission_batch ||
+            summaryClass.academic_year ||
+            selectedAssignment?.academic_year_name ||
+            '';
           const semDisplay = semNum ? `S${semNum}` : '';
 
           resolvedClassName = `${course} ${semDisplay} ${batch ? `· ${batch}` : ''}`.trim();
-          resolvedYear = selectedAssignment.academic_year || selectedAssignment.academic_year_name || '';
-          resolvedStudentCount = summaryRes?.class_summary?.total_students ?? selectedAssignment.students_count ?? selectedAssignment.student_count ?? selectedAssignment.total_students ?? 0;
+          resolvedYear = batch;
+          resolvedStudentCount =
+            summaryClass.total_students ?? selectedAssignment?.students_count ?? 0;
+        } else if (selectedAssignment) {
+          isClassTeacher = true;
+          const course =
+            selectedAssignment.course_code ||
+            selectedAssignment.course_name ||
+            selectedAssignment.course?.code ||
+            realDepartment;
+
+          const enabledList = Array.isArray(selectedAssignment.enabled_semesters)
+            ? selectedAssignment.enabled_semesters
+            : [];
+          const semNum =
+            selectedAssignment.effective_semester ||
+            (enabledList.length > 0 ? enabledList[enabledList.length - 1] : null) ||
+            selectedAssignment.semester ||
+            selectedAssignment.semester_number ||
+            selectedAssignment.current_semester ||
+            selectedAssignment.active_semester ||
+            '';
+
+          const batch =
+            selectedAssignment.admission_batch ||
+            selectedAssignment.batch ||
+            selectedAssignment.academic_year_name ||
+            selectedAssignment.academic_year ||
+            '';
+          const semDisplay = semNum ? `S${semNum}` : '';
+
+          resolvedClassName = `${course} ${semDisplay} ${batch ? `· ${batch}` : ''}`.trim();
+          resolvedYear = selectedAssignment.academic_year_name || selectedAssignment.academic_year || '';
+          resolvedStudentCount =
+            summaryRes?.class_summary?.total_students ??
+            selectedAssignment.students_count ??
+            selectedAssignment.student_count ??
+            selectedAssignment.total_students ??
+            0;
         } else if (summaryRes?.is_class_teacher || summaryRes?.class_summary?.class_name) {
           isClassTeacher = true;
           resolvedClassName = summaryRes.class_summary?.class_name || 'Assigned Class';
@@ -147,7 +204,6 @@ export default function TeacherLayout() {
           resolvedStudentCount = summaryRes.class_summary?.total_students || 0;
         }
 
-        // Route based on role capability & saved mode
         const savedMode = localStorage.getItem('teacher_active_mode');
         if (!isClassTeacher) {
           localStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
@@ -158,12 +214,17 @@ export default function TeacherLayout() {
           return;
         }
 
-        const fullName = profile.name ||
-                         user?.full_name ||
-                         (profile.first_name ? `${profile.first_name} ${profile.last_name || ''}`.trim() : null) ||
-                         (user?.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : null) ||
-                         user?.username ||
-                         'Faculty Member';
+        const fullName =
+          profile.name ||
+          user?.full_name ||
+          (profile.first_name
+            ? `${profile.first_name} ${profile.last_name || ''}`.trim()
+            : null) ||
+          (user?.first_name
+            ? `${user.first_name} ${user.last_name || ''}`.trim()
+            : null) ||
+          user?.username ||
+          'Faculty Member';
 
         const resolvedDesignation = profile.designation || user?.designation || 'Faculty Member';
 
@@ -174,7 +235,7 @@ export default function TeacherLayout() {
           academicYear: resolvedYear,
           teacherName: fullName,
           department: realDepartment,
-          designation: resolvedDesignation
+          designation: resolvedDesignation,
         });
 
         const summary = summaryRes?.class_summary || {};
@@ -197,7 +258,6 @@ export default function TeacherLayout() {
     loadLayoutData();
   }, [user, navigate, location.pathname]);
 
-  // Listen for instant approval updates from TeacherApprovals page
   useEffect(() => {
     const handler = () => refreshApprovalCounts();
     window.addEventListener('approvalsUpdated', handler);
@@ -223,13 +283,15 @@ export default function TeacherLayout() {
   const navItems = [
     { name: 'Dashboard', path: '/teacher/dashboard', icon: LayoutDashboard },
     { name: 'Attendance', path: '/teacher/attendance', icon: CheckSquare },
+    { name: 'Late & Movement', path: '/teacher/late-movement', icon: Clock },
     { name: 'Class Log Book', path: '/teacher/log-book', icon: FileText },
     {
       name: 'Students',
       path: '/teacher/students',
       icon: Users,
-      badge: meta.isClassTeacher && meta.totalStudents > 0 ? meta.totalStudents : null
+      badge: meta.isClassTeacher && meta.totalStudents > 0 ? meta.totalStudents : null,
     },
+    { name: 'External', path: '/teacher/external-students', icon: ExternalLink },
     { name: 'Timetable', path: '/teacher/timetable', icon: Calendar },
     { name: 'Substitutions', path: '/teacher/substitutions', icon: Repeat },
     {
@@ -237,7 +299,7 @@ export default function TeacherLayout() {
       path: '/teacher/approvals',
       icon: CheckCheck,
       badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : null,
-      isNotification: pendingApprovalsCount > 0
+      isNotification: pendingApprovalsCount > 0,
     },
     { name: 'Notices', path: '/teacher/notices', icon: Megaphone },
     { name: 'Profile', path: '/teacher/profile', icon: User },
@@ -247,18 +309,19 @@ export default function TeacherLayout() {
 
   const avatarUrl = user?.avatar || user?.avatar_url || user?.profile_picture || null;
 
-  const initials = (meta.teacherName || '')
-    .replace(/^(Prof\.|Dr\.|Mr\.|Ms\.)\s*/i, '')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((n) => n[0])
-    .join('')
-    .toUpperCase() || 'TR';
+  const initials =
+    (meta.teacherName || '')
+      .replace(/^(Prof\.|Dr\.|Mr\.|Ms\.)\s*/i, '')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((n) => n[0])
+      .join('')
+      .toUpperCase() || 'TR';
 
   return (
-    <div className="flex h-screen w-screen bg-[#f4f7f6] text-slate-800 font-sans overflow-hidden">
+    <div className="flex h-screen w-full bg-[#f4f7f6] text-slate-800 font-sans overflow-hidden">
       {sidebarOpen && (
         <div
           onClick={() => setSidebarOpen(false)}
@@ -268,51 +331,55 @@ export default function TeacherLayout() {
 
       {/* Deep Forest Green Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-[#085447] text-white flex flex-col justify-between shrink-0 shadow-2xl transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 select-none ${
+        className={`fixed inset-y-0 left-0 z-50 w-64 h-screen bg-[#085447] text-white flex flex-col justify-between shrink-0 shadow-2xl transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 select-none ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="flex flex-col min-h-0">
-          <div className="px-5 pt-5 pb-3 flex items-center justify-between">
-            <div className="flex items-center gap-3">
+        <div className="flex flex-col flex-1 min-h-0">
+          <div className="px-5 pt-4 pb-2.5 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
               <div className="w-8 h-8 rounded-lg bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
                 <span className="font-black text-emerald-300 text-sm">:::</span>
               </div>
-              <div>
-                <h1 className="text-sm font-bold tracking-tight text-white leading-tight">CHMM College</h1>
-                <p className="text-[10px] text-emerald-200/70 font-medium">Department of {meta.department}</p>
+              <div className="min-w-0">
+                <h1 className="text-sm font-bold tracking-tight text-white leading-tight truncate">
+                  CHMM College
+                </h1>
+                <p className="text-[10px] text-emerald-200/70 font-medium truncate">
+                  Department of {meta.department}
+                </p>
               </div>
             </div>
 
             <button
               onClick={() => setSidebarOpen(false)}
-              className="lg:hidden p-1 text-emerald-200/70 hover:text-white"
+              className="lg:hidden p-1 text-emerald-200/70 hover:text-white cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
           {/* Class Teacher Module Card */}
-          <div className="px-4 py-2">
-            <div className="p-3 rounded-xl bg-black/15 border border-white/10">
+          <div className="px-4 py-1.5 shrink-0">
+            <div className="p-2.5 rounded-xl bg-black/15 border border-white/10">
               <div className="text-[9px] font-bold uppercase tracking-wider text-emerald-300/90">
                 {meta.isClassTeacher ? 'Class Teacher Module' : 'Faculty Module'}
               </div>
-              <div className="text-xs font-bold text-white mt-1 truncate" title={meta.className}>
+              <div className="text-xs font-bold text-white mt-0.5 truncate" title={meta.className}>
                 {meta.className}
               </div>
-              <div className="text-[10px] text-emerald-100/70 mt-0.5">
-                {meta.isClassTeacher ? (
-                  `${meta.totalStudents} student${meta.totalStudents !== 1 ? 's' : ''}${meta.academicYear ? ` · ${meta.academicYear}` : ''}`
-                ) : (
-                  `Department of ${meta.department}`
-                )}
+              <div className="text-[10px] text-emerald-100/70 mt-0.5 truncate">
+                {meta.isClassTeacher
+                  ? `${meta.totalStudents} student${meta.totalStudents !== 1 ? 's' : ''}${
+                      meta.academicYear ? ` · ${meta.academicYear}` : ''
+                    }`
+                  : `Department of ${meta.department}`}
               </div>
             </div>
           </div>
 
           {/* Nav Items */}
-          <nav className="px-3 py-2 space-y-0.5 overflow-y-auto max-h-[calc(100vh-250px)]">
+          <nav className="px-3 py-1.5 space-y-0.5 flex-1 min-h-0 overflow-y-auto">
             {navItems.map((item) => {
               const Icon = item.icon;
               return (
@@ -321,7 +388,7 @@ export default function TeacherLayout() {
                   to={item.path}
                   end={item.path === '/teacher/dashboard'}
                   className={({ isActive }) =>
-                    `flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-all ${
+                    `flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
                       isActive
                         ? 'bg-[#137a6b] text-white font-semibold shadow-xs'
                         : 'text-emerald-100/75 hover:bg-white/5 hover:text-white'
@@ -350,7 +417,7 @@ export default function TeacherLayout() {
         </div>
 
         {/* Profile Pill & Signout */}
-        <div className="p-3 border-t border-white/10 space-y-2">
+        <div className="p-2.5 border-t border-white/10 space-y-1.5 shrink-0">
           <button
             onClick={handleLogout}
             className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-emerald-100/70 hover:text-rose-300 hover:bg-rose-500/10 rounded-xl transition cursor-pointer"
@@ -359,18 +426,29 @@ export default function TeacherLayout() {
             <span>Logout</span>
           </button>
 
-          <NavLink to="/teacher/profile" className="flex items-center gap-2.5 p-2 rounded-xl bg-black/15 border border-white/5 hover:bg-black/25 transition cursor-pointer">
+          <NavLink
+            to="/teacher/profile"
+            className="flex items-center gap-2.5 p-1.5 rounded-xl bg-black/15 border border-white/5 hover:bg-black/25 transition cursor-pointer"
+          >
             {avatarUrl ? (
-              <img src={avatarUrl} alt={meta.teacherName} className="w-8 h-8 rounded-full object-cover shrink-0 border border-white/20" />
+              <img
+                src={avatarUrl}
+                alt={meta.teacherName}
+                className="w-7 h-7 rounded-full object-cover shrink-0 border border-white/20"
+              />
             ) : (
-              <div className="w-8 h-8 rounded-full bg-emerald-100 text-[#085447] flex items-center justify-center font-bold text-xs shrink-0">
+              <div className="w-7 h-7 rounded-full bg-emerald-100 text-[#085447] flex items-center justify-center font-bold text-xs shrink-0">
                 {initials}
               </div>
             )}
             <div className="min-w-0">
-              <p className="text-xs font-bold text-white truncate leading-tight">{meta.teacherName}</p>
+              <p className="text-xs font-bold text-white truncate leading-tight">
+                {meta.teacherName}
+              </p>
               <p className="text-[10px] text-emerald-200/70 truncate">
-                {meta.isClassTeacher ? `Class Teacher · ${meta.className}` : (meta.designation || `Faculty · ${meta.department}`)}
+                {meta.isClassTeacher
+                  ? `Class Teacher · ${meta.className}`
+                  : meta.designation || `Faculty · ${meta.department}`}
               </p>
             </div>
           </NavLink>
@@ -399,7 +477,6 @@ export default function TeacherLayout() {
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Switch to Subject Teacher Button */}
             <button
               type="button"
               onClick={handleSwitchToSubjectTeacher}
@@ -410,7 +487,12 @@ export default function TeacherLayout() {
             </button>
 
             <span className="hidden sm:inline-block text-xs font-semibold text-slate-500 font-mono">
-              {new Date().toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}
+              {new Date().toLocaleDateString('en-GB', {
+                weekday: 'short',
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+              })}
             </span>
 
             {meta.academicYear && (
@@ -438,7 +520,11 @@ export default function TeacherLayout() {
             </button>
 
             {avatarUrl ? (
-              <img src={avatarUrl} alt={meta.teacherName} className="w-7 h-7 rounded-full object-cover shrink-0 border border-teal-200" />
+              <img
+                src={avatarUrl}
+                alt={meta.teacherName}
+                className="w-7 h-7 rounded-full object-cover shrink-0 border border-teal-200"
+              />
             ) : (
               <div className="w-7 h-7 rounded-full bg-teal-100 text-teal-800 flex items-center justify-center font-bold text-xs shrink-0 border border-teal-200">
                 {initials}
@@ -447,7 +533,7 @@ export default function TeacherLayout() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-5 sm:px-8 py-6 pb-20">
+        <main className="flex-1 min-h-0 overflow-y-auto px-5 sm:px-8 py-6 pb-20">
           <Outlet />
         </main>
         <AdminSemesterPopup />

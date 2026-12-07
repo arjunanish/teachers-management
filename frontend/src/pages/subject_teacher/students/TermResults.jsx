@@ -24,6 +24,12 @@ import {
 import { subjectTeacherService } from '../../../api/subjectTeacher';
 import ConfirmClearMarksModal from '../../../components/marks/ConfirmClearMarksModal';
 import InternalMarksDetailSheet from '../../../components/marks/InternalMarksDetailSheet';
+import DepartmentFilterTabs, {
+  extractRosterDepartments,
+  filterAndSortRosterByDepartment,
+  getStudentDepartmentInfo,
+  StudentDepartmentBadge,
+} from '../../../components/subject_teacher/DepartmentFilterTabs';
 
 
 const SUB_NAV_TABS = [
@@ -105,6 +111,7 @@ export default function TermResults() {
   const [examDate, setExamDate] = useState(() => new Date().toISOString().split('T')[0]);
 
   const [resultsByStudent, setResultsByStudent] = useState({});
+  const [selectedDepartment, setSelectedDepartment] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -230,6 +237,7 @@ export default function TermResults() {
       });
 
       setRoster(uniqueList);
+      setSelectedDepartment('ALL');
       setWorkspaceData(wsRes);
       setCurrentPage(1);
 
@@ -421,20 +429,27 @@ export default function TermResults() {
     }
   };
 
+  const hasMultipleDepartments = useMemo(
+    () => extractRosterDepartments(roster).length > 1,
+    [roster]
+  );
+
   const filteredRoster = useMemo(() => {
+    const deptScoped = filterAndSortRosterByDepartment(roster, selectedDepartment);
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return roster;
-    return roster.filter(
+    if (!q) return deptScoped;
+    return deptScoped.filter(
       (st) =>
         (st.name || '').toLowerCase().includes(q) ||
         String(st.roll_number || '').toLowerCase().includes(q) ||
-        String(st.student_id || '').toLowerCase().includes(q)
+        String(st.student_id || '').toLowerCase().includes(q) ||
+        getStudentDepartmentInfo(st).label.toLowerCase().includes(q)
     );
-  }, [roster, searchQuery]);
+  }, [roster, selectedDepartment, searchQuery]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery]);
+  }, [searchQuery, selectedDepartment]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRoster.length / pageSize));
   const safePage = Math.min(Math.max(1, currentPage), totalPages);
@@ -701,6 +716,12 @@ export default function TermResults() {
             </div>
           )}
 
+          <DepartmentFilterTabs
+            roster={roster}
+            selectedDepartment={selectedDepartment}
+            onSelectDepartment={setSelectedDepartment}
+          />
+
           <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center">
             <select
               value={assessmentType}
@@ -802,7 +823,12 @@ export default function TermResults() {
                         <td className="py-1.5 px-3 font-bold text-slate-800">
                           {st.roll_number || '—'}
                         </td>
-                        <td className="py-1.5 px-3 font-semibold text-slate-900">{st.name}</td>
+                        <td className="py-1.5 px-3 font-semibold text-slate-900">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{st.name}</span>
+                            <StudentDepartmentBadge student={st} visible={hasMultipleDepartments} />
+                          </div>
+                        </td>
                         <td className="py-1.5 px-3">
                           <button
                             type="button"

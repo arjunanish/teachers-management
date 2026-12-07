@@ -674,23 +674,52 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(profile)
         data = dict(serializer.data)
 
+        from common.utils import get_admin_enabled_semesters_for_class, is_semester_enabled_by_admin
         ct_classes_qs = AcademicClass.objects.filter(
             Q(class_teacher=profile) | Q(class_teacher_mapping__faculty=request.user),
-            is_active=True
+            is_active=True,
+            academic_year__is_archived=False,
         ).select_related('course', 'academic_year').distinct()
 
-        ct_classes = [
-            {
+        primary_ct_class = resolve_active_class_for_class_teacher(request.user, profile)
+        raw_ct_list = list(ct_classes_qs)
+        enabled_batches = {
+            (c.course_id, c.academic_year_id)
+            for c in raw_ct_list
+            if get_admin_enabled_semesters_for_class(c, role_key='CLASS_TEACHER')
+        }
+        ordered_ct_classes = sorted(
+            raw_ct_list,
+            key=lambda c: (
+                1 if (primary_ct_class and c.id == primary_ct_class.id) else 0,
+                1 if get_admin_enabled_semesters_for_class(c, role_key='CLASS_TEACHER') else 0,
+                c.year_number or 0,
+            ),
+            reverse=True,
+        )
+
+        ct_classes = []
+        for c in ordered_ct_classes:
+            enabled_sems = get_admin_enabled_semesters_for_class(c, role_key='CLASS_TEACHER')
+            b_key = (c.course_id, c.academic_year_id)
+            if b_key in enabled_batches and not enabled_sems:
+                continue
+            eff_sem = (
+                c.active_semester
+                if (c.active_semester and c.active_semester in enabled_sems)
+                else (enabled_sems[-1] if enabled_sems else None)
+            )
+            ct_classes.append({
                 "id": c.id,
                 "name": str(c),
                 "course_code": c.course.code if c.course else "",
                 "course_name": c.course.name if c.course else "",
-                "semester": getattr(c, 'current_semester', None) or (c.year_number * 2 - 1),
+                "semester": eff_sem,
+                "enabled_semesters": enabled_sems,
+                "is_active_semester": bool(enabled_sems),
                 "year_number": c.year_number,
                 "academic_year": c.academic_year.name if c.academic_year else ""
-            }
-            for c in ct_classes_qs
-        ]
+            })
         is_class_teacher = len(ct_classes) > 0
 
         assignments_qs = (
@@ -725,15 +754,12 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             ay_name = ac.academic_year.name if (ac and ac.academic_year) else ""
 
             is_current_sem = False
-            if a.is_active:
-                active_sems = list(getattr(ac, 'active_semesters', None) or []) if ac else []
-                primary_sem = getattr(ac, 'active_semester', None) if ac else None
-                if active_sems and sem_num is not None:
-                    is_current_sem = sem_num in [int(s) for s in active_sems if str(s).isdigit()]
-                elif primary_sem and sem_num is not None:
-                    is_current_sem = (sem_num == int(primary_sem))
-                else:
-                    is_current_sem = True
+            if a.is_active and ac and sem_num is not None:
+                is_current_sem = bool(
+                    getattr(ac, 'is_active', True)
+                    and not (getattr(ac, 'academic_year', None) and getattr(ac.academic_year, 'is_archived', False))
+                    and is_semester_enabled_by_admin(ac, int(sem_num), role_key='SUBJECT_TEACHER')
+                )
 
             year_disp = {1: '1st Year', 2: '2nd Year', 3: '3rd Year', 4: '4th Year'}.get(yr_num, f'Year {yr_num}' if yr_num else '')
             item_data = {
@@ -890,7 +916,19 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             if not sub or not ac:
                 continue
 
-            from common.utils import get_assignment_target_students_queryset
+            sem_num = (
+                getattr(assign.course_basket_item, 'semester_number', None)
+                or getattr(sub, 'semester_number', None)
+                or (ac.year_number * 2 - 1 if ac.year_number else 1)
+            )
+            from common.utils import get_assignment_target_students_queryset, is_semester_enabled_by_admin
+            if (
+                not getattr(ac, 'is_active', True)
+                or (getattr(ac, 'academic_year', None) and getattr(ac.academic_year, 'is_archived', False))
+                or not is_semester_enabled_by_admin(ac, int(sem_num), role_key='SUBJECT_TEACHER')
+            ):
+                continue
+
             enr_ids = list(
                 get_assignment_target_students_queryset(assign)
                 .values_list('student_id', flat=True)
@@ -898,11 +936,6 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             )
             unique_student_ids.update(enr_ids)
 
-            sem_num = (
-                getattr(assign.course_basket_item, 'semester_number', None)
-                or getattr(sub, 'semester_number', None)
-                or (ac.year_number * 2 - 1 if ac.year_number else 1)
-            )
             course_code = assign.target_department.code if getattr(assign, 'target_department', None) else (ac.course.code if ac.course else '')
             paper_type = assign.course_basket_item.paper_type if assign.course_basket_item else 'CORE'
 
@@ -1036,6 +1069,19 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             day_code = slot.period.day_of_week if slot.period else 'MON'
             sub = slot.teacher_assignment.subject if (slot.teacher_assignment and slot.teacher_assignment.subject) else None
             ac = slot.academic_class
+            if not ac or not getattr(ac, 'is_active', True):
+                continue
+            if getattr(ac, 'academic_year', None) and getattr(ac.academic_year, 'is_archived', False):
+                continue
+            slot_sem = (
+                (slot.course_basket_item.course_basket.semester_number if slot.course_basket_item and slot.course_basket_item.course_basket_id else None)
+                or (slot.teacher_assignment.course_basket_item.course_basket.semester_number if slot.teacher_assignment and slot.teacher_assignment.course_basket_item and slot.teacher_assignment.course_basket_item.course_basket_id else None)
+                or getattr(sub, 'semester_number', None)
+                or (ac.year_number * 2 - 1 if ac.year_number else 1)
+            )
+            from common.utils import is_semester_enabled_by_admin
+            if not is_semester_enabled_by_admin(ac, int(slot_sem), role_key='SUBJECT_TEACHER'):
+                continue
             dedup_key = (day_code, p_num, sub.id if sub else None, ac.id if ac else None)
             if dedup_key in seen_slot_keys:
                 continue
@@ -1813,7 +1859,7 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
         if not (is_assigned_teacher or is_admin or is_dept_hod):
             raise exceptions.PermissionDenied("You are not authorized to access this subject workspace.")
 
-        from common.utils import get_assignment_target_students_queryset
+        from common.utils import get_assignment_target_students_queryset, get_enrollment_department_meta
         enrollments = get_assignment_target_students_queryset(assignment)
 
         roster = []
@@ -1835,6 +1881,7 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
                 "roll_number": e.roll_number,
                 "student_name": e.student.user.get_full_name() or e.student.user.username,
                 "email": e.student.user.email,
+                **get_enrollment_department_meta(e),
                 "attendance_rate": rate,
                 "sessions_attended": attended_subj,
                 "total_sessions": total_subj_sessions
@@ -2003,7 +2050,11 @@ class TeacherDashboardSummaryView(APIView):
                 year_num = cls_obj.year_number if cls_obj and hasattr(cls_obj, 'year_number') else 1
                 year_of_study = f"Year {year_num}"
                 admission_batch = cls_obj.academic_year.name if cls_obj and cls_obj.academic_year else ""
-                sem_num = getattr(cls_obj, 'current_semester', None) or (year_num * 2 - 1)
+                sem_num = (
+                    (cls_obj.active_semester if cls_obj and getattr(cls_obj, 'active_semester', None) else None)
+                    or (getattr(cls_obj, 'current_semester', None) if cls_obj else None)
+                    or (year_num * 2 - 1)
+                )
                 semester = f"Sem {sem_num}"
                 cohort_display = f"{course_code} · {year_of_study} · {semester}"
                 late_comers_today.append({
@@ -2110,6 +2161,16 @@ class TeacherDashboardSummaryView(APIView):
                     "slot_type": slot.slot_type
                 })
 
+            from common.utils import get_admin_enabled_semesters_for_class
+            from students.views.class_teacher_views import get_batch_enabled_semesters
+            primary_enabled = get_admin_enabled_semesters_for_class(primary_class, role_key='CLASS_TEACHER')
+            batch_enabled = get_batch_enabled_semesters(primary_class, role_key='CLASS_TEACHER')
+            effective_sem = (
+                primary_class.active_semester
+                if (primary_class.active_semester and primary_class.active_semester in primary_enabled)
+                else (primary_enabled[-1] if primary_enabled else (batch_enabled[-1] if batch_enabled else primary_class.current_semester))
+            )
+
             class_summary = {
                 "class_id": primary_class.id,
                 "class_name": str(primary_class),
@@ -2117,9 +2178,10 @@ class TeacherDashboardSummaryView(APIView):
                 "course_code": primary_class.course.code,
                 "academic_year": primary_class.academic_year.name if primary_class.academic_year else "",
                 "admission_batch": primary_class.academic_year.name if primary_class.academic_year else "",
-                "active_semester": primary_class.active_semester,
+                "active_semester": effective_sem,
                 "active_semesters": list(primary_class.active_semesters or []),
-                "semester_number": primary_class.current_semester,
+                "enabled_semesters": batch_enabled,
+                "semester_number": effective_sem,
                 "total_students": total_students,
                 "present_today": present_today,
                 "absent_today": absent_today,

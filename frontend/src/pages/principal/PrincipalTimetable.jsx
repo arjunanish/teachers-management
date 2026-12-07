@@ -229,9 +229,20 @@ export default function PrincipalTimetable() {
     const matchedAssigned = allocatedSubjects.find(
       (s) => String(s.assignment_id) === String(selectedAssignmentId)
     );
+    const pType = String(matchedAssigned?.paper_type || '').toUpperCase();
+    const isBasketElectiveSlot = Boolean(
+      matchedAssigned?.course_basket_item_id &&
+        (matchedAssigned?.is_sharing ||
+          pType.includes('MDC') ||
+          pType.includes('MINOR') ||
+          pType.includes('SECOND_LANG') ||
+          pType.includes('LANGUAGE') ||
+          pType.includes('ELECTIVE') ||
+          pType.includes('MULTI'))
+    );
     const payload = {
       period: Number(targetPeriod.id),
-      slot_type: 'CORE',
+      slot_type: isBasketElectiveSlot ? 'BASKET_ELECTIVE' : 'CORE',
       academic_class: Number(selectedClassId),
       teacher_assignment: Number(selectedAssignmentId),
       classroom: selectedClassroomId ? Number(selectedClassroomId) : null,

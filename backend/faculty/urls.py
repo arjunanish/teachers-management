@@ -21,6 +21,7 @@ from .views import (
     TeacherStudentDeleteView,
     FacultyLeaveBalanceView,
     FacultyLeaveAffectedPeriodsView,
+    FacultyLeaveCrossDeptTeachersView,
     FacultyLeaveRequestsView,
     FacultyLeaveHodActionView,
     FacultyLeavePrincipalActionView,
@@ -78,6 +79,7 @@ urlpatterns = [
     # Faculty leave management & substitution arrangement
     path('leaves/my-balance/', FacultyLeaveBalanceView.as_view(), name='faculty-leave-my-balance'),
     path('leaves/affected-periods/', FacultyLeaveAffectedPeriodsView.as_view(), name='faculty-leave-affected-periods'),
+    path('leaves/cross-department-teachers/', FacultyLeaveCrossDeptTeachersView.as_view(), name='faculty-leave-cross-dept-teachers'),
     path('leaves/my-requests/', FacultyLeaveRequestsView.as_view(), name='faculty-leave-my-requests'),
     path('leaves/hod-requests/', FacultyLeaveHodListView.as_view(), name='faculty-leave-hod-requests'),
     path('leaves/hod-summary/', FacultyLeaveHodSummaryView.as_view(), name='faculty-leave-hod-summary'),

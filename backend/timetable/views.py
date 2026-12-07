@@ -374,15 +374,26 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             status__in=['ENROLLED', 'ACTIVE']
         ).values_list('academic_class_id', flat=True)
 
-        enrolled_basket_item_ids = StudentSubjectEnrollment.objects.filter(
+        enrolled_regs = StudentSubjectEnrollment.objects.filter(
             student_academic_enrollment__student__user=user,
             status__in=['REGISTERED', 'ENROLLED', 'APPROVED'],
             course_basket_item__isnull=False
-        ).values_list('course_basket_item_id', flat=True)
+        ).select_related('course_basket_item__subject')
+        enrolled_basket_item_ids = []
+        enrolled_subject_ids = []
+        for reg in enrolled_regs:
+            enrolled_basket_item_ids.append(reg.course_basket_item_id)
+            if reg.course_basket_item and reg.course_basket_item.subject_id:
+                enrolled_subject_ids.append(reg.course_basket_item.subject_id)
 
         return base_qs.filter(
-            Q(slot_type=TimetableSlot.SlotType.CORE, academic_class_id__in=enrolled_class_ids) |
-            Q(slot_type=TimetableSlot.SlotType.BASKET_ELECTIVE, course_basket_item_id__in=enrolled_basket_item_ids)
+            Q(slot_type=TimetableSlot.SlotType.CORE, academic_class_id__in=enrolled_class_ids)
+            | Q(slot_type=TimetableSlot.SlotType.BASKET_ELECTIVE, course_basket_item_id__in=enrolled_basket_item_ids)
+            | Q(
+                slot_type=TimetableSlot.SlotType.BASKET_ELECTIVE,
+                academic_class_id__in=enrolled_class_ids,
+                course_basket_item__subject_id__in=enrolled_subject_ids,
+            )
         ).distinct()
 
     def _enforce_hod_slot_department(self, user, academic_class):
@@ -1349,7 +1360,14 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             basket_classes = basket_classes.filter(course=scoped_course)
         basket_classes = basket_classes.select_related('course', 'academic_year', 'class_teacher__user').order_by('-year_number', 'id')
 
-        from common.utils import get_admin_enabled_semesters_for_class, is_semester_enabled_by_admin
+        from common.utils import (
+            classify_language_department,
+            get_admin_enabled_semesters_for_class,
+            is_semester_enabled_by_admin,
+        )
+        is_second_lang_hod = bool(
+            target_depts and all(classify_language_department(d).get('is_second_language_department') for d in target_depts)
+        )
 
         classes_list = []
         years_map = {}
@@ -1357,6 +1375,9 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         preferred_default_class = None
         for c in basket_classes:
             sems = get_admin_enabled_semesters_for_class(c, role_key='HOD')
+            if is_second_lang_hod:
+                # Other Language HODs teach Semesters 1-3 (Second Language & Sem 3 MDC) only.
+                sems = [s for s in sems if int(s) <= 3]
             if not sems:
                 continue
 
@@ -1417,6 +1438,8 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             get_admin_enabled_semesters_for_class(selected_class, role_key='HOD')
             if selected_class else []
         )
+        if is_second_lang_hod:
+            selected_class_sems = [s for s in selected_class_sems if int(s) <= 3]
 
         selected_sem = None
         if selected_class:
@@ -1432,6 +1455,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             selected_class
             and selected_sem is not None
             and is_semester_enabled_by_admin(selected_class, selected_sem, role_key='HOD')
+            and (not is_second_lang_hod or int(selected_sem) <= 3)
         )
         disabled_reason = ""
         if not is_sem_enabled:
@@ -1471,6 +1495,16 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                         academic_class__academic_year_id=selected_class.academic_year_id,
                     ).order_by('-academic_class__year_number', 'id')
                 )
+            if class_dept_id and selected_class.academic_year_id:
+                shared_incoming = list(
+                    base_ta_qs.filter(
+                        target_department_id=class_dept_id,
+                        academic_class__academic_year_id=selected_class.academic_year_id,
+                        is_active=True,
+                        approval_status='APPROVED',
+                    )
+                )
+                assignments.extend(shared_incoming)
 
             seen = set()
             for a in assignments:

@@ -8,6 +8,7 @@ from .notes_views import SubjectNoteViewSet
 from .leave_views import (
     FacultyLeaveBalanceView,
     FacultyLeaveAffectedPeriodsView,
+    FacultyLeaveCrossDeptTeachersView,
     FacultyLeaveRequestsView,
     FacultyLeaveHodActionView,
     FacultyLeavePrincipalActionView,
@@ -22,6 +23,7 @@ from .leave_views import (
 __all__ = [
     "FacultyLeaveBalanceView",
     "FacultyLeaveAffectedPeriodsView",
+    "FacultyLeaveCrossDeptTeachersView",
     "FacultyLeaveRequestsView",
     "FacultyLeaveHodActionView",
     "FacultyLeavePrincipalActionView",

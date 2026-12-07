@@ -1,6 +1,7 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { useHodStream } from './context/HodStreamContext';
 import ProtectedRoute from './components/ProtectedRoute';
 
 // Auth Pages
@@ -106,6 +107,51 @@ import PrincipalTimetable from './pages/principal/PrincipalTimetable';
 // Shared Substitution & Log Book Component (Explicit Role Props)
 import SubstitutionsView from './components/substitutions/SubstitutionsView';
 import DigitalLogBookView from './components/logbook/DigitalLogBookView';
+import ExternalOutgoingStudents from './pages/common/ExternalOutgoingStudents';
+import LateMovementTracking from './pages/common/LateMovementTracking';
+
+function SecondLanguageRestrictedGuard({ moduleName = 'Module', children }) {
+  const { isSecondLanguageDept, classTeacherDisabled } = useHodStream();
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  if (
+    isSecondLanguageDept ||
+    classTeacherDisabled ||
+    user?.is_second_language_department ||
+    user?.class_teacher_disabled
+  ) {
+    return (
+      <div className="max-w-2xl mx-auto mt-10 bg-white rounded-3xl border border-slate-200 p-8 text-center space-y-3 shadow-2xs">
+        <p className="text-[11px] font-extrabold text-[#107b70] uppercase tracking-wider">
+          Other Language Department Scope
+        </p>
+        <h2 className="text-xl font-black text-slate-900">
+          {moduleName} is Disabled for Language Departments
+        </h2>
+        <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+          Second Language HOD accounts manage Sem 1–3 language offerings, Faculty &amp; Substitutions, Log Book, Timetable (Sem 1–3), Pending Approvals, and Announcements, and use Subject Teacher mode for attendance and marks entry.
+        </p>
+        <div className="pt-2 flex flex-wrap justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('/hod/dashboard')}
+            className="px-4 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold cursor-pointer"
+          >
+            Back to HOD Dashboard
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/subject-teacher/dashboard')}
+            className="px-4 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#085447] border border-teal-200 text-xs font-bold cursor-pointer"
+          >
+            Open Subject Teacher Mode
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return children;
+}
 
 export default function App() {
   return (
@@ -141,19 +187,105 @@ export default function App() {
               <Route path="course-basket" element={<HodCourseBasket />} />
               <Route path="curriculum/course-basket" element={<Navigate to="/hod/course-basket" replace />} />
 
-              <Route path="faculty/class-teacher" element={<ClassTeacherAssignment />} />
+              <Route
+                path="faculty/class-teacher"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Class Teacher Assignment">
+                    <ClassTeacherAssignment />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
 
               {/* Modular HOD Students Section */}
-              <Route path="students" element={<HodStudents />} />
-              <Route path="inter-dept-students" element={<HodInterDeptStudents />} />
+              <Route
+                path="students"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Students Hub">
+                    <HodStudents />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
+              <Route
+                path="inter-dept-students"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Inter-Departmental Students">
+                    <HodInterDeptStudents />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
+              <Route
+                path="external-students"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="External Outgoing Students">
+                    <ExternalOutgoingStudents role="HOD" />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
+              <Route
+                path="late-movement"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Late & Movement Tracking">
+                    <LateMovementTracking role="HOD" />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
               <Route path="students/inter-dept" element={<Navigate to="/hod/inter-dept-students" replace />} />
-              <Route path="students/attendance" element={<HodStudentAttendance />} />
-              <Route path="students/profile" element={<HodStudentProfile />} />
-              <Route path="students/course-registration" element={<HodStudentCourseRegistration />} />
-              <Route path="students/notes" element={<HodStudentNotes />} />
-              <Route path="students/internals" element={<HodStudentInternals />} />
-              <Route path="students/results" element={<HodStudentResults />} />
-              <Route path="students/disciplinary" element={<HodStudentDisciplinary />} />
+              <Route
+                path="students/attendance"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Student Attendance">
+                    <HodStudentAttendance />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
+              <Route
+                path="students/profile"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Student Profiles">
+                    <HodStudentProfile />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
+              <Route
+                path="students/course-registration"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Student Course Registration">
+                    <HodStudentCourseRegistration />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
+              <Route
+                path="students/notes"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Student Notes">
+                    <HodStudentNotes />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
+              <Route
+                path="students/internals"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Student Internals">
+                    <HodStudentInternals />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
+              <Route
+                path="students/results"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Exam Results">
+                    <HodStudentResults />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
+              <Route
+                path="students/disciplinary"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Student Disciplinary">
+                    <HodStudentDisciplinary />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
 
               {/* Modular Faculty Section with Sub-Routes */}
               <Route path="faculty" element={<HodFaculty />}>
@@ -161,7 +293,14 @@ export default function App() {
                 <Route path="profiles" element={<TeachersProfiles />} />
                 <Route path="workload" element={<WorkloadManagement />} />
                 <Route path="subject-allocation" element={<HodSubjectAllocation />} />
-                <Route path="class-teacher" element={<ClassTeacherAssignment />} />
+                <Route
+                  path="class-teacher"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Class Teacher Assignment">
+                      <ClassTeacherAssignment />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
                 <Route path="leave" element={<LeaveManagement />} />
                 <Route path="leaves" element={<Navigate to="/hod/faculty/leave" replace />} />
                 <Route path="substitutions" element={<SubstitutionsView role="HOD" />} />
@@ -200,6 +339,8 @@ export default function App() {
               <Route path="attendance" element={<TeacherAttendance />} />
               <Route path="marks" element={<TeacherMarks />} />
               <Route path="course-registration" element={<CourseRegistration />} />
+              <Route path="external-students" element={<ExternalOutgoingStudents role="CLASS_TEACHER" />} />
+              <Route path="late-movement" element={<LateMovementTracking role="CLASS_TEACHER" />} />
               <Route path="notes" element={<TeacherNotes />} />
             </Route>
           </Route>
@@ -211,6 +352,7 @@ export default function App() {
               <Route path="dashboard" element={<SubjectTeacherDashboard />} />
               <Route path="classes" element={<SubjectTeacherClasses />} />
               <Route path="attendance" element={<SubjectTeacherAttendance />} />
+              <Route path="late-movement" element={<LateMovementTracking role="SUBJECT_TEACHER" />} />
               <Route path="log-book" element={<DigitalLogBookView role="SUBJECT_TEACHER" />} />
               <Route path="timetable" element={<SubjectTeacherTimetable />} />
               <Route path="leave-request" element={<SubjectTeacherLeaveRequest />} />
@@ -237,9 +379,13 @@ export default function App() {
             <Route path="/principal" element={<PrincipalLayout />}>
               <Route index element={<Navigate to="/principal/dashboard" replace />} />
               <Route path="dashboard" element={<PrincipalDashboard />} />
+              <Route path="departments" element={<PrincipalHODs />} />
               <Route path="hods" element={<PrincipalHODs />} />
               <Route path="timetable" element={<PrincipalTimetable />} />
               <Route path="substitutions" element={<SubstitutionsView role="PRINCIPAL" />} />
+              <Route path="external-students" element={<ExternalOutgoingStudents role="PRINCIPAL" />} />
+              <Route path="late-movement" element={<LateMovementTracking role="PRINCIPAL" />} />
+              <Route path="*" element={<Navigate to="/principal/dashboard" replace />} />
             </Route>
           </Route>
 
@@ -249,6 +395,7 @@ export default function App() {
               <Route index element={<Navigate to="/student/dashboard" replace />} />
               <Route path="dashboard" element={<StudentDashboard />} />
               <Route path="attendance" element={<StudentAttendance />} />
+              <Route path="late-movement" element={<LateMovementTracking role="STUDENT" />} />
               <Route path="log-book" element={<DigitalLogBookView role="STUDENT" />} />
               <Route path="marks" element={<StudentMarks />} />
               <Route path="timetable" element={<StudentTimetable />} />
@@ -258,6 +405,7 @@ export default function App() {
               <Route path="disciplinary" element={<StudentDisciplinary />} />
               <Route path="notes" element={<StudentNotes />} />
               <Route path="notices" element={<StudentNotices />} />
+              <Route path="*" element={<Navigate to="/student/dashboard" replace />} />
             </Route>
           </Route>
 

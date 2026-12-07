@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import StudentDirectory from './StudentDirectory';
 import StudentProfileDetail from './StudentProfileDetail';
 import CourseRegistration from './CourseRegistration';
@@ -28,11 +29,13 @@ import {
   Eye,
   EyeOff,
   Lock,
+  ExternalLink,
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 import { hodService } from '../../../api/hodService';
 
 export default function TeacherStudents() {
+  const navigate = useNavigate();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -99,35 +102,24 @@ export default function TeacherStudents() {
       setLoading(true);
       setError(null);
 
-      const [rosterRes, govRes] = await Promise.all([
-        teacherService.getClassRoster(),
-        typeof hodService.getHodEnabledGovernance === 'function'
-          ? hodService.getHodEnabledGovernance().catch(() => [])
-          : Promise.resolve([]),
-      ]);
-
+      const rosterRes = await teacherService.getClassRoster();
       setData(rosterRes);
 
-      const batchName = rosterRes?.academic_year || rosterRes?.batch_name || '';
-      const govList = Array.isArray(govRes) ? govRes : govRes?.results || [];
-      const matchedGov = govList.find((g) => g.name === batchName);
-
-      const defaultSems = Array.isArray(rosterRes?.semesters_available)
-        ? rosterRes.semesters_available.map(Number)
-        : rosterRes?.year_number
-        ? [rosterRes.year_number * 2 - 1, rosterRes.year_number * 2]
-        : [1];
-
-      const activeSems =
-        matchedGov &&
-        Array.isArray(matchedGov.enabled_semesters) &&
-        matchedGov.enabled_semesters.length > 0
-          ? matchedGov.enabled_semesters.map(Number).sort((a, b) => a - b)
-          : defaultSems.sort((a, b) => a - b);
+      const rawSems = Array.isArray(rosterRes?.enabled_semesters)
+        ? rosterRes.enabled_semesters
+        : Array.isArray(rosterRes?.semesters_available)
+        ? rosterRes.semesters_available
+        : rosterRes?.active_semester
+        ? [rosterRes.active_semester]
+        : [];
+      const activeSems = rawSems.map(Number).filter(Boolean).sort((a, b) => a - b);
 
       setEnabledSemesters(activeSems);
       setSelectedSemester((prev) => {
         if (prev && activeSems.includes(Number(prev))) return prev;
+        if (rosterRes?.active_semester && activeSems.includes(Number(rosterRes.active_semester))) {
+          return String(rosterRes.active_semester);
+        }
         return activeSems.length > 0 ? String(activeSems[activeSems.length - 1]) : '';
       });
     } catch (err) {
@@ -273,7 +265,9 @@ export default function TeacherStudents() {
   }
 
   const activeSemProp =
-    selectedSemester || (data?.year_number ? String(data.year_number * 2 - 1) : '1');
+    selectedSemester ||
+    (data?.active_semester ? String(data.active_semester) : '') ||
+    (enabledSemesters.length > 0 ? String(enabledSemesters[enabledSemesters.length - 1]) : '');
 
   // ==============================================================
   // MODULAR SUB-VIEW RENDERING
@@ -454,6 +448,17 @@ export default function TeacherStudents() {
       badgeStyle: 'text-[#085447] bg-emerald-50',
       hoverBtn: 'hover:bg-emerald-50 hover:text-emerald-800',
     },
+    {
+      key: 'external',
+      title: 'External',
+      desc: 'View class students attending external Language, MDC, Minor 1 & Minor 2 courses.',
+      badge: 'Outgoing',
+      icon: ExternalLink,
+      path: '/teacher/external-students',
+      iconBg: 'bg-teal-50 text-[#085447]',
+      badgeStyle: 'text-[#085447] bg-teal-50',
+      hoverBtn: 'hover:bg-teal-50 hover:text-teal-800',
+    },
   ];
 
   const visibleCards = hubCards.filter((c) => {
@@ -598,10 +603,10 @@ export default function TeacherStudents() {
                 <p className="text-xs text-slate-500 mt-1">{card.desc}</p>
               </div>
               <button
-                onClick={() => setViewMode(card.key)}
+                onClick={() => (card.path ? navigate(card.path) : setViewMode(card.key))}
                 className={`mt-5 w-fit px-3.5 py-1.5 bg-slate-50 ${card.hoverBtn} border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 transition cursor-pointer`}
               >
-                View Details
+                {card.path ? 'Open External' : 'View Details'}
               </button>
             </div>
           );

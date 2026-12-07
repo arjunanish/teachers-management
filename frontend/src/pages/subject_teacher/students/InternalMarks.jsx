@@ -23,6 +23,12 @@ import {
 import { subjectTeacherService } from '../../../api/subjectTeacher';
 import MarksResultSheet from '../../../components/marks/MarksResultSheet';
 import ConfirmClearMarksModal from '../../../components/marks/ConfirmClearMarksModal';
+import DepartmentFilterTabs, {
+  extractRosterDepartments,
+  filterAndSortRosterByDepartment,
+  getStudentDepartmentInfo,
+  StudentDepartmentBadge,
+} from '../../../components/subject_teacher/DepartmentFilterTabs';
 
 const SUB_NAV_TABS = [
   { key: 'STUDENTS', label: 'Students', icon: Users, route: '/subject-teacher/students/class-list' },
@@ -114,6 +120,7 @@ export default function InternalMarks() {
   });
 
   const [marksByStudent, setMarksByStudent] = useState({});
+  const [selectedDepartment, setSelectedDepartment] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -268,6 +275,7 @@ export default function InternalMarks() {
       });
 
       setRoster(uniqueList);
+      setSelectedDepartment('ALL');
       setWorkspaceData(wsRes);
       setCurrentPage(1);
 
@@ -534,20 +542,27 @@ export default function InternalMarks() {
     }
   };
 
+  const hasMultipleDepartments = useMemo(
+    () => extractRosterDepartments(roster).length > 1,
+    [roster]
+  );
+
   const filteredRoster = useMemo(() => {
+    const deptScoped = filterAndSortRosterByDepartment(roster, selectedDepartment);
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return roster;
-    return roster.filter(
+    if (!q) return deptScoped;
+    return deptScoped.filter(
       (st) =>
         (st.name || '').toLowerCase().includes(q) ||
         String(st.roll_number || '').toLowerCase().includes(q) ||
-        String(st.student_id || '').toLowerCase().includes(q)
+        String(st.student_id || '').toLowerCase().includes(q) ||
+        getStudentDepartmentInfo(st).label.toLowerCase().includes(q)
     );
-  }, [roster, searchQuery]);
+  }, [roster, selectedDepartment, searchQuery]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery]);
+  }, [searchQuery, selectedDepartment]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRoster.length / pageSize));
   const safePage = Math.min(Math.max(1, currentPage), totalPages);
@@ -809,6 +824,13 @@ export default function InternalMarks() {
         </div>
       )}
 
+      {/* Multi-Department Filter Tabs (auto-shown when students come from multiple departments) */}
+      <DepartmentFilterTabs
+        roster={roster}
+        selectedDepartment={selectedDepartment}
+        onSelectDepartment={setSelectedDepartment}
+      />
+
       {/* Main CCA Marks Card + Credit Split Bar + Pagination */}
       <div className="bg-white rounded-xl border border-slate-200/85 overflow-hidden">
         <div className="px-3.5 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
@@ -1033,7 +1055,10 @@ export default function InternalMarks() {
                           {st.roll_number || '—'}
                         </td>
                         <td className="py-1.5 px-2.5 font-semibold text-slate-900 border-r border-slate-100">
-                          {st.name}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{st.name}</span>
+                            <StudentDepartmentBadge student={st} visible={hasMultipleDepartments} />
+                          </div>
                         </td>
                         <td className="py-1 px-2 text-center border-r border-slate-100">
                           <input

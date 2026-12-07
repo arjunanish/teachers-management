@@ -310,29 +310,48 @@ class HODInterDepartmentalStudentsView(APIView):
         target_depts = managed_depts if managed_depts else [dept]
         _, _, scoped_course = resolve_hod_stream_context(request.user, request=request) if getattr(request.user, 'role', '') == 'HOD' else (target_depts, '', None)
 
-        all_dept_baskets = CourseBasket.objects.filter(
-            Q(academic_class__course__department__in=target_depts)
-            | Q(items__subject__course__department__in=target_depts, items__is_active=True)
-            | Q(items__teacher_assignments__teacher__department__in=target_depts, items__teacher_assignments__is_active=True),
-            is_active=True,
-            semester_number__in=[1, 2, 3]
-        )
-        if scoped_course:
-            all_dept_baskets = all_dept_baskets.filter(
-                Q(academic_class__course=scoped_course) | Q(items__subject__course=scoped_course)
+        from common.utils import get_admin_enabled_semesters_for_class
+        raw_dept_baskets = list(
+            CourseBasket.objects.filter(
+                Q(academic_class__course__department__in=target_depts)
+                | Q(items__subject__course__department__in=target_depts, items__is_active=True)
+                | Q(items__teacher_assignments__teacher__department__in=target_depts, items__teacher_assignments__is_active=True),
+                is_active=True,
+                academic_class__is_active=True,
+                academic_class__academic_year__is_archived=False,
             )
-        all_dept_baskets = all_dept_baskets.select_related('academic_class__academic_year').distinct()
+            .filter(
+                Q(academic_class__course=scoped_course) | Q(items__subject__course=scoped_course)
+                if scoped_course
+                else Q()
+            )
+            .select_related('academic_class__academic_year')
+            .distinct()
+        )
+
+        # Keep only baskets belonging to Admin-enabled semesters for their cohort
+        enabled_baskets = [
+            b
+            for b in raw_dept_baskets
+            if b.academic_class
+            and int(b.semester_number) in get_admin_enabled_semesters_for_class(b.academic_class, role_key='HOD')
+        ]
+        if enabled_baskets:
+            raw_dept_baskets = enabled_baskets
+
+        enabled_basket_ids = [b.id for b in raw_dept_baskets]
+        all_dept_baskets = CourseBasket.objects.filter(id__in=enabled_basket_ids).select_related(
+            'academic_class__academic_year'
+        )
 
         raw_batches = [
             b.academic_class.academic_year.name
-            for b in all_dept_baskets
+            for b in raw_dept_baskets
             if b.academic_class and b.academic_class.academic_year and b.academic_class.academic_year.name
         ]
         available_batches = sorted(list(set(raw_batches)), reverse=True)
-        raw_semesters = [b.semester_number for b in all_dept_baskets if b.semester_number in [1, 2, 3]]
+        raw_semesters = [int(b.semester_number) for b in raw_dept_baskets if b.semester_number]
         available_semesters = sorted(list(set(raw_semesters)))
-        if not available_semesters:
-            available_semesters = [1, 2, 3]
 
         batch_param = request.query_params.get('batch')
         sem_param = request.query_params.get('semester')
@@ -345,21 +364,24 @@ class HODInterDepartmentalStudentsView(APIView):
             selected_batch = 'ALL'
 
         if selected_batch != 'ALL':
-            batch_baskets = all_dept_baskets.filter(academic_class__academic_year__name=selected_batch)
-            b_sems = sorted(list(set(b.semester_number for b in batch_baskets if b.semester_number in [1, 2, 3])))
+            batch_baskets = [
+                b for b in raw_dept_baskets
+                if b.academic_class and b.academic_class.academic_year and b.academic_class.academic_year.name == selected_batch
+            ]
+            b_sems = sorted(list(set(int(b.semester_number) for b in batch_baskets if b.semester_number)))
             if b_sems:
                 available_semesters = b_sems
 
-        if sem_param and str(sem_param).isdigit() and int(sem_param) in [1, 2, 3]:
+        if sem_param and str(sem_param).isdigit() and (not available_semesters or int(sem_param) in available_semesters):
             selected_semester = int(sem_param)
         elif sem_param and str(sem_param).upper() == 'ALL':
             selected_semester = 'ALL'
         elif available_semesters:
             selected_semester = available_semesters[0]
         else:
-            selected_semester = 1
+            selected_semester = 'ALL'
 
-        target_baskets = all_dept_baskets.filter(semester_number__in=[1, 2, 3])
+        target_baskets = all_dept_baskets
         if selected_batch and selected_batch.upper() != 'ALL':
             target_baskets = target_baskets.filter(academic_class__academic_year__name=selected_batch)
         if selected_semester and str(selected_semester).upper() != 'ALL' and str(selected_semester).isdigit():
@@ -374,17 +396,23 @@ class HODInterDepartmentalStudentsView(APIView):
             | Q(teacher_assignments__teacher__department__in=target_depts, teacher_assignments__is_active=True)
         ).select_related('subject', 'course_basket__academic_class__academic_year').distinct().order_by('paper_type', 'subject__code')
 
-        allowed_s12_types = ['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR', 'AEC', 'LANGUAGE', 'SECOND_LANG']
-        allowed_s3_types = ['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR', 'LANGUAGE', 'SECOND_LANG', 'AEC']
-        if selected_semester == 3:
-            offered_items_qs = offered_items_qs.filter(paper_type__in=allowed_s3_types)
-        elif selected_semester in [1, 2]:
-            offered_items_qs = offered_items_qs.filter(paper_type__in=allowed_s12_types)
+        allowed_junior_types = ['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR', 'AEC', 'LANGUAGE', 'SECOND_LANG']
+        allowed_senior_types = ['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR', 'LANGUAGE', 'SECOND_LANG', 'AEC', 'SEC', 'VAC', 'ELECTIVE']
+        if str(selected_semester).isdigit() and int(selected_semester) in [1, 2, 3]:
+            offered_items_qs = offered_items_qs.filter(paper_type__in=allowed_junior_types)
+        elif str(selected_semester).isdigit() and int(selected_semester) >= 4:
+            offered_items_qs = offered_items_qs.filter(
+                Q(paper_type__in=allowed_senior_types)
+                | Q(
+                    student_enrollments__status=StudentSubjectEnrollment.Status.REGISTERED,
+                )
+            ).distinct()
         else:
             offered_items_qs = offered_items_qs.filter(
-                Q(course_basket__semester_number__in=[1, 2], paper_type__in=allowed_s12_types) |
-                Q(course_basket__semester_number=3, paper_type__in=allowed_s3_types)
-            )
+                Q(course_basket__semester_number__in=[1, 2, 3], paper_type__in=allowed_junior_types)
+                | Q(course_basket__semester_number__gte=4, paper_type__in=allowed_senior_types)
+                | Q(course_basket__semester_number__gte=4, student_enrollments__status=StudentSubjectEnrollment.Status.REGISTERED)
+            ).distinct()
 
         offered_items = list(offered_items_qs)
         offered_subject_ids = [it.subject_id for it in offered_items if it.subject_id]

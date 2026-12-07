@@ -1,6 +1,6 @@
 from rest_framework.exceptions import PermissionDenied
 from accounts.models import CustomUser
-from common.utils import get_active_hod_department
+from common.utils import get_active_hod_department, get_hod_managed_department_ids
 from academics.models import AcademicClass
 from faculty.models import ClassTeacherAssignment
 from faculty.views.utils import resolve_active_class_for_class_teacher
@@ -16,7 +16,8 @@ def _resolve_target_class_for_daily_attendance(user, academic_class_id=None):
             return target_class, None
         elif user.role == CustomUser.Role.HOD:
             dept = get_active_hod_department(user, raise_exception=True)
-            if target_class.course.department_id != dept.id:
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
+            if target_class.course.department_id not in managed_ids:
                 raise PermissionDenied("You cannot access attendance for cohorts outside your department.")
             return target_class, None
         elif user.role == CustomUser.Role.TEACHER:

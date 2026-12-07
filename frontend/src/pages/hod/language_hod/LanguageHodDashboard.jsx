@@ -42,6 +42,9 @@ export default function LanguageHodDashboard({
   const [deptMeta, setDeptMeta] = useState(initialDashboard?.department || null);
   const [courses, setCourses] = useState(initialDashboard?.courses || []);
   const [streamStudents, setStreamStudents] = useState(initialDashboard?.stream_students || []);
+  const [totalStudentCount, setTotalStudentCount] = useState(
+    initialDashboard?.counts?.students ?? (initialDashboard?.stream_students?.length || 0)
+  );
   const [enabledGovernance, setEnabledGovernance] = useState(
     Array.isArray(initialGovernance) ? initialGovernance : []
   );
@@ -72,6 +75,11 @@ export default function LanguageHodDashboard({
         if (sumRes.department) setDeptMeta(sumRes.department);
         if (Array.isArray(sumRes.courses)) setCourses(sumRes.courses);
         if (Array.isArray(sumRes.stream_students)) setStreamStudents(sumRes.stream_students);
+        if (sumRes.counts?.students !== undefined) {
+          setTotalStudentCount(sumRes.counts.students);
+        } else if (Array.isArray(sumRes.stream_students)) {
+          setTotalStudentCount(new Set(sumRes.stream_students.map((s) => s.id)).size);
+        }
       }
       if (Array.isArray(govRes)) {
         setEnabledGovernance(govRes);
@@ -97,6 +105,7 @@ export default function LanguageHodDashboard({
   const isSecondLanguageHod = Boolean(
     deptMeta?.is_second_language_department ||
       user?.is_second_language_department ||
+      ((deptMeta?.is_language_department || user?.is_language_department) && !deptMeta?.is_english_department && !user?.is_english_department) ||
       (!deptMeta?.is_english_department &&
         (deptText.includes('hindi') ||
           deptText.includes('malayalam') ||
@@ -232,7 +241,7 @@ export default function LanguageHodDashboard({
         faculty={faculty}
         enabledGovernance={enabledGovernance}
         crossDeptCount={crossDeptRequests.length}
-        studentCount={streamStudents.length}
+        studentCount={totalStudentCount}
         loading={loading}
       />
     );

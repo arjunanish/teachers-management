@@ -460,12 +460,17 @@ class StudentSelfMarksView(APIView):
             ).select_related('academic_class__academic_year', 'academic_class__course', 'academic_class__course__department').order_by('-created_at').first()
 
         academic_class = enrollment.academic_class if enrollment else None
-        req_sem = request.data.get('semester')
+        req_sem = request.query_params.get('semester')
         if req_sem and str(req_sem).isdigit() and 1 <= int(req_sem) <= 8:
             current_sem = int(req_sem)
         else:
             current_sem = academic_class.current_semester if academic_class else 1
-        dept_name = student.department.name if student.department else (academic_class.course.department.name if academic_class and academic_class.course and academic_class.course.department else "")
+        dept_obj = student.department or (
+            academic_class.course.department
+            if academic_class and academic_class.course
+            else None
+        )
+        dept_name = dept_obj.name if dept_obj else ""
 
         hist_marks = list(HistoricalSemesterMark.objects.filter(student=student).order_by('semester_number'))
 
@@ -505,8 +510,21 @@ class StudentSelfMarksView(APIView):
                     ta = getattr(getattr(mr, 'assessment', None), 'assignment', None)
                     if ta and ta.subject_id:
                         marks_by_subj.setdefault(ta.subject_id, []).append(mr)
+            reg_cbi_ids = [r.course_basket_item_id for r in registered_regs if r.course_basket_item_id]
+            reg_subj_ids = [
+                (r.course_basket_item.subject_id if r.course_basket_item else getattr(r, 'subject_id', None))
+                for r in registered_regs
+            ]
+            reg_subj_ids = [sid for sid in reg_subj_ids if sid]
+            ass_q = Q()
             if academic_class:
-                for ass in Assessment.objects.filter(assignment__academic_class=academic_class).select_related('assignment'):
+                ass_q |= Q(assignment__academic_class=academic_class)
+            if reg_cbi_ids:
+                ass_q |= Q(assignment__course_basket_item_id__in=reg_cbi_ids)
+            if dept_obj and reg_subj_ids:
+                ass_q |= Q(assignment__target_department=dept_obj, assignment__subject_id__in=reg_subj_ids)
+            if ass_q:
+                for ass in Assessment.objects.filter(ass_q).select_related('assignment').distinct():
                     ta = getattr(ass, 'assignment', None)
                     if ta and ta.subject_id:
                         assessments_by_subj.setdefault(ta.subject_id, []).append(ass)
@@ -1481,134 +1499,19 @@ class StudentSelfCourseRegistrationView(APIView):
                         available_papers.append(item_dict)
 
         # Include department-mapped Common English & active Second Language items in Sem 1-2
-        # when configured in English / Language department baskets
-        if current_sem in [1, 2] and department and academic_class:
-            from common.utils import classify_language_department
-            seen_item_ids = {str(x.get('item_id')) for x in available_papers}
-            seen_eng_subs = {str(x.get('subject_id')) for x in english_papers if x.get('subject_id')}
-            seen_sl_subs = {str(x.get('subject_id')) for x in second_language_papers if x.get('subject_id')}
-
-            # 1) Shared TeacherAssignments explicitly mapped to this student's department
-            mapped_common_tas = TeacherAssignment.objects.filter(
-                target_department=department,
-                is_active=True,
-                approval_status='APPROVED',
-                course_basket_item__isnull=False,
-                course_basket_item__is_active=True,
-                course_basket_item__course_basket__semester_number=current_sem,
-                course_basket_item__course_basket__is_active=True,
-                academic_class__academic_year=batch_year,
-            ).select_related(
-                'course_basket_item__subject__course__department',
-                'teacher__user',
-            ).order_by('id')
-
-            for m_ta in mapped_common_tas:
-                mit = m_ta.course_basket_item
-                sub = mit.subject if mit else None
-                if not mit or not sub or str(mit.id) in seen_item_ids:
-                    continue
-                canonical_type = str(mit.paper_type or getattr(sub, 'subject_type', 'AEC')).upper().strip()
-                sub_name_upper = (sub.name or '').upper()
-                sub_code_upper = (sub.code or '').upper()
-                off_dept = sub.course.department if getattr(sub, 'course', None) else None
-                dept_meta = classify_language_department(off_dept) if off_dept else {}
-                is_sl = bool(
-                    dept_meta.get('is_second_language_department')
-                    or canonical_type in ('SECOND_LANG', 'LANGUAGE')
-                    or any(sub_code_upper.startswith(p) for p in ('MAL', 'HIN', 'ARB'))
-                )
-                t_user = m_ta.teacher.user if (m_ta.teacher and getattr(m_ta.teacher, 'user', None)) else None
-                t_name = f"{t_user.first_name} {t_user.last_name}".strip() or t_user.username if t_user else "Faculty Assigned"
-                m_dict = {
-                    "id": mit.id,
-                    "item_id": str(mit.id),
-                    "basket_item_id": str(mit.id),
-                    "subject_id": str(sub.id),
-                    "code": sub.code,
-                    "name": sub.name,
-                    "course_code": sub.code,
-                    "course_name": sub.name,
-                    "paper_type": canonical_type,
-                    "credits": getattr(sub, 'credits', 4) or 4,
-                    "faculty_name": t_name,
-                    "department_id": off_dept.id if off_dept else None,
-                    "department_name": off_dept.name if off_dept else "Language Department",
-                    "is_mandatory": False,
-                }
-                if is_sl and str(sub.id) not in seen_sl_subs:
-                    second_language_papers.append(m_dict)
-                    available_papers.append(m_dict)
-                    seen_sl_subs.add(str(sub.id))
-                    seen_item_ids.add(str(mit.id))
-                elif not is_sl and str(sub.id) not in seen_eng_subs:
-                    english_papers.append(m_dict)
-                    available_papers.append(m_dict)
-                    seen_eng_subs.add(str(sub.id))
-                    seen_item_ids.add(str(mit.id))
-
-            # 2) Active common/language items from Language Department baskets if not yet added
-            lang_baskets_items = CourseBasketItem.objects.filter(
-                course_basket__semester_number=current_sem,
-                course_basket__is_active=True,
-                course_basket__academic_class__academic_year=batch_year,
-                course_basket__academic_class__is_active=True,
-                is_active=True,
-                subject__is_active=True,
-            ).filter(
-                Q(is_common_subject=True)
-                | Q(paper_type__in=['AEC', 'LANGUAGE', 'SECOND_LANG'])
-            ).filter(
-                Q(subject__course__department__is_language_department=True)
-                | Q(course_basket__academic_class__course__department__is_language_department=True)
-            ).select_related('subject__course__department', 'course_basket').order_by('id')
-
-            for lit in lang_baskets_items:
-                sub = lit.subject
-                if not sub or str(lit.id) in seen_item_ids:
-                    continue
-                canonical_type = str(lit.paper_type or getattr(sub, 'subject_type', 'LANGUAGE')).upper().strip()
-                sub_code_upper = (sub.code or '').upper()
-                sub_name_upper = (sub.name or '').upper()
-                off_dept = sub.course.department if getattr(sub, 'course', None) else None
-                dept_meta = classify_language_department(off_dept) if off_dept else {}
-                is_sl = bool(
-                    dept_meta.get('is_second_language_department')
-                    or canonical_type in ('SECOND_LANG', 'LANGUAGE') and not dept_meta.get('is_english_department')
-                    or any(sub_code_upper.startswith(p) for p in ('MAL', 'HIN', 'ARB'))
-                )
-                is_eng = bool(
-                    dept_meta.get('is_english_department')
-                    or 'ENGLISH' in sub_name_upper
-                    or sub_code_upper.startswith('ENG')
-                    or (canonical_type == 'AEC' and not is_sl)
-                )
-                l_dict = {
-                    "id": lit.id,
-                    "item_id": str(lit.id),
-                    "basket_item_id": str(lit.id),
-                    "subject_id": str(sub.id),
-                    "code": sub.code,
-                    "name": sub.name,
-                    "course_code": sub.code,
-                    "course_name": sub.name,
-                    "paper_type": canonical_type,
-                    "credits": getattr(sub, 'credits', 4) or 4,
-                    "faculty_name": get_teacher_name_for_item(lit),
-                    "department_id": off_dept.id if off_dept else None,
-                    "department_name": off_dept.name if off_dept else "Language Department",
-                    "is_mandatory": False,
-                }
-                if is_eng and not english_papers and str(sub.id) not in seen_eng_subs:
-                    english_papers.append(l_dict)
-                    available_papers.append(l_dict)
-                    seen_eng_subs.add(str(sub.id))
-                    seen_item_ids.add(str(lit.id))
-                elif is_sl and str(sub.id) not in seen_sl_subs:
-                    second_language_papers.append(l_dict)
-                    available_papers.append(l_dict)
-                    seen_sl_subs.add(str(sub.id))
-                    seen_item_ids.add(str(lit.id))
+        # using shared language collection logic
+        second_language_groups = []
+        if current_sem in [1, 2] and academic_class:
+            from .utils import collect_sem12_language_papers
+            second_language_groups = collect_sem12_language_papers(
+                acad_class=academic_class,
+                student_dept=department,
+                semester_int=current_sem,
+                get_teacher_name_for_item=get_teacher_name_for_item,
+                available_papers=available_papers,
+                english_papers=english_papers,
+                second_language_papers=second_language_papers,
+            )
 
         other_departments = Department.objects.filter(is_active=True).order_by('name')
         if department:
@@ -1774,26 +1677,6 @@ class StudentSelfCourseRegistrationView(APIView):
                 if str(mp['item_id']) not in seen_s3_all:
                     all_mdc_courses.append(mp)
                     seen_s3_all.add(str(mp['item_id']))
-
-        second_language_groups = []
-        if current_sem in [1, 2]:
-            second_language_groups = [
-                {
-                    "id": "MAL",
-                    "label": "Malayalam",
-                    "papers": [p for p in second_language_papers if 'MAL' in p['code'].upper() or 'MALAYALAM' in p['name'].upper()]
-                },
-                {
-                    "id": "HIN",
-                    "label": "Hindi",
-                    "papers": [p for p in second_language_papers if 'HIN' in p['code'].upper() or 'HINDI' in p['name'].upper()]
-                },
-                {
-                    "id": "ARB",
-                    "label": "Arabic",
-                    "papers": [p for p in second_language_papers if 'ARB' in p['code'].upper() or 'ARABIC' in p['name'].upper()]
-                }
-            ]
 
         departments = [
             {
@@ -1975,6 +1858,7 @@ class StudentSelfCourseRegistrationView(APIView):
                     student_is_eng = bool(department and classify_language_department(department).get('is_english_department'))
                     is_exempt_lang_mdc = (
                         mdc_stream in ('MAL_MDC', 'HIN_MDC', 'ARB_MDC')
+                        or bool(off_dept and classify_language_department(off_dept).get('is_second_language_department'))
                         or (mdc_stream in ('COMM_ENG', 'LIT_ENG') and not student_is_eng)
                     )
                     if off_dept and not is_exempt_lang_mdc:

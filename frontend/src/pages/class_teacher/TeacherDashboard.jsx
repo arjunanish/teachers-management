@@ -97,11 +97,13 @@ export default function TeacherDashboard() {
       }
 
       let resolvedSummaryClassId = null;
+      let summaryPayload = null;
       if (summaryRes.status === 'fulfilled') {
         const payload = summaryRes.value?.class_summary !== undefined
           ? summaryRes.value
           : (summaryRes.value?.data || summaryRes.value);
-        resolvedSummaryClassId = payload?.class_summary?.class_id || null;
+        summaryPayload = payload?.class_summary || null;
+        resolvedSummaryClassId = summaryPayload?.class_id || null;
         setData(payload);
       }
 
@@ -110,7 +112,17 @@ export default function TeacherDashboard() {
         setTimetableSlots(rawSlots);
       }
 
-      if (assignRes.status === 'fulfilled') {
+      if (summaryPayload && (summaryPayload.active_semester || summaryPayload.semester_number)) {
+        const semNum = summaryPayload.active_semester || summaryPayload.semester_number;
+        const batchDisp = summaryPayload.admission_batch || summaryPayload.academic_year || '';
+        const courseCode = summaryPayload.course_code || 'Cohort';
+        setAssignedClassInfo({
+          className: `${courseCode} S${semNum} ${batchDisp ? `· ${batchDisp}` : ''}`.trim(),
+          totalStudents: summaryPayload.total_students ?? 0,
+          academicYear: batchDisp,
+          semester: semNum,
+        });
+      } else if (assignRes.status === 'fulfilled') {
         const rawAssignments = assignRes.value?.data?.results || assignRes.value?.data || [];
         if (Array.isArray(rawAssignments) && rawAssignments.length > 0) {
           const targetIds = [
@@ -132,16 +144,23 @@ export default function TeacherDashboard() {
             return matchesId || matchesName;
           });
 
+          const enabledPool = myAssignments.filter((a) => a.is_active_semester === true);
+          const pool = enabledPool.length > 0 ? enabledPool : myAssignments;
           const myAssignment =
             (resolvedSummaryClassId &&
-              myAssignments.find(a => String(a.academic_class) === String(resolvedSummaryClassId))) ||
-            myAssignments[0];
+              pool.find(a => String(a.academic_class) === String(resolvedSummaryClassId))) ||
+            pool[0];
 
           if (myAssignment) {
-            const semNumber = myAssignment.semester || myAssignment.semester_number || myAssignment.current_semester || myAssignment.active_semester;
+            const semNumber =
+              myAssignment.effective_semester ||
+              myAssignment.semester ||
+              myAssignment.semester_number ||
+              myAssignment.current_semester ||
+              myAssignment.active_semester;
             const semDisplay = semNumber ? `S${semNumber}` : '';
             const batchDisplay = myAssignment.admission_batch || myAssignment.batch || myAssignment.academic_year_name || myAssignment.academic_year || '';
-            const courseName = myAssignment.course_code || myAssignment.course_name || myAssignment.course || 'BCA';
+            const courseName = myAssignment.course_code || myAssignment.course_name || myAssignment.course || 'Cohort';
 
             let finalClassName = myAssignment.class_name || myAssignment.name || myAssignment.academic_class_name;
             if (semDisplay || batchDisplay) {
@@ -634,12 +653,18 @@ export default function TeacherDashboard() {
               </div>
             </div>
 
-            {class_summary?.late_comers_today && class_summary.late_comers_today.length > 0 && (
-              <div className="mt-3 pt-3 border-t border-slate-100 space-y-1.5">
-                <div className="flex items-center justify-between text-[10px] font-bold text-amber-800 uppercase tracking-wider">
-                  <span>Today&apos;s Late Arrivals</span>
-                  <span className="font-mono text-amber-700">{class_summary.late_comers_today.length}</span>
-                </div>
+            <div className="mt-3 pt-3 border-t border-slate-100 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-bold text-amber-800 uppercase tracking-wider">
+                <span>Today&apos;s Late Arrivals ({(class_summary?.late_comers_today || []).length})</span>
+                <button
+                  type="button"
+                  onClick={() => navigate('/teacher/late-movement')}
+                  className="text-[10px] font-bold text-teal-700 hover:underline normal-case cursor-pointer"
+                >
+                  Late &amp; Movement →
+                </button>
+              </div>
+              {class_summary?.late_comers_today && class_summary.late_comers_today.length > 0 ? (
                 <div className="space-y-1 max-h-24 overflow-y-auto">
                   {class_summary.late_comers_today.map(lc => (
                     <div key={lc.id} className="flex items-center justify-between gap-2 text-[11px] text-slate-700 bg-emerald-50/50 border border-emerald-200/80 px-2.5 py-1.5 rounded-lg">
@@ -657,8 +682,10 @@ export default function TeacherDashboard() {
                     </div>
                   ))}
                 </div>
-              </div>
-            )}
+              ) : (
+                <div className="text-[11px] text-slate-400 italic">No students marked late today.</div>
+              )}
+            </div>
           </div>
 
           <div className="pt-4 border-t border-slate-100 mt-4 text-[11px] text-slate-500 font-medium">
