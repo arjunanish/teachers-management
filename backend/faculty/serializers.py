@@ -115,21 +115,25 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         dept = getattr(obj, 'department', None)
         return (getattr(dept, 'code', '') or '') if dept else ""
 
+    def _classify_dept_cached(self, dept):
+        if not dept:
+            return {}
+        if not hasattr(self, '_dept_lang_cache'):
+            self._dept_lang_cache = {}
+        if dept.id not in self._dept_lang_cache:
+            from common.utils import classify_language_department
+            self._dept_lang_cache[dept.id] = classify_language_department(dept) or {}
+        return self._dept_lang_cache[dept.id]
+
     def get_anchored_stream(self, obj):
         dept = getattr(obj, 'department', None)
-        if not dept:
-            return ''
-        from common.utils import classify_language_department
-        if classify_language_department(dept).get('is_english_department'):
+        if self._classify_dept_cached(dept).get('is_english_department'):
             return 'COMM_ENGLISH'
         return ''
 
     def get_anchored_stream_label(self, obj):
         dept = getattr(obj, 'department', None)
-        if not dept:
-            return ''
-        from common.utils import classify_language_department
-        if classify_language_department(dept).get('is_english_department'):
+        if self._classify_dept_cached(dept).get('is_english_department'):
             return 'BA Communicative English'
         return ''
 
@@ -147,14 +151,18 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         return data
 
     def get_class_teacher_classes(self, obj):
-        if not hasattr(obj, 'primary_classes'):
+        if hasattr(obj, '_cached_primary_classes'):
+            classes = obj._cached_primary_classes
+        elif hasattr(obj, 'primary_classes'):
+            classes = list(
+                obj.primary_classes.filter(is_active=True).select_related('course', 'academic_year')
+            )
+        else:
             return []
         try:
             seen_ids = set()
             items = []
-            for academic_class in obj.primary_classes.filter(is_active=True).select_related(
-                'course', 'academic_year'
-            ):
+            for academic_class in classes:
                 if academic_class.id in seen_ids:
                     continue
                 seen_ids.add(academic_class.id)
@@ -183,12 +191,25 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
                 | Q(approval_status__isnull=True)
                 | Q(approval_status='')
             )
-            .select_related('subject', 'academic_class__course', 'academic_class__academic_year', 'course_basket_item')
+            .select_related(
+                'subject',
+                'academic_class__course',
+                'academic_class__academic_year',
+                'course_basket_item__course_basket',
+            )
             .order_by('id')
         )
+        req = self.context.get('request') if hasattr(self, 'context') and self.context else None
+        from faculty.views.leave_views import _extract_academic_context_params, assignment_matches_academic_context
+        ay_id, yr_num, sem_num = _extract_academic_context_params(req)
+
         deduped = []
         seen_keys = set()
         for a in raw_assignments:
+            if not assignment_matches_academic_context(
+                a, academic_year_id=ay_id, year_number=yr_num, semester=sem_num
+            ):
+                continue
             key = (a.subject_id, a.academic_class_id)
             if key in seen_keys:
                 continue
@@ -201,6 +222,10 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         if hasattr(obj, '_cached_slot_counts'):
             return obj._cached_slot_counts
         from timetable.models import TimetableSlot
+        from faculty.views.leave_views import _extract_academic_context_params, slot_matches_academic_context
+        req = self.context.get('request') if hasattr(self, 'context') and self.context else None
+        ay_id, yr_num, sem_num = _extract_academic_context_params(req)
+
         slots = (
             TimetableSlot.objects.filter(
                 is_active=True,
@@ -208,20 +233,30 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
                 teacher_assignment__is_active=True,
             )
             .exclude(teacher_assignment__approval_status='REJECTED')
-            .values_list('period_id', 'academic_class_id', 'teacher_assignment_id')
+            .select_related(
+                'academic_class',
+                'teacher_assignment__academic_class',
+                'teacher_assignment__subject',
+                'teacher_assignment__course_basket_item__course_basket',
+                'course_basket_item__course_basket',
+            )
         )
         seen_cells = set()
         by_assignment = {}
         by_class = {}
-        for period_id, ac_id, ta_id in slots:
-            cell_key = (period_id, ac_id)
+        for slot in slots:
+            if not slot_matches_academic_context(
+                slot, academic_year_id=ay_id, year_number=yr_num, semester=sem_num
+            ):
+                continue
+            cell_key = (slot.period_id, slot.academic_class_id)
             if cell_key in seen_cells:
                 continue
             seen_cells.add(cell_key)
-            if ta_id:
-                by_assignment[ta_id] = by_assignment.get(ta_id, 0) + 1
-            if ac_id:
-                by_class[ac_id] = by_class.get(ac_id, 0) + 1
+            if slot.teacher_assignment_id:
+                by_assignment[slot.teacher_assignment_id] = by_assignment.get(slot.teacher_assignment_id, 0) + 1
+            if slot.academic_class_id:
+                by_class[slot.academic_class_id] = by_class.get(slot.academic_class_id, 0) + 1
         result = {"by_assignment": by_assignment, "by_class": by_class}
         obj._cached_slot_counts = result
         return result
@@ -244,8 +279,12 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
     def get_working_hours(self, obj):
         if hasattr(obj, '_cached_working_hours'):
             return obj._cached_working_hours
-        from faculty.views.leave_views import compute_teacher_working_hours
-        wh = compute_teacher_working_hours(obj)
+        from faculty.views.leave_views import compute_teacher_working_hours, _extract_academic_context_params
+        req = self.context.get('request') if hasattr(self, 'context') and self.context else None
+        ay_id, yr_num, sem_num = _extract_academic_context_params(req)
+        wh = compute_teacher_working_hours(
+            obj, academic_year_id=ay_id, year_number=yr_num, semester=sem_num
+        )
         obj._cached_working_hours = wh
         return wh
 
@@ -254,8 +293,12 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         return compute_teacher_leave_summary(obj)
 
     def get_timetable_schedule(self, obj):
-        from faculty.views.leave_views import build_teacher_timetable_schedule
-        return build_teacher_timetable_schedule(obj)
+        from faculty.views.leave_views import build_teacher_timetable_schedule, _extract_academic_context_params
+        req = self.context.get('request') if hasattr(self, 'context') and self.context else None
+        ay_id, yr_num, sem_num = _extract_academic_context_params(req)
+        return build_teacher_timetable_schedule(
+            obj, academic_year_id=ay_id, year_number=yr_num, semester=sem_num
+        )
 
     def get_workload_status(self, obj):
         periods = self.get_weekly_teaching_periods(obj)
@@ -367,6 +410,44 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
             setattr(instance, attr, val)
         instance.save()
         return instance
+
+
+class TeacherProfileListSerializer(TeacherProfileSerializer):
+    """
+    Lightweight directory & workload list serializer that omits heavy per-row
+    timetable slot arrays, monthly leave breakdowns, and document lists while
+    reusing bulk-prefetched assignment and weekly period metrics.
+    """
+    class Meta(TeacherProfileSerializer.Meta):
+        fields = [
+            'id', 'user', 'user_id', 'username', 'first_name', 'last_name', 'full_name', 'name',
+            'email', 'phone_number', 'role',
+            'employee_id', 'department', 'department_id', 'department_name', 'department_code',
+            'anchored_stream', 'anchored_stream_label',
+            'designation', 'qualification', 'specialization', 'date_of_birth', 'blood_group',
+            'office_location', 'certificates', 'bio', 'profile_picture', 'joining_date', 'is_active',
+            'class_teacher_classes',
+            'assigned_subjects_count', 'assigned_classes_count',
+            'weekly_teaching_periods', 'total_workload', 'workload_status',
+            'assigned_subjects', 'assigned_classes',
+            'created_at', 'updated_at',
+        ]
+
+
+class TeacherProfileCompactSerializer(TeacherProfileSerializer):
+    """
+    Ultra-lightweight serializer for faculty directory tables that need only
+    identity, department, qualification, and status fields.
+    """
+    class Meta(TeacherProfileSerializer.Meta):
+        fields = [
+            'id', 'user', 'user_id', 'username', 'first_name', 'last_name', 'full_name', 'name',
+            'email', 'phone_number', 'role',
+            'employee_id', 'department', 'department_id', 'department_name', 'department_code',
+            'anchored_stream', 'anchored_stream_label',
+            'designation', 'qualification', 'specialization', 'joining_date', 'is_active',
+            'created_at', 'updated_at',
+        ]
 
 
 class HodDirectAddFacultySerializer(serializers.Serializer):

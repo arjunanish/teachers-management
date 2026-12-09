@@ -20,12 +20,15 @@ import {
   Repeat,
   ExternalLink,
   Clock,
+  TrendingUp,
+  MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { HodStreamContext, resolveCourseForStream } from '../context/HodStreamContext';
 import { hodService } from '../api/hodService';
 import { subjectTeacherService } from '../api/subjectTeacher';
 import AdminSemesterPopup from '../components/AdminSemesterPopup';
+import chmmLogo from '../img/logos.png';
 
 export default function HodLayout() {
   const { user, logout } = useAuth();
@@ -47,7 +50,6 @@ export default function HodLayout() {
     return saved === 'LITERATURE' ? 'LITERATURE' : 'COMM_ENGLISH';
   });
 
-  // Dynamic Department Info State
   const [deptInfo, setDeptInfo] = useState({
     name: user?.department_name || '',
     code: user?.department_code || '',
@@ -109,7 +111,6 @@ export default function HodLayout() {
           if (current) setSelectedYear(current.name);
         }
 
-        // Dynamically resolve department name, code, streams, and flags
         if (summary) {
           const resolvedName =
             summary.department?.name ||
@@ -203,12 +204,18 @@ export default function HodLayout() {
       ...(deptInfo.isSecondLanguageDept
         ? []
         : [
-            { name: 'Students', path: '/hod/students', icon: GraduationCap },
+            {
+              name: 'Students',
+              path: '/hod/students',
+              icon: GraduationCap,
+              exactMatch: true,
+            },
+            
             { name: 'Inter-Dept. Students', path: '/hod/inter-dept-students', icon: ArrowLeftRight },
-            { name: 'External', path: '/hod/external-students', icon: ExternalLink },
+            { name: 'External Course Monitor', path: '/hod/external-students', icon: ExternalLink },
             { name: 'Late & Movement', path: '/hod/late-movement', icon: Clock },
           ]),
-      { name: 'Faculty', path: '/hod/faculty', icon: Users },
+      { name: 'Faculty', path: '/hod/faculty', icon: Users, exactMatch: true },
       { name: 'Substitutions', path: '/hod/faculty/substitutions', icon: Repeat },
       { name: 'Log Book', path: '/hod/faculty/log-book', icon: BookOpenCheck },
       { name: 'Timetable', path: '/hod/timetable', icon: Calendar },
@@ -219,6 +226,7 @@ export default function HodLayout() {
         badge: pendingCount > 0 ? pendingCount : null,
       },
       { name: 'Announcements', path: '/hod/announcements', icon: Megaphone },
+      { name: 'Messages', path: '/hod/parent-messages', icon: MessageSquare },
     ];
     return items;
   }, [deptInfo.isSecondLanguageDept, pendingCount]);
@@ -230,6 +238,7 @@ export default function HodLayout() {
     if (path.includes('/hod/late-movement')) return 'Late & Movement Tracking';
     if (path.includes('/hod/profile')) return 'My Profile';
     if (path.includes('/hod/announcements')) return 'Announcements';
+    if (path.includes('/hod/parent-messages')) return 'Messages';
     if (path.includes('/hod/faculty/log-book') || path.includes('/hod/log-book')) {
       return 'Digital Log Book';
     }
@@ -238,6 +247,7 @@ export default function HodLayout() {
     }
     if (path.includes('/hod/faculty/subject-allocation')) return 'Subject Allocation';
     if (path.includes('/hod/faculty')) return 'Faculty';
+    if (path.includes('/hod/students/progress-report')) return 'Progress Report';
     if (path.includes('/hod/students')) return 'Students';
     if (path.includes('/hod/timetable')) return 'Timetable';
     if (path.includes('/hod/pending-approvals')) return 'Pending Approvals';
@@ -275,7 +285,6 @@ export default function HodLayout() {
 
   return (
     <div className="flex h-screen w-screen bg-[#f3f6f5] text-slate-800 font-sans overflow-hidden">
-      {/* Mobile Drawer Overlay Backdrop */}
       {sidebarOpen && (
         <div
           onClick={() => setSidebarOpen(false)}
@@ -283,74 +292,74 @@ export default function HodLayout() {
         />
       )}
 
-      {/* Sidebar Navigation */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-60 bg-[#093c37] text-white flex flex-col justify-between shrink-0 shadow-2xl transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 select-none ${
+        className={`fixed inset-y-0 left-0 z-50 w-64 h-full bg-[#085447] text-white flex flex-col overflow-hidden shrink-0 shadow-2xl transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 select-none ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div>
-          <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
-                <GraduationCap className="w-4 h-4 text-emerald-300" />
-              </div>
-              <div className="min-w-0">
-                <h1 className="text-xs font-bold tracking-tight text-white leading-tight truncate">
-                  CHMM College
-                </h1>
-                <p
-                  className="text-[10px] text-emerald-200/80 font-medium truncate"
-                  title={departmentDisplay}
-                >
-                  {departmentDisplay}
-                </p>
-              </div>
+        <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-white/95 p-1 flex items-center justify-center shrink-0">
+              <img
+                src={chmmLogo}
+                alt="CHMM College Logo"
+                className="w-full h-full object-contain"
+              />
             </div>
-
-            <button
-              onClick={() => setSidebarOpen(false)}
-              className="lg:hidden p-1 text-emerald-200/60 hover:text-white"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="min-w-0">
+              <h1 className="text-xs font-bold tracking-tight text-white leading-tight truncate">
+                CHMM College
+              </h1>
+              <p
+                className="text-[10px] text-emerald-200/80 font-medium truncate"
+                title={departmentDisplay}
+              >
+                {departmentDisplay}
+              </p>
+            </div>
           </div>
 
-          <nav className="p-3 space-y-1 overflow-y-auto max-h-[calc(100vh-140px)]">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.name}
-                  to={item.path}
-                  end={item.path === '/hod/dashboard' || item.path === '/hod/faculty'}
-                  className={({ isActive }) =>
-                    `flex items-center justify-between px-3 py-2 rounded-xl text-[11px] font-semibold tracking-wide transition-all ${
-                      isActive
-                        ? 'bg-[#158074] text-white shadow-sm shadow-[#062c28]'
-                        : 'text-emerald-100/75 hover:bg-white/5 hover:text-white'
-                    }`
-                  }
-                >
-                  <div className="flex items-center gap-2.5 truncate">
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{item.name}</span>
-                  </div>
-                  {item.badge !== null && item.badge !== undefined && (
-                    <span className="bg-rose-600 text-white text-[10px] font-black rounded-full px-1.5 py-0.5 min-w-[18px] text-center shadow-sm shrink-0">
-                      {item.badge}
-                    </span>
-                  )}
-                </NavLink>
-              );
-            })}
-          </nav>
+          <button
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden p-1 text-emerald-200/60 hover:text-white cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        {/* Profile Pill */}
-        <div className="p-3 border-t border-white/10 relative">
+        <nav className="p-3 space-y-1 flex-1 min-h-0 overflow-y-auto">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.name}
+                to={item.path}
+                end={Boolean(item.exactMatch)}
+                className={({ isActive }) =>
+                  `flex items-center justify-between px-3 py-2 rounded-xl text-[11px] font-semibold tracking-wide transition-all ${
+                    isActive
+                      ? 'bg-[#158074] text-white shadow-sm shadow-[#062c28]'
+                      : 'text-emerald-100/75 hover:bg-white/5 hover:text-white'
+                  }`
+                }
+              >
+                <div className="flex items-center gap-2.5 truncate">
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{item.name}</span>
+                </div>
+                {item.badge !== null && item.badge !== undefined && (
+                  <span className="bg-rose-600 text-white text-[10px] font-black rounded-full px-1.5 py-0.5 min-w-[18px] text-center shadow-sm shrink-0">
+                    {item.badge}
+                  </span>
+                )}
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        <div className="p-3 border-t border-white/10 relative shrink-0 max-h-44 overflow-y-auto">
           {showUserMenu && (
-            <div className="absolute bottom-16 left-3 right-3 bg-slate-900 text-white rounded-xl shadow-2xl border border-white/10 p-1.5 space-y-1 text-xs z-50">
+            <div className="mb-2 bg-slate-900 text-white rounded-xl shadow-2xl border border-white/10 p-1.5 space-y-1 text-xs z-50">
               <div className="px-2 py-1 text-slate-400 border-b border-white/10 text-[10px] truncate">
                 {user?.email || 'hod@chmm.edu'}
               </div>
@@ -366,7 +375,7 @@ export default function HodLayout() {
               </button>
               <button
                 onClick={handleLogout}
-                className="w-full text-left px-2 py-1.5 text-rose-400 hover:bg-rose-500/10 rounded-lg flex items-center gap-2 font-medium text-[11px]"
+                className="w-full text-left px-2 py-1.5 text-rose-400 hover:bg-rose-500/10 rounded-lg flex items-center gap-2 font-medium text-[11px] cursor-pointer"
               >
                 <LogOut className="w-3 h-3" /> Sign Out
               </button>
@@ -393,9 +402,7 @@ export default function HodLayout() {
         </div>
       </aside>
 
-      {/* Main Container */}
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        {/* Top Header Bar */}
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         <header className="h-14 px-4 sm:px-6 bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0 z-20">
           <div className="flex items-center gap-3">
             <button
@@ -494,8 +501,7 @@ export default function HodLayout() {
           </div>
         </header>
 
-        {/* Scrollable View Container */}
-        <main className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 pb-16">
+        <main className="flex-1 min-h-0 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 pb-16">
           <HodStreamContext.Provider value={hodStreamValue}>
             <Outlet key={deptInfo.isEnglishDept ? activeStream : 'default'} />
           </HodStreamContext.Provider>

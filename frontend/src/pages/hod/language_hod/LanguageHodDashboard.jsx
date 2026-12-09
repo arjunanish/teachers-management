@@ -32,7 +32,11 @@ const WEEK_DAYS = [
 export default function LanguageHodDashboard({
   initialDashboard = null,
   initialGovernance = [],
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
 }) {
+  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
   const { user } = useAuth();
   const { activeStream } = useHodStream();
@@ -444,23 +448,31 @@ export default function LanguageHodDashboard({
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleApproveTeacher(t.id)}
-                        className="px-2.5 py-1 rounded-lg bg-[#085447] hover:bg-[#064237] text-white font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      >
-                        <Check className="w-3 h-3" />
-                        <span>Approve</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleRejectTeacher(t.id)}
-                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
+                      {isReadOnlyMode ? (
+                        <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[10.5px]">
+                          Pending HOD Review
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleApproveTeacher(t.id)}
+                            className="px-2.5 py-1 rounded-lg bg-[#085447] hover:bg-[#064237] text-white font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>Approve</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleRejectTeacher(t.id)}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );
@@ -502,22 +514,30 @@ export default function LanguageHodDashboard({
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleCrossDeptAction(req.id, 'APPROVE')}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#085447] border border-emerald-200 font-bold text-[11px] cursor-pointer disabled:opacity-50"
-                      >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleCrossDeptAction(req.id, 'REJECT')}
-                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700 font-bold text-[11px] cursor-pointer disabled:opacity-50"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
+                      {isReadOnlyMode ? (
+                        <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-bold text-[10.5px]">
+                          Pending HOD Review
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleCrossDeptAction(req.id, 'APPROVE')}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#085447] border border-emerald-200 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleCrossDeptAction(req.id, 'REJECT')}
+                            className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );

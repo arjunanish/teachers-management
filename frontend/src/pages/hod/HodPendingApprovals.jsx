@@ -24,7 +24,15 @@ import {
 } from 'lucide-react';
 import { hodService } from '../../api/hodService';
 
-export default function HodPendingApprovals() {
+export default function HodPendingApprovals({
+  department = null,
+  isPrincipalView = false,
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+  onNavigateSection = null,
+}) {
+  const isPrincipalMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
 
   const [approvals, setApprovals] = useState([]);
@@ -63,7 +71,9 @@ export default function HodPendingApprovals() {
       let crossArr = [];
 
       try {
-        const leavesRes = await subjectTeacherService.getHodLeaveRequests('PENDING');
+        const leavesRes = isPrincipalMode
+          ? await subjectTeacherService.getPrincipalLeaveRequests('PENDING')
+          : await subjectTeacherService.getHodLeaveRequests('PENDING');
         leavesArr = Array.isArray(leavesRes) ? leavesRes : [];
         setLeaveRequests(leavesArr);
       } catch (err) {
@@ -121,16 +131,18 @@ export default function HodPendingApprovals() {
         }
       }
 
-      try {
-        const codeRes = await hodService.getDepartmentCode();
-        const codeVal =
-          typeof codeRes === 'string'
-            ? codeRes
-            : codeRes?.code || codeRes?.data?.code || codeRes?.department_code || '';
-        setDeptCode(codeVal);
-        setTempCode(codeVal);
-      } catch (err) {
-        console.warn('Failed to load department code:', err);
+      if (!isPrincipalMode) {
+        try {
+          const codeRes = await hodService.getDepartmentCode();
+          const codeVal =
+            typeof codeRes === 'string'
+              ? codeRes
+              : codeRes?.code || codeRes?.data?.code || codeRes?.department_code || '';
+          setDeptCode(codeVal);
+          setTempCode(codeVal);
+        } catch (err) {
+          console.warn('Failed to load department code:', err);
+        }
       }
     } finally {
       setLoading(false);
@@ -160,6 +172,16 @@ export default function HodPendingApprovals() {
     try {
       setActionLoadingId(`leave-${lr.id}`);
       setFeedback({ type: '', message: '' });
+      if (isPrincipalMode) {
+        await subjectTeacherService.principalReviewLeave(lr.id, 'APPROVED');
+        window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
+        setFeedback({
+          type: 'success',
+          message: `Approved leave request for ${lr.requester_name || 'faculty'}.`,
+        });
+        await fetchApprovalsAndCode();
+        return;
+      }
       await subjectTeacherService.hodReviewLeave(lr.id, 'APPROVED');
       window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
       navigate(`/hod/faculty/leave?leaveId=${lr.id}`);
@@ -167,6 +189,29 @@ export default function HodPendingApprovals() {
       setFeedback({
         type: 'error',
         message: err.response?.data?.detail || err.message || 'Failed to approve leave request.',
+      });
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const handleRejectLeave = async (lr) => {
+    try {
+      setActionLoadingId(`leave-${lr.id}`);
+      setFeedback({ type: '', message: '' });
+      if (isPrincipalMode) {
+        await subjectTeacherService.principalReviewLeave(lr.id, 'REJECTED');
+        window.dispatchEvent(new CustomEvent('pending-approvals-changed'));
+        setFeedback({
+          type: 'success',
+          message: `Rejected leave request for ${lr.requester_name || 'faculty'}.`,
+        });
+        await fetchApprovalsAndCode();
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.detail || err.message || 'Failed to reject leave request.',
       });
     } finally {
       setActionLoadingId(null);
@@ -302,7 +347,9 @@ export default function HodPendingApprovals() {
     {
       id: 'LEAVES',
       title: 'Faculty Leave Requests',
-      subtitle: 'Leave applications & period substitutions',
+      subtitle: isPrincipalMode
+        ? 'HOD-approved leaves awaiting Principal review'
+        : 'Leave applications & period substitutions',
       count: leaveRequests.length,
       icon: Calendar,
       badgeClass:
@@ -380,13 +427,15 @@ export default function HodPendingApprovals() {
             )}
           </h2>
           <p className="text-xs text-slate-400 font-medium mt-0.5">
-            Select a card below to view and action leave requests, cross-department requests, or faculty onboarding
+            {isPrincipalMode
+              ? 'Approve or reject HOD-approved faculty leaves. Faculty onboarding and cross-department requests are shown read-only (HOD action required).'
+              : 'Select a card below to view and action leave requests, cross-department requests, or faculty onboarding'}
           </p>
         </div>
 
-        {/* HOD CODE CONTROLLER */}
+        {/* HOD CODE CONTROLLER (Hidden in Principal View-Only mode) */}
         <div className="flex flex-wrap items-center gap-2.5">
-          {isEditingCode ? (
+          {!isPrincipalMode && (isEditingCode ? (
             <form onSubmit={handleSaveDeptCode} className="flex items-center gap-1.5">
               <div className="relative">
                 <input
@@ -452,7 +501,7 @@ export default function HodPendingApprovals() {
                 </button>
               )}
             </div>
-          )}
+          ))}
 
           <button
             onClick={fetchApprovalsAndCode}
@@ -550,18 +599,22 @@ export default function HodPendingApprovals() {
                 Faculty Leave Requests ({leaveRequests.length})
               </h4>
               <p className="text-xs text-slate-400 mt-0.5">
-                Approve directly or open Leave Management to edit substitutions and view leave details
+                {isPrincipalMode
+                  ? 'HOD-approved faculty leave applications awaiting final Principal approval'
+                  : 'Approve directly or open Leave Management to edit substitutions and view leave details'}
               </p>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => navigate('/hod/faculty/leave')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 hover:bg-teal-100 text-xs font-bold cursor-pointer"
-              >
-                <span>Go to Leave Management</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+              {!isPrincipalMode && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/hod/faculty/leave')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 hover:bg-teal-100 text-xs font-bold cursor-pointer"
+                >
+                  <span>Go to Leave Management</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedCard('NONE')}
@@ -606,7 +659,11 @@ export default function HodPendingApprovals() {
                     return (
                       <tr
                         key={`leave-req-${lr.id}`}
-                        onClick={() => navigate(`/hod/faculty/leave?leaveId=${lr.id}`)}
+                        onClick={() =>
+                          isPrincipalMode
+                            ? (typeof onNavigateSection === 'function' ? onNavigateSection('LEAVE_REQUEST') : null)
+                            : navigate(`/hod/faculty/leave?leaveId=${lr.id}`)
+                        }
                         className="hover:bg-teal-50/40 transition cursor-pointer"
                       >
                         <td className="py-3 px-4">
@@ -651,13 +708,25 @@ export default function HodPendingApprovals() {
                           className="py-3 px-4 text-right pr-4 space-x-2 whitespace-nowrap"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <button
-                            type="button"
-                            onClick={() => navigate(`/hod/faculty/leave?leaveId=${lr.id}`)}
-                            className="px-3 py-1.5 border border-teal-200 bg-teal-50 text-teal-900 hover:bg-teal-100 rounded-xl text-xs font-bold transition cursor-pointer"
-                          >
-                            Manage / Substitute
-                          </button>
+                          {!isPrincipalMode && (
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/hod/faculty/leave?leaveId=${lr.id}`)}
+                              className="px-3 py-1.5 border border-teal-200 bg-teal-50 text-teal-900 hover:bg-teal-100 rounded-xl text-xs font-bold transition cursor-pointer"
+                            >
+                              Manage / Substitute
+                            </button>
+                          )}
+                          {isPrincipalMode && (
+                            <button
+                              type="button"
+                              disabled={isProcessing}
+                              onClick={() => handleRejectLeave(lr)}
+                              className="px-3 py-1.5 border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-40"
+                            >
+                              Reject
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={isProcessing}
@@ -775,27 +844,35 @@ export default function HodPendingApprovals() {
                         </td>
                         <td className="py-3 px-4 text-slate-400 text-[11px]">{item.submitted_on || 'Recent'}</td>
                         <td className="py-3 px-4 text-right pr-4 space-x-2">
-                          <button
-                            type="button"
-                            disabled={isProcessing}
-                            onClick={() => handleActionCrossDept(item, 'REJECT')}
-                            className="px-3 py-1.5 border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-40"
-                          >
-                            Decline
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isProcessing}
-                            onClick={() => handleActionCrossDept(item, 'APPROVE')}
-                            className="px-3.5 py-1.5 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-40"
-                          >
-                            {isProcessing && <Loader2 className="w-3 h-3 animate-spin" />}
-                            <span>
-                              {item.type_key === 'CROSS_DEPT_SUBSTITUTION'
-                                ? 'Approve Substitution'
-                                : 'Approve Allocation'}
+                          {isPrincipalMode ? (
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
+                              Pending HOD Review
                             </span>
-                          </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isProcessing}
+                                onClick={() => handleActionCrossDept(item, 'REJECT')}
+                                className="px-3 py-1.5 border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-40"
+                              >
+                                Decline
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isProcessing}
+                                onClick={() => handleActionCrossDept(item, 'APPROVE')}
+                                className="px-3.5 py-1.5 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-40"
+                              >
+                                {isProcessing && <Loader2 className="w-3 h-3 animate-spin" />}
+                                <span>
+                                  {item.type_key === 'CROSS_DEPT_SUBSTITUTION'
+                                    ? 'Approve Substitution'
+                                    : 'Approve Allocation'}
+                                </span>
+                              </button>
+                            </>
+                          )}
                         </td>
                       </tr>
                     );
@@ -897,23 +974,31 @@ export default function HodPendingApprovals() {
                           {item.created_at ? new Date(item.created_at).toLocaleDateString() : 'Recent'}
                         </td>
                         <td className="py-3 px-4 text-right pr-4 space-x-2">
-                          <button
-                            type="button"
-                            disabled={isProcessing}
-                            onClick={() => handleReject(item)}
-                            className="px-3 py-1.5 border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-40"
-                          >
-                            Reject
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isProcessing}
-                            onClick={() => handleApprove(item)}
-                            className="px-3.5 py-1.5 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-40"
-                          >
-                            {isProcessing && <Loader2 className="w-3 h-3 animate-spin" />}
-                            <span>Approve & Activate</span>
-                          </button>
+                          {isPrincipalMode ? (
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
+                              Pending HOD Review
+                            </span>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isProcessing}
+                                onClick={() => handleReject(item)}
+                                className="px-3 py-1.5 border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-40"
+                              >
+                                Reject
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isProcessing}
+                                onClick={() => handleApprove(item)}
+                                className="px-3.5 py-1.5 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-40"
+                              >
+                                {isProcessing && <Loader2 className="w-3 h-3 animate-spin" />}
+                                <span>Approve & Activate</span>
+                              </button>
+                            </>
+                          )}
                         </td>
                       </tr>
                     );

@@ -85,7 +85,9 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         ).order_by('academic_class__year_number', 'semester_number', 'name')
 
         user_role = getattr(user, 'role', '')
-        if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
+        from common.utils import resolve_principal_scoped_department
+        scoped_p_dept = resolve_principal_scoped_department(user, request=self.request) if user_role in ('PRINCIPAL', 'ADMIN') else None
+        if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD' or scoped_p_dept:
             _, target_depts = get_hod_department_scope(user)
             if target_depts:
                 if any(
@@ -101,7 +103,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         course_param = self.request.query_params.get('course_id')
         if course_param and str(course_param).isdigit():
             qs = qs.filter(academic_class__course_id=int(course_param))
-        elif user_role == 'HOD':
+        elif user_role == 'HOD' or scoped_p_dept:
             _, _, header_course = resolve_hod_stream_context(user, request=self.request)
             if header_course:
                 qs = qs.filter(academic_class__course_id=header_course.id)
@@ -702,8 +704,10 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         if user_role in ['STUDENT', 'PARENT']:
             raise PermissionDenied("Students and parents cannot access HOD governance settings.")
 
+        from common.utils import resolve_principal_scoped_department
+        scoped_p_dept = resolve_principal_scoped_department(user, request=request) if user_role in ('PRINCIPAL', 'ADMIN') else None
         target_depts = []
-        if user_role == 'HOD':
+        if user_role == 'HOD' or scoped_p_dept:
             _, target_depts = get_hod_department_scope(user)
             if target_depts and any(
                 getattr(d, 'is_language_department', False)
@@ -717,7 +721,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
         for ay in years_qs:
             classes = AcademicClass.objects.filter(academic_year=ay, is_active=True)
-            if user_role == 'HOD':
+            if user_role == 'HOD' or scoped_p_dept:
                 if target_depts:
                     classes = classes.filter(course__department__in=target_depts)
                 else:
@@ -2283,7 +2287,8 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
 class DepartmentPapersView(APIView):
     """
     GET /api/v1/academics/department-papers/?department_id=<id>&semester=<sem>&stream=<MINOR_1|MINOR_2|MDC>
-    Returns strictly segregated papers for a given department, semester, and stream.
+    Returns strictly segregated papers for a given department, semester, and stream,
+    prioritizing the student's batch academic year when available.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -2292,6 +2297,8 @@ class DepartmentPapersView(APIView):
         sem_param = request.query_params.get('semester')
         raw_stream = request.query_params.get('stream', '')
         stream = raw_stream.upper().strip().replace(' ', '_')
+        req_ay_id = request.query_params.get('academic_year_id')
+        req_batch = request.query_params.get('batch')
 
         if not dept_id:
             return Response({"detail": "department_id is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -2304,14 +2311,30 @@ class DepartmentPapersView(APIView):
         if sem_param and str(sem_param).isdigit():
             sem_int = int(sem_param)
 
+        target_ay_id = int(req_ay_id) if (req_ay_id and str(req_ay_id).isdigit()) else None
+        if not target_ay_id and req_batch:
+            ay_obj = AcademicYear.objects.filter(name__iexact=str(req_batch).strip()).first()
+            if ay_obj:
+                target_ay_id = ay_obj.id
+
+        if not target_ay_id and getattr(request.user, 'role', '') == CustomUser.Role.STUDENT:
+            from students.models import StudentMaster
+            from students.views.student_portal import _resolve_student_batch_context
+            stu_obj = getattr(request.user, 'student_profile', None) or StudentMaster.objects.filter(user=request.user).first()
+            if stu_obj:
+                s_ctx = _resolve_student_batch_context(stu_obj, requested_sem=sem_int)
+                s_ac = s_ctx.get("target_ac") or s_ctx.get("academic_class")
+                if s_ac and s_ac.academic_year_id:
+                    target_ay_id = s_ac.academic_year_id
+
         if stream in ['MINOR_1', 'MINOR1', 'MINOR']:
             valid_types = [CourseBasketItem.PaperType.MINOR_1, 'MINOR 1', 'MINOR_1', CourseBasketItem.PaperType.MINOR, 'MINOR']
-            exclude_types = [CourseBasketItem.PaperType.MINOR_2, 'MINOR 2', 'MINOR_2', 'CORE', 'ELECTIVE', 'MDC', 'VAC', 'SEC', 'AEC', 'PRACTICAL', 'FOUNDATION']
+            exclude_types = [CourseBasketItem.PaperType.MINOR_2, 'MINOR 2', 'MINOR_2', 'CORE', 'ELECTIVE', 'MDC', 'MULTIDISCIPLINARY', 'MULTI', 'VAC', 'SEC', 'AEC', 'PRACTICAL', 'FOUNDATION']
         elif stream in ['MINOR_2', 'MINOR2']:
             valid_types = [CourseBasketItem.PaperType.MINOR_2, 'MINOR 2', 'MINOR_2']
-            exclude_types = [CourseBasketItem.PaperType.MINOR_1, 'MINOR 1', 'MINOR_1', CourseBasketItem.PaperType.MINOR, 'MINOR', 'CORE', 'ELECTIVE', 'MDC', 'VAC', 'SEC', 'AEC', 'PRACTICAL', 'FOUNDATION']
-        elif stream in ['MDC']:
-            valid_types = [CourseBasketItem.PaperType.MDC, 'MDC']
+            exclude_types = [CourseBasketItem.PaperType.MINOR_1, 'MINOR 1', 'MINOR_1', CourseBasketItem.PaperType.MINOR, 'MINOR', 'CORE', 'ELECTIVE', 'MDC', 'MULTIDISCIPLINARY', 'MULTI', 'VAC', 'SEC', 'AEC', 'PRACTICAL', 'FOUNDATION']
+        elif stream in ['MDC', 'MULTI', 'MULTIDISCIPLINARY']:
+            valid_types = [CourseBasketItem.PaperType.MDC, 'MDC', 'MULTIDISCIPLINARY', 'MULTI', 'Multi-Disciplinary']
             exclude_types = ['CORE', 'ELECTIVE', 'MINOR', 'MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'VAC', 'SEC', 'AEC', 'PRACTICAL', 'FOUNDATION']
         else:
             return Response(
@@ -2335,12 +2358,25 @@ class DepartmentPapersView(APIView):
             paper_type__in=valid_types
         ).exclude(
             paper_type__in=exclude_types
-        ).select_related('subject', 'course_basket')
+        ).select_related('subject', 'course_basket__academic_class__academic_year')
 
         if sem_int:
             items_qs = items_qs.filter(course_basket__semester_number=sem_int)
 
-        items_list = list(items_qs)
+        raw_items = list(items_qs)
+        if target_ay_id:
+            ay_matched = [
+                it for it in raw_items
+                if it.course_basket and it.course_basket.academic_class and it.course_basket.academic_class.academic_year_id == target_ay_id
+            ]
+            other_items = [
+                it for it in raw_items
+                if not (it.course_basket and it.course_basket.academic_class and it.course_basket.academic_class.academic_year_id == target_ay_id)
+            ]
+            items_list = ay_matched + other_items
+        else:
+            items_list = raw_items
+
         item_ids = [it.id for it in items_list]
         subject_ids = [it.subject_id for it in items_list if it.subject_id]
 
@@ -2350,11 +2386,13 @@ class DepartmentPapersView(APIView):
             active_assignments = TeacherAssignment.objects.filter(
                 Q(course_basket_item_id__in=item_ids) | Q(subject_id__in=subject_ids),
                 is_active=True
-            ).select_related('teacher__user')
+            ).filter(
+                Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
+            ).select_related('teacher__user', 'academic_class')
             for ta in active_assignments:
                 if ta.course_basket_item_id and ta.course_basket_item_id not in item_teacher_map:
                     item_teacher_map[ta.course_basket_item_id] = get_teacher_display_name(ta.teacher)
-                if ta.subject_id and ta.subject_id not in subject_teacher_map:
+                if ta.subject_id and (ta.subject_id not in subject_teacher_map or (target_ay_id and ta.academic_class and ta.academic_class.academic_year_id == target_ay_id)):
                     subject_teacher_map[ta.subject_id] = get_teacher_display_name(ta.teacher)
 
         papers = []

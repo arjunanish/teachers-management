@@ -545,3 +545,222 @@ def build_sem3_mdc_data(acad_class, student_dept, excluded_dept_terms, get_teach
     ] + list(extra_streams.values())
 
     return mdc_language_pool, ordered_streams, list(mdc_departments_map.values())
+
+
+def validate_parent_password_fields(data):
+    """
+    Validates optional parent_password and parent_confirm_password fields before saving.
+    Returns a dict of field errors if invalid, or an empty dict if valid.
+    """
+    parent_password = str(data.get('parent_password') or '').strip()
+    parent_confirm = str(data.get('parent_confirm_password') or '').strip()
+    errors = {}
+    if parent_password or parent_confirm:
+        if len(parent_password) < 6:
+            errors['parent_password'] = ['Parent password must be at least 6 characters long.']
+        elif parent_confirm and parent_password != parent_confirm:
+            errors['parent_confirm_password'] = ['Parent password and Confirm Parent Password do not match.']
+    return errors
+
+
+def sync_student_parent_account(student_master, data):
+    """
+    Creates or updates the linked PARENT CustomUser (hashed password via set_password),
+    ParentProfile, and ParentStudentLink for a StudentMaster record.
+    Never exposes raw passwords and rejects username collisions with non-PARENT accounts.
+    """
+    from rest_framework.exceptions import ValidationError
+    from accounts.models import CustomUser
+    from ..models import ParentProfile, ParentStudentLink
+
+    guardian_data = data.get('guardian') if isinstance(data.get('guardian'), dict) else {}
+
+    parent_username = str(
+        data.get('parent_username')
+        or guardian_data.get('username')
+        or ''
+    ).strip()
+    parent_password = str(data.get('parent_password') or '').strip()
+    parent_confirm = str(data.get('parent_confirm_password') or '').strip()
+
+    guardian_name = str(
+        data.get('guardian_name')
+        or guardian_data.get('name')
+        or getattr(student_master, 'father_name', '')
+        or getattr(student_master, 'mother_name', '')
+        or ''
+    ).strip()
+    guardian_email = str(
+        data.get('guardian_email')
+        or guardian_data.get('email')
+        or getattr(student_master, 'guardian_email', '')
+        or ''
+    ).strip().lower()
+    guardian_phone = str(
+        data.get('guardian_phone')
+        or data.get('guardian_mobile')
+        or guardian_data.get('phone')
+        or getattr(student_master, 'guardian_phone', '')
+        or ''
+    ).strip()
+    guardian_rel_raw = str(
+        data.get('guardian_relationship')
+        or guardian_data.get('relationship')
+        or getattr(student_master, 'guardian_relationship', '')
+        or 'Guardian'
+    ).strip()
+    rel_val = guardian_rel_raw.upper()
+    if rel_val not in ['FATHER', 'MOTHER', 'GUARDIAN']:
+        rel_val = 'GUARDIAN'
+
+    pw_errors = validate_parent_password_fields({
+        'parent_password': parent_password,
+        'parent_confirm_password': parent_confirm,
+    })
+    if pw_errors:
+        raise ValidationError(pw_errors)
+
+    existing_link = (
+        ParentStudentLink.objects.filter(student=student_master)
+        .select_related('parent__user')
+        .order_by('-is_primary_contact', 'id')
+        .first()
+    )
+
+    has_parent_payload = bool(
+        guardian_name or parent_username or parent_password or guardian_email or guardian_phone
+    )
+    if not existing_link and not has_parent_payload:
+        return None
+
+    name_source = guardian_name or 'Guardian'
+    parts = name_source.split(' ', 1)
+    g_first = parts[0]
+    g_last = parts[1] if len(parts) > 1 else ''
+    adm_slug = str(getattr(student_master, 'admission_number', '') or student_master.id).lower()
+    fallback_email = f"parent_{adm_slug}@chmm.edu"
+    resolved_email = guardian_email or fallback_email
+
+    if existing_link and existing_link.parent and existing_link.parent.user:
+        p_user = existing_link.parent.user
+        update_fields = []
+        if parent_username and parent_username.lower() != (p_user.username or '').lower():
+            if CustomUser.objects.filter(username__iexact=parent_username).exclude(pk=p_user.pk).exists():
+                raise ValidationError({
+                    'parent_username': [f"Username '{parent_username}' is already taken by another account."]
+                })
+            p_user.username = parent_username
+            update_fields.append('username')
+
+        if guardian_email and guardian_email.lower() != (p_user.email or '').lower():
+            if not CustomUser.objects.filter(email__iexact=guardian_email).exclude(pk=p_user.pk).exists():
+                p_user.email = guardian_email
+                update_fields.append('email')
+
+        if guardian_name:
+            if p_user.first_name != g_first:
+                p_user.first_name = g_first
+                update_fields.append('first_name')
+            if p_user.last_name != g_last:
+                p_user.last_name = g_last
+                update_fields.append('last_name')
+
+        if guardian_phone and getattr(p_user, 'phone_number', None) != guardian_phone:
+            p_user.phone_number = guardian_phone
+            update_fields.append('phone_number')
+
+        if not p_user.is_active:
+            p_user.is_active = True
+            update_fields.append('is_active')
+        if p_user.account_status != CustomUser.AccountStatus.ACTIVE:
+            p_user.account_status = CustomUser.AccountStatus.ACTIVE
+            update_fields.append('account_status')
+
+        if parent_password:
+            p_user.set_password(parent_password)
+            update_fields.append('password')
+
+        if update_fields:
+            p_user.save(update_fields=list(dict.fromkeys(update_fields)))
+
+        p_prof = existing_link.parent
+        if guardian_phone and p_prof.alternate_phone != guardian_phone:
+            p_prof.alternate_phone = guardian_phone
+            p_prof.save(update_fields=['alternate_phone'])
+
+        if existing_link.relationship_type != rel_val:
+            existing_link.relationship_type = rel_val
+            existing_link.save(update_fields=['relationship_type'])
+
+        return existing_link
+
+    # Create or link an existing PARENT account cleanly
+    candidate_username = parent_username or guardian_email or guardian_phone or f"parent_{adm_slug}"
+    p_user = None
+    if parent_username:
+        by_uname = CustomUser.objects.filter(username__iexact=parent_username).first()
+        if by_uname:
+            if by_uname.role != CustomUser.Role.PARENT:
+                raise ValidationError({
+                    'parent_username': [f"Username '{parent_username}' belongs to a non-parent account."]
+                })
+            p_user = by_uname
+
+    if not p_user and guardian_email:
+        by_email = CustomUser.objects.filter(email__iexact=guardian_email).first()
+        if by_email:
+            if by_email.role != CustomUser.Role.PARENT:
+                raise ValidationError({
+                    'guardian_email': [f"Email '{guardian_email}' is already linked to a non-parent account."]
+                })
+            p_user = by_email
+
+    if p_user:
+        if parent_password:
+            p_user.set_password(parent_password)
+        if guardian_phone and not p_user.phone_number:
+            p_user.phone_number = guardian_phone
+        p_user.is_active = True
+        p_user.account_status = CustomUser.AccountStatus.ACTIVE
+        p_user.save()
+    else:
+        final_username = candidate_username
+        if CustomUser.objects.filter(username__iexact=final_username).exists():
+            final_username = f"parent_{adm_slug}_{str(student_master.id)[:4]}"
+        final_email = resolved_email
+        if CustomUser.objects.filter(email__iexact=final_email).exists():
+            final_email = fallback_email
+
+        p_user = CustomUser.objects.create(
+            username=final_username,
+            email=final_email,
+            first_name=g_first,
+            last_name=g_last,
+            role=CustomUser.Role.PARENT,
+            account_status=CustomUser.AccountStatus.ACTIVE,
+            is_active=True,
+            phone_number=guardian_phone or None,
+        )
+        if parent_password:
+            p_user.set_password(parent_password)
+        else:
+            p_user.set_unusable_password()
+        p_user.save()
+
+    p_prof, _ = ParentProfile.objects.get_or_create(
+        user=p_user,
+        defaults={'alternate_phone': guardian_phone or ''},
+    )
+    if guardian_phone and not p_prof.alternate_phone:
+        p_prof.alternate_phone = guardian_phone
+        p_prof.save(update_fields=['alternate_phone'])
+
+    link, _ = ParentStudentLink.objects.update_or_create(
+        parent=p_prof,
+        student=student_master,
+        defaults={
+            'relationship_type': rel_val,
+            'is_primary_contact': True,
+        },
+    )
+    return link

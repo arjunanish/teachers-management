@@ -67,8 +67,11 @@ export const hodService = {
   // ==========================================
   // 3. Faculty & Workload Management
   // ==========================================
-  getFacultyProfiles: async (params = {}) => {
-    const res = await apiClient.get('/faculty/teachers/', { params });
+  getFacultyProfiles: async (params = {}, options = {}) => {
+    const res = await apiClient.get('/faculty/teachers/', {
+      params,
+      timeout: options.timeout ?? 30000,
+    });
     return res.data?.results || res.data || [];
   },
 
@@ -87,8 +90,11 @@ export const hodService = {
     return res.data;
   },
 
-  getFacultyDirectoryStats: async () => {
-    const res = await apiClient.get('/faculty/teachers/directory-stats/');
+  getFacultyDirectoryStats: async (params = {}, options = {}) => {
+    const res = await apiClient.get('/faculty/teachers/directory-stats/', {
+      params,
+      timeout: options.timeout ?? 30000,
+    });
     return res.data;
   },
 

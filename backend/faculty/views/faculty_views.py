@@ -48,7 +48,12 @@ from .leave_views import (
     build_teacher_timetable_schedule,
     expire_stale_leave_and_sub_notifications,
 )
-from ..serializers import TeacherProfileSerializer, TeacherAssignmentSerializer
+from ..serializers import (
+    TeacherProfileSerializer,
+    TeacherProfileListSerializer,
+    TeacherProfileCompactSerializer,
+    TeacherAssignmentSerializer,
+)
 from .utils import resolve_safe_hod_department, resolve_active_class_for_class_teacher
 
 
@@ -89,16 +94,19 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             dept = managed_depts[0] if managed_depts else resolve_safe_hod_department(user)
             target_depts = managed_depts if managed_depts else ([dept] if dept else [])
             if target_depts:
-                ensure_hod_teacher_profile(user, dept)
-                active_hod_user_ids = list(DepartmentHODAssignment.objects.filter(
-                    department__in=target_depts, is_active=True
-                ).values_list('hod_id', flat=True))
-
-                for hid in active_hod_user_ids:
-                    if hid != user.id:
-                        h_user = CustomUser.objects.filter(id=hid).first()
-                        if h_user:
-                            ensure_hod_teacher_profile(h_user, dept)
+                active_hod_user_ids = list(
+                    DepartmentHODAssignment.objects.filter(
+                        department__in=target_depts, is_active=True
+                    ).values_list('hod_id', flat=True)
+                )
+                hod_check_ids = list({user.id, *active_hod_user_ids})
+                existing_hod_tp_ids = set(
+                    TeacherProfile.objects.filter(user_id__in=hod_check_ids).values_list('user_id', flat=True)
+                )
+                missing_ids = [hid for hid in hod_check_ids if hid not in existing_hod_tp_ids]
+                if missing_ids:
+                    for h_user in CustomUser.objects.filter(id__in=missing_ids):
+                        ensure_hod_teacher_profile(h_user, dept)
 
                 return qs.filter(
                     Q(department__in=target_depts) | Q(user=user) | Q(user_id__in=active_hod_user_ids)
@@ -107,17 +115,23 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             return qs.filter(user=user, is_active=True)
 
         if any(r in user_role for r in ['ADMIN', 'PRINCIPAL']) or user.is_staff or user.is_superuser:
-            dept_id = self.request.query_params.get('department')
+            from common.utils import resolve_principal_scoped_department
+            scoped_dept = resolve_principal_scoped_department(user, request=self.request)
+            dept_id = self.request.query_params.get('department') or (scoped_dept.id if scoped_dept else None)
             if dept_id:
-                active_assign = DepartmentHODAssignment.objects.filter(
-                    department_id=dept_id, is_active=True
-                ).select_related('hod', 'department').first()
-                if active_assign and active_assign.hod:
-                    ensure_hod_teacher_profile(active_assign.hod, active_assign.department)
-
-                active_hod_user_ids = list(DepartmentHODAssignment.objects.filter(
-                    department_id=dept_id, is_active=True
-                ).values_list('hod_id', flat=True))
+                active_assigns = list(
+                    DepartmentHODAssignment.objects.filter(
+                        department_id=dept_id, is_active=True
+                    ).select_related('hod', 'department')
+                )
+                active_hod_user_ids = [a.hod_id for a in active_assigns if a.hod_id]
+                if active_hod_user_ids:
+                    existing_hod_tp_ids = set(
+                        TeacherProfile.objects.filter(user_id__in=active_hod_user_ids).values_list('user_id', flat=True)
+                    )
+                    for a in active_assigns:
+                        if a.hod_id and a.hod_id not in existing_hod_tp_ids and a.hod:
+                            ensure_hod_teacher_profile(a.hod, a.department)
                 qs = qs.filter(Q(department_id=dept_id) | Q(user_id__in=active_hod_user_ids))
             return qs.filter(is_active=True)
 
@@ -126,20 +140,214 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
 
         return TeacherProfile.objects.none()
 
+    def get_serializer_class(self):
+        if self.action == 'list':
+            compact_flag = str(self.request.query_params.get('compact') or '').strip().lower()
+            if compact_flag in ('1', 'true', 'yes'):
+                return TeacherProfileCompactSerializer
+            return TeacherProfileListSerializer
+        return TeacherProfileSerializer
+
+    def _prefetch_directory_profiles(self, profiles, request):
+        """
+        Pre-populates primary classes, active subject assignments, timetable slot
+        counts, and weekly working hours onto TeacherProfile instances in bulk
+        queries so directory listing avoids N+1 database round-trips.
+        """
+        if not profiles:
+            return
+
+        from datetime import timedelta
+        from academics.models import AcademicClass
+        from attendance.models import AttendanceSession
+        from timetable.models import TimetableSlot
+        from .leave_views import (
+            _compute_period_duration_hours,
+            _extract_academic_context_params,
+            assignment_matches_academic_context,
+            compute_teacher_working_hours,
+            slot_matches_academic_context,
+        )
+        from ..models import ApprovalStatusChoices, FacultyLeaveSubstitution
+
+        profile_ids = [tp.id for tp in profiles]
+        ay_id, yr_num, sem_num = _extract_academic_context_params(request)
+
+        # 1. Bulk load primary Class Teacher classes
+        primary_cls_map = {pid: [] for pid in profile_ids}
+        for ac in AcademicClass.objects.filter(
+            class_teacher_id__in=profile_ids,
+            is_active=True,
+        ).select_related('course', 'academic_year'):
+            if ac.class_teacher_id in primary_cls_map:
+                primary_cls_map[ac.class_teacher_id].append(ac)
+
+        # 2. Bulk load active TeacherAssignments matching context
+        assign_map = {pid: [] for pid in profile_ids}
+        assign_seen = {pid: set() for pid in profile_ids}
+        raw_assignments = (
+            TeacherAssignment.objects.filter(
+                teacher_id__in=profile_ids,
+                is_active=True,
+            )
+            .filter(
+                Q(approval_status__in=['APPROVED', 'ACTIVE'])
+                | Q(approval_status__isnull=True)
+                | Q(approval_status='')
+            )
+            .select_related(
+                'subject',
+                'academic_class__course',
+                'academic_class__academic_year',
+                'course_basket_item__course_basket',
+            )
+            .order_by('id')
+        )
+        for a in raw_assignments:
+            if not assignment_matches_academic_context(
+                a, academic_year_id=ay_id, year_number=yr_num, semester=sem_num
+            ):
+                continue
+            key = (a.subject_id, a.academic_class_id)
+            if key in assign_seen[a.teacher_id]:
+                continue
+            assign_seen[a.teacher_id].add(key)
+            assign_map[a.teacher_id].append(a)
+
+        # 3. Bulk load active TimetableSlots for slot counts & base weekly hours
+        slot_counts_map = {pid: {"by_assignment": {}, "by_class": {}} for pid in profile_ids}
+        base_hours_map = {pid: {"periods": 0, "hours": 0.0, "seen": set()} for pid in profile_ids}
+        slots_qs = (
+            TimetableSlot.objects.filter(
+                is_active=True,
+                teacher_assignment__teacher_id__in=profile_ids,
+                teacher_assignment__is_active=True,
+            )
+            .exclude(teacher_assignment__approval_status='REJECTED')
+            .select_related(
+                'period',
+                'academic_class',
+                'teacher_assignment__academic_class',
+                'teacher_assignment__subject',
+                'teacher_assignment__course_basket_item__course_basket',
+                'course_basket_item__course_basket',
+            )
+        )
+        for slot in slots_qs:
+            tid = slot.teacher_assignment.teacher_id
+            if tid not in slot_counts_map:
+                continue
+            if not slot_matches_academic_context(
+                slot, academic_year_id=ay_id, year_number=yr_num, semester=sem_num
+            ):
+                continue
+            cell_key = (slot.period_id, slot.academic_class_id)
+            bh = base_hours_map[tid]
+            if cell_key in bh["seen"]:
+                continue
+            bh["seen"].add(cell_key)
+            bh["periods"] += 1
+            bh["hours"] += _compute_period_duration_hours(slot.period)
+
+            sc = slot_counts_map[tid]
+            if slot.teacher_assignment_id:
+                sc["by_assignment"][slot.teacher_assignment_id] = sc["by_assignment"].get(slot.teacher_assignment_id, 0) + 1
+            if slot.academic_class_id:
+                sc["by_class"][slot.academic_class_id] = sc["by_class"].get(slot.academic_class_id, 0) + 1
+
+        # 4. Identify teachers with active weekly substitutions so only those compute dynamic overrides
+        ref_date = timezone.localdate()
+        week_start = ref_date - timedelta(days=ref_date.weekday())
+        week_end = week_start + timedelta(days=6)
+        teachers_with_subs = set(
+            FacultyLeaveSubstitution.objects.filter(
+                substitute_teacher_id__in=profile_ids,
+                leave_request__hod_status=ApprovalStatusChoices.APPROVED,
+                date__gte=week_start,
+                date__lte=week_end,
+            )
+            .exclude(leave_request__principal_status=ApprovalStatusChoices.REJECTED)
+            .values_list('substitute_teacher_id', flat=True)
+        )
+        teachers_with_subs |= set(
+            AttendanceSession.objects.filter(
+                session_type=AttendanceSession.SessionType.SUBJECT_LECTURE,
+                session_date__gte=week_start,
+                session_date__lte=week_end,
+                substitute_teacher_id__in=profile_ids,
+            ).values_list('substitute_teacher_id', flat=True)
+        )
+        teachers_with_subs |= set(
+            TimetableSlot.objects.filter(
+                is_active=True,
+                substitute_teacher_id__in=profile_ids,
+            ).values_list('substitute_teacher_id', flat=True)
+        )
+
+        for tp in profiles:
+            tp._cached_primary_classes = primary_cls_map.get(tp.id, [])
+            tp._cached_active_assignments = assign_map.get(tp.id, [])
+            tp._cached_slot_counts = slot_counts_map.get(tp.id, {"by_assignment": {}, "by_class": {}})
+            if tp.id in teachers_with_subs:
+                tp._cached_working_hours = compute_teacher_working_hours(
+                    tp, target_date=ref_date, academic_year_id=ay_id, year_number=yr_num, semester=sem_num
+                )
+            else:
+                bh = base_hours_map[tp.id]
+                hrs = round(bh["hours"], 2)
+                tp._cached_working_hours = {
+                    "base_weekly_periods": bh["periods"],
+                    "base_weekly_hours": hrs,
+                    "weekly_substituted_periods": 0,
+                    "weekly_substituted_hours": 0.0,
+                    "substituted_periods": 0,
+                    "substituted_hours": 0.0,
+                    "total_weekly_periods": bh["periods"],
+                    "total_weekly_hours": hrs,
+                    "week_start": week_start.isoformat(),
+                    "week_end": week_end.isoformat(),
+                }
+
     def list(self, request, *args, **kwargs):
         self._enforce_staff_role(request, allow_teacher=True)
-        return super().list(request, *args, **kwargs)
+        compact_flag = str(request.query_params.get('compact') or '').strip().lower()
+        is_compact = compact_flag in ('1', 'true', 'yes')
+
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            items = list(page)
+            if not is_compact:
+                self._prefetch_directory_profiles(items, request)
+            serializer = self.get_serializer(items, many=True)
+            return self.get_paginated_response(serializer.data)
+
+        items = list(queryset)
+        if not is_compact:
+            self._prefetch_directory_profiles(items, request)
+        serializer = self.get_serializer(items, many=True)
+        return Response(serializer.data)
 
     @action(detail=False, methods=['get'], url_path='directory-stats')
     def directory_stats(self, request):
         self._enforce_staff_role(request, allow_teacher=False)
+        from django.db.models import Count
         qs = self.get_queryset()
-        total_faculty = qs.count()
-        active_profiles = qs.filter(is_active=True).count()
-        pending_review = qs.filter(
-            Q(qualification__isnull=True) | Q(qualification="") |
-            Q(specialization__isnull=True) | Q(specialization="")
-        ).count()
+        agg = qs.aggregate(
+            total_faculty=Count('id', distinct=True),
+            active_profiles=Count('id', filter=Q(is_active=True), distinct=True),
+            pending_review=Count(
+                'id',
+                filter=(
+                    Q(qualification__isnull=True) | Q(qualification="") |
+                    Q(specialization__isnull=True) | Q(specialization="")
+                ),
+                distinct=True,
+            ),
+        )
+        total_faculty = agg['total_faculty'] or 0
+        active_profiles = agg['active_profiles'] or 0
+        pending_review = agg['pending_review'] or 0
         completion_pct = round((active_profiles / total_faculty * 100), 1) if total_faculty > 0 else 100
         return Response({
             "total_faculty": total_faculty,
@@ -230,7 +438,9 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         instance = self._get_scoped_teacher_or_raise(request, kwargs.get('pk'))
         user = request.user
         role = str(getattr(user, 'role', '') or '').upper()
-        if role not in ['ADMIN', 'PRINCIPAL', 'HOD'] and instance.user_id != user.id:
+        if role == 'PRINCIPAL':
+            raise exceptions.PermissionDenied("Principals have view-only access and cannot edit faculty profiles.")
+        if role not in ['ADMIN', 'HOD'] and instance.user_id != user.id:
             raise exceptions.PermissionDenied("You do not have permission to modify this faculty profile.")
         portal_mode = (request.data.get('portal_mode') or request.headers.get('X-Portal-Mode') or '').strip().upper()
         if instance.user_id == user.id and role == 'HOD' and portal_mode != 'FACULTY':
@@ -244,7 +454,9 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         instance = serializer.instance
         user = self.request.user
         role = str(getattr(user, 'role', '') or '').upper()
-        if role not in ['ADMIN', 'PRINCIPAL', 'HOD'] and instance.user_id != user.id:
+        if role == 'PRINCIPAL':
+            raise exceptions.PermissionDenied("Principals have view-only access and cannot edit faculty profiles.")
+        if role not in ['ADMIN', 'HOD'] and instance.user_id != user.id:
             raise exceptions.PermissionDenied("You do not have permission to modify this faculty profile.")
         self._enforce_profile_access(self.request, instance)
         serializer.save()
@@ -273,10 +485,21 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
             .order_by('id')
         )
 
+        from faculty.views.leave_views import (
+            _extract_academic_context_params,
+            assignment_matches_academic_context,
+            slot_matches_academic_context,
+        )
+        ay_id_ctx, yr_num_ctx, sem_num_ctx = _extract_academic_context_params(request)
+
         # Deduplicate assignments by (subject_id, academic_class_id)
         assignments = []
         seen_ta_keys = set()
         for a in raw_assignments:
+            if not assignment_matches_academic_context(
+                a, academic_year_id=ay_id_ctx, year_number=yr_num_ctx, semester=sem_num_ctx
+            ):
+                continue
             key = (a.subject_id, a.academic_class_id)
             if key in seen_ta_keys:
                 continue
@@ -285,12 +508,22 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
 
         month_param = request.query_params.get('month')
         year_param = request.query_params.get('year')
-        wh = compute_teacher_working_hours(teacher)
+        wh = compute_teacher_working_hours(
+            teacher,
+            academic_year_id=ay_id_ctx,
+            year_number=yr_num_ctx,
+            semester=sem_num_ctx,
+        )
         leave_summary = compute_teacher_leave_summary(teacher)
         monthly_workload = compute_teacher_monthly_workload_and_leave(
             teacher, month_param=month_param, year_param=year_param
         )
-        timetable_schedule = build_teacher_timetable_schedule(teacher)
+        timetable_schedule = build_teacher_timetable_schedule(
+            teacher,
+            academic_year_id=ay_id_ctx,
+            year_number=yr_num_ctx,
+            semester=sem_num_ctx,
+        )
 
         # Count real deduplicated scheduled weekly periods per assignment, class, subject, and paper type
         regular_slots = list(
@@ -320,6 +553,10 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         semester_nums = set()
 
         for slot in regular_slots:
+            if not slot_matches_academic_context(
+                slot, academic_year_id=ay_id_ctx, year_number=yr_num_ctx, semester=sem_num_ctx
+            ):
+                continue
             cell_key = (slot.period_id, slot.academic_class_id)
             if cell_key in seen_cells:
                 continue
@@ -1701,6 +1938,8 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='approve')
     def approve_assignment(self, request, pk=None):
+        if getattr(request.user, 'role', '') == CustomUser.Role.PRINCIPAL:
+            raise exceptions.PermissionDenied("Principals cannot approve or reject HOD-level subject allocations.")
         assignment = self.get_object()
         action_val = str(request.data.get('action', '')).upper()
         if action_val not in ['APPROVE', 'REJECT']:
@@ -1753,13 +1992,31 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], permission_classes=[IsAuthenticated])
     def my_assignments(self, request):
-        user_assignments = self.get_queryset().filter(
+        from common.utils import is_semester_enabled_by_admin
+        raw_assignments = self.get_queryset().filter(
             teacher__user=request.user,
             is_active=True,
         ).filter(
             Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
-        )
-        serializer = self.get_serializer(user_assignments, many=True)
+        ).select_related('academic_class__academic_year', 'subject', 'course_basket_item__course_basket')
+
+        visible_assignments = []
+        for assign in raw_assignments:
+            ac = assign.academic_class
+            if not ac or not getattr(ac, 'is_active', True):
+                continue
+            if getattr(ac, 'academic_year', None) and getattr(ac.academic_year, 'is_archived', False):
+                continue
+            sem_num = (
+                (assign.course_basket_item.course_basket.semester_number if assign.course_basket_item and assign.course_basket_item.course_basket_id else None)
+                or getattr(assign.subject, 'semester_number', None)
+                or (ac.year_number * 2 - 1 if ac.year_number else 1)
+            )
+            if not is_semester_enabled_by_admin(ac, int(sem_num), role_key='SUBJECT_TEACHER'):
+                continue
+            visible_assignments.append(assign)
+
+        serializer = self.get_serializer(visible_assignments, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'], url_path='my-subject-classes', permission_classes=[IsAuthenticated])
@@ -1777,13 +2034,26 @@ class TeacherAssignmentViewSet(viewsets.ModelViewSet):
             Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
         ).select_related(
             'academic_class__course',
+            'academic_class__academic_year',
             'subject',
-            'course_basket_item'
+            'course_basket_item__course_basket'
         ).order_by('academic_class__year_number', 'subject__code')
 
         cards = []
-        from common.utils import get_assignment_target_students_queryset
+        from common.utils import get_assignment_target_students_queryset, is_semester_enabled_by_admin
         for assign in assignments:
+            ac = assign.academic_class
+            if not ac or not getattr(ac, 'is_active', True):
+                continue
+            if getattr(ac, 'academic_year', None) and getattr(ac.academic_year, 'is_archived', False):
+                continue
+            sem_num = (
+                (assign.course_basket_item.course_basket.semester_number if assign.course_basket_item and assign.course_basket_item.course_basket_id else None)
+                or getattr(assign.subject, 'semester_number', None)
+                or (ac.year_number * 2 - 1 if ac.year_number else 1)
+            )
+            if not is_semester_enabled_by_admin(ac, int(sem_num), role_key='SUBJECT_TEACHER'):
+                continue
             count = get_assignment_target_students_queryset(assign).count()
 
             sessions_count = AttendanceSession.objects.filter(assignment=assign).count()
@@ -2323,19 +2593,10 @@ class TeacherDashboardSummaryView(APIView):
             Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
         ).select_related('academic_class__course', 'subject', 'course_basket_item')
 
+        from common.utils import get_assignment_target_students_queryset
         subject_classes = []
         for assign in assignments:
-            if assign.course_basket_item_id:
-                enrolled_count = StudentSubjectEnrollment.objects.filter(
-                    course_basket_item=assign.course_basket_item,
-                    status=StudentSubjectEnrollment.Status.REGISTERED,
-                    student_academic_enrollment__status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
-                ).count()
-            else:
-                enrolled_count = StudentAcademicEnrollment.objects.filter(
-                    academic_class=assign.academic_class,
-                    status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
-                ).count()
+            enrolled_count = get_assignment_target_students_queryset(assign).count()
 
             sessions_count = AttendanceSession.objects.filter(assignment=assign).count()
 

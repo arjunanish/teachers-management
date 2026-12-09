@@ -5,26 +5,64 @@ Single source of truth for HOD Department Resolution and Object-Level Scoping.
 """
 from rest_framework.exceptions import PermissionDenied
 from academics.models import Department, DepartmentHODAssignment
+from .middleware import get_current_request
 
 
-def get_active_hod_department(user, raise_exception=True):
+def resolve_principal_scoped_department(user, request=None):
     """
-    Returns the active Department instance for the given HOD user.
-    Authoritative Source: DepartmentHODAssignment where is_active=True.
-    
-    Rules:
-    1. User must be authenticated.
-    2. User role must be 'HOD'.
-    3. User account_status must be 'ACTIVE'.
-    4. There must exist an active DepartmentHODAssignment record.
-    5. Never silently fall back to request.user.department or Department.objects.first().
+    When an active PRINCIPAL or ADMIN drills into a specific department on the portal,
+    resolves that active Department strictly from X-Department-Id header or department_id param.
+    Never applies to HOD, TEACHER, STUDENT, or PARENT users.
+    """
+    if not user or not getattr(user, 'is_authenticated', False):
+        return None
+    role = str(getattr(user, 'role', '') or '').upper()
+    if role not in ('PRINCIPAL', 'ADMIN') and not getattr(user, 'is_superuser', False):
+        return None
+    if getattr(user, 'account_status', 'ACTIVE') != 'ACTIVE':
+        return None
+
+    req = request or get_current_request()
+    if not req:
+        return None
+
+    raw_id = None
+    if hasattr(req, 'headers'):
+        raw_id = req.headers.get('X-Department-Id') or req.headers.get('x-department-id')
+    if not raw_id and hasattr(req, 'META'):
+        raw_id = req.META.get('HTTP_X_DEPARTMENT_ID')
+    if not raw_id and hasattr(req, 'query_params'):
+        raw_id = req.query_params.get('department_id') or req.query_params.get('dept_id')
+    if not raw_id and hasattr(req, 'GET'):
+        raw_id = req.GET.get('department_id') or req.GET.get('dept_id')
+    if not raw_id and hasattr(req, 'data') and isinstance(req.data, dict):
+        raw_id = req.data.get('department_id')
+
+    if raw_id and str(raw_id).strip().isdigit():
+        return Department.objects.filter(id=int(str(raw_id).strip()), is_active=True).first()
+    return None
+
+
+def get_active_hod_department(user, raise_exception=True, request=None):
+    """
+    Returns the active Department instance for the given HOD user (or Principal scoped via X-Department-Id).
+    Authoritative Source for HOD: DepartmentHODAssignment where is_active=True.
     """
     if not user or not user.is_authenticated:
         if raise_exception:
             raise PermissionDenied("Authentication credentials were not provided.")
         return None
 
-    if getattr(user, 'role', None) != 'HOD':
+    role = getattr(user, 'role', None)
+    if role in ('PRINCIPAL', 'ADMIN') or getattr(user, 'is_superuser', False):
+        scoped = resolve_principal_scoped_department(user, request=request)
+        if scoped:
+            return scoped
+        if raise_exception:
+            raise PermissionDenied("Target department could not be resolved for Principal oversight.")
+        return None
+
+    if role != 'HOD':
         if raise_exception:
             raise PermissionDenied("User does not have HOD role privileges.")
         return None
@@ -48,17 +86,26 @@ def get_active_hod_department(user, raise_exception=True):
     return assignment.department
 
 
-def get_hod_managed_departments(user, raise_exception=False):
+def get_hod_managed_departments(user, raise_exception=False, request=None):
     """
-    Returns all active Department instances actively managed by an HOD user.
-    Supports both single-department HODs and English HODs linked across multiple streams.
+    Returns all active Department instances actively managed by an HOD user,
+    or the clicked Department when a Principal/Admin is scoped via X-Department-Id.
     """
     if not user or not getattr(user, 'is_authenticated', False):
         if raise_exception:
             raise PermissionDenied("Authentication credentials were not provided.")
         return []
 
-    if getattr(user, 'role', None) != 'HOD' or getattr(user, 'account_status', None) != 'ACTIVE':
+    role = getattr(user, 'role', None)
+    if role in ('PRINCIPAL', 'ADMIN') or getattr(user, 'is_superuser', False):
+        scoped = resolve_principal_scoped_department(user, request=request)
+        if scoped:
+            return [scoped]
+        if raise_exception:
+            raise PermissionDenied("Target department could not be resolved for Principal oversight.")
+        return []
+
+    if role != 'HOD' or getattr(user, 'account_status', None) != 'ACTIVE':
         if raise_exception:
             raise PermissionDenied("Active HOD privileges required.")
         return []
@@ -333,6 +380,13 @@ def get_assignment_target_students_queryset(assignment):
             ).distinct().order_by('roll_number')
         return cohort_qs.distinct().order_by('roll_number')
 
+    valid_statuses = [
+        StudentSubjectEnrollment.Status.REGISTERED,
+        'ENROLLED',
+        'APPROVED',
+    ]
+    cross_cohort_keywords = ('MINOR', 'MDC', 'MULTI', 'SECOND_LANG', 'LANGUAGE', 'AEC')
+
     if assignment.course_basket_item_id:
         reg_q = Q(subject_registrations__course_basket_item_id=assignment.course_basket_item_id)
         if assignment.subject_id:
@@ -345,18 +399,54 @@ def get_assignment_target_students_queryset(assignment):
 
         qs = base_enr.filter(
             reg_q,
-            subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED,
+            subject_registrations__status__in=valid_statuses,
         )
         # Keep non-outward home CORE/PRACTICAL/ELECTIVE/FOUNDATION items scoped to offering class unless common/shared
         paper_type = str(getattr(item, 'paper_type', '') or '').upper().strip()
         is_cross_cohort = (
             bool(getattr(item, 'is_common_subject', False))
             or bool(getattr(assignment, 'is_sharing', False))
-            or any(k in paper_type for k in ('MINOR', 'MDC', 'MULTI', 'SECOND_LANG', 'LANGUAGE', 'AEC'))
+            or any(k in paper_type for k in cross_cohort_keywords)
         )
         if not is_cross_cohort:
             qs = qs.filter(academic_class_id=assignment.academic_class_id)
         return qs.distinct().order_by('roll_number')
+
+    if assignment.subject_id:
+        from academics.models import CourseBasketItem
+        item_qs = CourseBasketItem.objects.filter(
+            subject_id=assignment.subject_id,
+            is_active=True,
+        )
+        if ay_id:
+            item_qs = item_qs.filter(course_basket__academic_class__academic_year_id=ay_id)
+        if sem_num:
+            item_qs = item_qs.filter(course_basket__semester_number=sem_num)
+
+        matching_items = list(item_qs.values('paper_type', 'is_common_subject'))
+        if not matching_items:
+            matching_items = list(
+                CourseBasketItem.objects.filter(
+                    subject_id=assignment.subject_id,
+                    is_active=True,
+                ).values('paper_type', 'is_common_subject')
+            )
+
+        is_cross_cohort = bool(getattr(assignment, 'is_sharing', False)) or any(
+            bool(mi.get('is_common_subject'))
+            or any(k in str(mi.get('paper_type') or '').upper().strip() for k in cross_cohort_keywords)
+            for mi in matching_items
+        )
+        if is_cross_cohort:
+            subj_q = Q(subject_registrations__course_basket_item__subject_id=assignment.subject_id)
+            if ay_id:
+                subj_q &= Q(academic_class__academic_year_id=ay_id)
+            if sem_num:
+                subj_q &= Q(subject_registrations__course_basket_item__course_basket__semester_number=sem_num)
+            return base_enr.filter(
+                subj_q,
+                subject_registrations__status__in=valid_statuses,
+            ).distinct().order_by('roll_number')
 
     return base_enr.filter(academic_class_id=assignment.academic_class_id).order_by('roll_number')
 

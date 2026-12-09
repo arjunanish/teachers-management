@@ -4,6 +4,7 @@ import {
   UserCheck,
   RefreshCw,
   Plus,
+  Edit2,
   Trash2,
   X,
   Globe,
@@ -16,6 +17,10 @@ import {
 } from 'lucide-react';
 import { principalService } from '../../api/principalService';
 import DepartmentHubCards from '../../components/principal/DepartmentHubCards';
+import PrincipalHodScopeProvider from '../../components/principal/dept/PrincipalHodScopeProvider';
+import DeptFacultySection from '../../components/principal/dept/DeptFacultySection';
+import DeptStudentsSection from '../../components/principal/dept/DeptStudentsSection';
+import DeptHubSectionView from '../../components/principal/dept/DeptHubSectionView';
 
 export default function PrincipalDepartments() {
   const [hodRoster, setHodRoster] = useState([]);
@@ -56,6 +61,24 @@ export default function PrincipalDepartments() {
   const [assignNewLang, setAssignNewLang] = useState({ name: '', code: '' });
   const [assignLoading, setAssignLoading] = useState(false);
   const [assignError, setAssignError] = useState('');
+
+  // Edit Department Modal
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [editForm, setEditForm] = useState({
+    department_id: '',
+    name: '',
+    code: '',
+    department_type: 'STANDARD',
+    hod_user_id: '',
+    current_hod_label: '',
+  });
+  const [editLoading, setEditLoading] = useState(false);
+  const [editError, setEditError] = useState('');
+
+  // Delete Department Confirmation Modal
+  const [deleteConfirmDept, setDeleteConfirmDept] = useState(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const classifyDeptKind = (dept) => {
     if (dept?.is_english_department) return 'ENGLISH';
@@ -200,6 +223,87 @@ export default function PrincipalDepartments() {
       setModalError(err?.response?.data?.detail || 'Failed to create department.');
     } finally {
       setModalLoading(false);
+    }
+  };
+
+  const handleOpenEditModal = (card) => {
+    setEditError('');
+    setEditForm({
+      department_id: String(card.department_id),
+      name: card.department_name || '',
+      code: card.department_code || '',
+      department_type:
+        card.kind === 'ENGLISH'
+          ? 'ENGLISH'
+          : card.kind === 'OTHER_LANGUAGE'
+          ? 'SECOND_LANGUAGE'
+          : 'STANDARD',
+      hod_user_id: card.hod?.id ? String(card.hod.id) : '',
+      current_hod_label: card.hod ? `${card.hod.full_name || card.hod.username} (${card.hod.email || 'HOD'})` : '',
+    });
+    setShowEditModal(true);
+  };
+
+  const handleSubmitEditDepartment = async (e) => {
+    e.preventDefault();
+    setEditError('');
+    if (!editForm.name.trim() || !editForm.code.trim()) {
+      setEditError('Department Name and Code are required.');
+      return;
+    }
+
+    try {
+      setEditLoading(true);
+      const res = await principalService.updateDepartment(editForm.department_id, {
+        name: editForm.name.trim(),
+        code: editForm.code.trim().toUpperCase(),
+        department_type: editForm.department_type,
+        is_language_department: editForm.department_type !== 'STANDARD',
+        hod_user_id: editForm.hod_user_id || null,
+      });
+      setShowEditModal(false);
+      setFeedback({
+        type: 'success',
+        message: res?.message || `Department '${editForm.name.trim()}' updated successfully.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setEditError(
+        err?.response?.data?.detail ||
+          err?.response?.data?.error ||
+          'Failed to update department.'
+      );
+    } finally {
+      setEditLoading(false);
+    }
+  };
+
+  const handleOpenDeleteModal = (card) => {
+    setDeleteError('');
+    setDeleteConfirmDept(card);
+  };
+
+  const handleConfirmDeleteDepartment = async () => {
+    if (!deleteConfirmDept) return;
+    setDeleteError('');
+    try {
+      setDeleteLoading(true);
+      const res = await principalService.deleteDepartment(deleteConfirmDept.department_id);
+      const deletedName = deleteConfirmDept.department_name;
+      setDeleteConfirmDept(null);
+      setFeedback({
+        type: 'success',
+        message: res?.message || `Department '${deletedName}' deleted successfully.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setDeleteError(
+        err?.response?.data?.detail ||
+          err?.response?.data?.error ||
+          'Cannot delete department because linked records exist.'
+      );
+    } finally {
+      setDeleteLoading(false);
     }
   };
 
@@ -350,15 +454,37 @@ export default function PrincipalDepartments() {
 
   if (activeDepartment) {
     return (
-      <DepartmentHubCards
-        department={activeDepartment}
-        activeSection={activeDeptSection}
-        onSelectSection={(sectionKey) => setActiveDeptSection(sectionKey)}
-        onBackToDepartments={() => {
-          setActiveDepartment(null);
-          setActiveDeptSection(null);
-        }}
-      />
+      <PrincipalHodScopeProvider department={activeDepartment}>
+        {activeDeptSection === 'FACULTY' ? (
+          <DeptFacultySection
+            department={activeDepartment}
+            onBackToHub={() => setActiveDeptSection(null)}
+          />
+        ) : activeDeptSection === 'STUDENTS' ? (
+          <DeptStudentsSection
+            department={activeDepartment}
+            onBackToHub={() => setActiveDeptSection(null)}
+          />
+        ) : activeDeptSection ? (
+          <DeptHubSectionView
+            key={`${activeDepartment.department_id}-${activeDeptSection}`}
+            sectionKey={activeDeptSection}
+            department={activeDepartment}
+            onBackToHub={() => setActiveDeptSection(null)}
+            onNavigateSection={(sectionKey) => setActiveDeptSection(sectionKey)}
+          />
+        ) : (
+          <DepartmentHubCards
+            department={activeDepartment}
+            activeSection={activeDeptSection}
+            onSelectSection={(sectionKey) => setActiveDeptSection(sectionKey)}
+            onBackToDepartments={() => {
+              setActiveDepartment(null);
+              setActiveDeptSection(null);
+            }}
+          />
+        )}
+      </PrincipalHodScopeProvider>
     );
   }
 
@@ -522,14 +648,38 @@ export default function PrincipalDepartments() {
                 >
                   <div className="space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
-                      <span className="font-mono text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-[#085447]/10 text-[#085447]">
-                        {card.department_code || 'DEPT'}
-                      </span>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${badge.cls}`}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-mono text-[11px] font-black px-2.5 py-0.5 rounded-lg bg-[#085447]/10 text-[#085447]">
+                          {card.department_code || 'DEPT'}
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${badge.cls}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+
+                      <div
+                        className="flex items-center gap-1 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        {badge.label}
-                      </span>
+                        <button
+                          type="button"
+                          title={`Edit ${card.department_name}`}
+                          onClick={() => handleOpenEditModal(card)}
+                          className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-teal-50 text-slate-500 hover:text-[#085447] transition cursor-pointer"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title={`Delete ${card.department_name}`}
+                          onClick={() => handleOpenDeleteModal(card)}
+                          className="p-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-500 hover:text-rose-700 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     <div>
@@ -945,6 +1095,175 @@ export default function PrincipalDepartments() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Department Modal */}
+      {showEditModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-xl border border-slate-200 animate-scaleUp">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Edit2 className="w-4 h-4 text-[#085447]" />
+                <h3 className="text-base font-black text-slate-900">Edit Department</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEditModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {editError && (
+              <p className="text-xs text-rose-700 font-semibold bg-rose-50 p-2.5 rounded-xl border border-rose-200">
+                {editError}
+              </p>
+            )}
+
+            <form onSubmit={handleSubmitEditDepartment} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">Category</label>
+                <select
+                  value={editForm.department_type}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({ ...prev, department_type: e.target.value }))
+                  }
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+                >
+                  <option value="STANDARD">Standard Department</option>
+                  <option value="ENGLISH">Department of English</option>
+                  <option value="SECOND_LANGUAGE">Second / Other Language Department</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">Department Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={editForm.name}
+                  onChange={(e) => setEditForm((prev) => ({ ...prev, name: e.target.value }))}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">Department Code *</label>
+                <input
+                  type="text"
+                  required
+                  value={editForm.code}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({ ...prev, code: e.target.value.toUpperCase() }))
+                  }
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-mono font-bold uppercase text-slate-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold mb-1">
+                  HOD Assignment (Optional)
+                </label>
+                <select
+                  value={editForm.hod_user_id}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({ ...prev, hod_user_id: e.target.value }))
+                  }
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+                >
+                  <option value="">— No HOD Assigned —</option>
+                  {editForm.hod_user_id &&
+                    !assignableCandidates.some(
+                      (c) => String(c.id) === String(editForm.hod_user_id)
+                    ) && (
+                      <option value={editForm.hod_user_id}>
+                        {editForm.current_hod_label || 'Current HOD'}
+                      </option>
+                    )}
+                  {assignableCandidates.map((cand) => (
+                    <option key={cand.id} value={cand.id}>
+                      {formatCandidateOptionLabel(cand)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowEditModal(false)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editLoading}
+                  className="px-4 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {editLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Save Changes</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Department Confirmation Modal */}
+      {deleteConfirmDept && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl border border-slate-200 animate-scaleUp text-xs">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-rose-700">
+                <Trash2 className="w-4 h-4" />
+                <h3 className="text-base font-black text-slate-900">Delete Department</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmDept(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-slate-600 leading-relaxed">
+              Are you sure you want to delete{' '}
+              <strong className="text-slate-900">
+                {deleteConfirmDept.department_name} ({deleteConfirmDept.department_code})
+              </strong>
+              ? This action cannot be undone. Departments with linked courses, faculty, or student records cannot be removed.
+            </p>
+
+            {deleteError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{deleteError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmDept(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteLoading}
+                onClick={handleConfirmDeleteDepartment}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {deleteLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Confirm Delete</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

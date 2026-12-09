@@ -59,11 +59,24 @@ export const AuthProvider = ({ children }) => {
     window.location.href = '/login';
   };
 
+  const updateUser = (partialUser) => {
+    setUser((prev) => {
+      if (!prev) return prev;
+      const merged = { ...prev, ...partialUser };
+      try {
+        sessionStorage.setItem('user', JSON.stringify(merged));
+      } catch {
+        // Ignore storage serialization errors
+      }
+      return merged;
+    });
+  };
+
   // Derive isAuthenticated directly from existence of user and token
   const isAuthenticated = !!user;
 
   return (
-    <AuthContext.Provider value={{ user, isAuthenticated, login, logout, loading }}>
+    <AuthContext.Provider value={{ user, isAuthenticated, login, logout, updateUser, loading }}>
       {!loading && children}
     </AuthContext.Provider>
   );

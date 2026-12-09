@@ -19,7 +19,14 @@ import { hodService } from '../../api/hodService';
 import { subjectTeacherService } from '../../api/subjectTeacher';
 import LanguageHodDashboard from './language_hod/LanguageHodDashboard';
 
-export default function HodDashboard() {
+export default function HodDashboard({
+  department = null,
+  isPrincipalView = false,
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
   const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState(null);
@@ -270,6 +277,9 @@ export default function HodDashboard() {
       <LanguageHodDashboard
         initialDashboard={dashboardData}
         initialGovernance={enabledGovernance}
+        isPrincipalReadOnly={isReadOnlyMode}
+        readOnly={isReadOnlyMode}
+        canEdit={!isReadOnlyMode}
       />
     );
   }
@@ -280,11 +290,11 @@ export default function HodDashboard() {
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0 bg-white/70 p-2.5 sm:p-3 rounded-xl border border-slate-100">
         <div className="min-w-0">
           <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider truncate">
-            {greetingName ? `GOOD MORNING, ${greetingName} · ` : ''}
+            {greetingName ? `Welcome Back, ${greetingName} · ` : ''}
             {departmentDisplay}
           </p>
           <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight leading-tight">
-            Dashboard
+          Your Dashboard
           </h1>
         </div>
 
@@ -687,20 +697,28 @@ export default function HodDashboard() {
                             </span>
                           </td>
                           <td className="py-1.5 text-right whitespace-nowrap space-x-1">
-                            <Link
-                              to="/hod/pending-approvals"
-                              className="px-2 py-0.5 bg-white border border-slate-200 text-slate-700 rounded-md text-[10px] font-semibold hover:bg-slate-50 inline-block"
-                            >
-                              Review
-                            </Link>
-                            <button
-                              type="button"
-                              disabled={actionLoading === item.id}
-                              onClick={() => handleApproveTeacher(item)}
-                              className="px-2.5 py-0.5 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-md text-[10px] font-bold shadow-2xs transition disabled:opacity-50 cursor-pointer"
-                            >
-                              {actionLoading === item.id ? '...' : 'Approve'}
-                            </button>
+                            {isReadOnlyMode ? (
+                              <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                Pending HOD Review
+                              </span>
+                            ) : (
+                              <>
+                                <Link
+                                  to="/hod/pending-approvals"
+                                  className="px-2 py-0.5 bg-white border border-slate-200 text-slate-700 rounded-md text-[10px] font-semibold hover:bg-slate-50 inline-block"
+                                >
+                                  Review
+                                </Link>
+                                <button
+                                  type="button"
+                                  disabled={actionLoading === item.id}
+                                  onClick={() => handleApproveTeacher(item)}
+                                  className="px-2.5 py-0.5 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-md text-[10px] font-bold shadow-2xs transition disabled:opacity-50 cursor-pointer"
+                                >
+                                  {actionLoading === item.id ? '...' : 'Approve'}
+                                </button>
+                              </>
+                            )}
                           </td>
                         </tr>
                       ))

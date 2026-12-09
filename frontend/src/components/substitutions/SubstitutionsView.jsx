@@ -79,19 +79,32 @@ const ROLE_CONFIG = {
   },
 };
 
-export default function SubstitutionsView({ role = 'SUBJECT_TEACHER', config = {} }) {
+export default function SubstitutionsView({
+  role = 'SUBJECT_TEACHER',
+  config = {},
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+  forcedYearSemester = '',
+  filterContext = null,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
   const normalizedRole = ROLE_CONFIG[role] ? role : 'SUBJECT_TEACHER';
   const cfg = useMemo(
-    () => ({ ...ROLE_CONFIG[normalizedRole], ...(config || {}) }),
-    [normalizedRole, config]
+    () => ({
+      ...ROLE_CONFIG[normalizedRole],
+      ...(config || {}),
+      ...(isReadOnlyMode ? { showHodActions: false } : {}),
+    }),
+    [normalizedRole, config, isReadOnlyMode]
   );
 
   // Direction state for Subject Teacher ('RECEIVED' | 'SENT')
   const [activeDirection, setActiveDirection] = useState('RECEIVED');
 
   // Filter states
-  const [selectedYearSemester, setSelectedYearSemester] = useState('');
+  const [selectedYearSemester, setSelectedYearSemester] = useState(forcedYearSemester || '');
   const [selectedFacultyId, setSelectedFacultyId] = useState('');
   const [selectedDepartmentId, setSelectedDepartmentId] = useState('');
   const [selectedClassId, setSelectedClassId] = useState('');
@@ -137,8 +150,16 @@ export default function SubstitutionsView({ role = 'SUBJECT_TEACHER', config = {
       if (cfg.showDirectionCards) {
         params.direction = activeDirection;
       }
-      if (selectedYearSemester) {
+      if (forcedYearSemester) {
+        params.year_semester = forcedYearSemester;
+      } else if (selectedYearSemester) {
         params.year_semester = selectedYearSemester;
+      }
+      if (filterContext && typeof filterContext === 'object') {
+        if (filterContext.department_id) params.department_id = filterContext.department_id;
+        if (filterContext.academic_year_id) params.academic_year_id = filterContext.academic_year_id;
+        if (filterContext.year_number) params.year_number = filterContext.year_number;
+        if (filterContext.semester) params.semester_number = filterContext.semester;
       }
       if (cfg.showFacultyFilter && selectedFacultyId) {
         params.faculty_id = selectedFacultyId;
@@ -221,6 +242,11 @@ export default function SubstitutionsView({ role = 'SUBJECT_TEACHER', config = {
     cfg.showStatusFilter,
     activeDirection,
     selectedYearSemester,
+    forcedYearSemester,
+    filterContext?.department_id,
+    filterContext?.academic_year_id,
+    filterContext?.year_number,
+    filterContext?.semester,
     selectedFacultyId,
     selectedDepartmentId,
     selectedClassId,

@@ -300,6 +300,11 @@ def sync_language_departments_with_admin_semesters(academic_year=None, departmen
 
 
 def get_safe_hod_department(user):
+    from common.utils import resolve_principal_scoped_department
+    scoped = resolve_principal_scoped_department(user)
+    if scoped:
+        return scoped
+
     dept = None
     try:
         dept = get_active_hod_department(user, raise_exception=False)

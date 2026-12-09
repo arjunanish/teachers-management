@@ -87,6 +87,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'common.middleware.CurrentRequestMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -209,6 +210,7 @@ CORS_ALLOW_METHODS = [
 
 # Extend standard headers to support all standard browser headers plus custom portal headers
 CORS_ALLOW_HEADERS = list(default_headers) + [
+    "x-department-id",
     "x-active-department-id",
     "x-hod-stream",
 ]

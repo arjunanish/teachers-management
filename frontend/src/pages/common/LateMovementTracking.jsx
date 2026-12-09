@@ -26,12 +26,67 @@ const STATUS_BADGE = {
   REJECTED: 'bg-rose-50 text-rose-700 border-rose-200',
 };
 
-const getLocalTodayIso = () => {
+const getLocalDateOffsetIso = (offsetDays = 0) => {
   const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+};
+
+const getLocalTodayIso = () => getLocalDateOffsetIso(0);
+
+const formatDateGroupHeader = (isoDate) => {
+  if (!isoDate) return { label: 'Unknown Date', sublabel: '', isToday: false, isYesterday: false };
+  const todayIso = getLocalDateOffsetIso(0);
+  const yesterdayIso = getLocalDateOffsetIso(-1);
+  let formatted = isoDate;
+  try {
+    const [yy, mm, dd] = isoDate.split('-').map(Number);
+    const dt = new Date(yy, (mm || 1) - 1, dd || 1);
+    formatted = dt.toLocaleDateString('en-US', {
+      weekday: 'short',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  } catch {
+    formatted = isoDate;
+  }
+  if (isoDate === todayIso) {
+    return { label: 'Today', sublabel: formatted, isToday: true, isYesterday: false };
+  }
+  if (isoDate === yesterdayIso) {
+    return { label: 'Yesterday', sublabel: formatted, isToday: false, isYesterday: true };
+  }
+  return { label: formatted, sublabel: isoDate, isToday: false, isYesterday: false };
+};
+
+const groupRowsChronologically = (rows, dateKeyField, timeKeyField) => {
+  const sorted = [...rows].sort((a, b) => {
+    const da = String(a?.[dateKeyField] || '');
+    const db = String(b?.[dateKeyField] || '');
+    if (db !== da) return db.localeCompare(da);
+    const ta = String(a?.[timeKeyField] || '');
+    const tb = String(b?.[timeKeyField] || '');
+    if (tb !== ta) return tb.localeCompare(ta);
+    return Number(b?.id || 0) - Number(a?.id || 0);
+  });
+
+  const groups = [];
+  const groupMap = new Map();
+  sorted.forEach((item) => {
+    const dKey = String(item?.[dateKeyField] || 'Unknown');
+    if (!groupMap.has(dKey)) {
+      const meta = formatDateGroupHeader(dKey);
+      const grp = { dateKey: dKey, ...meta, items: [] };
+      groupMap.set(dKey, grp);
+      groups.push(grp);
+    }
+    groupMap.get(dKey).items.push(item);
+  });
+  return groups;
 };
 
 export default function LateMovementTracking({ role = 'STUDENT' }) {
@@ -41,7 +96,7 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
   const isEnglishDept = Boolean(hodStream?.isEnglishDept);
   const activeCourse = hodStream?.activeCourse || null;
 
-  const [activeTab, setActiveTab] = useState('movement'); // 'movement' | 'late'
+  const [activeTab, setActiveTab] = useState(role === 'PRINCIPAL' ? 'all' : 'movement'); // 'all' | 'movement' | 'late'
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -162,6 +217,35 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
     [lateData]
   );
 
+  const combinedRows = useMemo(() => {
+    const mvMapped = movementRows.map((r) => ({
+      ...r,
+      _kind: 'MOVEMENT',
+      _eventDate: r.movement_date || '',
+      _sortTime: r.exit_time || '00:00',
+    }));
+    const lateMapped = lateRows.map((r) => ({
+      ...r,
+      _kind: 'LATE',
+      _eventDate: r.late_date || '',
+      _sortTime: r.arrival_time || '00:00',
+    }));
+    return [...mvMapped, ...lateMapped];
+  }, [movementRows, lateRows]);
+
+  const groupedCombined = useMemo(
+    () => groupRowsChronologically(combinedRows, '_eventDate', '_sortTime'),
+    [combinedRows]
+  );
+  const groupedMovement = useMemo(
+    () => groupRowsChronologically(movementRows, 'movement_date', 'exit_time'),
+    [movementRows]
+  );
+  const groupedLate = useMemo(
+    () => groupRowsChronologically(lateRows, 'late_date', 'arrival_time'),
+    [lateRows]
+  );
+
   const canCreateMovement = Boolean(
     mvData?.can_create && (role === 'STUDENT' || role === 'CLASS_TEACHER')
   );
@@ -255,7 +339,30 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
   };
 
   const handleExportCsv = () => {
-    if (activeTab === 'movement') {
+    if (activeTab === 'all') {
+      if (combinedRows.length === 0) return;
+      const headers = ['Date', 'Type', 'Student', 'Roll', 'Class/Batch', 'Department', 'Semester', 'Timing', 'Details/Reason', 'Status/Source'];
+      const ordered = groupedCombined.flatMap((g) => g.items);
+      const rows = ordered.map((r) => [
+        r._eventDate,
+        r._kind === 'LATE' ? 'Late Arrival' : 'Movement',
+        `"${(r.student_name || '').replace(/"/g, '""')}"`,
+        `"${r.roll_number || ''}"`,
+        `"${(r.class_name || r.batch_name || '').replace(/"/g, '""')}"`,
+        `"${(r.department_name || r.department_code || '').replace(/"/g, '""')}"`,
+        r.semester_number || '',
+        `"${r._kind === 'LATE' ? `${r.arrival_time_display || ''} (${r.late_duration_display || ''})` : `${r.exit_time_display || ''} -> ${r.return_time_or_session || ''}`}"`,
+        `"${(r._kind === 'LATE' ? (r.remarks || r.source_label || '') : (r.reason || '')).replace(/"/g, '""')}"`,
+        `"${r._kind === 'LATE' ? (r.source_label || 'Recorded') : (r.status || '')}"`,
+      ]);
+      const csv = [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');
+      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'late-and-movement-records.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+    } else if (activeTab === 'movement') {
       if (movementRows.length === 0) return;
       const headers = ['Date', 'Student', 'Roll', 'Dept', 'Semester', 'Exit Time', 'Return / Session', 'Reason', 'Status', 'Reviewed By'];
       const rows = movementRows.map((r) => [
@@ -533,7 +640,7 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
           />
         </div>
 
-        {activeTab === 'movement' && (
+        {(activeTab === 'movement' || activeTab === 'all') && (
           <div className="flex flex-col gap-1">
             <label className="text-[11px] font-semibold text-slate-500">Status</label>
             <select
@@ -549,7 +656,7 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
           </div>
         )}
 
-        <div className={`flex flex-col gap-1 ${role !== 'PRINCIPAL' && activeTab !== 'movement' ? 'lg:col-span-3' : ''}`}>
+        <div className={`flex flex-col gap-1 ${role !== 'PRINCIPAL' && activeTab === 'late' ? 'lg:col-span-3' : ''}`}>
           <label className="text-[11px] font-semibold text-slate-500">Search</label>
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -565,7 +672,18 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab('all')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+            activeTab === 'all'
+              ? 'bg-[#085447] text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          All Late &amp; Movement ({combinedRows.length})
+        </button>
         <button
           type="button"
           onClick={() => setActiveTab('movement')}
@@ -596,8 +714,155 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
           <Loader2 className="w-4 h-4 animate-spin text-[#085447]" />
           <span>Loading late and movement records from PostgreSQL...</span>
         </div>
+      ) : activeTab === 'all' ? (
+        groupedCombined.length === 0 ? (
+          <div className="bg-white rounded-2xl p-12 border border-slate-200 text-center space-y-2">
+            <Clock className="w-9 h-9 text-slate-300 mx-auto" />
+            <h3 className="text-sm font-bold text-slate-800">No Late or Movement Records Found</h3>
+            <p className="text-xs text-slate-500">
+              No student late arrivals or movement records match your active filters.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {groupedCombined.map((group) => (
+              <div
+                key={`comb-${group.dateKey}`}
+                className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden"
+              >
+                <div
+                  className={`px-4 py-2.5 border-b border-slate-200 flex items-center justify-between ${
+                    group.isToday
+                      ? 'bg-emerald-50/70'
+                      : group.isYesterday
+                      ? 'bg-amber-50/60'
+                      : 'bg-slate-50/90'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <Calendar className="w-3.5 h-3.5 text-[#085447]" />
+                    <span className="text-xs font-black text-slate-900">{group.label}</span>
+                    {group.sublabel && group.sublabel !== group.label && (
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        · {group.sublabel}
+                      </span>
+                    )}
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10.5px] font-bold text-slate-700">
+                    {group.items.length} record{group.items.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50/60 border-b border-slate-200 text-[10.5px] font-bold text-slate-500 uppercase tracking-wider">
+                        <th className="py-2.5 px-4">Type &amp; Timing</th>
+                        {role !== 'STUDENT' && <th className="py-2.5 px-4">Student</th>}
+                        {role !== 'STUDENT' && <th className="py-2.5 px-4">Class / Batch &amp; Department</th>}
+                        <th className="py-2.5 px-4">Details / Reason</th>
+                        <th className="py-2.5 px-4">Status / Source</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {group.items.map((item) => {
+                        const isLate = item._kind === 'LATE';
+                        return (
+                          <tr key={`${item._kind}-${item.id}`} className="hover:bg-slate-50/70 transition">
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  isLate
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-teal-50 text-[#085447] border-teal-200'
+                                }`}
+                              >
+                                {isLate ? 'Late Arrival' : 'Movement'}
+                              </span>
+                              <div className="text-[11px] font-semibold text-slate-700 mt-1">
+                                {isLate
+                                  ? `Arrived ${item.arrival_time_display || '—'}`
+                                  : `Exit ${item.exit_time_display || '—'} · ${item.return_time_or_session || ''}`}
+                              </div>
+                            </td>
+
+                            {role !== 'STUDENT' && (
+                              <td className="py-3 px-4">
+                                <div className="font-bold text-slate-900">{item.student_name}</div>
+                                <div className="text-[11px] text-slate-500">
+                                  Roll {item.roll_number || '—'}
+                                </div>
+                              </td>
+                            )}
+
+                            {role !== 'STUDENT' && (
+                              <td className="py-3 px-4">
+                                <div className="font-semibold text-slate-800">
+                                  {item.class_name || item.course_code || '—'}
+                                  {item.batch_name && !String(item.class_name || '').includes(item.batch_name)
+                                    ? ` · ${item.batch_name}`
+                                    : ''}
+                                </div>
+                                <div className="text-[11px] text-slate-500">
+                                  {item.department_name || item.department_code || '—'} · Sem{' '}
+                                  {item.semester_number || '—'}
+                                </div>
+                              </td>
+                            )}
+
+                            <td className="py-3 px-4 max-w-md">
+                              {isLate ? (
+                                <div>
+                                  <span className="font-semibold text-amber-800">
+                                    {item.late_duration_display || 'Late marked'}
+                                  </span>
+                                  {item.remarks && (
+                                    <p className="text-[11px] text-slate-600 mt-0.5">{item.remarks}</p>
+                                  )}
+                                </div>
+                              ) : (
+                                <p className="text-xs text-slate-800 font-medium">{item.reason}</p>
+                              )}
+                            </td>
+
+                            <td className="py-3 px-4">
+                              {isLate ? (
+                                <div>
+                                  <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-[10.5px] font-bold text-slate-700">
+                                    {item.source_label}
+                                  </span>
+                                  <div className="text-[11px] text-slate-500 mt-1">
+                                    By {item.logged_by_name || 'Faculty'}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div>
+                                  <span
+                                    className={`inline-block px-2.5 py-0.5 rounded-full text-[10.5px] font-bold border ${
+                                      STATUS_BADGE[item.status] || STATUS_BADGE.PENDING
+                                    }`}
+                                  >
+                                    {item.status}
+                                  </span>
+                                  {item.approved_by_display && (
+                                    <div className="text-[11px] font-semibold text-slate-600 mt-1">
+                                      {item.approved_by_display}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
       ) : activeTab === 'movement' ? (
-        movementRows.length === 0 ? (
+        groupedMovement.length === 0 ? (
           <div className="bg-white rounded-2xl p-12 border border-slate-200 text-center space-y-2">
             <ArrowRightLeft className="w-9 h-9 text-slate-300 mx-auto" />
             <h3 className="text-sm font-bold text-slate-800">No Movement Requests Found</h3>
@@ -606,122 +871,157 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
             </p>
           </div>
         ) : (
-          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50/90 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                    <th className="py-3 px-4">Date &amp; Timings</th>
-                    {role !== 'STUDENT' && <th className="py-3 px-4">Student &amp; Dept</th>}
-                    <th className="py-3 px-4">Semester &amp; Reason</th>
-                    <th className="py-3 px-4">Status &amp; Approval Audit</th>
-                    {(role === 'CLASS_TEACHER' || role === 'HOD' || role === 'SUBJECT_TEACHER') && (
-                      <th className="py-3 px-4 text-right">Actions</th>
+          <div className="space-y-4">
+            {groupedMovement.map((group) => (
+              <div
+                key={`mv-${group.dateKey}`}
+                className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden"
+              >
+                <div
+                  className={`px-4 py-2.5 border-b border-slate-200 flex items-center justify-between ${
+                    group.isToday
+                      ? 'bg-emerald-50/70'
+                      : group.isYesterday
+                      ? 'bg-amber-50/60'
+                      : 'bg-slate-50/90'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <Calendar className="w-3.5 h-3.5 text-[#085447]" />
+                    <span className="text-xs font-black text-slate-900">{group.label}</span>
+                    {group.sublabel && group.sublabel !== group.label && (
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        · {group.sublabel}
+                      </span>
                     )}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
-                  {movementRows.map((row) => (
-                    <tr key={row.id} className="hover:bg-slate-50/70 transition">
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="font-bold text-slate-900">{row.movement_date}</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          Exit: <span className="font-semibold text-slate-700">{row.exit_time_display}</span>
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          Return: <span className="font-semibold text-teal-800">{row.return_time_or_session}</span>
-                        </div>
-                      </td>
-
-                      {role !== 'STUDENT' && (
-                        <td className="py-3 px-4">
-                          <div className="font-bold text-slate-900">{row.student_name}</div>
-                          <div className="text-[11px] text-slate-500">
-                            {row.department_code} · Roll {row.roll_number || '—'}
-                          </div>
-                        </td>
-                      )}
-
-                      <td className="py-3 px-4 max-w-md">
-                        <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700 mb-1">
-                          Semester {row.semester_number || '—'} · By {row.created_by_role || 'User'}
-                        </span>
-                        <p className="text-xs text-slate-800 font-medium">{row.reason}</p>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-block px-2.5 py-0.5 rounded-full text-[10.5px] font-bold border ${
-                            STATUS_BADGE[row.status] || STATUS_BADGE.PENDING
-                          }`}
-                        >
-                          {row.status}
-                        </span>
-                        {row.approved_by_display && (
-                          <div className="text-[11px] font-semibold text-slate-700 mt-1 flex items-center gap-1">
-                            <ShieldCheck className="w-3.5 h-3.5 text-[#085447] shrink-0" />
-                            <span>{row.approved_by_display}</span>
-                          </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10.5px] font-bold text-slate-700">
+                    {group.items.length} movement{group.items.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50/60 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                        <th className="py-2.5 px-4">Date &amp; Timings</th>
+                        {role !== 'STUDENT' && <th className="py-2.5 px-4">Student, Class/Batch &amp; Dept</th>}
+                        <th className="py-2.5 px-4">Semester &amp; Reason</th>
+                        <th className="py-2.5 px-4">Status &amp; Approval Audit</th>
+                        {(role === 'CLASS_TEACHER' || role === 'HOD' || role === 'SUBJECT_TEACHER') && (
+                          <th className="py-2.5 px-4 text-right">Actions</th>
                         )}
-                        {row.status === 'PENDING' && row.class_teacher_on_leave && (
-                          <div className="text-[10.5px] font-bold text-amber-700 mt-1">
-                            Class Teacher on Leave · Dept Faculty Fallback Active
-                          </div>
-                        )}
-                        {row.status === 'PENDING' && !row.class_teacher_on_leave && row.allow_department_fallback && (
-                          <div className="text-[10.5px] font-bold text-teal-700 mt-1">
-                            Dept Faculty Fallback Enabled
-                          </div>
-                        )}
-                      </td>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {group.items.map((row) => (
+                        <tr key={row.id} className="hover:bg-slate-50/70 transition">
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <div className="font-bold text-slate-900">{row.movement_date}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              Exit: <span className="font-semibold text-slate-700">{row.exit_time_display}</span>
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              Return: <span className="font-semibold text-teal-800">{row.return_time_or_session}</span>
+                            </div>
+                          </td>
 
-                      {(role === 'CLASS_TEACHER' || role === 'HOD' || role === 'SUBJECT_TEACHER') && (
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5 justify-end">
-                            {row.status === 'PENDING' && (role === 'CLASS_TEACHER' || role === 'HOD') && (
-                              <button
-                                type="button"
-                                disabled={actionLoadingId === row.id}
-                                onClick={() => handleToggleFallback(row)}
-                                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-semibold transition cursor-pointer"
-                                title="Toggle whether same-department faculty can approve"
-                              >
-                                {row.allow_department_fallback ? 'Disable Fallback' : 'Enable Dept Fallback'}
-                              </button>
+                          {role !== 'STUDENT' && (
+                            <td className="py-3 px-4">
+                              <div className="font-bold text-slate-900">{row.student_name}</div>
+                              <div className="text-[11px] font-semibold text-slate-700">
+                                {row.class_name || row.course_code || '—'}
+                                {row.batch_name && !String(row.class_name || '').includes(row.batch_name)
+                                  ? ` (${row.batch_name})`
+                                  : ''}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {row.department_name || row.department_code} · Roll {row.roll_number || '—'}
+                              </div>
+                            </td>
+                          )}
+
+                          <td className="py-3 px-4 max-w-md">
+                            <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700 mb-1">
+                              Semester {row.semester_number || '—'} · By {row.created_by_role || 'User'}
+                            </span>
+                            <p className="text-xs text-slate-800 font-medium">{row.reason}</p>
+                          </td>
+
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-block px-2.5 py-0.5 rounded-full text-[10.5px] font-bold border ${
+                                STATUS_BADGE[row.status] || STATUS_BADGE.PENDING
+                              }`}
+                            >
+                              {row.status}
+                            </span>
+                            {row.approved_by_display && (
+                              <div className="text-[11px] font-semibold text-slate-700 mt-1 flex items-center gap-1">
+                                <ShieldCheck className="w-3.5 h-3.5 text-[#085447] shrink-0" />
+                                <span>{row.approved_by_display}</span>
+                              </div>
                             )}
-                            {row.can_review && row.status === 'PENDING' && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={actionLoadingId === row.id}
-                                  onClick={() => handleReviewAction(row, 'approve')}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Approve</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={actionLoadingId === row.id}
-                                  onClick={() => handleReviewAction(row, 'reject')}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
-                                >
-                                  <XCircle className="w-3.5 h-3.5" />
-                                  <span>Reject</span>
-                                </button>
-                              </>
+                            {row.status === 'PENDING' && row.class_teacher_on_leave && (
+                              <div className="text-[10.5px] font-bold text-amber-700 mt-1">
+                                Class Teacher on Leave · Dept Faculty Fallback Active
+                              </div>
                             )}
-                          </div>
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                            {row.status === 'PENDING' && !row.class_teacher_on_leave && row.allow_department_fallback && (
+                              <div className="text-[10.5px] font-bold text-teal-700 mt-1">
+                                Dept Faculty Fallback Enabled
+                              </div>
+                            )}
+                          </td>
+
+                          {(role === 'CLASS_TEACHER' || role === 'HOD' || role === 'SUBJECT_TEACHER') && (
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5 justify-end">
+                                {row.status === 'PENDING' && (role === 'CLASS_TEACHER' || role === 'HOD') && (
+                                  <button
+                                    type="button"
+                                    disabled={actionLoadingId === row.id}
+                                    onClick={() => handleToggleFallback(row)}
+                                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-semibold transition cursor-pointer"
+                                    title="Toggle whether same-department faculty can approve"
+                                  >
+                                    {row.allow_department_fallback ? 'Disable Fallback' : 'Enable Dept Fallback'}
+                                  </button>
+                                )}
+                                {row.can_review && row.status === 'PENDING' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={actionLoadingId === row.id}
+                                      onClick={() => handleReviewAction(row, 'approve')}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      <span>Approve</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={actionLoadingId === row.id}
+                                      onClick={() => handleReviewAction(row, 'reject')}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition cursor-pointer disabled:opacity-50"
+                                    >
+                                      <XCircle className="w-3.5 h-3.5" />
+                                      <span>Reject</span>
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
           </div>
         )
-      ) : lateRows.length === 0 ? (
+      ) : groupedLate.length === 0 ? (
         <div className="bg-white rounded-2xl p-12 border border-slate-200 text-center space-y-2">
           <Clock className="w-9 h-9 text-slate-300 mx-auto" />
           <h3 className="text-sm font-bold text-slate-800">No Late History Recorded</h3>
@@ -730,58 +1030,93 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
           </p>
         </div>
       ) : (
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50/90 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                  <th className="py-3 px-4">Date &amp; Arrival</th>
-                  {role !== 'STUDENT' && <th className="py-3 px-4">Student &amp; Dept</th>}
-                  <th className="py-3 px-4">Semester &amp; Session Source</th>
-                  <th className="py-3 px-4">Late Duration</th>
-                  <th className="py-3 px-4">Logged By</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {lateRows.map((lr) => (
-                  <tr key={lr.id} className="hover:bg-slate-50/70 transition">
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <div className="font-bold text-slate-900">{lr.late_date}</div>
-                      <div className="text-[11px] font-semibold text-amber-700 mt-0.5">
-                        Arrived: {lr.arrival_time_display}
-                      </div>
-                    </td>
+        <div className="space-y-4">
+          {groupedLate.map((group) => (
+            <div
+              key={`late-${group.dateKey}`}
+              className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden"
+            >
+              <div
+                className={`px-4 py-2.5 border-b border-slate-200 flex items-center justify-between ${
+                  group.isToday
+                    ? 'bg-emerald-50/70'
+                    : group.isYesterday
+                    ? 'bg-amber-50/60'
+                    : 'bg-slate-50/90'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Calendar className="w-3.5 h-3.5 text-[#085447]" />
+                  <span className="text-xs font-black text-slate-900">{group.label}</span>
+                  {group.sublabel && group.sublabel !== group.label && (
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      · {group.sublabel}
+                    </span>
+                  )}
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10.5px] font-bold text-slate-700">
+                  {group.items.length} late entry{group.items.length === 1 ? '' : ' entries'}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50/60 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                      <th className="py-2.5 px-4">Date &amp; Arrival</th>
+                      {role !== 'STUDENT' && <th className="py-2.5 px-4">Student, Class/Batch &amp; Dept</th>}
+                      <th className="py-2.5 px-4">Semester &amp; Session Source</th>
+                      <th className="py-2.5 px-4">Late Duration</th>
+                      <th className="py-2.5 px-4">Logged By</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {group.items.map((lr) => (
+                      <tr key={lr.id} className="hover:bg-slate-50/70 transition">
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="font-bold text-slate-900">{lr.late_date}</div>
+                          <div className="text-[11px] font-semibold text-amber-700 mt-0.5">
+                            Arrived: {lr.arrival_time_display}
+                          </div>
+                        </td>
 
-                    {role !== 'STUDENT' && (
-                      <td className="py-3 px-4">
-                        <div className="font-bold text-slate-900">{lr.student_name}</div>
-                        <div className="text-[11px] text-slate-500">
-                          {lr.department_code} · Roll {lr.roll_number || '—'}
-                        </div>
-                      </td>
-                    )}
+                        {role !== 'STUDENT' && (
+                          <td className="py-3 px-4">
+                            <div className="font-bold text-slate-900">{lr.student_name}</div>
+                            <div className="text-[11px] font-semibold text-slate-700">
+                              {lr.class_name || lr.course_code || '—'}
+                              {lr.batch_name && !String(lr.class_name || '').includes(lr.batch_name)
+                                ? ` (${lr.batch_name})`
+                                : ''}
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {lr.department_name || lr.department_code} · Roll {lr.roll_number || '—'}
+                            </div>
+                          </td>
+                        )}
 
-                    <td className="py-3 px-4">
-                      <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700">
-                        Semester {lr.semester_number || '—'} · {lr.source_label}
-                      </span>
-                      {lr.remarks && <div className="text-[11px] text-slate-500 mt-1">{lr.remarks}</div>}
-                    </td>
+                        <td className="py-3 px-4">
+                          <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700">
+                            Semester {lr.semester_number || '—'} · {lr.source_label}
+                          </span>
+                          {lr.remarks && <div className="text-[11px] text-slate-500 mt-1">{lr.remarks}</div>}
+                        </td>
 
-                    <td className="py-3 px-4">
-                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                        {lr.late_duration_display || 'Recorded'}
-                      </span>
-                    </td>
+                        <td className="py-3 px-4">
+                          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                            {lr.late_duration_display || 'Recorded'}
+                          </span>
+                        </td>
 
-                    <td className="py-3 px-4 text-slate-700 font-semibold">
-                      {lr.logged_by_name || 'Faculty'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                        <td className="py-3 px-4 text-slate-700 font-semibold">
+                          {lr.logged_by_name || 'Faculty'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 

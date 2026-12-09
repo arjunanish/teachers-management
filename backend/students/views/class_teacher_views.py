@@ -532,9 +532,15 @@ class ClassTeacherAddStudentView(APIView):
                 candidate = AcademicClass.objects.filter(id=req_class_id, is_active=True).first()
                 if not candidate:
                     return Response({"detail": "Requested academic class not found."}, status=status.HTTP_404_NOT_FOUND)
+                batch_ids = set(
+                    AcademicClass.objects.filter(
+                        course_id=candidate.course_id,
+                        academic_year_id=candidate.academic_year_id,
+                    ).values_list('id', flat=True)
+                )
                 is_ct = (
-                    (candidate.class_teacher and candidate.class_teacher.user == user) or
-                    ClassTeacherAssignment.objects.filter(academic_class=candidate, faculty=user).exists()
+                    AcademicClass.objects.filter(id__in=batch_ids, class_teacher=profile).exists() or
+                    ClassTeacherAssignment.objects.filter(academic_class_id__in=batch_ids, faculty=user).exists()
                 )
                 if not is_ct:
                     raise PermissionDenied("You can only register students for your assigned class cohort.")
@@ -620,6 +626,14 @@ class ClassTeacherAddStudentView(APIView):
             if StudentMaster.objects.filter(apaar_id=apaar_id).exists():
                 errors['apaar_id'] = [f"Student with APAAR ID / ABC ID '{apaar_id}' already exists."]
 
+        from .utils import validate_parent_password_fields, sync_student_parent_account
+        pw_errors = validate_parent_password_fields(data)
+        errors.update(pw_errors)
+
+        parent_username = str(data.get('parent_username') or '').strip()
+        if parent_username and CustomUser.objects.filter(username__iexact=parent_username).exclude(role=CustomUser.Role.PARENT).exists():
+            errors['parent_username'] = [f"Username '{parent_username}' belongs to a non-parent account."]
+
         if errors:
             return Response({"errors": errors, "detail": "Validation error."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -641,12 +655,12 @@ class ClassTeacherAddStudentView(APIView):
                 reg_num = f"{reg_num}_{uuid.uuid4().hex[:4].upper()}"
             student_master = StudentMaster.objects.create(
                 user=student_user, admission_number=admission_number, register_number=reg_num,
-                apaar_id=apaar_id or None, government_id=government_id or None, address=address or '',
+                apaar_id=apaar_id or None, government_id=government_id or '', address=address or '',
                 father_name=father_name or '', mother_name=mother_name or '',
                 guardian_phone=guardian_phone or '', guardian_email=guardian_email or '',
                 guardian_relationship=guardian_relationship or 'Guardian',
                 department=active_class.course.department, course=active_class.course,
-                date_of_birth=date_of_birth, gender=gender, emergency_contact=emergency_contact or phone,
+                date_of_birth=date_of_birth, gender=gender, emergency_contact=emergency_contact or phone or '',
                 is_approved=True, academic_status=StudentMaster.AcademicStatus.ACTIVE
             )
 
@@ -657,38 +671,19 @@ class ClassTeacherAddStudentView(APIView):
                 status=StudentAcademicEnrollment.EnrollmentStatus.ENROLLED
             )
 
-            if guardian_name:
-                g_parts = guardian_name.split(' ', 1)
-                g_first = g_parts[0]
-                g_last = g_parts[1] if len(g_parts) > 1 else ''
-                g_email = guardian_email or f"parent_{admission_number.lower()}@chmm.edu"
+            req_sem = request.data.get('semester')
+            mark_sem = (
+                int(req_sem)
+                if (req_sem and str(req_sem).isdigit())
+                else (active_class.active_semester or ((active_class.year_number or 1) * 2 - 1))
+            )
+            cfg = dict(active_class.portal_sync_config) if isinstance(active_class.portal_sync_config, dict) else {}
+            imp_sems = set(int(x) for x in cfg.get('imported_semesters', []) if str(x).isdigit())
+            imp_sems.add(mark_sem)
+            cfg['imported_semesters'] = sorted(list(imp_sems))
+            AcademicClass.objects.filter(pk=active_class.pk).update(portal_sync_config=cfg)
 
-                parent_user, _ = CustomUser.objects.get_or_create(
-                    email=g_email,
-                    defaults={
-                        'username': f"parent_{admission_number.lower()}",
-                        'first_name': g_first,
-                        'last_name': g_last,
-                        'role': CustomUser.Role.PARENT,
-                        'account_status': CustomUser.AccountStatus.ACTIVE,
-                        'phone_number': guardian_phone or None
-                    }
-                )
-                parent_profile, _ = ParentProfile.objects.get_or_create(
-                    user=parent_user,
-                    defaults={'alternate_phone': guardian_phone or ''}
-                )
-                rel_val = guardian_relationship.upper()
-                if rel_val not in ['FATHER', 'MOTHER', 'GUARDIAN']:
-                    rel_val = 'GUARDIAN'
-                ParentStudentLink.objects.update_or_create(
-                    parent=parent_profile,
-                    student=student_master,
-                    defaults={
-                        'relationship_type': rel_val,
-                        'is_primary_contact': True
-                    }
-                )
+            sync_student_parent_account(student_master, data)
 
         return Response({
             "message": f"Student '{full_name}' successfully registered and enrolled in {active_class}.",
@@ -996,6 +991,7 @@ class StudentHistoricalDossierView(APIView):
             p_user = guardian_link.parent.user
             guardian_info = {
                 "name": p_user.get_full_name() or p_user.username,
+                "username": p_user.username,
                 "relationship": guardian_link.relationship_type or "Guardian",
                 "phone": getattr(p_user, 'phone_number', '') or guardian_link.parent.alternate_phone or student.emergency_contact or '',
                 "email": p_user.email,
@@ -1057,6 +1053,7 @@ class StudentHistoricalDossierView(APIView):
             "guardian_mobile": guardian_info.get('phone') if guardian_info else (getattr(student, 'guardian_phone', '') or ''),
             "guardian_email": guardian_info.get('email') if guardian_info else (getattr(student, 'guardian_email', '') or ''),
             "guardian_relationship": guardian_info.get('relationship') if guardian_info else 'Guardian',
+            "parent_username": guardian_info.get('username', '') if guardian_info else '',
             "guardian": guardian_info,
             "government_id": getattr(student, 'government_id', '') or '',
             "address": getattr(student, 'address', '') or '',

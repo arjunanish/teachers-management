@@ -1,25 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import {
   ArrowLeft,
-  Mail,
-  Phone,
   ShieldCheck,
-  Award,
-  BookOpen,
-  Calendar,
-  Clock,
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
-  Plus,
   Edit3,
-  User,
-  MapPin,
-  FileText,
   UserMinus,
   Trash2,
   Save,
-  X
+  X,
+  Eye,
+  EyeOff,
+  Lock,
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 
@@ -48,8 +41,13 @@ export default function StudentProfileDetail({ studentId, onBack }) {
     apaar_id: '',
     emergency_contact: '',
     guardian_name: '',
-    guardian_relationship: 'Parent'
+    guardian_relationship: 'Parent',
+    parent_username: '',
+    parent_password: '',
+    parent_confirm_password: '',
   });
+  const [showParentPassword, setShowParentPassword] = useState(false);
+  const [showParentConfirmPassword, setShowParentConfirmPassword] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
   // Historical Semester Marks State
@@ -64,7 +62,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
     percentage: '',
     credits_earned: '',
     result_status: 'PASSED',
-    remarks: ''
+    remarks: '',
   });
   const [savingMark, setSavingMark] = useState(false);
 
@@ -94,12 +92,19 @@ export default function StudentProfileDetail({ studentId, onBack }) {
     setSelectedSemester(semNum);
     setMarkForm({
       sgpa: mark?.sgpa !== null && mark?.sgpa !== undefined ? String(mark.sgpa) : '',
-      total_marks: mark?.total_marks !== null && mark?.total_marks !== undefined ? String(mark.total_marks) : '',
+      total_marks:
+        mark?.total_marks !== null && mark?.total_marks !== undefined
+          ? String(mark.total_marks)
+          : '',
       max_marks: mark?.max_marks ? String(mark.max_marks) : '600',
-      percentage: mark?.percentage !== null && mark?.percentage !== undefined ? String(mark.percentage) : '',
-      credits_earned: mark?.credits_earned !== null && mark?.credits_earned !== undefined ? String(mark.credits_earned) : '',
+      percentage:
+        mark?.percentage !== null && mark?.percentage !== undefined ? String(mark.percentage) : '',
+      credits_earned:
+        mark?.credits_earned !== null && mark?.credits_earned !== undefined
+          ? String(mark.credits_earned)
+          : '',
       result_status: mark?.result_status || 'PASSED',
-      remarks: mark?.remarks || ''
+      remarks: mark?.remarks || '',
     });
     setMarkModalOpen(true);
   };
@@ -116,7 +121,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
         percentage: markForm.percentage ? parseFloat(markForm.percentage) : null,
         credits_earned: markForm.credits_earned ? parseFloat(markForm.credits_earned) : null,
         result_status: markForm.result_status,
-        remarks: markForm.remarks
+        remarks: markForm.remarks,
       });
       setMarkModalOpen(false);
       await fetchHistoricalMarks();
@@ -135,7 +140,9 @@ export default function StudentProfileDetail({ studentId, onBack }) {
       const res = await teacherService.getStudentDossier(studentId);
       setDossier(res);
 
-      // Populate edit form initial values
+      const resolvedGuardianEmail = res.guardian_email || res.guardian?.email || '';
+      const resolvedGuardianPhone = res.guardian_phone || res.guardian?.phone || '';
+
       setEditFormData({
         admission_number: res.admission_number || '',
         register_number: res.register_number || '',
@@ -143,8 +150,8 @@ export default function StudentProfileDetail({ studentId, onBack }) {
         government_id: res.government_id || '',
         father_name: res.father_name || '',
         mother_name: res.mother_name || '',
-        guardian_phone: res.guardian_phone || res.guardian?.phone || '',
-        guardian_email: res.guardian_email || res.guardian?.email || '',
+        guardian_phone: resolvedGuardianPhone,
+        guardian_email: resolvedGuardianEmail,
         address: res.address || '',
         phone: res.phone || '',
         email: res.email || '',
@@ -153,7 +160,15 @@ export default function StudentProfileDetail({ studentId, onBack }) {
         apaar_id: res.apaar_id || '',
         emergency_contact: res.emergency_contact || '',
         guardian_name: res.guardian?.name || res.father_name || '',
-        guardian_relationship: res.guardian?.relationship || 'Parent'
+        guardian_relationship: res.guardian?.relationship || 'Parent',
+        parent_username:
+          res.parent_username ||
+          res.guardian?.username ||
+          resolvedGuardianEmail ||
+          resolvedGuardianPhone ||
+          '',
+        parent_password: '',
+        parent_confirm_password: '',
       });
     } catch (err) {
       console.error('Failed to load student dossier:', err);
@@ -170,9 +185,40 @@ export default function StudentProfileDetail({ studentId, onBack }) {
     }
   }, [studentId]);
 
+  const openEditModal = () => {
+    setShowParentPassword(false);
+    setShowParentConfirmPassword(false);
+    setIsEditModalOpen(true);
+  };
+
+  const parentPasswordsMatch =
+    editFormData.parent_password.length > 0 &&
+    editFormData.parent_confirm_password.length > 0 &&
+    editFormData.parent_password === editFormData.parent_confirm_password;
+
   // Handle Save Profile
   const handleSaveProfile = async (e) => {
     e.preventDefault();
+
+    if (editFormData.parent_password || editFormData.parent_confirm_password) {
+      if (editFormData.parent_password.length < 6) {
+        alert('Parent password must be at least 6 characters long.');
+        return;
+      }
+      if (editFormData.parent_password !== editFormData.parent_confirm_password) {
+        alert('Parent password and Confirm Parent Password do not match.');
+        return;
+      }
+    }
+
+    const normalizedGuardianEmail = editFormData.guardian_email.trim().toLowerCase();
+    const normalizedGuardianPhone = editFormData.guardian_phone.trim();
+    const resolvedParentUsername =
+      editFormData.parent_username.trim() ||
+      normalizedGuardianEmail ||
+      normalizedGuardianPhone ||
+      null;
+
     try {
       setIsSaving(true);
       if (teacherService.updateStudentOfficialDetails) {
@@ -183,10 +229,17 @@ export default function StudentProfileDetail({ studentId, onBack }) {
           government_id: editFormData.government_id,
           father_name: editFormData.father_name,
           mother_name: editFormData.mother_name,
-          guardian_email: editFormData.guardian_email,
-          guardian_phone: editFormData.guardian_phone,
+          guardian_email: normalizedGuardianEmail,
+          guardian_phone: normalizedGuardianPhone,
           address: editFormData.address,
           date_of_birth: editFormData.date_of_birth || null,
+          parent_username: resolvedParentUsername,
+          ...(editFormData.parent_password
+            ? {
+                parent_password: editFormData.parent_password,
+                parent_confirm_password: editFormData.parent_confirm_password,
+              }
+            : {}),
         });
       }
 
@@ -197,8 +250,8 @@ export default function StudentProfileDetail({ studentId, onBack }) {
         government_id: editFormData.government_id,
         father_name: editFormData.father_name,
         mother_name: editFormData.mother_name,
-        guardian_email: editFormData.guardian_email,
-        guardian_phone: editFormData.guardian_phone,
+        guardian_email: normalizedGuardianEmail,
+        guardian_phone: normalizedGuardianPhone,
         address: editFormData.address,
         phone: editFormData.phone,
         email: editFormData.email,
@@ -206,17 +259,29 @@ export default function StudentProfileDetail({ studentId, onBack }) {
         gender: editFormData.gender,
         apaar_id: editFormData.apaar_id.trim() || null,
         emergency_contact: editFormData.emergency_contact,
+        parent_username: resolvedParentUsername,
+        ...(editFormData.parent_password
+          ? {
+              parent_password: editFormData.parent_password,
+              parent_confirm_password: editFormData.parent_confirm_password,
+            }
+          : {}),
         guardian: {
           name: editFormData.guardian_name || editFormData.father_name,
-          phone: editFormData.guardian_phone,
+          phone: normalizedGuardianPhone,
           relationship: editFormData.guardian_relationship,
-          email: editFormData.guardian_email
-        }
+          email: normalizedGuardianEmail,
+          username: resolvedParentUsername,
+        },
       });
       setIsEditModalOpen(false);
       await fetchDossier();
     } catch (err) {
-      alert(err?.response?.data?.detail || err?.response?.data?.error || 'Failed to update student profile.');
+      alert(
+        err?.response?.data?.detail ||
+          err?.response?.data?.error ||
+          'Failed to update student profile.'
+      );
     } finally {
       setIsSaving(false);
     }
@@ -230,7 +295,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
       await teacherService.withdrawStudentFromClass({
         student_id: studentId,
         enrollment_id: activeEnr?.enrollment_id,
-        reason: 'Dropped from active roster by Class Teacher'
+        reason: 'Dropped from active roster by Class Teacher',
       });
       setIsDropConfirmOpen(false);
       alert('Student has been withdrawn from this class roster.');
@@ -249,10 +314,16 @@ export default function StudentProfileDetail({ studentId, onBack }) {
       const activeEnr = dossier?.progression_history?.[0];
       await teacherService.deleteStudentPermanently(studentId, activeEnr?.enrollment_id);
       setIsDeleteConfirmOpen(false);
-      alert('Student record, enrollments, marks, attendance, and login account have been permanently purged from the database.');
+      alert(
+        'Student record, enrollments, marks, attendance, and login account have been permanently purged from the database.'
+      );
       onBack();
     } catch (err) {
-      alert(err?.response?.data?.detail || err?.response?.data?.message || 'Failed to delete student.');
+      alert(
+        err?.response?.data?.detail ||
+          err?.response?.data?.message ||
+          'Failed to delete student.'
+      );
     } finally {
       setIsDeleting(false);
     }
@@ -271,7 +342,9 @@ export default function StudentProfileDetail({ studentId, onBack }) {
     return (
       <div className="max-w-xl mx-auto mt-12 p-6 bg-white rounded-2xl border border-slate-200 text-center shadow-sm">
         <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto mb-3" />
-        <h3 className="text-base font-bold text-slate-800">{error || 'Student Record Not Found'}</h3>
+        <h3 className="text-base font-bold text-slate-800">
+          {error || 'Student Record Not Found'}
+        </h3>
         <button
           onClick={onBack}
           className="mt-4 px-4 py-2 bg-slate-800 text-white rounded-xl text-xs font-semibold cursor-pointer"
@@ -293,12 +366,11 @@ export default function StudentProfileDetail({ studentId, onBack }) {
     name: '—',
     relationship: '—',
     phone: '—',
-    email: '—'
+    email: '—',
   };
 
   const progression = dossier.progression_history || [];
   const activeProg = progression[0] || {};
-  const attendanceRate = activeProg.attendance_percentage ?? 100.0;
   const marksList = activeProg.marks || [];
 
   return (
@@ -320,7 +392,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
 
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <button
-            onClick={() => setIsEditModalOpen(true)}
+            onClick={openEditModal}
             className="flex items-center gap-1.5 px-4 py-2 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-xs font-semibold shadow-sm transition cursor-pointer"
           >
             <Edit3 className="w-3.5 h-3.5" /> Edit profile
@@ -341,7 +413,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
         </div>
       </div>
 
-      {/* 2. 7 Tab Navigation */}
+      {/* 2. Tab Navigation */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 border-b border-slate-200">
         {tabs.map((tab) => (
           <button
@@ -372,7 +444,8 @@ export default function StudentProfileDetail({ studentId, onBack }) {
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              {activeProg.academic_year || '—'} · {activeProg.class_name || 'Active Class'} · Student ID: {admissionNo}
+              {activeProg.academic_year || '—'} · {activeProg.class_name || 'Active Class'} · Student
+              ID: {admissionNo}
             </p>
             <p className="text-[11px] text-slate-400 mt-1 flex items-center gap-3">
               <span>{email}</span>
@@ -384,7 +457,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
 
         <div className="flex items-center gap-2 self-end sm:self-auto">
           <button
-            onClick={() => setIsEditModalOpen(true)}
+            onClick={openEditModal}
             className="px-3 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1"
           >
             <Edit3 className="w-3.5 h-3.5" /> Edit profile
@@ -402,7 +475,9 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                 <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
                   Personal information
                 </h3>
-                <p className="text-[11px] text-slate-400">Student identity and demographic details</p>
+                <p className="text-[11px] text-slate-400">
+                  Student identity and demographic details
+                </p>
               </div>
               <div className="grid grid-cols-2 gap-4 text-xs">
                 <div>
@@ -419,7 +494,9 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                 </div>
                 <div>
                   <p className="text-slate-400 text-[11px]">Age</p>
-                  <p className="font-semibold text-slate-800 mt-0.5">{dossier.age ? `${dossier.age} yrs` : '—'}</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">
+                    {dossier.age ? `${dossier.age} yrs` : '—'}
+                  </p>
                 </div>
                 <div>
                   <p className="text-slate-400 text-[11px]">Gender</p>
@@ -427,15 +504,21 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                 </div>
                 <div>
                   <p className="text-slate-400 text-[11px]">APAAR / ABC ID</p>
-                  <p className="font-semibold text-slate-800 mt-0.5 font-mono text-teal-800">{dossier.apaar_id || '—'}</p>
+                  <p className="font-semibold text-slate-800 mt-0.5 font-mono text-teal-800">
+                    {dossier.apaar_id || '—'}
+                  </p>
                 </div>
                 <div>
                   <p className="text-slate-400 text-[11px]">Emergency Contact</p>
-                  <p className="font-semibold text-slate-800 mt-0.5">{dossier.emergency_contact || phone || '—'}</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">
+                    {dossier.emergency_contact || phone || '—'}
+                  </p>
                 </div>
                 <div>
                   <p className="text-slate-400 text-[11px]">Home city</p>
-                  <p className="font-semibold text-slate-800 mt-0.5">{dossier.home_city || dossier.city || dossier.address || '—'}</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">
+                    {dossier.home_city || dossier.city || dossier.address || '—'}
+                  </p>
                 </div>
               </div>
             </div>
@@ -444,9 +527,11 @@ export default function StudentProfileDetail({ studentId, onBack }) {
             <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] space-y-4">
               <div>
                 <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Contact & guardian
+                  Contact &amp; guardian
                 </h3>
-                <p className="text-[11px] text-slate-400">Primary communication and emergency contact</p>
+                <p className="text-[11px] text-slate-400">
+                  Primary communication and emergency contact
+                </p>
               </div>
               <div className="grid grid-cols-2 gap-4 text-xs">
                 <div>
@@ -484,7 +569,10 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                 <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
                   Academic enrollment
                 </h3>
-                <p className="text-[11px] text-slate-400">Current enrollment · Academic year {activeProg.academic_year || dossier.admission_batch || '—'}</p>
+                <p className="text-[11px] text-slate-400">
+                  Current enrollment · Academic year{' '}
+                  {activeProg.academic_year || dossier.admission_batch || '—'}
+                </p>
               </div>
               <span className="text-[10px] font-bold text-teal-800 bg-teal-50 px-2.5 py-1 rounded-md border border-teal-200">
                 Enrollment verified
@@ -493,7 +581,9 @@ export default function StudentProfileDetail({ studentId, onBack }) {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
               <div>
                 <p className="text-slate-400 text-[11px]">Programme</p>
-                <p className="font-semibold text-slate-800 mt-0.5">{dossier.programme || dossier.course || activeProg.course_name || '—'}</p>
+                <p className="font-semibold text-slate-800 mt-0.5">
+                  {dossier.programme || dossier.course || activeProg.course_name || '—'}
+                </p>
               </div>
               <div>
                 <p className="text-slate-400 text-[11px]">Department</p>
@@ -501,11 +591,16 @@ export default function StudentProfileDetail({ studentId, onBack }) {
               </div>
               <div>
                 <p className="text-slate-400 text-[11px]">Batch</p>
-                <p className="font-semibold text-slate-800 mt-0.5">{activeProg.academic_year || dossier.admission_batch || '—'}</p>
+                <p className="font-semibold text-slate-800 mt-0.5">
+                  {activeProg.academic_year || dossier.admission_batch || '—'}
+                </p>
               </div>
               <div>
                 <p className="text-slate-400 text-[11px]">Semester / Class</p>
-                <p className="font-semibold text-slate-800 mt-0.5">{activeProg.class_name || (activeProg.semester ? `Semester ${activeProg.semester}` : '—')}</p>
+                <p className="font-semibold text-slate-800 mt-0.5">
+                  {activeProg.class_name ||
+                    (activeProg.semester ? `Semester ${activeProg.semester}` : '—')}
+                </p>
               </div>
             </div>
           </div>
@@ -542,40 +637,62 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                     </tr>
                   ) : (
                     marksList.map((m, idx) => {
-                      const pct = m.percentage != null ? m.percentage : (m.max_marks > 0 ? Math.round((m.marks_obtained / m.max_marks) * 100) : null);
+                      const pct =
+                        m.percentage != null
+                          ? m.percentage
+                          : m.max_marks > 0
+                          ? Math.round((m.marks_obtained / m.max_marks) * 100)
+                          : null;
                       return (
                         <tr key={idx} className="hover:bg-slate-50/50">
                           <td className="py-3 px-3">
                             <span className="font-bold text-slate-800 block">{m.subject}</span>
                             {m.subject_code && (
-                              <span className="text-[10px] text-slate-400 font-mono">{m.subject_code}</span>
+                              <span className="text-[10px] text-slate-400 font-mono">
+                                {m.subject_code}
+                              </span>
                             )}
                           </td>
                           <td className="py-3 px-3 text-slate-600">
-                            <span className="font-medium text-slate-800 block">{m.title || 'Continuous Assessment'}</span>
+                            <span className="font-medium text-slate-800 block">
+                              {m.title || 'Continuous Assessment'}
+                            </span>
                             {m.assessment_type_display && (
-                              <span className="text-[10px] text-slate-400">{m.assessment_type_display}</span>
+                              <span className="text-[10px] text-slate-400">
+                                {m.assessment_type_display}
+                              </span>
                             )}
                           </td>
                           <td className="py-3 px-3 font-semibold text-slate-900">
                             {m.is_absent ? (
                               <span className="text-rose-600 font-bold">Absent</span>
                             ) : (
-                              <span>{m.marks_obtained} <span className="text-slate-400 font-normal">/ {m.max_marks}</span></span>
+                              <span>
+                                {m.marks_obtained}{' '}
+                                <span className="text-slate-400 font-normal">/ {m.max_marks}</span>
+                              </span>
                             )}
                           </td>
                           <td className="py-3 px-3 font-semibold text-slate-700">
-                            {m.is_absent ? '—' : (pct != null ? `${pct}%` : '—')}
+                            {m.is_absent ? '—' : pct != null ? `${pct}%` : '—'}
                           </td>
                           <td className="py-3 px-3 text-right">
-                            <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                              m.is_absent
-                                ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                : (m.grade === 'F' || (pct != null && pct < 50))
-                                ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                : 'bg-teal-50 text-teal-800 border-teal-200'
-                            }`}>
-                              ● {m.grade || (m.is_absent ? 'Absent' : (pct != null && pct >= 50 ? 'Passed' : 'Pending'))}
+                            <span
+                              className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                m.is_absent
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : m.grade === 'F' || (pct != null && pct < 50)
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : 'bg-teal-50 text-teal-800 border-teal-200'
+                              }`}
+                            >
+                              ●{' '}
+                              {m.grade ||
+                                (m.is_absent
+                                  ? 'Absent'
+                                  : pct != null && pct >= 50
+                                  ? 'Passed'
+                                  : 'Pending')}
                             </span>
                           </td>
                         </tr>
@@ -589,531 +706,596 @@ export default function StudentProfileDetail({ studentId, onBack }) {
         </div>
       )}
 
-      {/* ============================================================== */}
-      {/* MODAL 1: EDIT PROFILE MODAL                                     */}
-      {/* ============================================================== */}
-      
-        {/* ============================================================== */}
-        {/* TAB 2: ATTENDANCE VIEW                                          */}
-        {/* ============================================================== */}
-        {activeTab === 'Attendance' && (
-          <div className="space-y-6">
-            {progression.map((prog, pIdx) => (
-              <div key={pIdx} className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-bold text-slate-900">{prog.class_name}</h3>
-                      <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
-                        {prog.academic_year}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 mt-0.5">Subject-wise attendance breakdown and lecture hours</p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-xs text-slate-500 font-medium">
-                      Total Sessions: <strong className="text-slate-800">{prog.total_sessions}</strong>
+      {/* TAB 2: ATTENDANCE VIEW */}
+      {activeTab === 'Attendance' && (
+        <div className="space-y-6">
+          {progression.map((prog, pIdx) => (
+            <div
+              key={pIdx}
+              className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">{prog.class_name}</h3>
+                    <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                      {prog.academic_year}
                     </span>
-                    {prog.late_sessions > 0 && (
-                      <span className="text-xs text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 font-medium">
-                        Late: <strong className="font-bold">{prog.late_sessions}</strong>
-                      </span>
-                    )}
-                    <span className={`px-2.5 py-1 rounded-md text-xs font-bold border ${
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Subject-wise attendance breakdown and lecture hours
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-slate-500 font-medium">
+                    Total Sessions: <strong className="text-slate-800">{prog.total_sessions}</strong>
+                  </span>
+                  {prog.late_sessions > 0 && (
+                    <span className="text-xs text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 font-medium">
+                      Late: <strong className="font-bold">{prog.late_sessions}</strong>
+                    </span>
+                  )}
+                  <span
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold border ${
                       prog.attendance_percentage >= 75
                         ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                         : 'bg-amber-50 text-amber-800 border-amber-200'
-                    }`}>
-                      {prog.attendance_percentage}% Overall Attendance
+                    }`}
+                  >
+                    {prog.attendance_percentage}% Overall Attendance
+                  </span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-400 uppercase">
+                      <th className="py-2.5 px-3">Subject</th>
+                      <th className="py-2.5 px-3">Subject Code</th>
+                      <th className="py-2.5 px-3">Attended / Total</th>
+                      <th className="py-2.5 px-3">Percentage</th>
+                      <th className="py-2.5 px-3 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs font-medium text-slate-700">
+                    {!prog.subject_attendance || prog.subject_attendance.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-400">
+                          No subject-wise attendance recorded for this semester yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      prog.subject_attendance.map((sub, sIdx) => (
+                        <tr key={sIdx} className="hover:bg-slate-50/50">
+                          <td className="py-3 px-3 font-bold text-slate-800">{sub.subject}</td>
+                          <td className="py-3 px-3 text-slate-500">{sub.code || '—'}</td>
+                          <td className="py-3 px-3 text-slate-700 font-semibold">
+                            {sub.attended_sessions} / {sub.total_sessions}
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="flex items-center gap-2">
+                              <div className="w-24 bg-slate-100 h-2 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    sub.shortage ? 'bg-amber-500' : 'bg-emerald-500'
+                                  }`}
+                                  style={{ width: `${Math.min(sub.percentage, 100)}%` }}
+                                />
+                              </div>
+                              <span
+                                className={`font-bold ${
+                                  sub.shortage ? 'text-amber-600' : 'text-slate-700'
+                                }`}
+                              >
+                                {sub.percentage}%
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-right">
+                            {sub.shortage ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                                <AlertTriangle className="w-3 h-3" /> Shortage
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <CheckCircle2 className="w-3 h-3" /> Eligible
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {prog.recent_logs && prog.recent_logs.length > 0 && (
+                <div className="pt-3 border-t border-slate-100">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                      Recent Attendance Logs
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      Chronological history with arrival timestamps
                     </span>
                   </div>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-400 uppercase">
-                        <th className="py-2.5 px-3">Subject</th>
-                        <th className="py-2.5 px-3">Subject Code</th>
-                        <th className="py-2.5 px-3">Attended / Total</th>
-                        <th className="py-2.5 px-3">Percentage</th>
-                        <th className="py-2.5 px-3 text-right">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs font-medium text-slate-700">
-                      {(!prog.subject_attendance || prog.subject_attendance.length === 0) ? (
-                        <tr>
-                          <td colSpan={5} className="py-6 text-center text-slate-400">
-                            No subject-wise attendance recorded for this semester yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        prog.subject_attendance.map((sub, sIdx) => (
-                          <tr key={sIdx} className="hover:bg-slate-50/50">
-                            <td className="py-3 px-3 font-bold text-slate-800">{sub.subject}</td>
-                            <td className="py-3 px-3 text-slate-500">{sub.code || '—'}</td>
-                            <td className="py-3 px-3 text-slate-700 font-semibold">
-                              {sub.attended_sessions} / {sub.total_sessions}
-                            </td>
-                            <td className="py-3 px-3">
-                              <div className="flex items-center gap-2">
-                                <div className="w-24 bg-slate-100 h-2 rounded-full overflow-hidden">
-                                  <div
-                                    className={`h-full rounded-full ${sub.shortage ? 'bg-amber-500' : 'bg-emerald-500'}`}
-                                    style={{ width: `${Math.min(sub.percentage, 100)}%` }}
-                                  />
-                                </div>
-                                <span className={`font-bold ${sub.shortage ? 'text-amber-600' : 'text-slate-700'}`}>
-                                  {sub.percentage}%
-                                </span>
-                              </div>
-                            </td>
-                            <td className="py-3 px-3 text-right">
-                              {sub.shortage ? (
-                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-                                  <AlertTriangle className="w-3 h-3" /> Shortage
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                  <CheckCircle2 className="w-3 h-3" /> Eligible
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {prog.recent_logs && prog.recent_logs.length > 0 && (
-                  <div className="pt-3 border-t border-slate-100">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-bold text-slate-800 uppercase tracking-wide">Recent Attendance Logs</span>
-                      <span className="text-[10px] text-slate-400">Chronological history with arrival timestamps</span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                      {prog.recent_logs.slice(0, 9).map((log, lIdx) => (
-                        <div key={lIdx} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 text-xs flex items-center justify-between">
-                          <div className="truncate pr-2">
-                            <div className="font-bold text-slate-800 text-[11px] truncate max-w-[130px]">{log.subject}</div>
-                            <div className="text-[10px] text-slate-400 font-mono">{log.date}</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                    {prog.recent_logs.slice(0, 9).map((log, lIdx) => (
+                      <div
+                        key={lIdx}
+                        className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 text-xs flex items-center justify-between"
+                      >
+                        <div className="truncate pr-2">
+                          <div className="font-bold text-slate-800 text-[11px] truncate max-w-[130px]">
+                            {log.subject}
                           </div>
-                          <div className="shrink-0">
-                            {log.status === 'PRESENT' && (
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                Present
-                              </span>
-                            )}
-                            {log.status === 'LATE' && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs whitespace-nowrap" title={log.late_time ? `Present - Arrived late at ${log.late_time}` : 'Present (Late)'}>
-                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                                <span>Present</span>
-                                <span className="text-amber-700 font-semibold">(Late · {log.late_time || 'Late'})</span>
-                              </span>
-                            )}
-                            {log.status === 'ABSENT' && (
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
-                                Absent
-                              </span>
-                            )}
-                            {log.status === 'EXCUSED' && (
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
-                                Excused
-                              </span>
-                            )}
-                          </div>
+                          <div className="text-[10px] text-slate-400 font-mono">{log.date}</div>
                         </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* ============================================================== */}
-        {/* TAB 3: INTERNAL MARKS & EXAM RESULTS VIEW                       */}
-        {/* ============================================================== */}
-        {(activeTab === 'Internals' || activeTab === 'Results' || activeTab === 'Marks') && (
-          <div className="space-y-6">
-            {progression.map((prog, pIdx) => (
-              <div key={pIdx} className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-bold text-slate-900">{prog.class_name}</h3>
-                      <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
-                        {prog.academic_year}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 mt-0.5">Continuous assessment and semester internal marks</p>
-                  </div>
-                  <span className="text-xs font-semibold text-slate-500">
-                    Total Assessments: {prog.marks?.length || 0}
-                  </span>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-400 uppercase">
-                        <th className="py-2.5 px-3">Subject</th>
-                        <th className="py-2.5 px-3">Assessment Title</th>
-                        <th className="py-2.5 px-3">Marks Obtained</th>
-                        <th className="py-2.5 px-3">Percentage</th>
-                        <th className="py-2.5 px-3 text-right">Remarks</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs font-medium text-slate-700">
-                      {(!prog.marks || prog.marks.length === 0) ? (
-                        <tr>
-                          <td colSpan={5} className="py-6 text-center text-slate-400">
-                            No internal assessment marks recorded for this semester yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        prog.marks.map((m, mIdx) => {
-                          const pct = m.max_marks > 0 ? Math.round((m.marks_obtained / m.max_marks) * 100) : 0;
-                          return (
-                            <tr key={mIdx} className="hover:bg-slate-50/50">
-                              <td className="py-3 px-3 font-bold text-slate-800">{m.subject}</td>
-                              <td className="py-3 px-3 text-slate-600">{m.title}</td>
-                              <td className="py-3 px-3 font-bold text-slate-900">
-                                {m.marks_obtained} <span className="text-slate-400 font-normal">/ {m.max_marks}</span>
-                              </td>
-                              <td className="py-3 px-3 font-semibold text-slate-700">{pct}%</td>
-                              <td className="py-3 px-3 text-right">
-                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                  pct >= 50
-                                    ? 'bg-teal-50 text-teal-800 border-teal-200'
-                                    : 'bg-rose-50 text-rose-700 border-rose-200'
-                                }`}>
-                                  {m.remarks || (pct >= 50 ? 'Cleared' : 'Failed')}
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* ============================================================== */}
-        {/* TAB 4: COURSE REGISTRATION VIEW                                 */}
-        {/* ============================================================== */}
-        {activeTab === 'Course Registration' && (
-          <div className="space-y-6">
-            {progression.map((prog, pIdx) => (
-              <div key={pIdx} className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-bold text-slate-900">{prog.class_name}</h3>
-                      <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
-                        {prog.academic_year}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 mt-0.5">Enrolled courses from College Basket, Minor papers, and MDC</p>
-                  </div>
-                  <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-md border border-indigo-200">
-                    {prog.courses?.length || 0} Registered Courses
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {(!prog.courses || prog.courses.length === 0) ? (
-                    <div className="col-span-2 py-8 text-center text-slate-400 text-xs">
-                      No course registrations recorded for this semester yet.
-                    </div>
-                  ) : (
-                    prog.courses.map((course, cIdx) => (
-                      <div key={cIdx} className="p-4 rounded-xl border border-slate-200/80 bg-slate-50/50 hover:bg-slate-50 transition-colors flex items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2">
-                            <span className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase">
-                              {course.category}
+                        <div className="shrink-0">
+                          {log.status === 'PRESENT' && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              Present
                             </span>
-                            <span className="text-[11px] font-mono text-slate-500">{course.subject_code}</span>
-                          </div>
-                          <h4 className="text-xs font-bold text-slate-800">{course.subject_name}</h4>
-                          {course.registered_at && (
-                            <p className="text-[10px] text-slate-400">Registered on: {course.registered_at}</p>
+                          )}
+                          {log.status === 'LATE' && (
+                            <span
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-2xs whitespace-nowrap"
+                              title={
+                                log.late_time
+                                  ? `Present - Arrived late at ${log.late_time}`
+                                  : 'Present (Late)'
+                              }
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
+                              <span>Present</span>
+                              <span className="text-amber-700 font-semibold">
+                                (Late · {log.late_time || 'Late'})
+                              </span>
+                            </span>
+                          )}
+                          {log.status === 'ABSENT' && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                              Absent
+                            </span>
+                          )}
+                          {log.status === 'EXCUSED' && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
+                              Excused
+                            </span>
                           )}
                         </div>
-                        <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          {course.status || 'ENROLLED'}
-                        </span>
                       </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* ============================================================== */}
-        {/* TAB 2.5: HISTORICAL SEMESTER MARKS VIEW (SEM 1..5)             */}
-        {/* ============================================================== */}
-        {activeTab === 'Historical Marks' && (
-          <div className="space-y-5">
-            <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Historical Semester Grades & SGPA (Semesters 1 to 5)
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Official historical academic records maintained by the Class Teacher.
-                  </p>
-                </div>
-              </div>
-
-              {loadingMarks ? (
-                <div className="py-8 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
-                  <RefreshCw className="w-4 h-4 animate-spin text-teal-700" />
-                  <span>Loading semester marks...</span>
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50/70 border-b border-slate-200 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                      <tr>
-                        <th className="py-3 px-4">Semester</th>
-                        <th className="py-3 px-4">SGPA</th>
-                        <th className="py-3 px-4">Marks Obtained / Max</th>
-                        <th className="py-3 px-4">Percentage</th>
-                        <th className="py-3 px-4">Credits Earned</th>
-                        <th className="py-3 px-4">Result Status</th>
-                        <th className="py-3 px-4">Remarks</th>
-                        <th className="py-3 px-4 text-center">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {[1, 2, 3, 4, 5].map((semNum) => {
-                        const mark = historicalMarks.find(m => m.semester_number === semNum);
-                        return (
-                          <tr key={semNum} className="hover:bg-slate-50/60 transition">
-                            <td className="py-3 px-4 font-bold text-slate-900">
-                              Semester {semNum}
-                            </td>
-                            <td className="py-3 px-4 font-mono font-bold text-teal-800">
-                              {mark?.sgpa !== null && mark?.sgpa !== undefined ? Number(mark.sgpa).toFixed(2) : '—'}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-slate-700">
-                              {mark?.total_marks !== null && mark?.total_marks !== undefined ? `${mark.total_marks} / ${mark.max_marks || 600}` : '—'}
-                            </td>
-                            <td className="py-3 px-4 font-mono font-medium text-slate-700">
-                              {mark?.percentage !== null && mark?.percentage !== undefined ? `${mark.percentage}%` : '—'}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-slate-600">
-                              {mark?.credits_earned !== null && mark?.credits_earned !== undefined ? mark.credits_earned : '—'}
-                            </td>
-                            <td className="py-3 px-4">
-                              {mark ? (
-                                <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                                  mark.result_status === 'PASSED'
-                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                    : 'bg-rose-50 text-rose-700 border border-rose-200'
-                                }`}>
-                                  {mark.result_status}
-                                </span>
-                              ) : (
-                                <span className="text-[11px] text-slate-400 font-medium">Pending Entry</span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4 text-slate-500 text-[11px] truncate max-w-xs">
-                              {mark?.remarks || '—'}
-                            </td>
-                            <td className="py-3 px-4 text-center">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenMarkModal(semNum, mark)}
-                                className="px-3 py-1 bg-slate-100 hover:bg-teal-50 hover:text-teal-800 text-slate-700 rounded-lg text-xs font-semibold transition border border-slate-200/80 cursor-pointer"
-                              >
-                                {mark ? 'Edit Marks' : 'Enter Marks'}
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
-          </div>
-        )}
+          ))}
+        </div>
+      )}
 
-        {/* Mark Entry Modal */}
-        {markModalOpen && (
-          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 animate-scaleUp">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+      {/* TAB 3: INTERNAL MARKS & EXAM RESULTS VIEW */}
+      {(activeTab === 'Internals' || activeTab === 'Results' || activeTab === 'Marks') && (
+        <div className="space-y-6">
+          {progression.map((prog, pIdx) => (
+            <div
+              key={pIdx}
+              className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
                 <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Semester {selectedSemester} Marks Record
-                  </h3>
-                  <p className="text-xs text-slate-500">{fullName}</p>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">{prog.class_name}</h3>
+                    <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                      {prog.academic_year}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Continuous assessment and semester internal marks
+                  </p>
                 </div>
+                <span className="text-xs font-semibold text-slate-500">
+                  Total Assessments: {prog.marks?.length || 0}
+                </span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-400 uppercase">
+                      <th className="py-2.5 px-3">Subject</th>
+                      <th className="py-2.5 px-3">Assessment Title</th>
+                      <th className="py-2.5 px-3">Marks Obtained</th>
+                      <th className="py-2.5 px-3">Percentage</th>
+                      <th className="py-2.5 px-3 text-right">Remarks</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs font-medium text-slate-700">
+                    {!prog.marks || prog.marks.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-slate-400">
+                          No internal assessment marks recorded for this semester yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      prog.marks.map((m, mIdx) => {
+                        const pct =
+                          m.max_marks > 0 ? Math.round((m.marks_obtained / m.max_marks) * 100) : 0;
+                        return (
+                          <tr key={mIdx} className="hover:bg-slate-50/50">
+                            <td className="py-3 px-3 font-bold text-slate-800">{m.subject}</td>
+                            <td className="py-3 px-3 text-slate-600">{m.title}</td>
+                            <td className="py-3 px-3 font-bold text-slate-900">
+                              {m.marks_obtained}{' '}
+                              <span className="text-slate-400 font-normal">/ {m.max_marks}</span>
+                            </td>
+                            <td className="py-3 px-3 font-semibold text-slate-700">{pct}%</td>
+                            <td className="py-3 px-3 text-right">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  pct >= 50
+                                    ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                                }`}
+                              >
+                                {m.remarks || (pct >= 50 ? 'Cleared' : 'Failed')}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* TAB 4: COURSE REGISTRATION VIEW */}
+      {activeTab === 'Course Registration' && (
+        <div className="space-y-6">
+          {progression.map((prog, pIdx) => (
+            <div
+              key={pIdx}
+              className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">{prog.class_name}</h3>
+                    <span className="text-[10px] font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                      {prog.academic_year}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Enrolled courses from College Basket, Minor papers, and MDC
+                  </p>
+                </div>
+                <span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-md border border-indigo-200">
+                  {prog.courses?.length || 0} Registered Courses
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {!prog.courses || prog.courses.length === 0 ? (
+                  <div className="col-span-2 py-8 text-center text-slate-400 text-xs">
+                    No course registrations recorded for this semester yet.
+                  </div>
+                ) : (
+                  prog.courses.map((course, cIdx) => (
+                    <div
+                      key={cIdx}
+                      className="p-4 rounded-xl border border-slate-200/80 bg-slate-50/50 hover:bg-slate-50 transition-colors flex items-start justify-between gap-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase">
+                            {course.category}
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-500">
+                            {course.subject_code}
+                          </span>
+                        </div>
+                        <h4 className="text-xs font-bold text-slate-800">{course.subject_name}</h4>
+                        {course.registered_at && (
+                          <p className="text-[10px] text-slate-400">
+                            Registered on: {course.registered_at}
+                          </p>
+                        )}
+                      </div>
+                      <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {course.status || 'ENROLLED'}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* TAB 2.5: HISTORICAL SEMESTER MARKS VIEW (SEM 1..5) */}
+      {activeTab === 'Historical Marks' && (
+        <div className="space-y-5">
+          <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.02)] space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Historical Semester Grades &amp; SGPA (Semesters 1 to 5)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Official historical academic records maintained by the Class Teacher.
+                </p>
+              </div>
+            </div>
+
+            {loadingMarks ? (
+              <div className="py-8 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-teal-700" />
+                <span>Loading semester marks...</span>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50/70 border-b border-slate-200 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    <tr>
+                      <th className="py-3 px-4">Semester</th>
+                      <th className="py-3 px-4">SGPA</th>
+                      <th className="py-3 px-4">Marks Obtained / Max</th>
+                      <th className="py-3 px-4">Percentage</th>
+                      <th className="py-3 px-4">Credits Earned</th>
+                      <th className="py-3 px-4">Result Status</th>
+                      <th className="py-3 px-4">Remarks</th>
+                      <th className="py-3 px-4 text-center">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {[1, 2, 3, 4, 5].map((semNum) => {
+                      const mark = historicalMarks.find((m) => m.semester_number === semNum);
+                      return (
+                        <tr key={semNum} className="hover:bg-slate-50/60 transition">
+                          <td className="py-3 px-4 font-bold text-slate-900">
+                            Semester {semNum}
+                          </td>
+                          <td className="py-3 px-4 font-mono font-bold text-teal-800">
+                            {mark?.sgpa !== null && mark?.sgpa !== undefined
+                              ? Number(mark.sgpa).toFixed(2)
+                              : '—'}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-700">
+                            {mark?.total_marks !== null && mark?.total_marks !== undefined
+                              ? `${mark.total_marks} / ${mark.max_marks || 600}`
+                              : '—'}
+                          </td>
+                          <td className="py-3 px-4 font-mono font-medium text-slate-700">
+                            {mark?.percentage !== null && mark?.percentage !== undefined
+                              ? `${mark.percentage}%`
+                              : '—'}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-600">
+                            {mark?.credits_earned !== null && mark?.credits_earned !== undefined
+                              ? mark.credits_earned
+                              : '—'}
+                          </td>
+                          <td className="py-3 px-4">
+                            {mark ? (
+                              <span
+                                className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                  mark.result_status === 'PASSED'
+                                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                    : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                }`}
+                              >
+                                {mark.result_status}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-slate-400 font-medium">
+                                Pending Entry
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-slate-500 text-[11px] truncate max-w-xs">
+                            {mark?.remarks || '—'}
+                          </td>
+                          <td className="py-3 px-4 text-center">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenMarkModal(semNum, mark)}
+                              className="px-3 py-1 bg-slate-100 hover:bg-teal-50 hover:text-teal-800 text-slate-700 rounded-lg text-xs font-semibold transition border border-slate-200/80 cursor-pointer"
+                            >
+                              {mark ? 'Edit Marks' : 'Enter Marks'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Mark Entry Modal */}
+      {markModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 animate-scaleUp">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Semester {selectedSemester} Marks Record
+                </h3>
+                <p className="text-xs text-slate-500">{fullName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMarkModalOpen(false)}
+                className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveHistoricalMark} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">SGPA</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="10"
+                    placeholder="e.g. 8.45"
+                    value={markForm.sgpa}
+                    onChange={(e) => setMarkForm({ ...markForm, sgpa: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Credits Earned</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    placeholder="e.g. 20"
+                    value={markForm.credits_earned}
+                    onChange={(e) => setMarkForm({ ...markForm, credits_earned: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Total Marks</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    placeholder="e.g. 520"
+                    value={markForm.total_marks}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const max = markForm.max_marks || 600;
+                      const pct =
+                        val && max ? ((parseFloat(val) / parseFloat(max)) * 100).toFixed(2) : '';
+                      setMarkForm({ ...markForm, total_marks: val, percentage: pct });
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Max Marks</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={markForm.max_marks}
+                    onChange={(e) => {
+                      const max = e.target.value;
+                      const val = markForm.total_marks;
+                      const pct =
+                        val && max ? ((parseFloat(val) / parseFloat(max)) * 100).toFixed(2) : '';
+                      setMarkForm({ ...markForm, max_marks: max, percentage: pct });
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Percentage (%)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    max="100"
+                    placeholder="e.g. 86.67"
+                    value={markForm.percentage}
+                    onChange={(e) => setMarkForm({ ...markForm, percentage: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-600 font-semibold mb-1">Result Status</label>
+                  <select
+                    value={markForm.result_status}
+                    onChange={(e) => setMarkForm({ ...markForm, result_status: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
+                  >
+                    <option value="PASSED">PASSED</option>
+                    <option value="FAILED">FAILED / BACKLOG</option>
+                    <option value="WITHHELD">WITHHELD</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-600 font-semibold mb-1">Remarks</label>
+                <input
+                  type="text"
+                  placeholder="e.g. First class with distinction"
+                  value={markForm.remarks}
+                  onChange={(e) => setMarkForm({ ...markForm, remarks: e.target.value })}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
+                />
+              </div>
+
+              <div className="p-4 bg-slate-50 -mx-6 -mb-6 mt-4 border-t border-slate-100 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setMarkModalOpen(false)}
-                  className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 hover:text-slate-700 transition cursor-pointer"
+                  className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingMark}
+                  className="px-5 py-2 bg-teal-800 hover:bg-teal-900 disabled:opacity-50 text-white rounded-xl text-xs font-semibold shadow-sm transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  {savingMark ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  Save Semester Marks
                 </button>
               </div>
-
-              <form onSubmit={handleSaveHistoricalMark} className="space-y-3 text-xs">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-slate-600 font-semibold mb-1">SGPA</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      max="10"
-                      placeholder="e.g. 8.45"
-                      value={markForm.sgpa}
-                      onChange={(e) => setMarkForm({ ...markForm, sgpa: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Credits Earned</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min="0"
-                      placeholder="e.g. 20"
-                      value={markForm.credits_earned}
-                      onChange={(e) => setMarkForm({ ...markForm, credits_earned: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Total Marks</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min="0"
-                      placeholder="e.g. 520"
-                      value={markForm.total_marks}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const max = markForm.max_marks || 600;
-                        const pct = val && max ? ((parseFloat(val) / parseFloat(max)) * 100).toFixed(2) : '';
-                        setMarkForm({ ...markForm, total_marks: val, percentage: pct });
-                      }}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Max Marks</label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={markForm.max_marks}
-                      onChange={(e) => {
-                        const max = e.target.value;
-                        const val = markForm.total_marks;
-                        const pct = val && max ? ((parseFloat(val) / parseFloat(max)) * 100).toFixed(2) : '';
-                        setMarkForm({ ...markForm, max_marks: max, percentage: pct });
-                      }}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Percentage (%)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      max="100"
-                      placeholder="e.g. 86.67"
-                      value={markForm.percentage}
-                      onChange={(e) => setMarkForm({ ...markForm, percentage: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Result Status</label>
-                    <select
-                      value={markForm.result_status}
-                      onChange={(e) => setMarkForm({ ...markForm, result_status: e.target.value })}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
-                    >
-                      <option value="PASSED">PASSED</option>
-                      <option value="FAILED">FAILED / BACKLOG</option>
-                      <option value="WITHHELD">WITHHELD</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-slate-600 font-semibold mb-1">Remarks</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. First class with distinction"
-                    value={markForm.remarks}
-                    onChange={(e) => setMarkForm({ ...markForm, remarks: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
-                  />
-                </div>
-
-                <div className="p-4 bg-slate-50 -mx-6 -mb-6 mt-4 border-t border-slate-100 flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setMarkModalOpen(false)}
-                    className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingMark}
-                    className="px-5 py-2 bg-teal-800 hover:bg-teal-900 disabled:opacity-50 text-white rounded-xl text-xs font-semibold shadow-sm transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {savingMark ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                    Save Semester Marks
-                  </button>
-                </div>
-              </form>
-            </div>
+            </form>
           </div>
-        )}
+        </div>
+      )}
 
-        {isEditModalOpen && (
+      {/* MODAL 1: EDIT PROFILE MODAL */}
+      {isEditModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-xl rounded-3xl shadow-2xl border border-slate-200 overflow-hidden animate-scaleUp">
             <div className="p-5 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-slate-900">Edit Student Profile</h3>
-                <p className="text-xs text-slate-500">{fullName} ({admissionNo})</p>
+                <p className="text-xs text-slate-500">
+                  {fullName} ({admissionNo})
+                </p>
               </div>
               <button
+                type="button"
                 onClick={() => setIsEditModalOpen(false)}
-                className="p-1.5 hover:bg-slate-200 rounded-full text-slate-400 hover:text-slate-700 transition"
+                className="p-1.5 hover:bg-slate-200 rounded-full text-slate-400 hover:text-slate-700 transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveProfile} className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+            <form
+              onSubmit={handleSaveProfile}
+              className="p-6 space-y-4 max-h-[75vh] overflow-y-auto"
+            >
               <div>
                 <h4 className="text-xs font-bold text-[#0D5C46] uppercase tracking-wider mb-2 flex items-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#0D5C46]" />
@@ -1121,20 +1303,34 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs mb-3">
                   <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Admission Number</label>
+                    <label className="block text-slate-600 font-semibold mb-1">
+                      Admission Number
+                    </label>
                     <input
                       type="text"
                       value={editFormData.admission_number}
-                      onChange={(e) => setEditFormData({ ...editFormData, admission_number: e.target.value.toUpperCase() })}
+                      onChange={(e) =>
+                        setEditFormData({
+                          ...editFormData,
+                          admission_number: e.target.value.toUpperCase(),
+                        })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono font-bold"
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Register Number</label>
+                    <label className="block text-slate-600 font-semibold mb-1">
+                      Register Number
+                    </label>
                     <input
                       type="text"
                       value={editFormData.register_number}
-                      onChange={(e) => setEditFormData({ ...editFormData, register_number: e.target.value.toUpperCase() })}
+                      onChange={(e) =>
+                        setEditFormData({
+                          ...editFormData,
+                          register_number: e.target.value.toUpperCase(),
+                        })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono font-bold"
                     />
                   </div>
@@ -1143,7 +1339,12 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                     <input
                       type="text"
                       value={editFormData.roll_number}
-                      onChange={(e) => setEditFormData({ ...editFormData, roll_number: e.target.value.toUpperCase() })}
+                      onChange={(e) =>
+                        setEditFormData({
+                          ...editFormData,
+                          roll_number: e.target.value.toUpperCase(),
+                        })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono font-bold"
                     />
                   </div>
@@ -1151,22 +1352,30 @@ export default function StudentProfileDetail({ studentId, onBack }) {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs mb-3">
                   <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Government ID (Aadhaar / ID)</label>
+                    <label className="block text-slate-600 font-semibold mb-1">
+                      Government ID (Aadhaar / ID)
+                    </label>
                     <input
                       type="text"
                       placeholder="e.g. 12-digit Aadhaar"
                       value={editFormData.government_id}
-                      onChange={(e) => setEditFormData({ ...editFormData, government_id: e.target.value })}
+                      onChange={(e) =>
+                        setEditFormData({ ...editFormData, government_id: e.target.value })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Permanent Address</label>
+                    <label className="block text-slate-600 font-semibold mb-1">
+                      Permanent Address
+                    </label>
                     <input
                       type="text"
                       placeholder="Residential address"
                       value={editFormData.address}
-                      onChange={(e) => setEditFormData({ ...editFormData, address: e.target.value })}
+                      onChange={(e) =>
+                        setEditFormData({ ...editFormData, address: e.target.value })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                     />
                   </div>
@@ -1174,28 +1383,37 @@ export default function StudentProfileDetail({ studentId, onBack }) {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs mb-3">
                   <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Father's Name</label>
+                    <label className="block text-slate-600 font-semibold mb-1">
+                      Father&apos;s Name
+                    </label>
                     <input
                       type="text"
                       value={editFormData.father_name}
-                      onChange={(e) => setEditFormData({ ...editFormData, father_name: e.target.value })}
+                      onChange={(e) =>
+                        setEditFormData({ ...editFormData, father_name: e.target.value })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Mother's Name</label>
+                    <label className="block text-slate-600 font-semibold mb-1">
+                      Mother&apos;s Name
+                    </label>
                     <input
                       type="text"
                       value={editFormData.mother_name}
-                      onChange={(e) => setEditFormData({ ...editFormData, mother_name: e.target.value })}
+                      onChange={(e) =>
+                        setEditFormData({ ...editFormData, mother_name: e.target.value })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                     />
                   </div>
                 </div>
               </div>
+
               <div>
                 <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">
-                  Student Contact & Info
+                  Student Contact &amp; Info
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div>
@@ -1221,7 +1439,9 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                     <input
                       type="date"
                       value={editFormData.date_of_birth}
-                      onChange={(e) => setEditFormData({ ...editFormData, date_of_birth: e.target.value })}
+                      onChange={(e) =>
+                        setEditFormData({ ...editFormData, date_of_birth: e.target.value })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                     />
                   </div>
@@ -1238,31 +1458,42 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-slate-600 font-semibold mb-1">APAAR / ABC ID</label>
+                    <label className="block text-slate-600 font-semibold mb-1">
+                      APAAR / ABC ID
+                    </label>
                     <input
                       type="text"
                       maxLength={20}
                       placeholder="12-digit APAAR ID"
                       value={editFormData.apaar_id}
-                      onChange={(e) => setEditFormData({ ...editFormData, apaar_id: e.target.value.replace(/\s+/g, '') })}
+                      onChange={(e) =>
+                        setEditFormData({
+                          ...editFormData,
+                          apaar_id: e.target.value.replace(/\s+/g, ''),
+                        })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-mono font-medium"
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Emergency Contact</label>
+                    <label className="block text-slate-600 font-semibold mb-1">
+                      Emergency Contact
+                    </label>
                     <input
                       type="text"
                       value={editFormData.emergency_contact}
-                      onChange={(e) => setEditFormData({ ...editFormData, emergency_contact: e.target.value })}
+                      onChange={(e) =>
+                        setEditFormData({ ...editFormData, emergency_contact: e.target.value })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                     />
                   </div>
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-slate-100">
-                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">
-                  Guardian Information
+              <div className="pt-2 border-t border-slate-100 space-y-3">
+                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                  Guardian Information &amp; Parent Portal Login
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div>
@@ -1270,7 +1501,9 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                     <input
                       type="text"
                       value={editFormData.guardian_name}
-                      onChange={(e) => setEditFormData({ ...editFormData, guardian_name: e.target.value })}
+                      onChange={(e) =>
+                        setEditFormData({ ...editFormData, guardian_name: e.target.value })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                     />
                   </div>
@@ -1279,27 +1512,147 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                     <input
                       type="text"
                       value={editFormData.guardian_relationship}
-                      onChange={(e) => setEditFormData({ ...editFormData, guardian_relationship: e.target.value })}
+                      onChange={(e) =>
+                        setEditFormData({
+                          ...editFormData,
+                          guardian_relationship: e.target.value,
+                        })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Guardian Phone</label>
+                    <label className="block text-slate-600 font-semibold mb-1">
+                      Guardian Phone
+                    </label>
                     <input
                       type="text"
                       value={editFormData.guardian_phone}
-                      onChange={(e) => setEditFormData({ ...editFormData, guardian_phone: e.target.value })}
+                      onChange={(e) =>
+                        setEditFormData({ ...editFormData, guardian_phone: e.target.value })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-600 font-semibold mb-1">Guardian Email</label>
+                    <label className="block text-slate-600 font-semibold mb-1">
+                      Guardian Email
+                    </label>
                     <input
                       type="email"
                       value={editFormData.guardian_email}
-                      onChange={(e) => setEditFormData({ ...editFormData, guardian_email: e.target.value })}
+                      onChange={(e) =>
+                        setEditFormData({ ...editFormData, guardian_email: e.target.value })
+                      }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium"
                     />
+                  </div>
+                </div>
+
+                {/* Parent Username, Password & Confirm Password */}
+                <div className="bg-emerald-50/50 p-3.5 rounded-2xl border border-emerald-200/70 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#085447] uppercase tracking-wider">
+                      <Lock className="w-3.5 h-3.5" />
+                      Parent Portal Username &amp; Password
+                    </span>
+                    <span className="text-[10px] text-slate-500 font-medium">
+                      Leave password blank to keep unchanged
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div>
+                      <label className="block text-slate-700 font-semibold mb-1">
+                        Parent Username
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Email, phone, or username"
+                        value={editFormData.parent_username}
+                        onChange={(e) =>
+                          setEditFormData({ ...editFormData, parent_username: e.target.value })
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-semibold mb-1">
+                        Parent Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showParentPassword ? 'text' : 'password'}
+                          minLength={6}
+                          placeholder="New password"
+                          value={editFormData.parent_password}
+                          onChange={(e) =>
+                            setEditFormData({ ...editFormData, parent_password: e.target.value })
+                          }
+                          className="w-full pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowParentPassword((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          {showParentPassword ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-semibold mb-1">
+                        Confirm Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showParentConfirmPassword ? 'text' : 'password'}
+                          minLength={6}
+                          placeholder="Confirm password"
+                          value={editFormData.parent_confirm_password}
+                          onChange={(e) =>
+                            setEditFormData({
+                              ...editFormData,
+                              parent_confirm_password: e.target.value,
+                            })
+                          }
+                          className={`w-full pl-3 pr-8 py-2 bg-white border rounded-xl outline-none font-medium text-slate-900 ${
+                            editFormData.parent_confirm_password && !parentPasswordsMatch
+                              ? 'border-rose-400 focus:border-rose-500'
+                              : parentPasswordsMatch
+                              ? 'border-emerald-400 focus:border-emerald-600'
+                              : 'border-slate-200 focus:border-teal-700'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowParentConfirmPassword((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          {showParentConfirmPassword ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      {editFormData.parent_confirm_password && !parentPasswordsMatch && (
+                        <p className="text-[11px] text-rose-600 font-semibold mt-1">
+                          Passwords do not match
+                        </p>
+                      )}
+                      {parentPasswordsMatch && (
+                        <p className="text-[11px] text-emerald-700 font-semibold mt-1">
+                          Passwords match
+                        </p>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1314,10 +1667,17 @@ export default function StudentProfileDetail({ studentId, onBack }) {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving}
+                  disabled={
+                    isSaving ||
+                    (editFormData.parent_confirm_password.length > 0 && !parentPasswordsMatch)
+                  }
                   className="px-5 py-2 bg-teal-800 hover:bg-teal-900 disabled:opacity-50 text-white rounded-xl text-xs font-semibold shadow-sm transition flex items-center gap-1.5 cursor-pointer"
                 >
-                  {isSaving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  {isSaving ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
                   Save Changes
                 </button>
               </div>
@@ -1326,9 +1686,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
         </div>
       )}
 
-      {/* ============================================================== */}
-      {/* MODAL 2: DROP STUDENT CONFIRMATION DIALOG                      */}
-      {/* ============================================================== */}
+      {/* MODAL 2: DROP STUDENT CONFIRMATION DIALOG */}
       {isDropConfirmOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 animate-scaleUp text-center">
@@ -1338,10 +1696,13 @@ export default function StudentProfileDetail({ studentId, onBack }) {
             <div>
               <h3 className="text-base font-bold text-slate-900">Withdraw Student from Class?</h3>
               <p className="text-xs text-slate-500 mt-1">
-                Are you sure you want to drop <span className="font-bold text-slate-800">{fullName}</span> from the active roster of this class?
+                Are you sure you want to drop{' '}
+                <span className="font-bold text-slate-800">{fullName}</span> from the active roster
+                of this class?
               </p>
               <p className="text-[11px] text-slate-400 mt-1">
-                Their attendance and grade records will remain safe, but they will be removed from your active roster.
+                Their attendance and grade records will remain safe, but they will be removed from
+                your active roster.
               </p>
             </div>
 
@@ -1365,9 +1726,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
         </div>
       )}
 
-      {/* ============================================================== */}
-      {/* MODAL 3: PERMANENT DELETE CONFIRMATION DIALOG                  */}
-      {/* ============================================================== */}
+      {/* MODAL 3: PERMANENT DELETE CONFIRMATION DIALOG */}
       {isDeleteConfirmOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 animate-scaleUp text-center">
@@ -1377,11 +1736,16 @@ export default function StudentProfileDetail({ studentId, onBack }) {
             <div>
               <h3 className="text-base font-bold text-slate-900">Permanently Delete Student?</h3>
               <p className="text-xs text-slate-500 mt-1">
-                Are you sure you want to permanently delete <span className="font-bold text-slate-800">{fullName}</span>?
+                Are you sure you want to permanently delete{' '}
+                <span className="font-bold text-slate-800">{fullName}</span>?
               </p>
               <div className="p-3 mt-3 bg-red-50 rounded-xl border border-red-200 text-[11px] text-red-700 text-left space-y-1">
                 <p className="font-bold">⚠️ Warning: Full Database Purge</p>
-                <p>This will permanently purge this student record, their academic enrollments, attendance records, internal marks, course registrations, and their login credentials from the database. This action cannot be undone.</p>
+                <p>
+                  This will permanently purge this student record, their academic enrollments,
+                  attendance records, internal marks, course registrations, and their login
+                  credentials from the database. This action cannot be undone.
+                </p>
               </div>
             </div>
 

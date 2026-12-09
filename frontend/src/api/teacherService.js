@@ -63,8 +63,8 @@ export const teacherService = {
   },
 
   // Class Teacher Student Roster & Dossier
-  getClassRoster: async () => {
-    const res = await apiClient.get('/students/class-roster/');
+  getClassRoster: async (params = {}) => {
+    const res = await apiClient.get('/students/class-roster/', { params });
     return res.data;
   },
 

@@ -12,12 +12,13 @@ import {
   Loader2,
   Layers,
   ShieldCheck,
+  TrendingUp,
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
 import { useHodStream } from '../../../context/HodStreamContext';
 
-export default function HodStudents() {
+export default function HodStudents({ department = null, onSelectModule = null }) {
   const navigate = useNavigate();
   const { user } = useAuth();
   const { isEnglishDept, activeCourse, activeStream, streamLabel } = useHodStream();
@@ -28,7 +29,8 @@ export default function HodStudents() {
   const [selectedSemester, setSelectedSemester] = useState('');
   const [loading, setLoading] = useState(true);
 
-  const deptCode = user?.department_code || user?.department?.code || 'BCA';
+  const deptCode =
+    department?.department_code || user?.department_code || user?.department?.code || 'DEPT';
 
   useEffect(() => {
     let isMounted = true;
@@ -163,7 +165,16 @@ export default function HodStudents() {
     return '4th Year';
   };
 
-  const handleOpenModule = (cardPath) => {
+  const handleOpenModule = (cardPath, cardId) => {
+    if (typeof onSelectModule === 'function') {
+      onSelectModule(cardId, {
+        classId: activeClassId,
+        batch: selectedBatch,
+        semester: selectedSemester,
+      });
+      return;
+    }
+
     const params = new URLSearchParams();
     if (selectedBatch) params.set('batch', selectedBatch);
     if (selectedSemester) params.set('semester', String(selectedSemester));
@@ -180,6 +191,7 @@ export default function HodStudents() {
   };
 
   const studentCards = [
+   
     {
       id: 'attendance',
       title: 'Attendance',
@@ -228,6 +240,13 @@ export default function HodStudents() {
       description: 'Documented student conduct records and resolutions.',
       icon: ShieldAlert,
       path: '/hod/students/disciplinary',
+    },
+     {
+      id: 'progress-report',
+      title: 'Progress Report',
+      description: 'View semester-wise timetable-style square boxes of internal marks per student.',
+      icon: TrendingUp,
+      path: '/hod/students/progress-report',
     },
   ];
 
@@ -318,7 +337,7 @@ export default function HodStudents() {
           return (
             <div
               key={card.id}
-              onClick={() => handleOpenModule(card.path)}
+              onClick={() => handleOpenModule(card.path, card.id)}
               className="bg-white rounded-2xl p-5 border border-slate-100 shadow-[0_2px_12px_rgba(0,0,0,0.02)] hover:shadow-md hover:border-teal-300 transition-all cursor-pointer flex flex-col justify-between group min-h-[135px]"
             >
               <div className="flex items-start justify-between">

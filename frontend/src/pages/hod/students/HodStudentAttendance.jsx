@@ -28,7 +28,17 @@ import DepartmentFilterTabs, {
   StudentDepartmentBadge,
 } from '../../../components/subject_teacher/DepartmentFilterTabs';
 
-export default function HodStudentAttendance() {
+export default function HodStudentAttendance({
+  isPrincipalView = false,
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+  filterContext = null,
+  onBackToStudents = null,
+  onNavigateStudentModule = null,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
+  const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -230,8 +240,12 @@ export default function HodStudentAttendance() {
         setCohorts(deduped);
 
         if (deduped.length > 0) {
+          const ctxBatch = filterContext?.academic_year_name;
+          const ctxSem = filterContext?.semester ? String(filterContext.semester) : '';
           const validBatch =
-            selectedBatch && deduped.some((c) => c.batch_name === selectedBatch)
+            ctxBatch && deduped.some((c) => c.batch_name === ctxBatch)
+              ? ctxBatch
+              : selectedBatch && deduped.some((c) => c.batch_name === selectedBatch)
               ? selectedBatch
               : deduped[0].batch_name;
           setSelectedBatch(validBatch);
@@ -241,7 +255,9 @@ export default function HodStudentAttendance() {
             .map((c) => String(c.sem_number))
             .sort((a, b) => Number(a) - Number(b));
 
-          if (!selectedSemester || !semsForBatch.includes(String(selectedSemester))) {
+          if (ctxSem && semsForBatch.includes(ctxSem)) {
+            setSelectedSemester(ctxSem);
+          } else if (!selectedSemester || !semsForBatch.includes(String(selectedSemester))) {
             setSelectedSemester(semsForBatch[0] || '');
           }
         } else {
@@ -259,6 +275,23 @@ export default function HodStudentAttendance() {
       isMounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!filterContext || cohorts.length === 0) return;
+    const ctxBatch = filterContext.academic_year_name;
+    if (ctxBatch && cohorts.some((c) => c.batch_name === ctxBatch) && selectedBatch !== ctxBatch) {
+      setSelectedBatch(ctxBatch);
+    }
+    const targetBatch =
+      ctxBatch && cohorts.some((c) => c.batch_name === ctxBatch) ? ctxBatch : selectedBatch;
+    const ctxSem = filterContext.semester ? String(filterContext.semester) : '';
+    const batchSems = cohorts
+      .filter((c) => c.batch_name === targetBatch)
+      .map((c) => String(c.sem_number));
+    if (ctxSem && batchSems.includes(ctxSem) && String(selectedSemester) !== ctxSem) {
+      setSelectedSemester(ctxSem);
+    }
+  }, [cohorts, filterContext?.academic_year_name, filterContext?.semester]);
 
   // Available Batches for Dropdown 1
   const availableBatches = useMemo(() => {
@@ -478,6 +511,23 @@ export default function HodStudentAttendance() {
       setHodSubjectOptions([]);
     }
   }, []);
+
+  useEffect(() => {
+    if (!filterContext || cohorts.length === 0) return;
+    const ctxBatch = filterContext.academic_year_name;
+    if (ctxBatch && cohorts.some((c) => c.batch_name === ctxBatch) && selectedBatch !== ctxBatch) {
+      setSelectedBatch(ctxBatch);
+    }
+    const targetBatch =
+      ctxBatch && cohorts.some((c) => c.batch_name === ctxBatch) ? ctxBatch : selectedBatch;
+    const ctxSem = filterContext.semester ? String(filterContext.semester) : '';
+    const batchSems = cohorts
+      .filter((c) => c.batch_name === targetBatch)
+      .map((c) => String(c.sem_number));
+    if (ctxSem && batchSems.includes(ctxSem) && String(selectedSemester) !== ctxSem) {
+      setSelectedSemester(ctxSem);
+    }
+  }, [cohorts, filterContext?.academic_year_name, filterContext?.semester]);
 
   useEffect(() => {
     if (attendanceView === 'subject_wise') {
@@ -810,6 +860,15 @@ export default function HodStudentAttendance() {
   };
 
   const navigateWithContext = (targetPath) => {
+    if (isPrincipalView && typeof onNavigateStudentModule === 'function') {
+      const modKey = targetPath.split('/').pop();
+      onNavigateStudentModule(modKey, {
+        classId: selectedClassId,
+        batch: selectedBatch,
+        semester: selectedSemester,
+      });
+      return;
+    }
     const params = new URLSearchParams();
     if (selectedBatch) params.set('batch', selectedBatch);
     if (selectedSemester) params.set('semester', String(selectedSemester));
@@ -825,104 +884,114 @@ export default function HodStudentAttendance() {
   };
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col gap-4 pb-12 px-3 sm:px-0 font-sans text-slate-800">
-      <div className="flex items-center justify-between">
-        {selectedStudent ? (
-          <button
-            onClick={() => setSelectedStudent(null)}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Today&apos;s Attendance
-          </button>
-        ) : (
-          <button
-            onClick={() => navigate('/hod/students')}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Students
-          </button>
-        )}
-      </div>
-
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
-            STUDENT MANAGEMENT
-          </p>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-            {selectedStudent
-              ? 'Attendance Details'
-              : attendanceView === 'subject_wise'
-              ? 'Subject-Wise Attendance'
-              : attendanceView === 'period_wise'
-              ? 'Period-Wise Attendance'
-              : selectedDate === todayISO
-              ? "Today's Attendance"
-              : 'Calendar Daily Attendance'}
-          </h1>
-          <p className="text-xs text-slate-400 font-medium">
-            {selectedStudent
-              ? `Individual attendance record · Batch ${selectedBatch} · Semester ${selectedSemester}`
-              : `${selectedDateFormatted} · Review and manage class & subject attendance.`}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {!selectedStudent && (
+    <div className={`w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col font-sans text-slate-800 ${isEmbeddedReadOnly ? 'gap-3 pb-4 px-0' : 'gap-4 pb-12 px-3 sm:px-0'}`}>
+      {(!isEmbeddedReadOnly || selectedStudent) && (
+        <div className="flex items-center justify-between">
+          {selectedStudent ? (
             <button
-              onClick={() => navigate('/hod/students/attendance/history')}
-              className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
+              onClick={() => setSelectedStudent(null)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
             >
-              <History className="w-3.5 h-3.5 text-slate-500" /> Attendance history
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Today&apos;s Attendance
             </button>
-          )}
-
-          <button
-            onClick={handleExportCSV}
-            disabled={filteredStudents.length === 0}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5 text-slate-500" />{' '}
-            {selectedStudent ? 'Export report' : 'Export'}
-          </button>
-
-          {!selectedStudent && (
+          ) : (
             <button
-              onClick={fetchStudents}
-              disabled={refreshing}
-              className="p-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-slate-600 shadow-2xs transition cursor-pointer"
-              title="Refresh register"
+              onClick={() =>
+                isPrincipalView && typeof onBackToStudents === 'function'
+                  ? onBackToStudents()
+                  : navigate('/hod/students')
+              }
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Students
             </button>
           )}
         </div>
-      </div>
+      )}
+
+      {!isEmbeddedReadOnly && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
+              STUDENT MANAGEMENT
+            </p>
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+              {selectedStudent
+                ? 'Attendance Details'
+                : attendanceView === 'subject_wise'
+                ? 'Subject-Wise Attendance'
+                : attendanceView === 'period_wise'
+                ? 'Period-Wise Attendance'
+                : selectedDate === todayISO
+                ? "Today's Attendance"
+                : 'Calendar Daily Attendance'}
+            </h1>
+            <p className="text-xs text-slate-400 font-medium">
+              {selectedStudent
+                ? `Individual attendance record · Batch ${selectedBatch} · Semester ${selectedSemester}`
+                : `${selectedDateFormatted} · Review and manage class & subject attendance.`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!selectedStudent && (
+              <button
+                onClick={() => navigate('/hod/students/attendance/history')}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
+              >
+                <History className="w-3.5 h-3.5 text-slate-500" /> Attendance history
+              </button>
+            )}
+
+            <button
+              onClick={handleExportCSV}
+              disabled={filteredStudents.length === 0}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-500" />{' '}
+              {selectedStudent ? 'Export report' : 'Export'}
+            </button>
+
+            {!selectedStudent && (
+              <button
+                onClick={fetchStudents}
+                disabled={refreshing}
+                className="p-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-slate-600 shadow-2xs transition cursor-pointer"
+                title="Refresh register"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Sub-Navigation Tabs */}
-      <div className="border-b border-slate-200/80 pt-1">
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-          {SUB_NAV_TABS.map((tab) => {
-            const isActive = activeTab === tab.name;
-            return (
-              <button
-                key={tab.name}
-                onClick={() => {
-                  setActiveTab(tab.name);
-                  if (tab.name !== 'Attendance') navigateWithContext(tab.path);
-                }}
-                className={`px-4 py-2 text-xs font-bold transition-all whitespace-nowrap cursor-pointer rounded-t-xl ${
-                  isActive
-                    ? 'bg-teal-50/70 text-teal-800 border-b-2 border-teal-700 font-extrabold'
-                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-                }`}
-              >
-                {tab.name}
-              </button>
-            );
-          })}
+      {!isEmbeddedReadOnly && (
+        <div className="border-b border-slate-200/80 pt-1">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {SUB_NAV_TABS.map((tab) => {
+              const isActive = activeTab === tab.name;
+              return (
+                <button
+                  key={tab.name}
+                  onClick={() => {
+                    setActiveTab(tab.name);
+                    if (tab.name !== 'Attendance') navigateWithContext(tab.path);
+                  }}
+                  className={`px-4 py-2 text-xs font-bold transition-all whitespace-nowrap cursor-pointer rounded-t-xl ${
+                    isActive
+                      ? 'bg-teal-50/70 text-teal-800 border-b-2 border-teal-700 font-extrabold'
+                      : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.name}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {!selectedStudent && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-2xl border border-slate-200/80 p-2">
@@ -972,17 +1041,19 @@ export default function HodStudentAttendance() {
               }`}
             >
               <Lock className="w-3.5 h-3.5" />
-              <span>Period Sessions &amp; 24h Lock Control</span>
+              <span>{isReadOnlyMode ? 'Period Sessions & Lock Status' : 'Period Sessions & 24h Lock Control'}</span>
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => navigate('/hod/faculty/log-book')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold cursor-pointer"
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>Open Department Log Book</span>
-          </button>
+          {!isReadOnlyMode && (
+            <button
+              type="button"
+              onClick={() => navigate('/hod/faculty/log-book')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Open Department Log Book</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -1079,7 +1150,7 @@ export default function HodStudentAttendance() {
                       <th className="py-3 px-3">Conducted By</th>
                       <th className="py-3 px-3">Counts (P/A/L)</th>
                       <th className="py-3 px-3">Edit Window Status</th>
-                      <th className="py-3 pl-3 pr-4 text-right">HOD Control</th>
+                      {!isReadOnlyMode && <th className="py-3 pl-3 pr-4 text-right">HOD Control</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
@@ -1127,27 +1198,29 @@ export default function HodStudentAttendance() {
                             </span>
                           )}
                         </td>
-                        <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            disabled={togglingSessionId === sess.id}
-                            onClick={() => handleToggleSessionLock(sess)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer disabled:opacity-50 ${
-                              sess.is_locked
-                                ? 'bg-[#085447] hover:bg-[#064238] text-white'
-                                : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
-                            }`}
-                          >
-                            {togglingSessionId === sess.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : sess.is_locked ? (
-                              <Unlock className="w-3.5 h-3.5" />
-                            ) : (
-                              <Lock className="w-3.5 h-3.5" />
-                            )}
-                            <span>{sess.is_locked ? 'Unlock' : 'Lock'}</span>
-                          </button>
-                        </td>
+                        {!isReadOnlyMode && (
+                          <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              disabled={togglingSessionId === sess.id}
+                              onClick={() => handleToggleSessionLock(sess)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer disabled:opacity-50 ${
+                                sess.is_locked
+                                  ? 'bg-[#085447] hover:bg-[#064238] text-white'
+                                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
+                              }`}
+                            >
+                              {togglingSessionId === sess.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : sess.is_locked ? (
+                                <Unlock className="w-3.5 h-3.5" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5" />
+                              )}
+                              <span>{sess.is_locked ? 'Unlock' : 'Lock'}</span>
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -1482,55 +1555,59 @@ export default function HodStudentAttendance() {
       ) : attendanceView === 'subject_wise' ? (
         <div className="space-y-4 animate-fadeIn">
           {/* Batch -> Admin-Enabled Semester -> Subject -> Calendar Date -> Period Filter Bar */}
-          <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-2xs space-y-3">
+            <div className={`grid grid-cols-1 sm:grid-cols-2 ${isEmbeddedReadOnly ? 'lg:grid-cols-3' : 'lg:grid-cols-5'} gap-3`}>
               {/* Batch Selector */}
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-teal-700" />
-                  <span>Admission Batch</span>
-                </label>
-                <select
-                  value={selectedBatch}
-                  onChange={(e) => setSelectedBatch(e.target.value)}
-                  disabled={loading || availableBatches.length === 0}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
-                >
-                  {availableBatches.length === 0 ? (
-                    <option value="">No Active Batches</option>
-                  ) : (
-                    availableBatches.map((b) => (
-                      <option key={b} value={b}>
-                        {b} Batch
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
+              {!isEmbeddedReadOnly && (
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-teal-700" />
+                    <span>Admission Batch</span>
+                  </label>
+                  <select
+                    value={selectedBatch}
+                    onChange={(e) => setSelectedBatch(e.target.value)}
+                    disabled={loading || availableBatches.length === 0}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
+                  >
+                    {availableBatches.length === 0 ? (
+                      <option value="">No Active Batches</option>
+                    ) : (
+                      availableBatches.map((b) => (
+                        <option key={b} value={b}>
+                          {b} Batch
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              )}
 
               {/* Admin-Enabled Semester Selector */}
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
-                  <BookOpen className="w-3.5 h-3.5 text-teal-700" />
-                  <span>Enabled Semester</span>
-                </label>
-                <select
-                  value={selectedSemester}
-                  onChange={(e) => setSelectedSemester(e.target.value)}
-                  disabled={loading || availableSemesters.length === 0}
-                  className="w-full px-3 py-2 bg-teal-50/60 border border-teal-300 rounded-xl text-xs font-bold text-teal-900 outline-none focus:border-teal-700 cursor-pointer"
-                >
-                  {availableSemesters.length === 0 ? (
-                    <option value="">No Semesters Enabled</option>
-                  ) : (
-                    availableSemesters.map((sem) => (
-                      <option key={sem} value={sem}>
-                        Semester {sem} ({resolveStudyYearLabel(sem)})
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
+              {!isEmbeddedReadOnly && (
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5 text-teal-700" />
+                    <span>Enabled Semester</span>
+                  </label>
+                  <select
+                    value={selectedSemester}
+                    onChange={(e) => setSelectedSemester(e.target.value)}
+                    disabled={loading || availableSemesters.length === 0}
+                    className="w-full px-3 py-2 bg-teal-50/60 border border-teal-300 rounded-xl text-xs font-bold text-teal-900 outline-none focus:border-teal-700 cursor-pointer"
+                  >
+                    {availableSemesters.length === 0 ? (
+                      <option value="">No Semesters Enabled</option>
+                    ) : (
+                      availableSemesters.map((sem) => (
+                        <option key={sem} value={sem}>
+                          Semester {sem} ({resolveStudyYearLabel(sem)})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              )}
 
               {/* Subject Selector */}
               <div className="space-y-1">
@@ -1710,7 +1787,7 @@ export default function HodStudentAttendance() {
                   </select>
                 )}
 
-                {subjectAttData?.roster?.length > 0 && (
+                {subjectAttData?.roster?.length > 0 && !isReadOnlyMode && (
                   <button
                     type="button"
                     onClick={() => setSubjectEditMode((v) => !v)}
@@ -1783,7 +1860,7 @@ export default function HodStudentAttendance() {
                 />
               </div>
 
-              {subjectEditMode && (
+              {subjectEditMode && !isReadOnlyMode && (
                 <div className="flex flex-wrap items-center gap-2">
                   {!subjectAttData?.active_session_id && (
                     <select
@@ -1920,55 +1997,59 @@ export default function HodStudentAttendance() {
       ) : attendanceView === 'period_wise' ? (
         <div className="space-y-4 animate-fadeIn">
           {/* Batch -> Enabled Semester -> Calendar Date -> Period Filter */}
-          <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-2xs space-y-3">
+            <div className={`grid grid-cols-1 sm:grid-cols-2 ${isEmbeddedReadOnly ? 'lg:grid-cols-2' : 'lg:grid-cols-4'} gap-3`}>
               {/* Batch Selector */}
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-teal-700" />
-                  <span>Admission Batch</span>
-                </label>
-                <select
-                  value={selectedBatch}
-                  onChange={(e) => setSelectedBatch(e.target.value)}
-                  disabled={loading || availableBatches.length === 0}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
-                >
-                  {availableBatches.length === 0 ? (
-                    <option value="">No Active Batches</option>
-                  ) : (
-                    availableBatches.map((b) => (
-                      <option key={b} value={b}>
-                        {b} Batch
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
+              {!isEmbeddedReadOnly && (
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-teal-700" />
+                    <span>Admission Batch</span>
+                  </label>
+                  <select
+                    value={selectedBatch}
+                    onChange={(e) => setSelectedBatch(e.target.value)}
+                    disabled={loading || availableBatches.length === 0}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-teal-700 cursor-pointer"
+                  >
+                    {availableBatches.length === 0 ? (
+                      <option value="">No Active Batches</option>
+                    ) : (
+                      availableBatches.map((b) => (
+                        <option key={b} value={b}>
+                          {b} Batch
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              )}
 
               {/* Admin-Enabled Semester Selector */}
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
-                  <BookOpen className="w-3.5 h-3.5 text-teal-700" />
-                  <span>Enabled Semester</span>
-                </label>
-                <select
-                  value={selectedSemester}
-                  onChange={(e) => setSelectedSemester(e.target.value)}
-                  disabled={loading || availableSemesters.length === 0}
-                  className="w-full px-3 py-2 bg-teal-50/60 border border-teal-300 rounded-xl text-xs font-bold text-teal-900 outline-none focus:border-teal-700 cursor-pointer"
-                >
-                  {availableSemesters.length === 0 ? (
-                    <option value="">No Semesters Enabled</option>
-                  ) : (
-                    availableSemesters.map((sem) => (
-                      <option key={sem} value={sem}>
-                        Semester {sem} ({resolveStudyYearLabel(sem)})
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
+              {!isEmbeddedReadOnly && (
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5 text-teal-700" />
+                    <span>Enabled Semester</span>
+                  </label>
+                  <select
+                    value={selectedSemester}
+                    onChange={(e) => setSelectedSemester(e.target.value)}
+                    disabled={loading || availableSemesters.length === 0}
+                    className="w-full px-3 py-2 bg-teal-50/60 border border-teal-300 rounded-xl text-xs font-bold text-teal-900 outline-none focus:border-teal-700 cursor-pointer"
+                  >
+                    {availableSemesters.length === 0 ? (
+                      <option value="">No Semesters Enabled</option>
+                    ) : (
+                      availableSemesters.map((sem) => (
+                        <option key={sem} value={sem}>
+                          Semester {sem} ({resolveStudyYearLabel(sem)})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              )}
 
               {/* Calendar Date Picker */}
               <div className="space-y-1">
@@ -2297,52 +2378,56 @@ export default function HodStudentAttendance() {
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 lg:flex lg:flex-wrap items-center gap-3 w-full lg:w-auto">
                 {/* 1. Admission Batch Dropdown */}
-                <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
-                  <label className="text-xs font-bold text-slate-600 whitespace-nowrap flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-teal-700" />
-                    <span>Admission Batch:</span>
-                  </label>
-                  <select
-                    value={selectedBatch}
-                    onChange={(e) => setSelectedBatch(e.target.value)}
-                    disabled={loading || availableBatches.length === 0}
-                    className="w-full sm:w-40 px-3 py-2 sm:py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-teal-700 cursor-pointer disabled:opacity-60"
-                  >
-                    {availableBatches.length === 0 ? (
-                      <option value="">No Active Batches</option>
-                    ) : (
-                      availableBatches.map((b) => (
-                        <option key={b} value={b}>
-                          {b} Batch
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
+                {!isEmbeddedReadOnly && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+                    <label className="text-xs font-bold text-slate-600 whitespace-nowrap flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-teal-700" />
+                      <span>Admission Batch:</span>
+                    </label>
+                    <select
+                      value={selectedBatch}
+                      onChange={(e) => setSelectedBatch(e.target.value)}
+                      disabled={loading || availableBatches.length === 0}
+                      className="w-full sm:w-40 px-3 py-2 sm:py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-teal-700 cursor-pointer disabled:opacity-60"
+                    >
+                      {availableBatches.length === 0 ? (
+                        <option value="">No Active Batches</option>
+                      ) : (
+                        availableBatches.map((b) => (
+                          <option key={b} value={b}>
+                            {b} Batch
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                )}
 
                 {/* 2. Enabled Semester Dropdown */}
-                <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
-                  <label className="text-xs font-bold text-slate-600 whitespace-nowrap flex items-center gap-1.5">
-                    <BookOpen className="w-3.5 h-3.5 text-teal-700" />
-                    <span>Enabled Semester:</span>
-                  </label>
-                  <select
-                    value={selectedSemester}
-                    onChange={(e) => setSelectedSemester(e.target.value)}
-                    disabled={loading || availableSemesters.length === 0}
-                    className="w-full sm:w-48 px-3 py-2 sm:py-1.5 bg-teal-50/60 border border-teal-300 rounded-xl text-xs font-bold text-teal-900 outline-none focus:border-teal-700 cursor-pointer disabled:opacity-60"
-                  >
-                    {availableSemesters.length === 0 ? (
-                      <option value="">No Semesters Enabled</option>
-                    ) : (
-                      availableSemesters.map((sem) => (
-                        <option key={sem} value={sem}>
-                          Semester {sem} ({resolveStudyYearLabel(sem)})
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
+                {!isEmbeddedReadOnly && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+                    <label className="text-xs font-bold text-slate-600 whitespace-nowrap flex items-center gap-1.5">
+                      <BookOpen className="w-3.5 h-3.5 text-teal-700" />
+                      <span>Enabled Semester:</span>
+                    </label>
+                    <select
+                      value={selectedSemester}
+                      onChange={(e) => setSelectedSemester(e.target.value)}
+                      disabled={loading || availableSemesters.length === 0}
+                      className="w-full sm:w-48 px-3 py-2 sm:py-1.5 bg-teal-50/60 border border-teal-300 rounded-xl text-xs font-bold text-teal-900 outline-none focus:border-teal-700 cursor-pointer disabled:opacity-60"
+                    >
+                      {availableSemesters.length === 0 ? (
+                        <option value="">No Semesters Enabled</option>
+                      ) : (
+                        availableSemesters.map((sem) => (
+                          <option key={sem} value={sem}>
+                            Semester {sem} ({resolveStudyYearLabel(sem)})
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                )}
 
                 {/* 3. Calendar / Date Picker */}
                 <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
@@ -2438,7 +2523,7 @@ export default function HodStudentAttendance() {
                   </div>
                 </div>
 
-                {students.length > 0 && (
+                {students.length > 0 && !isReadOnlyMode && (
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {dailyEditMode ? (
                       <>

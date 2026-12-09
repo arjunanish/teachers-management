@@ -293,7 +293,9 @@ class HODInterDepartmentalStudentsView(APIView):
                     status=status.HTTP_403_FORBIDDEN
                 )
         else:
-            req_dept_id = request.query_params.get('department_id') or request.query_params.get('dept_id')
+            from common.utils import resolve_principal_scoped_department
+            scoped_p = resolve_principal_scoped_department(user, request=request)
+            req_dept_id = request.query_params.get('department_id') or request.query_params.get('dept_id') or (str(scoped_p.id) if scoped_p else None)
             if req_dept_id:
                 dept = Department.objects.filter(id=req_dept_id).first()
             if not dept:
@@ -396,8 +398,14 @@ class HODInterDepartmentalStudentsView(APIView):
             | Q(teacher_assignments__teacher__department__in=target_depts, teacher_assignments__is_active=True)
         ).select_related('subject', 'course_basket__academic_class__academic_year').distinct().order_by('paper_type', 'subject__code')
 
-        allowed_junior_types = ['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR', 'AEC', 'LANGUAGE', 'SECOND_LANG']
-        allowed_senior_types = ['MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MINOR', 'LANGUAGE', 'SECOND_LANG', 'AEC', 'SEC', 'VAC', 'ELECTIVE']
+        allowed_junior_types = [
+            'MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MULTI', 'MULTIDISCIPLINARY', 'Multi-Disciplinary',
+            'MINOR', 'AEC', 'LANGUAGE', 'SECOND_LANG'
+        ]
+        allowed_senior_types = [
+            'MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MULTI', 'MULTIDISCIPLINARY', 'Multi-Disciplinary',
+            'MINOR', 'LANGUAGE', 'SECOND_LANG', 'AEC', 'SEC', 'VAC', 'ELECTIVE'
+        ]
         if str(selected_semester).isdigit() and int(selected_semester) in [1, 2, 3]:
             offered_items_qs = offered_items_qs.filter(paper_type__in=allowed_junior_types)
         elif str(selected_semester).isdigit() and int(selected_semester) >= 4:
@@ -418,19 +426,31 @@ class HODInterDepartmentalStudentsView(APIView):
         offered_subject_ids = [it.subject_id for it in offered_items if it.subject_id]
         offered_item_ids = [it.id for it in offered_items]
 
+        cbi_ta_map = {}
+        subj_ay_ta_map = {}
         ta_map = {}
         if offered_subject_ids:
             tas = TeacherAssignment.objects.filter(
-                subject_id__in=offered_subject_ids,
+                Q(course_basket_item_id__in=offered_item_ids) | Q(subject_id__in=offered_subject_ids),
                 is_active=True
-            ).select_related('teacher__user')
+            ).filter(
+                Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
+            ).select_related('teacher__user', 'academic_class')
             for ta in tas:
                 t_user = getattr(getattr(ta, 'teacher', None), 'user', None)
-                if t_user and ta.subject_id not in ta_map:
-                    ta_map[ta.subject_id] = t_user.get_full_name() or t_user.username
+                if not t_user:
+                    continue
+                t_name = t_user.get_full_name() or t_user.username
+                if ta.course_basket_item_id and ta.course_basket_item_id not in cbi_ta_map:
+                    cbi_ta_map[ta.course_basket_item_id] = t_name
+                ta_ay_id = getattr(getattr(ta, 'academic_class', None), 'academic_year_id', None)
+                if ta.subject_id and ta_ay_id and (ta.subject_id, ta_ay_id) not in subj_ay_ta_map:
+                    subj_ay_ta_map[(ta.subject_id, ta_ay_id)] = t_name
+                if ta.subject_id and ta.subject_id not in ta_map:
+                    ta_map[ta.subject_id] = t_name
 
         base_regs_qs = StudentSubjectEnrollment.objects.filter(
-            status=StudentSubjectEnrollment.Status.REGISTERED,
+            status__in=[StudentSubjectEnrollment.Status.REGISTERED, 'ENROLLED', 'APPROVED'],
             course_basket_item_id__in=offered_item_ids
         ).exclude(
             student_academic_enrollment__student__department__in=target_depts
@@ -453,7 +473,7 @@ class HODInterDepartmentalStudentsView(APIView):
             p_type = it.paper_type
             p_type_upper = str(p_type).upper()
 
-            if 'MDC' in p_type_upper:
+            if 'MDC' in p_type_upper or 'MULTI' in p_type_upper:
                 stream_label = 'MDC'
                 stream_id = 'MDC'
             elif 'LANG' in p_type_upper:
@@ -490,6 +510,16 @@ class HODInterDepartmentalStudentsView(APIView):
                 if it.course_basket.academic_class and it.course_basket.academic_class.academic_year
                 else ''
             )
+            it_ay_id = (
+                it.course_basket.academic_class.academic_year_id
+                if it.course_basket and it.course_basket.academic_class
+                else None
+            )
+            faculty_name = (
+                cbi_ta_map.get(it.id)
+                or (subj_ay_ta_map.get((sub.id, it_ay_id)) if it_ay_id else None)
+                or ta_map.get(sub.id, "Faculty Assigned")
+            )
 
             course_cards.append({
                 "basket_item_id": it.id,
@@ -502,7 +532,7 @@ class HODInterDepartmentalStudentsView(APIView):
                 "credits": getattr(sub, 'credits', 3) or 3,
                 "semester_number": it.course_basket.semester_number,
                 "batch": b_name,
-                "faculty_name": ta_map.get(sub.id, "Faculty Assigned"),
+                "faculty_name": faculty_name,
                 "enrolled_outside_students_count": outside_count,
                 "home_departments": home_depts_list,
                 "home_departments_display": home_depts_display,
@@ -551,7 +581,9 @@ class HODInterDepartmentalStudentsView(APIView):
             elif norm_type in ['MINOR_2', 'MINOR2']:
                 filtered_regs = filtered_regs.filter(course_basket_item__paper_type__in=['MINOR 2', 'MINOR_2'])
             elif norm_type == 'MDC':
-                filtered_regs = filtered_regs.filter(course_basket_item__paper_type='MDC')
+                filtered_regs = filtered_regs.filter(
+                    course_basket_item__paper_type__in=['MDC', 'MULTI', 'MULTIDISCIPLINARY', 'Multi-Disciplinary']
+                )
             elif norm_type in ['SECOND_LANG', 'LANGUAGE']:
                 filtered_regs = filtered_regs.filter(course_basket_item__paper_type__in=['SECOND_LANG', 'LANGUAGE'])
             elif norm_type == 'AEC':
@@ -647,6 +679,51 @@ class HODInterDepartmentalStudentsView(APIView):
                 marks_map = {}
                 detailed_marks_map = {}
 
+        if enr_ids and sub_ids:
+            try:
+                from grading.models import CourseCreditConfig, FYUGPMarkRecord
+                from grading.fyugp import compute_subject_result_row
+                fyugp_recs = list(
+                    FYUGPMarkRecord.objects.filter(
+                        enrollment_id__in=enr_ids,
+                        assignment__subject_id__in=sub_ids,
+                    ).select_related('assignment__subject')
+                )
+                assign_ids = [r.assignment_id for r in fyugp_recs if r.assignment_id]
+                cfg_map = {
+                    cfg.assignment_id: cfg
+                    for cfg in CourseCreditConfig.objects.filter(assignment_id__in=assign_ids)
+                } if assign_ids else {}
+                for rec in fyugp_recs:
+                    subj_obj = rec.assignment.subject if rec.assignment else None
+                    if not subj_obj:
+                        continue
+                    key = (rec.enrollment_id, subj_obj.id)
+                    if key in marks_map and (marks_map[key].get('tot_max') or 0) > 0:
+                        continue
+                    cfg = cfg_map.get(rec.assignment_id)
+                    row_res = compute_subject_result_row(subj_obj, config=cfg, record=rec)
+                    if row_res.get('cca_total') is not None and (row_res.get('cca_max') or 0) > 0:
+                        marks_map[key] = {
+                            'tot_obtained': row_res['cca_total'],
+                            'tot_max': row_res['cca_max'],
+                        }
+                        if key not in detailed_marks_map:
+                            detailed_marks_map[key] = [
+                                {
+                                    "assessment_id": f"fyugp-cca-{rec.id}",
+                                    "title": "Internal Assessment (CCA)",
+                                    "assessment_type": "CCA",
+                                    "marks_obtained": float(row_res['cca_total']),
+                                    "max_marks": float(row_res['cca_max']),
+                                    "pass_marks": None,
+                                    "is_absent": False,
+                                    "remarks": rec.cca_status or ""
+                                }
+                            ]
+            except Exception:
+                pass
+
         student_records = []
         for reg in ordered_regs:
             enr = reg.student_academic_enrollment
@@ -694,7 +771,7 @@ class HODInterDepartmentalStudentsView(APIView):
             full_name = user_obj.get_full_name() or user_obj.username if user_obj else 'Student'
             p_type = item.paper_type
             p_type_upper = str(p_type).upper()
-            if 'MDC' in p_type_upper:
+            if 'MDC' in p_type_upper or 'MULTI' in p_type_upper:
                 stream_label = 'MDC'
                 stream_id = 'MDC'
             elif 'LANG' in p_type_upper:
@@ -732,6 +809,16 @@ class HODInterDepartmentalStudentsView(APIView):
                 else:
                     att_status = 'critical'
 
+            reg_ay_id = (
+                getattr(getattr(basket, 'academic_class', None), 'academic_year_id', None)
+                or getattr(getattr(enr, 'academic_class', None), 'academic_year_id', None)
+            )
+            row_faculty_name = (
+                cbi_ta_map.get(item.id)
+                or (subj_ay_ta_map.get((sub.id, reg_ay_id)) if (sub and reg_ay_id) else None)
+                or (ta_map.get(sub.id) if sub else None)
+                or "Faculty Assigned"
+            )
             student_records.append({
                 "registration_id": reg.id,
                 "student_id": str(st.id) if st else None,
@@ -764,7 +851,7 @@ class HODInterDepartmentalStudentsView(APIView):
                 "course_type": stream_id,
                 "stream_course_display": stream_course_disp,
                 "credits": getattr(sub, 'credits', 3) or 3,
-                "faculty_name": ta_map.get(sub.id, "Faculty Assigned") if sub else "Faculty Assigned",
+                "faculty_name": row_faculty_name,
                 "attendance_percentage": att_pct,
                 "attendance_display": att_display,
                 "attendance_status": att_status,

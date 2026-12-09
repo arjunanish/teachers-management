@@ -47,10 +47,54 @@ const isPublicAuthPath = () => {
   return PUBLIC_AUTH_PATHS.some((p) => window.location.pathname.startsWith(p));
 };
 
+const readStoredToken = (key) => {
+  if (typeof window === 'undefined') return null;
+  const fromSession = sessionStorage.getItem(key);
+  if (fromSession && fromSession !== 'undefined' && fromSession !== 'null') {
+    return fromSession;
+  }
+  const fromLocal = localStorage.getItem(key);
+  if (fromLocal && fromLocal !== 'undefined' && fromLocal !== 'null') {
+    return fromLocal;
+  }
+  return null;
+};
+
+const writeStoredToken = (key, value) => {
+  if (typeof window === 'undefined' || !value) return;
+  sessionStorage.setItem(key, value);
+  if (localStorage.getItem(key)) {
+    localStorage.setItem(key, value);
+  }
+};
+
+const isJwtExpiringSoon = (token, bufferSeconds = 20) => {
+  if (!token || typeof token !== 'string') return true;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const jsonPayload = decodeURIComponent(
+      atob(base64)
+        .split('')
+        .map((c) => `%${(`00${c.charCodeAt(0).toString(16)}`).slice(-2)}`)
+        .join('')
+    );
+    const decoded = JSON.parse(jsonPayload);
+    if (!decoded?.exp) return false;
+    const nowSec = Math.floor(Date.now() / 1000);
+    return Number(decoded.exp) <= nowSec + bufferSeconds;
+  } catch {
+    return false;
+  }
+};
+
 const clearSessionAndRedirect = () => {
   sessionStorage.removeItem('access_token');
   sessionStorage.removeItem('refresh_token');
   sessionStorage.removeItem('user');
+  localStorage.removeItem('access_token');
+  localStorage.removeItem('refresh_token');
   if (typeof window !== 'undefined' && !isPublicAuthPath()) {
     window.location.href = '/login';
   }
@@ -61,7 +105,7 @@ const refreshAccessToken = async () => {
     return refreshPromise;
   }
 
-  const refreshToken = sessionStorage.getItem('refresh_token');
+  const refreshToken = readStoredToken('refresh_token');
   if (!refreshToken) {
     clearSessionAndRedirect();
     throw new Error('Missing refresh token');
@@ -78,9 +122,9 @@ const refreshAccessToken = async () => {
       if (!newAccessToken) {
         throw new Error('No access token returned on refresh');
       }
-      sessionStorage.setItem('access_token', newAccessToken);
+      writeStoredToken('access_token', newAccessToken);
       if (res.data?.refresh) {
-        sessionStorage.setItem('refresh_token', res.data.refresh);
+        writeStoredToken('refresh_token', res.data.refresh);
       }
       return newAccessToken;
     })
@@ -112,9 +156,39 @@ const setRequestHeader = (headers, key, value) => {
   }
 };
 
+// Scoped department helpers for Principal drilldown into HOD views
+let activePrincipalDeptId = null;
+let activePrincipalStream = '';
+
+export const setPrincipalScopedDepartment = (departmentId, stream = '') => {
+  activePrincipalDeptId = departmentId ? String(departmentId) : null;
+  activePrincipalStream = stream ? String(stream) : '';
+  if (typeof sessionStorage !== 'undefined') {
+    if (activePrincipalDeptId) {
+      sessionStorage.setItem('principal_scoped_department_id', activePrincipalDeptId);
+    } else {
+      sessionStorage.removeItem('principal_scoped_department_id');
+    }
+    if (activePrincipalStream) {
+      sessionStorage.setItem('principal_hod_english_stream', activePrincipalStream);
+    } else {
+      sessionStorage.removeItem('principal_hod_english_stream');
+    }
+  }
+};
+
+export const clearPrincipalScopedDepartment = () => {
+  activePrincipalDeptId = null;
+  activePrincipalStream = '';
+  if (typeof sessionStorage !== 'undefined') {
+    sessionStorage.removeItem('principal_scoped_department_id');
+    sessionStorage.removeItem('principal_hod_english_stream');
+  }
+};
+
 // Request Interceptor: Offline Guard + Duplicate Mutation Lock + Tab-Scoped Token
 apiClient.interceptors.request.use(
-  (config) => {
+  async (config) => {
     // 1. Immediate offline check before firing any network request
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       const offlineError = new Error('OFFLINE_NETWORK_ERROR');
@@ -138,18 +212,50 @@ apiClient.interceptors.request.use(
       config._mutationKey = mutationKey;
     }
 
-    // 3. Attach tab-scoped access token and active English HOD stream header (HOD-only)
-    const accessToken = sessionStorage.getItem('access_token');
+    const reqUrl = String(config.url || '');
+    const isAuthRequest =
+      reqUrl.includes('/auth/login') ||
+      reqUrl.includes('/auth/refresh') ||
+      reqUrl.includes('/auth/logout') ||
+      reqUrl.includes('/auth/register') ||
+      reqUrl.includes('/auth/password-reset');
+
+    // 3. Attach tab-scoped access token (proactively refreshing if expired), X-HOD-Stream, and Principal X-Department-Id
+    let accessToken = readStoredToken('access_token');
+    const refreshToken = readStoredToken('refresh_token');
+    if (!isAuthRequest && refreshToken && (!accessToken || isJwtExpiringSoon(accessToken))) {
+      try {
+        accessToken = await refreshAccessToken();
+      } catch {
+        accessToken = readStoredToken('access_token');
+      }
+    }
+
     if (accessToken) {
       config.headers = config.headers || {};
+      config._sentAccessToken = accessToken;
       setRequestHeader(config.headers, 'Authorization', `Bearer ${accessToken}`);
       try {
-        const rawUser = sessionStorage.getItem('user');
+        const rawUser = sessionStorage.getItem('user') || localStorage.getItem('user');
         const parsedUser = rawUser ? JSON.parse(rawUser) : null;
-        if (parsedUser?.role === 'HOD') {
+        const role = parsedUser?.role;
+        if (role === 'HOD') {
           const streamPref = sessionStorage.getItem('hod_english_stream');
           if (streamPref) {
             setRequestHeader(config.headers, 'X-HOD-Stream', streamPref);
+          }
+        } else if (role === 'PRINCIPAL' || role === 'ADMIN') {
+          const scopedDept =
+            config.departmentId ||
+            activePrincipalDeptId ||
+            sessionStorage.getItem('principal_scoped_department_id');
+          if (scopedDept) {
+            setRequestHeader(config.headers, 'X-Department-Id', String(scopedDept));
+          }
+          const scopedStream =
+            activePrincipalStream || sessionStorage.getItem('principal_hod_english_stream');
+          if (scopedStream) {
+            setRequestHeader(config.headers, 'X-HOD-Stream', scopedStream);
           }
         }
       } catch {
@@ -205,12 +311,16 @@ apiClient.interceptors.response.use(
 
     // Silent JWT refresh using this tab's refresh_token (never hijack public auth pages when unauthenticated)
     if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
-      if (isPublicAuthPath() && !sessionStorage.getItem('refresh_token')) {
+      const latestAccess = readStoredToken('access_token');
+      if (isPublicAuthPath() && !readStoredToken('refresh_token')) {
         return Promise.reject(error);
       }
       originalRequest._retry = true;
       try {
-        const newAccessToken = await refreshAccessToken();
+        const newAccessToken =
+          latestAccess && originalRequest._sentAccessToken && latestAccess !== originalRequest._sentAccessToken
+            ? latestAccess
+            : await refreshAccessToken();
         originalRequest.headers = originalRequest.headers || {};
         setRequestHeader(originalRequest.headers, 'Authorization', `Bearer ${newAccessToken}`);
         return apiClient(originalRequest);

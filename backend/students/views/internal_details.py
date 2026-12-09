@@ -86,12 +86,29 @@ class StudentInternalDetailsView(APIView):
                 StudentAcademicEnrollment.objects.filter(student=target_student).select_related('academic_class')
             )
             student_class_ids = {e.academic_class_id for e in student_enrollments}
-            student_reg_item_ids = set(
+            student_regs = list(
                 StudentSubjectEnrollment.objects.filter(
                     student_academic_enrollment__in=student_enrollments,
-                    status=StudentSubjectEnrollment.Status.REGISTERED,
-                ).values_list('course_basket_item_id', flat=True)
+                    status__in=[StudentSubjectEnrollment.Status.REGISTERED, 'ENROLLED', 'APPROVED'],
+                ).select_related(
+                    'course_basket_item',
+                    'student_academic_enrollment__academic_class',
+                )
             )
+            student_reg_item_ids = {
+                reg.course_basket_item_id
+                for reg in student_regs
+                if reg.course_basket_item_id
+            }
+            student_reg_subj_ay_pairs = {
+                (
+                    reg.course_basket_item.subject_id,
+                    getattr(getattr(reg.student_academic_enrollment, 'academic_class', None), 'academic_year_id', None),
+                )
+                for reg in student_regs
+                if getattr(reg, 'course_basket_item', None) and reg.course_basket_item.subject_id
+            }
+            student_reg_subj_ids = {pair[0] for pair in student_reg_subj_ay_pairs}
 
             ct_class_ids = set(
                 ClassTeacherAssignment.objects.filter(faculty=user).values_list('academic_class_id', flat=True)
@@ -110,10 +127,20 @@ class StudentInternalDetailsView(APIView):
                 matching_subject_codes = set()
                 for ta in teacher_assignments:
                     matched = False
+                    ta_ay_id = getattr(getattr(ta, 'academic_class', None), 'academic_year_id', None)
                     if ta.course_basket_item_id:
-                        matched = ta.course_basket_item_id in student_reg_item_ids
+                        matched = (
+                            ta.course_basket_item_id in student_reg_item_ids
+                            or (ta.subject_id and (ta.subject_id, ta_ay_id) in student_reg_subj_ay_pairs)
+                        )
                     elif ta.academic_class_id in student_class_ids:
                         matched = True
+                    elif ta.subject_id:
+                        matched = (
+                            (ta.subject_id, ta_ay_id) in student_reg_subj_ay_pairs
+                            if ta_ay_id is not None
+                            else ta.subject_id in student_reg_subj_ids
+                        )
                     if matched and ta.subject_id:
                         matching_subject_ids.add(ta.subject_id)
                         if getattr(ta.subject, 'code', None):

@@ -18,7 +18,16 @@ import { teacherService } from '../../../api/teacherService';
 import { useAuth } from '../../../context/AuthContext';
 import { useHodStream } from '../../../context/HodStreamContext';
 
-export default function ClassTeacherAssignment() {
+export default function ClassTeacherAssignment({
+  isPrincipalView = false,
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+  filterContext = null,
+  selectedAcademicYearName = '',
+  onNavigateSection = null,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
   const { user } = useAuth();
   const { isEnglishDept, activeCourse, activeStream } = useHodStream();
@@ -47,13 +56,18 @@ export default function ClassTeacherAssignment() {
       setLoading(true);
       setErrorMsg('');
 
+      const ctxParams = filterContext && typeof filterContext === 'object' ? { ...filterContext } : {};
+      if (ctxParams.department_id) {
+        ctxParams.department = ctxParams.department_id;
+      }
       const streamParams = {
         ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
         ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
+        ...ctxParams,
       };
       const [structureRes, facRes, activeRes, previousRes] = await Promise.all([
         hodService.getSavedStructure().catch(() => null),
-        hodService.getFacultyProfiles().catch(() => []),
+        hodService.getFacultyProfiles(ctxParams).catch(() => []),
         teacherService.getClassTeacherAssignments({ view: 'batches', archived: 'false', ...streamParams }),
         teacherService.getClassTeacherAssignments({ view: 'batches', archived: 'true', ...streamParams }).catch(() => []),
       ]);
@@ -94,7 +108,22 @@ export default function ClassTeacherAssignment() {
     } finally {
       setLoading(false);
     }
-  }, [user, isEnglishDept, activeCourse?.id, activeStream]);
+  }, [
+    user,
+    isEnglishDept,
+    activeCourse?.id,
+    activeStream,
+    filterContext?.department_id,
+    filterContext?.academic_year_id,
+    filterContext?.year_number,
+    filterContext?.semester,
+  ]);
+
+  useEffect(() => {
+    if (isPrincipalView) {
+      setSelectedYear(selectedAcademicYearName || 'ALL');
+    }
+  }, [isPrincipalView, selectedAcademicYearName]);
 
   useEffect(() => {
     loadData();
@@ -298,6 +327,7 @@ export default function ClassTeacherAssignment() {
         </p>
       </div>
 
+      {!isPrincipalView && (
       <div className="flex items-center gap-6 border-b border-slate-200 text-xs font-bold text-slate-500 overflow-x-auto">
         <button
           type="button"
@@ -335,6 +365,7 @@ export default function ClassTeacherAssignment() {
           Leave Management
         </button>
       </div>
+      )}
 
       {toastMsg && (
         <div className="p-3 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-2">
@@ -583,6 +614,10 @@ export default function ClassTeacherAssignment() {
                           <span className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-slate-100 text-slate-500 text-[11px] font-bold">
                             <History className="w-3 h-3" />
                             Historical
+                          </span>
+                        ) : isReadOnlyMode ? (
+                          <span className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-slate-100 text-slate-500 text-[11px] font-bold">
+                            View Only
                           </span>
                         ) : (
                           <button

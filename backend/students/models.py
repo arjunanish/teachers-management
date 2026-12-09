@@ -82,8 +82,10 @@ class StudentMaster(models.Model):
     @property
     def latest_enrollment(self):
         return (
-            self.enrollments.filter(status__in=['ENROLLED', 'ACTIVE']).order_by('-created_at').first() or
-            self.enrollments.order_by('-created_at').first()
+            self.enrollments.filter(status__in=['ENROLLED', 'ACTIVE'])
+            .order_by('-academic_class__year_number', '-created_at')
+            .first()
+            or self.enrollments.order_by('-academic_class__year_number', '-created_at').first()
         )
 
     @property
@@ -256,6 +258,11 @@ class ParentProfile(models.Model):
     )
     occupation = models.CharField(max_length=100, blank=True)
     alternate_phone = models.CharField(max_length=15, blank=True)
+    address = models.TextField(blank=True, default='')
+    email_notifications = models.BooleanField(default=True)
+    attendance_alerts = models.BooleanField(default=True)
+    event_reminders = models.BooleanField(default=True)
+    password_updated_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -424,3 +431,119 @@ class HistoricalSemesterMark(models.Model):
 
     def __str__(self):
         return f"{self.student.admission_number} - Semester {self.semester_number} (SGPA: {self.sgpa})"
+
+
+class ParentFacultyConversation(models.Model):
+    """
+    Direct conversation thread between a linked parent and an assigned faculty member
+    (Class Teacher, Subject Teacher, or HOD) strictly scoped to a single student.
+    """
+    class FacultyRole(models.TextChoices):
+        CLASS_TEACHER = 'CLASS_TEACHER', 'Class Teacher'
+        SUBJECT_TEACHER = 'SUBJECT_TEACHER', 'Subject Teacher'
+        HOD = 'HOD', 'Head of Department'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    parent = models.ForeignKey(
+        ParentProfile,
+        on_delete=models.CASCADE,
+        related_name='conversations'
+    )
+    student = models.ForeignKey(
+        StudentMaster,
+        on_delete=models.CASCADE,
+        related_name='parent_conversations'
+    )
+    faculty_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='parent_conversations'
+    )
+    faculty_role = models.CharField(
+        max_length=20,
+        choices=FacultyRole.choices,
+        default=FacultyRole.SUBJECT_TEACHER
+    )
+    subject = models.ForeignKey(
+        'academics.Subject',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='parent_conversations'
+    )
+    semester_number = models.PositiveSmallIntegerField(null=True, blank=True)
+    last_message_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-last_message_at', '-updated_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['parent', 'student', 'faculty_user'],
+                name='unique_parent_student_faculty_thread'
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.parent.user.username} <-> {self.faculty_user.username} ({self.student.admission_number})"
+
+
+class ParentFacultyMessage(models.Model):
+    """Individual message persisted in PostgreSQL within a ParentFacultyConversation."""
+    class SenderType(models.TextChoices):
+        PARENT = 'PARENT', 'Parent'
+        FACULTY = 'FACULTY', 'Faculty / HOD'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    conversation = models.ForeignKey(
+        ParentFacultyConversation,
+        on_delete=models.CASCADE,
+        related_name='messages'
+    )
+    sender_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='sent_parent_faculty_messages'
+    )
+    sender_type = models.CharField(max_length=15, choices=SenderType.choices)
+    body = models.TextField(blank=True, default='')
+    attachment = models.FileField(upload_to='parent_messages/%Y/%m/', null=True, blank=True)
+    attachment_name = models.CharField(max_length=255, blank=True, default='')
+    is_read_by_parent = models.BooleanField(default=False)
+    is_read_by_faculty = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+
+    def __str__(self):
+        return f"[{self.sender_type}] {self.sender_user.username}: {self.body[:40]}"
+
+
+class ParentReportDownloadLog(models.Model):
+    """Tracks real parent PDF report downloads for the Reports & Downloads recent history."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    parent = models.ForeignKey(
+        ParentProfile,
+        on_delete=models.CASCADE,
+        related_name='report_downloads'
+    )
+    student = models.ForeignKey(
+        StudentMaster,
+        on_delete=models.CASCADE,
+        related_name='parent_report_downloads'
+    )
+    report_type = models.CharField(max_length=50)
+    document_name = models.CharField(max_length=200)
+    academic_year = models.CharField(max_length=50, blank=True, default='')
+    semester_number = models.PositiveSmallIntegerField(null=True, blank=True)
+    file_size_bytes = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=30, default='Completed')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.document_name} ({self.student.admission_number})"

@@ -26,7 +26,12 @@ import apiClient from '../../../api/client';
 import CommonSubjectsModal from '../language_hod/CommonSubjectsModal';
 import { useHodStream } from '../../../context/HodStreamContext';
 
-export default function HodCourseBasket() {
+export default function HodCourseBasket({
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { isEnglishDept, activeCourse, activeStream, streamLabel } = useHodStream();
@@ -38,7 +43,7 @@ export default function HodCourseBasket() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savingCommon, setSavingCommon] = useState(false);
-  const [isEditing, setIsEditing] = useState(true);
+  const [isEditing, setIsEditing] = useState(!isReadOnlyMode);
   const [feedback, setFeedback] = useState(null);
   const feedbackTimerRef = useRef(null);
   const saveLockRef = useRef(false);
@@ -338,14 +343,14 @@ export default function HodCourseBasket() {
           const alreadyCompleteAndTyped =
             activeItems.length === expectedTarget &&
             activeItems.every((item) => Boolean(item.paper_type));
-          setIsEditing(!alreadyCompleteAndTyped);
+          setIsEditing(isReadOnlyMode ? false : !alreadyCompleteAndTyped);
         } else {
           setPoolSubjects([]);
           setSelectedCourseMap({});
           setSavedSnapshot('');
           setCurrentBasketId(null);
           setSavedCommonSubjectIds([]);
-          setIsEditing(true);
+          setIsEditing(!isReadOnlyMode);
         }
       } catch (err) {
         console.error('Failed to fetch subjects pool:', err);
@@ -354,7 +359,7 @@ export default function HodCourseBasket() {
         setSavedSnapshot('');
         setCurrentBasketId(null);
         setSavedCommonSubjectIds([]);
-        setIsEditing(true);
+        setIsEditing(!isReadOnlyMode);
       } finally {
         setLoading(false);
       }
@@ -785,7 +790,7 @@ export default function HodCourseBasket() {
               {isFull && allSelectedHaveType ? '✓ Ready' : ''}
             </span>
 
-            {!isEditing && poolSubjects.length > 0 && (
+            {!isReadOnlyMode && !isEditing && poolSubjects.length > 0 && (
               <button
                 type="button"
                 onClick={handleEnableEdit}
@@ -796,6 +801,7 @@ export default function HodCourseBasket() {
               </button>
             )}
 
+            {!isReadOnlyMode && (
             <button
               type="button"
               onClick={handleOpenCommonSubjectsBeforeSave}
@@ -819,6 +825,7 @@ export default function HodCourseBasket() {
                   : 'Save Course Package'}
               </span>
             </button>
+            )}
           </div>
         </div>
 
@@ -1039,7 +1046,7 @@ export default function HodCourseBasket() {
                 filteredPool.map((course) => {
                   const isSelected = Boolean(selectedCourseMap[course.basket_item_id]);
                   const activePaperType = selectedCourseMap[course.basket_item_id]?.paper_type || '';
-                  const canSelect = isEditing && (isSelected || Boolean(swapTargetId) || !isFull);
+                  const canSelect = !isReadOnlyMode && isEditing && (isSelected || Boolean(swapTargetId) || !isFull);
 
                   return (
                     <div
@@ -1249,7 +1256,7 @@ export default function HodCourseBasket() {
                 : `Ready to Save (${targetOfferCount} of ${targetOfferCount})`}
             </span>
             <div className="flex items-center gap-2 w-full sm:w-auto">
-              {!isEditing && poolSubjects.length > 0 && (
+              {!isReadOnlyMode && !isEditing && poolSubjects.length > 0 && (
                 <button
                   type="button"
                   onClick={handleEnableEdit}
@@ -1259,6 +1266,7 @@ export default function HodCourseBasket() {
                   <span>Edit</span>
                 </button>
               )}
+              {!isReadOnlyMode && (
               <button
                 type="button"
                 onClick={handleOpenCommonSubjectsBeforeSave}
@@ -1282,6 +1290,7 @@ export default function HodCourseBasket() {
                     : 'Save Course Package'}
                 </span>
               </button>
+              )}
             </div>
           </div>
         </div>

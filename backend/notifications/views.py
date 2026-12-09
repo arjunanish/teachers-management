@@ -183,6 +183,18 @@ class NotificationViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("Students cannot create announcements.")
 
         classes_qs, ct_ids, dept = self._get_authorized_classes_for_user(u)
+        req_dept_id = request.query_params.get('department_id')
+        departments_list = []
+        if role in ['ADMIN', 'PRINCIPAL'] or u.is_superuser:
+            departments_list = list(
+                Department.objects.filter(is_active=True)
+                .order_by('name')
+                .values('id', 'code', 'name', 'is_language_department')
+            )
+            if req_dept_id not in [None, '', 'ALL'] and str(req_dept_id).isdigit():
+                dept = Department.objects.filter(id=int(req_dept_id), is_active=True).first()
+                if dept:
+                    classes_qs = classes_qs.filter(course__department=dept)
         classes_list = list(classes_qs)
 
         class_options = []
@@ -264,8 +276,16 @@ class NotificationViewSet(viewsets.ModelViewSet):
 
         if role in ['ADMIN', 'PRINCIPAL']:
             target_options = [
-                'COLLEGE_ALL', 'ALL_FACULTY', 'ALL_HODS',
-                'SPECIFIC_CLASS', 'SELECTED_STUDENTS', 'CLASS_TEACHER',
+                'COLLEGE_ALL',
+                'FULL_DEPARTMENT',
+                'ALL_FACULTY',
+                'DEPT_FACULTY',
+                'ALL_HODS',
+                'HOD_ONLY',
+                'CLASS_TEACHER',
+                'DEPT_STUDENTS',
+                'SPECIFIC_CLASS',
+                'SELECTED_STUDENTS',
             ]
         elif role == 'HOD':
             target_options = [
@@ -284,6 +304,7 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 "name": dept.name,
                 "code": dept.code,
             } if dept else None,
+            "departments": departments_list,
             "years": [{"year_number": k, "label": v} for k, v in sorted(years_map.items())],
             "semesters": sorted(list(semesters_set)),
             "classes": class_options,
@@ -402,6 +423,14 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 raise PermissionDenied("Only Principal or Admin can send college-wide announcements.")
 
         classes_qs, _, user_dept = self._get_authorized_classes_for_user(u)
+        req_dept_id = request.data.get('department_id')
+        if (user_role in ['ADMIN', 'PRINCIPAL'] or u.is_superuser) and req_dept_id not in [None, '', 'ALL'] and str(req_dept_id).isdigit():
+            picked_dept = Department.objects.filter(id=int(req_dept_id), is_active=True).first()
+            if not picked_dept:
+                return Response({'detail': 'Selected department not found.'}, status=status.HTTP_404_NOT_FOUND)
+            user_dept = picked_dept
+            classes_qs = classes_qs.filter(course__department=picked_dept)
+
         req_class_id = request.data.get('academic_class_id') or request.data.get('academic_class')
         req_year = request.data.get('year_number')
         req_sem = request.data.get('semester_number')
@@ -423,6 +452,7 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 )
 
         # Scoped classes when filtering by Year/Semester without an explicit class_id
+        from common.utils import get_admin_enabled_semesters_for_class
         matching_classes_qs = classes_qs
         if target_class:
             matching_classes_qs = classes_qs.filter(id=target_class.id)
@@ -430,6 +460,13 @@ class NotificationViewSet(viewsets.ModelViewSet):
             matching_classes_qs = matching_classes_qs.filter(year_number=year_val)
 
         matching_classes = list(matching_classes_qs)
+        if not target_class and sem_val:
+            matching_classes = [
+                c for c in matching_classes
+                if sem_val in (get_admin_enabled_semesters_for_class(c) or [])
+                or getattr(c, 'active_semester', None) == sem_val
+                or (c.year_number and c.year_number == (sem_val + 1) // 2)
+            ]
         matching_class_ids = [c.id for c in matching_classes]
 
         selected_student_ids = request.data.get('selected_student_ids') or []
@@ -517,13 +554,19 @@ class NotificationViewSet(viewsets.ModelViewSet):
 
             elif grp in ['HOD_ONLY', 'HOD']:
                 dept_to_notify = user_dept
-                if not dept_to_notify:
+                if not dept_to_notify and user_role not in ['ADMIN', 'PRINCIPAL']:
                     tp = self._get_teacher_profile(u)
                     dept_to_notify = tp.department if tp else None
-                for hu in self._resolve_hod_users_for_department(dept_to_notify):
-                    if hu != u:
-                        recipients.add(hu)
-                summary_parts.append("HOD")
+                if dept_to_notify:
+                    for hu in self._resolve_hod_users_for_department(dept_to_notify):
+                        if hu != u:
+                            recipients.add(hu)
+                    summary_parts.append(f"{dept_to_notify.code} HOD")
+                else:
+                    for hu in User.objects.filter(role='HOD', is_active=True):
+                        if hu != u:
+                            recipients.add(hu)
+                    summary_parts.append("HODs")
 
             elif grp in ['DEPT_FACULTY', 'FACULTY']:
                 dept_to_notify = user_dept
@@ -550,19 +593,44 @@ class NotificationViewSet(viewsets.ModelViewSet):
                             recipients.add(hu)
                 summary_parts.append("Department Faculty")
 
+            elif grp == 'FULL_DEPARTMENT':
+                if not user_dept:
+                    return Response({'detail': 'Please select a department for Full Department announcements.'}, status=status.HTTP_400_BAD_REQUEST)
+                dept_class_ids = matching_class_ids if (target_class or year_val or sem_val) else list(classes_qs.values_list('id', flat=True))
+                if dept_class_ids:
+                    enrolls = StudentAcademicEnrollment.objects.filter(
+                        academic_class_id__in=dept_class_ids,
+                        status__in=['ENROLLED', 'ACTIVE'],
+                    ).select_related('student__user')
+                    for e in enrolls:
+                        if e.student and e.student.user and e.student.user != u:
+                            recipients.add(e.student.user)
+                for df in TeacherProfile.objects.filter(department=user_dept, is_active=True).select_related('user'):
+                    if df.user and df.user != u:
+                        recipients.add(df.user)
+                for hu in self._resolve_hod_users_for_department(user_dept):
+                    if hu != u:
+                        recipients.add(hu)
+                summary_parts.append(f"{user_dept.name} (Full Dept)")
+
             elif grp == 'DEPT_STUDENTS':
                 if user_role not in ['HOD', 'ADMIN', 'PRINCIPAL'] and not u.is_superuser:
                     raise PermissionDenied("Only HOD or Admin can message all department students.")
                 dept_to_notify = user_dept or resolve_safe_hod_department(u)
-                enrolls = StudentAcademicEnrollment.objects.filter(
-                    academic_class__course__department=dept_to_notify,
+                enr_qs = StudentAcademicEnrollment.objects.filter(
                     academic_class__is_active=True,
                     status__in=['ENROLLED', 'ACTIVE'],
                 ).select_related('student__user')
-                for e in enrolls:
+                if target_class or year_val or sem_val:
+                    enr_qs = enr_qs.filter(academic_class_id__in=matching_class_ids)
+                elif dept_to_notify:
+                    enr_qs = enr_qs.filter(academic_class__course__department=dept_to_notify)
+                for e in enr_qs:
                     if e.student and e.student.user and e.student.user != u:
                         recipients.add(e.student.user)
-                summary_parts.append("All Department Students")
+                summary_parts.append(
+                    f"{dept_to_notify.code} Students" if dept_to_notify else "Department Students"
+                )
 
             elif grp == 'PRINCIPAL':
                 for pu in User.objects.filter(role__in=['PRINCIPAL', 'ADMIN'], is_active=True):
@@ -591,6 +659,8 @@ class NotificationViewSet(viewsets.ModelViewSet):
         target_summary = str(request.data.get('target_summary') or '').strip()
         if not target_summary:
             context_bits = []
+            if user_dept:
+                context_bits.append(user_dept.code or user_dept.name)
             if target_class:
                 context_bits.append(str(target_class))
             elif year_val:

@@ -21,9 +21,16 @@ import {
 import { hodService } from '../../api/hodService';
 import { useAuth } from '../../context/AuthContext';
 import { useHodStream } from '../../context/HodStreamContext';
-import SquareTimetableGrid from '../../components/timetable/SquareTimetableGrid';
+import SquareTimetableGrid, {
+  formatSubjectTypeLabel,
+} from '../../components/timetable/SquareTimetableGrid';
 
-export default function HodTimetable() {
+export default function HodTimetable({
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
   const { user } = useAuth();
   const { isEnglishDept, isSecondLanguageDept, activeCourse, activeStream } = useHodStream();
   const [viewMode, setViewMode] = useState('class');
@@ -463,6 +470,7 @@ export default function HodTimetable() {
         academic_class: Number(matchedAssigned?.assignment_class_id || selectedClassId),
         teacher_assignment: Number(selectedAssignmentId),
         course_basket_item: matchedAssigned?.course_basket_item_id || matchedAssigned?.basket_item_id || null,
+        course_category: matchedAssigned?.paper_type || 'CORE',
         classroom: selectedClassroomId ? Number(selectedClassroomId) : null,
         is_active: true,
         replace_existing: Boolean(replaceExisting),
@@ -633,13 +641,15 @@ export default function HodTimetable() {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleOpenTimingModal}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-xl text-xs font-bold text-[#0f766e] shadow-2xs transition cursor-pointer"
-          >
-            <Clock className="w-3.5 h-3.5 text-teal-700" /> Period Timings
-          </button>
+          {!isReadOnlyMode && (
+            <button
+              type="button"
+              onClick={handleOpenTimingModal}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-xl text-xs font-bold text-[#0f766e] shadow-2xs transition cursor-pointer"
+            >
+              <Clock className="w-3.5 h-3.5 text-teal-700" /> Period Timings
+            </button>
+          )}
 
           <button
             onClick={async () => {
@@ -803,7 +813,7 @@ export default function HodTimetable() {
           <SquareTimetableGrid
             slots={slots}
             periods={periods}
-            editable={Boolean(isSemesterEnabled && availableSemesters.length > 0 && Number(selectedSemester) >= 4)}
+            editable={!isReadOnlyMode && Boolean(isSemesterEnabled && availableSemesters.length > 0 && Number(selectedSemester) >= 4)}
             onCreateSlot={handleOpenCreateSlot}
             onEditSlot={handleOpenEditSlot}
             onDeleteSlot={handleDeleteSlot}
@@ -955,7 +965,7 @@ export default function HodTimetable() {
                           disabled={isRejected}
                           className={isRejected ? 'text-rose-400 bg-slate-100' : 'text-slate-800 font-bold'}
                         >
-                          {code} · {name} — Faculty: {teacher}
+                          [{formatSubjectTypeLabel(a.paper_type)}] {code} · {name} — Faculty: {teacher}
                           {isPending ? ` [Pending ${a.teacher_department || 'External'} HOD Approval]` : ''}
                           {isRejected ? ` [Rejected]` : ''}
                         </option>

@@ -429,6 +429,9 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                         if update_kwargs:
                             AcademicClass.objects.filter(pk=ac.pk).update(**update_kwargs)
 
+                from .utils import sync_language_departments_with_admin_semesters
+                sync_language_departments_with_admin_semesters(academic_year=ay)
+
             state_text = "ON (Active)" if enabled else "OFF (Disabled)"
             return Response({
                 "status": "success",

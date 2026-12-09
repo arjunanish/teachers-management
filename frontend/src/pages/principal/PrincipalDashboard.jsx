@@ -208,7 +208,7 @@ export default function PrincipalDashboard({ academicYear = '2026-27' }) {
         </div>
 
         <div
-          onClick={() => navigate('/principal/approvals')}
+          onClick={() => navigate('/principal/departments')}
           className="bg-white rounded-2xl p-5 border border-slate-200/80 hover:border-teal-300 shadow-2xs space-y-3 transition cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
@@ -364,11 +364,20 @@ export default function PrincipalDashboard({ academicYear = '2026-27' }) {
         {/* Pending Approvals & Requests */}
         <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs flex flex-col justify-between space-y-3">
           <div className="space-y-3">
-            <div>
-              <h3 className="text-sm font-black text-slate-900">Pending Approvals &amp; Requests</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Requests awaiting Principal action
-              </p>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-black text-slate-900">Pending Approvals &amp; Requests</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  HOD-approved leaves &amp; HOD registrations awaiting Principal action
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/principal/approvals')}
+                className="text-xs font-bold text-[#085447] hover:underline cursor-pointer shrink-0"
+              >
+                Open Queue →
+              </button>
             </div>
 
             {loading ? (
@@ -395,30 +404,35 @@ export default function PrincipalDashboard({ academicYear = '2026-27' }) {
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => navigate(`/principal/approvals?request=${req.id}`)}
+                        onClick={() => navigate('/principal/approvals')}
                         className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
-                        title="Review"
+                        title="Open in Pending Approvals"
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        disabled={actionLoadingId === req.id}
-                        onClick={() => handleReviewApproval(req.id, 'approve')}
-                        className="p-1.5 rounded-lg bg-[#085447] hover:bg-[#064237] text-white cursor-pointer disabled:opacity-50"
-                        title="Approve"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={actionLoadingId === req.id}
-                        onClick={() => handleReviewApproval(req.id, 'reject')}
-                        className="p-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
-                        title="Reject"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
+                      {(req.principal_actionable !== false &&
+                        (req.item_type === 'FACULTY_LEAVE' || req.item_type === 'HOD_APPLICATION')) && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={actionLoadingId === req.id}
+                            onClick={() => handleReviewApproval(req.id, 'approve')}
+                            className="p-1.5 rounded-lg bg-[#085447] hover:bg-[#064237] text-white cursor-pointer disabled:opacity-50"
+                            title="Approve"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionLoadingId === req.id}
+                            onClick={() => handleReviewApproval(req.id, 'reject')}
+                            className="p-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-50"
+                            title="Reject"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -435,13 +449,22 @@ export default function PrincipalDashboard({ academicYear = '2026-27' }) {
             <Megaphone className="w-4 h-4 text-teal-700" />
             <h3 className="text-sm font-black text-slate-900">Notice Board &amp; Announcements</h3>
           </div>
-          <button
-            type="button"
-            onClick={() => navigate('/principal/notices')}
-            className="text-xs font-bold text-[#085447] hover:underline cursor-pointer"
-          >
-            View all
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => navigate('/principal/notices')}
+              className="text-xs font-bold text-[#085447] hover:underline cursor-pointer"
+            >
+              Manage Notices →
+            </button>
+            <button
+              type="button"
+              onClick={loadDashboardData}
+              className="text-xs font-bold text-slate-500 hover:underline cursor-pointer"
+            >
+              Refresh
+            </button>
+          </div>
         </div>
 
         {loading ? (

@@ -111,3 +111,30 @@ class PasswordResetOTP(models.Model):
 
     def __str__(self):
         return f"OTP for {self.user.username} ({self.otp_code})"
+
+
+class PrincipalProfile(models.Model):
+    """
+    Extended institutional profile details for Principal users persisted in PostgreSQL.
+    """
+    user = models.OneToOneField(
+        CustomUser,
+        on_delete=models.CASCADE,
+        related_name='principal_profile',
+        limit_choices_to=models.Q(role__in=['PRINCIPAL', 'ADMIN']),
+    )
+    employee_id = models.CharField(max_length=50, blank=True, default='')
+    designation = models.CharField(max_length=120, blank=True, default='')
+    qualification = models.CharField(max_length=255, blank=True, default='')
+    specialization = models.CharField(max_length=150, blank=True, default='')
+    experience_years = models.PositiveIntegerField(null=True, blank=True)
+    date_of_birth = models.DateField(null=True, blank=True)
+    blood_group = models.CharField(max_length=15, blank=True, default='')
+    office_location = models.CharField(max_length=150, blank=True, default='')
+    joining_date = models.DateField(null=True, blank=True)
+    bio = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"PrincipalProfile({self.user.username})"

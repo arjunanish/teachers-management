@@ -208,6 +208,32 @@ class TimetableSlotReadSerializer(serializers.ModelSerializer):
             return obj.course_basket_item.paper_type
         if obj.teacher_assignment and obj.teacher_assignment.course_basket_item:
             return getattr(obj.teacher_assignment.course_basket_item, 'paper_type', None) or obj.course_category or 'CORE'
+        if obj.teacher_assignment and obj.teacher_assignment.subject_id:
+            if obj.academic_class_id:
+                matched_type = (
+                    CourseBasketItem.objects.filter(
+                        course_basket__academic_class_id=obj.academic_class_id,
+                        subject_id=obj.teacher_assignment.subject_id,
+                        is_active=True,
+                    )
+                    .values_list('paper_type', flat=True)
+                    .first()
+                )
+                if matched_type:
+                    return matched_type
+            if getattr(obj.academic_class, 'course_id', None) and getattr(obj.academic_class, 'academic_year_id', None):
+                matched_type = (
+                    CourseBasketItem.objects.filter(
+                        course_basket__academic_class__course_id=obj.academic_class.course_id,
+                        course_basket__academic_class__academic_year_id=obj.academic_class.academic_year_id,
+                        subject_id=obj.teacher_assignment.subject_id,
+                        is_active=True,
+                    )
+                    .values_list('paper_type', flat=True)
+                    .first()
+                )
+                if matched_type:
+                    return matched_type
         return obj.course_category or 'CORE'
 
 
@@ -263,6 +289,24 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
             if getattr(teacher_assignment, 'course_basket_item', None):
                 course_basket_item = teacher_assignment.course_basket_item
                 attrs['course_basket_item'] = course_basket_item
+
+        # Persist resolved subject paper type into course_category when not explicitly overridden
+        resolved_category = attrs.get('course_category')
+        if not resolved_category or str(resolved_category).upper() == 'CORE':
+            if course_basket_item and getattr(course_basket_item, 'paper_type', None):
+                attrs['course_category'] = course_basket_item.paper_type
+            elif teacher_assignment and teacher_assignment.subject_id and academic_class:
+                cbi_type = (
+                    CourseBasketItem.objects.filter(
+                        course_basket__academic_class=academic_class,
+                        subject_id=teacher_assignment.subject_id,
+                        is_active=True,
+                    )
+                    .values_list('paper_type', flat=True)
+                    .first()
+                )
+                if cbi_type:
+                    attrs['course_category'] = cbi_type
 
         if teacher_assignment and academic_class and teacher_assignment.academic_class_id != academic_class.id:
             if slot_type == TimetableSlot.SlotType.CORE:

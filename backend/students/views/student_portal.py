@@ -11,7 +11,8 @@ from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import CustomUser
-from academics.models import CourseBasket, CourseBasketItem, Department, Subject
+from academics.models import AcademicClass, CourseBasket, CourseBasketItem, Department, Subject
+from common.utils import get_admin_enabled_semesters_for_class
 from attendance.models import AttendanceRecord
 from faculty.models import TeacherAssignment, ClassTeacherAssignment
 from notifications.models import Notification
@@ -25,6 +26,109 @@ from ..models import (
     HistoricalSemesterMark,
 )
 from .utils import get_grading_mark_model
+
+
+def _resolve_student_batch_context(student, requested_sem=None):
+    """
+    Resolves the student's active enrollment, batch AcademicClass rows,
+    and Admin-enabled semesters open for the STUDENT role.
+    """
+    active_enrs = list(
+        StudentAcademicEnrollment.objects.filter(
+            student=student, status__in=['ENROLLED', 'ACTIVE']
+        )
+        .select_related(
+            'academic_class__academic_year',
+            'academic_class__course__department',
+            'academic_class__class_teacher__user',
+        )
+        .order_by('-academic_class__year_number', '-created_at')
+    )
+    if not active_enrs:
+        active_enrs = list(
+            StudentAcademicEnrollment.objects.filter(student=student)
+            .select_related(
+                'academic_class__academic_year',
+                'academic_class__course__department',
+                'academic_class__class_teacher__user',
+            )
+            .order_by('-created_at')
+        )
+
+    base_enr = active_enrs[0] if active_enrs else None
+    base_ac = base_enr.academic_class if base_enr else None
+
+    student_enabled_sems = []
+    sem_class_map = {}
+    has_explicit_governance = False
+
+    course_id = base_ac.course_id if base_ac else getattr(student, 'course_id', None)
+    ay_id = base_ac.academic_year_id if base_ac else None
+
+    if course_id and ay_id:
+        batch_classes = list(
+            AcademicClass.objects.filter(
+                course_id=course_id,
+                academic_year_id=ay_id,
+                is_active=True,
+                academic_year__is_archived=False,
+            )
+            .select_related('academic_year', 'course__department', 'class_teacher__user')
+            .order_by('year_number', 'id')
+        )
+        sems_set = set()
+        for cls in batch_classes:
+            if (
+                isinstance(getattr(cls, 'active_semesters', None), list)
+                or cls.active_semester is not None
+                or isinstance((getattr(cls, 'portal_sync_config', None) or {}).get('semester_roles'), dict)
+            ):
+                has_explicit_governance = True
+            for s in get_admin_enabled_semesters_for_class(cls, role_key='STUDENT'):
+                s_int = int(s)
+                sems_set.add(s_int)
+                sem_class_map[s_int] = cls
+        student_enabled_sems = sorted(sems_set)
+
+    # Prefer the enrollment corresponding to the active enabled year when multiple enrollments exist
+    enrollment = base_enr
+    if len(active_enrs) > 1 and student_enabled_sems:
+        target_yr = (max(student_enabled_sems) - 1) // 2 + 1
+        matching = next(
+            (e for e in active_enrs if e.academic_class and e.academic_class.year_number == target_yr),
+            None,
+        )
+        if matching:
+            enrollment = matching
+
+    academic_class = enrollment.academic_class if enrollment else base_ac
+
+    if requested_sem and str(requested_sem).isdigit() and 1 <= int(requested_sem) <= 8:
+        current_sem = int(requested_sem)
+    elif student_enabled_sems:
+        if academic_class and academic_class.active_semester in student_enabled_sems:
+            current_sem = int(academic_class.active_semester)
+        else:
+            current_sem = max(student_enabled_sems)
+    elif has_explicit_governance:
+        current_sem = (
+            int(academic_class.active_semester)
+            if (academic_class and academic_class.active_semester)
+            else ((academic_class.year_number * 2 - 1) if (academic_class and academic_class.year_number) else 1)
+        )
+    else:
+        current_sem = academic_class.current_semester if academic_class else 1
+
+    target_ac = sem_class_map.get(current_sem) or academic_class
+    return {
+        "enrollment": enrollment,
+        "academic_class": academic_class,
+        "target_ac": target_ac,
+        "current_sem": current_sem,
+        "student_enabled_sems": student_enabled_sems,
+        "has_explicit_governance": has_explicit_governance,
+        "sem_class_map": sem_class_map,
+    }
 
 
 class StudentSelfDashboardView(APIView):
@@ -43,16 +147,11 @@ class StudentSelfDashboardView(APIView):
         if not student:
             return Response({"detail": "Student profile record not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        enrollment = StudentAcademicEnrollment.objects.filter(
-            student=student, status__in=['ENROLLED', 'ACTIVE']
-        ).select_related('academic_class__academic_year', 'academic_class__course__department', 'academic_class__class_teacher__user').first()
-        if not enrollment:
-            enrollment = StudentAcademicEnrollment.objects.filter(
-                student=student
-            ).select_related('academic_class__academic_year', 'academic_class__course__department', 'academic_class__class_teacher__user').order_by('-created_at').first()
-
-        academic_class = enrollment.academic_class if enrollment else None
-        current_sem = academic_class.current_semester if academic_class else (student.current_semester if hasattr(student, 'current_semester') else 1)
+        ctx = _resolve_student_batch_context(student)
+        enrollment = ctx["enrollment"]
+        academic_class = ctx["target_ac"] or ctx["academic_class"]
+        current_sem = ctx["current_sem"]
+        student_enabled_sems = ctx["student_enabled_sems"]
         course_name = academic_class.course.name if (academic_class and academic_class.course) else (student.course.name if student.course else (student.department.name if student.department else ""))
         course_code = academic_class.course.code if (academic_class and academic_class.course) else (student.course.code if student.course else "")
         academic_year_name = academic_class.academic_year.name if (academic_class and academic_class.academic_year) else (student.batch.name if getattr(student, 'batch', None) else "")
@@ -268,6 +367,7 @@ class StudentSelfDashboardView(APIView):
                 "section": class_section if class_section else None,
                 "year_number": academic_class.year_number if academic_class else 1,
                 "active_semester": current_sem,
+                "enabled_semesters": student_enabled_sems,
                 "academic_year": academic_year_name,
                 "course_code": course_code,
                 "course_name": course_name
@@ -314,20 +414,12 @@ class StudentSelfAttendanceView(APIView):
         if not student:
             return Response({"detail": "Student profile record not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        enrollment = StudentAcademicEnrollment.objects.filter(
-            student=student, status__in=['ENROLLED', 'ACTIVE']
-        ).select_related('academic_class__academic_year', 'academic_class__course', 'academic_class__class_teacher__user').first()
-        if not enrollment:
-            enrollment = StudentAcademicEnrollment.objects.filter(
-                student=student
-            ).select_related('academic_class__academic_year', 'academic_class__course', 'academic_class__class_teacher__user').order_by('-created_at').first()
-
-        academic_class = enrollment.academic_class if enrollment else None
-        req_sem = request.data.get('semester')
-        if req_sem and str(req_sem).isdigit() and 1 <= int(req_sem) <= 8:
-            current_sem = int(req_sem)
-        else:
-            current_sem = academic_class.current_semester if academic_class else 1
+        req_sem = request.query_params.get('semester') or request.data.get('semester')
+        ctx = _resolve_student_batch_context(student, requested_sem=req_sem)
+        enrollment = ctx["enrollment"]
+        academic_class = ctx["target_ac"] or ctx["academic_class"]
+        current_sem = ctx["current_sem"]
+        student_enabled_sems = ctx["student_enabled_sems"]
 
         class_teacher_name = "Class Teacher"
         if academic_class and academic_class.class_teacher and academic_class.class_teacher.user:
@@ -349,7 +441,7 @@ class StudentSelfAttendanceView(APIView):
         semesters_data = []
         by_semester_dict = {}
 
-        max_sem = max(current_sem, 1)
+        max_sem = max([current_sem] + student_enabled_sems + [1])
         for sem in range(1, max_sem + 1):
             is_current = (sem == current_sem)
             status_label = "Ongoing" if is_current else "Completed"
@@ -451,20 +543,11 @@ class StudentSelfMarksView(APIView):
         if not student:
             return Response({"detail": "Student profile record not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        enrollment = StudentAcademicEnrollment.objects.filter(
-            student=student, status__in=['ENROLLED', 'ACTIVE']
-        ).select_related('academic_class__academic_year', 'academic_class__course', 'academic_class__course__department').first()
-        if not enrollment:
-            enrollment = StudentAcademicEnrollment.objects.filter(
-                student=student
-            ).select_related('academic_class__academic_year', 'academic_class__course', 'academic_class__course__department').order_by('-created_at').first()
-
-        academic_class = enrollment.academic_class if enrollment else None
         req_sem = request.query_params.get('semester')
-        if req_sem and str(req_sem).isdigit() and 1 <= int(req_sem) <= 8:
-            current_sem = int(req_sem)
-        else:
-            current_sem = academic_class.current_semester if academic_class else 1
+        ctx = _resolve_student_batch_context(student, requested_sem=req_sem)
+        enrollment = ctx["enrollment"]
+        academic_class = ctx["target_ac"] or ctx["academic_class"]
+        current_sem = ctx["current_sem"]
         dept_obj = student.department or (
             academic_class.course.department
             if academic_class and academic_class.course
@@ -709,6 +792,10 @@ class StudentSelfProfileView(APIView):
         if not student:
             return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        req_sid = str(request.query_params.get('student_id') or '').strip()
+        if req_sid and req_sid != str(student.id):
+            raise PermissionDenied("Students are only permitted to view their own records.")
+
         enr = StudentAcademicEnrollment.objects.filter(
             student=student, status__in=['ENROLLED', 'ACTIVE']
         ).select_related('academic_class__academic_year', 'academic_class__course__department').first()
@@ -779,6 +866,10 @@ class StudentSelfProfileView(APIView):
         if not student:
             return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        req_sid = str(request.query_params.get('student_id') or '').strip()
+        if req_sid and req_sid != str(student.id):
+            raise PermissionDenied("Students are only permitted to view their own records.")
+
         disallowed = set(request.data.keys()) - {'blood_group'}
         if disallowed:
             return Response(
@@ -820,6 +911,10 @@ class StudentSelfProfilePhotoView(APIView):
         if not student:
             return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        req_sid = str(request.query_params.get('student_id') or '').strip()
+        if req_sid and req_sid != str(student.id):
+            raise PermissionDenied("Students are only permitted to view their own records.")
+
         photo_file = request.FILES.get('photo')
         if photo_file:
             if photo_file.size > 3 * 1024 * 1024:
@@ -854,6 +949,10 @@ class StudentSelfProfilePhotoView(APIView):
         if not student:
             return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        req_sid = str(request.query_params.get('student_id') or '').strip()
+        if req_sid and req_sid != str(student.id):
+            raise PermissionDenied("Students are only permitted to view their own records.")
+
         student.photo = ''
         student.save(update_fields=['photo'])
         return Response({
@@ -879,16 +978,14 @@ class StudentSelfProgressReportView(APIView):
         if not student:
             return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        enr = StudentAcademicEnrollment.objects.filter(
-            student=student, status__in=['ENROLLED', 'ACTIVE']
-        ).select_related('academic_class__academic_year', 'academic_class__course__department').first()
-        if not enr:
-            enr = StudentAcademicEnrollment.objects.filter(
-                student=student
-            ).select_related('academic_class__academic_year', 'academic_class__course__department').order_by('-created_at').first()
+        req_sid = str(request.query_params.get('student_id') or '').strip()
+        if req_sid and req_sid != str(student.id):
+            raise PermissionDenied("Students are only permitted to view their own records.")
 
-        ac = enr.academic_class if enr else None
-        current_sem = ac.current_semester if ac else 1
+        ctx = _resolve_student_batch_context(student)
+        enr = ctx["enrollment"]
+        ac = ctx["target_ac"] or ctx["academic_class"]
+        current_sem = ctx["current_sem"]
 
         teacher_name = ""
         if ac:
@@ -1067,24 +1164,23 @@ class StudentSelfProgressReportView(APIView):
 
         is_good_standing = (open_fines.count() == 0) and (curr_att_pct is None or curr_att_pct >= 75.0)
 
+        from .progress_report import build_student_square_progress_report
+        box_report = build_student_square_progress_report(student)
+
         return Response({
             "student": {
-                "full_name": user.get_full_name() or user.username,
-                "name": user.get_full_name() or user.username,
-                "photo_url": photo_url,
-                "admission_number": student.admission_number or "",
-                "roll_number": enr.roll_number if enr else (getattr(student, 'roll_number', '') or ""),
-                "department_name": dept_name,
-                "current_semester": current_sem,
-                "university_reg_no": student.register_number or "",
-                "batch_name": getattr(ac.academic_year, 'name', '') if (ac and ac.academic_year) else "",
-                "class_teacher_name": teacher_name,
-                "guardian_name": student.father_name or student.mother_name or "",
-                "guardian_phone": student.guardian_phone or "",
+                **box_report["student"],
+                "name": box_report["student"]["full_name"],
+                "guardian_name": box_report["student"].get("guardian_name") or student.father_name or student.mother_name or "",
+                "guardian_phone": box_report["student"].get("guardian_phone") or student.guardian_phone or "",
             },
             "generated_date": timezone.now().strftime("%d %B %Y"),
             "semester_range_label": sem_range_label,
             "cumulative_cgpa": cumulative_cgpa,
+            "reached_semesters": box_report["reached_semesters"],
+            "semesters_boxes": box_report["semesters_boxes"],
+            "summary": box_report["summary"],
+            "read_only": True,
             "overall_status": {
                 "badge": "Good standing" if is_good_standing else "Action Required",
                 "note": "Academic standing and attendance compliance are actively tracked for your current semester." if is_good_standing else "Attention required: verify your attendance compliance and resolve any pending disciplinary fines.",
@@ -1116,16 +1212,14 @@ class StudentSelfDisciplinaryView(APIView):
         if not student:
             return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        enr = StudentAcademicEnrollment.objects.filter(
-            student=student, status__in=['ENROLLED', 'ACTIVE']
-        ).select_related('academic_class__academic_year', 'academic_class__course__department').first()
-        if not enr:
-            enr = StudentAcademicEnrollment.objects.filter(
-                student=student
-            ).select_related('academic_class__academic_year', 'academic_class__course__department').order_by('-created_at').first()
+        req_sid = str(request.query_params.get('student_id') or '').strip()
+        if req_sid and req_sid != str(student.id):
+            raise PermissionDenied("Students are only permitted to view their own records.")
 
-        ac = enr.academic_class if enr else None
-        current_sem = ac.current_semester if ac else 1
+        ctx_disc = _resolve_student_batch_context(student)
+        enr = ctx_disc["enrollment"]
+        ac = ctx_disc["target_ac"] or ctx_disc["academic_class"]
+        current_sem = ctx_disc["current_sem"]
 
         teacher_name = ""
         teacher_email = ""
@@ -1229,34 +1323,18 @@ class StudentSelfCourseRegistrationView(APIView):
         if not student:
             return Response({"detail": "Student profile record not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        enrollment = StudentAcademicEnrollment.objects.filter(
-            student=student, status__in=['ENROLLED', 'ACTIVE']
-        ).select_related(
-            'academic_class__academic_year',
-            'academic_class__course__department',
-            'academic_class__class_teacher__user'
-        ).first()
-        if not enrollment:
-            enrollment = StudentAcademicEnrollment.objects.filter(
-                student=student
-            ).select_related(
-                'academic_class__academic_year',
-                'academic_class__course__department',
-                'academic_class__class_teacher__user'
-            ).order_by('-created_at').first()
+        requested_sem = request.query_params.get('semester')
+        ctx = _resolve_student_batch_context(student, requested_sem=requested_sem)
+        enrollment = ctx["enrollment"]
+        academic_class = ctx["target_ac"] or ctx["academic_class"]
+        current_sem = ctx["current_sem"]
+        student_enabled_sems = ctx["student_enabled_sems"]
+        has_explicit_governance = ctx["has_explicit_governance"]
+        is_sem_open_for_student = (current_sem in student_enabled_sems) or (not has_explicit_governance)
 
-        academic_class = enrollment.academic_class if enrollment else None
         batch_year = academic_class.academic_year if academic_class else None
         course = academic_class.course if academic_class else (student.course if hasattr(student, 'course') else None)
         department = course.department if course else getattr(student, 'department', None)
-
-        requested_sem = request.query_params.get('semester')
-        if requested_sem and str(requested_sem).isdigit():
-            current_sem = int(requested_sem)
-        elif academic_class:
-            current_sem = academic_class.current_semester or 1
-        else:
-            current_sem = 1
 
         is_junior_basket = current_sem <= 3
         is_senior = current_sem >= 4
@@ -1277,32 +1355,34 @@ class StudentSelfCourseRegistrationView(APIView):
                 excluded_dept_terms.update(grp)
 
         baskets = CourseBasket.objects.none()
-        if academic_class:
-            baskets = CourseBasket.objects.filter(
-                academic_class=academic_class,
-                semester_number=current_sem,
-                is_active=True
-            )
-        if not baskets.exists() and department and batch_year:
-            baskets = CourseBasket.objects.filter(
-                academic_class__course__department=department,
-                academic_class__academic_year=batch_year,
-                semester_number=current_sem,
-                is_active=True
-            )
-        if not baskets.exists() and course:
-            baskets = CourseBasket.objects.filter(
-                academic_class__course=course,
-                semester_number=current_sem,
-                is_active=True
-            )
+        if is_sem_open_for_student:
+            if academic_class:
+                baskets = CourseBasket.objects.filter(
+                    academic_class=academic_class,
+                    semester_number=current_sem,
+                    is_active=True
+                )
+            if not baskets.exists() and department and batch_year:
+                baskets = CourseBasket.objects.filter(
+                    academic_class__course__department=department,
+                    academic_class__academic_year=batch_year,
+                    semester_number=current_sem,
+                    is_active=True
+                )
+            if not baskets.exists() and course:
+                baskets = CourseBasket.objects.filter(
+                    academic_class__course=course,
+                    semester_number=current_sem,
+                    is_active=True
+                )
 
         def get_teacher_name_for_item(b_item):
+            approved_q = Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
             if b_item and department:
                 mapped_assign = TeacherAssignment.objects.filter(
+                    approved_q,
                     target_department=department,
                     is_active=True,
-                    approval_status='APPROVED',
                 ).filter(
                     Q(course_basket_item=b_item) | Q(subject_id=b_item.subject_id)
                 ).select_related('teacher__user').first()
@@ -1311,11 +1391,13 @@ class StudentSelfCourseRegistrationView(APIView):
                     return f"{u.first_name} {u.last_name}".strip() or u.username
 
             assign = TeacherAssignment.objects.filter(
-                course_basket_item=b_item, is_active=True, approval_status='APPROVED'
+                approved_q,
+                course_basket_item=b_item, is_active=True
             ).select_related('teacher__user').first()
             if not assign and b_item.subject_id and academic_class:
                 assign = TeacherAssignment.objects.filter(
-                    academic_class=academic_class, subject=b_item.subject, is_active=True, approval_status='APPROVED'
+                    approved_q,
+                    academic_class=academic_class, subject=b_item.subject, is_active=True
                 ).select_related('teacher__user').first()
             if assign and assign.teacher and getattr(assign.teacher, 'user', None):
                 u = assign.teacher.user
@@ -1523,7 +1605,7 @@ class StudentSelfCourseRegistrationView(APIView):
 
         MINOR_1_TYPES = [CourseBasketItem.PaperType.MINOR_1, 'MINOR 1', 'MINOR_1', CourseBasketItem.PaperType.MINOR, 'MINOR']
         MINOR_2_TYPES = [CourseBasketItem.PaperType.MINOR_2, 'MINOR 2', 'MINOR_2']
-        MDC_TYPES = [CourseBasketItem.PaperType.MDC, 'MDC', 'MULTIDISCIPLINARY', 'Multi-Disciplinary']
+        MDC_TYPES = [CourseBasketItem.PaperType.MDC, 'MDC', 'MULTIDISCIPLINARY', 'MULTI', 'Multi-Disciplinary']
         EXCLUDE_TYPES = ['CORE', 'ELECTIVE', 'VAC', 'SEC', 'AEC', 'PRACTICAL', 'FOUNDATION', 'SECOND_LANG', 'LANGUAGE', 'DSC', 'MAJOR']
 
         minor_1_departments = []
@@ -1541,11 +1623,22 @@ class StudentSelfCourseRegistrationView(APIView):
                     Q(course_basket__academic_class__course__department=d) | Q(subject__course__department=d),
                     course_basket__is_active=True,
                     is_active=True
-                ).select_related('subject', 'course_basket')
+                ).filter(
+                    Q(course_basket__academic_class__isnull=True)
+                    | (
+                        Q(course_basket__academic_class__is_active=True)
+                        & Q(course_basket__academic_class__academic_year__is_archived=False)
+                    )
+                ).select_related('subject', 'course_basket__academic_class')
 
                 sem_items = dept_basket_items.filter(course_basket__semester_number=current_sem)
+                if batch_year:
+                    batch_sem_items = sem_items.filter(course_basket__academic_class__academic_year=batch_year)
+                    if batch_sem_items.exists():
+                        sem_items = batch_sem_items
                 if not sem_items.exists():
-                    sem_items = dept_basket_items
+                    batch_items = dept_basket_items.filter(course_basket__academic_class__academic_year=batch_year) if batch_year else CourseBasketItem.objects.none()
+                    sem_items = batch_items if batch_items.exists() else dept_basket_items
 
                 m1_papers = []
                 m2_papers = []
@@ -1692,8 +1785,13 @@ class StudentSelfCourseRegistrationView(APIView):
             cbi = r.course_basket_item
             if cbi and cbi.course_basket_id:
                 reg_sems.add(cbi.course_basket.semester_number)
-        basket_sems = {b.semester_number for b in CourseBasket.objects.filter(academic_class=academic_class, is_active=True)} if academic_class else set()
-        all_tabs_sems = reg_sems | basket_sems | {current_sem}
+        if has_explicit_governance:
+            basket_sems = set(student_enabled_sems)
+        else:
+            basket_sems = {b.semester_number for b in CourseBasket.objects.filter(academic_class=academic_class, is_active=True)} if academic_class else set()
+        all_tabs_sems = reg_sems | basket_sems | ({current_sem} if is_sem_open_for_student else set())
+        if not all_tabs_sems:
+            all_tabs_sems = {current_sem}
 
         semester_tabs = [
             {
@@ -1759,10 +1857,12 @@ class StudentSelfCourseRegistrationView(APIView):
                 "completed_semesters_count": len([s for s in all_tabs_sems if s < current_sem]),
                 "completed_registrations": max(current_sem - 1, 0),
                 "pending_verifications": 1 if not is_registered else 0,
-                "registration_deadline": "20 Oct",
-                "deadline_display": "Open",
+                "registration_deadline": "20 Oct" if is_sem_open_for_student else "Closed",
+                "deadline_display": "Open" if is_sem_open_for_student else "Closed by Admin",
+                "registration_open": is_sem_open_for_student,
+                "enabled_semesters": student_enabled_sems,
                 "is_submitted": is_registered,
-                "status": "Submitted" if is_registered else "Pending",
+                "status": "Submitted" if is_registered else ("Pending" if is_sem_open_for_student else "Closed"),
             },
             "active_registration": {
                 "semester": current_sem,
@@ -1785,20 +1885,25 @@ class StudentSelfCourseRegistrationView(APIView):
         if not student:
             return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        enrollment = StudentAcademicEnrollment.objects.filter(
-            student=student, status__in=['ENROLLED', 'ACTIVE']
-        ).first()
+        req_sid = str(request.query_params.get('student_id') or '').strip()
+        if req_sid and req_sid != str(student.id):
+            raise PermissionDenied("Students are only permitted to view their own records.")
+
+        req_sem = request.data.get('semester')
+        ctx = _resolve_student_batch_context(student, requested_sem=req_sem)
+        enrollment = ctx["enrollment"]
         if not enrollment:
             return Response({"detail": "Active academic enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        academic_class = enrollment.academic_class
+        academic_class = ctx["target_ac"] or ctx["academic_class"]
         course = academic_class.course if academic_class else getattr(student, 'course', None)
         department = course.department if course else getattr(student, 'department', None)
-        req_sem = request.data.get('semester')
-        if req_sem and str(req_sem).isdigit() and 1 <= int(req_sem) <= 8:
-            current_sem = int(req_sem)
-        else:
-            current_sem = academic_class.current_semester if academic_class else 1
+        current_sem = ctx["current_sem"]
+
+        if ctx["has_explicit_governance"] and current_sem not in ctx["student_enabled_sems"]:
+            raise PermissionDenied(
+                f"Course registration for Semester {current_sem} is currently disabled for Students by Admin."
+            )
 
         student_dept_code = (department.code or '').upper().strip() if department else ''
         student_dept_name = (department.name or '').upper().strip() if department else ''
@@ -1897,9 +2002,32 @@ class StudentSelfCourseRegistrationView(APIView):
             )
 
             for item_id in clean_ids:
-                cbi = CourseBasketItem.objects.filter(id=item_id).first()
+                cbi = CourseBasketItem.objects.select_related(
+                    'course_basket__academic_class'
+                ).filter(id=item_id, is_active=True).first()
                 if not cbi:
                     continue
+                # Align cross-department item to the student's batch academic_year & current_sem if a matching batch basket item exists
+                cbi_ac = getattr(getattr(cbi, 'course_basket', None), 'academic_class', None)
+                stu_ay_id = getattr(academic_class, 'academic_year_id', None) if academic_class else None
+                if (
+                    cbi.subject_id
+                    and stu_ay_id
+                    and cbi_ac
+                    and (cbi_ac.academic_year_id != stu_ay_id or cbi.course_basket.semester_number != current_sem)
+                ):
+                    pt_up = str(cbi.paper_type or '').upper()
+                    if any(k in pt_up for k in ('MINOR', 'MDC', 'MULTI')):
+                        exact_cbi = CourseBasketItem.objects.filter(
+                            subject_id=cbi.subject_id,
+                            paper_type=cbi.paper_type,
+                            is_active=True,
+                            course_basket__is_active=True,
+                            course_basket__semester_number=current_sem,
+                            course_basket__academic_class__academic_year_id=stu_ay_id,
+                        ).first()
+                        if exact_cbi:
+                            cbi = exact_cbi
                 obj, created = StudentSubjectEnrollment.objects.get_or_create(
                     student_academic_enrollment=enrollment,
                     course_basket_item=cbi,

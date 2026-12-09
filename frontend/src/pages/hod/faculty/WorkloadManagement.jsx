@@ -17,7 +17,15 @@ import { useAuth } from '../../../context/AuthContext';
 import { useHodStream } from '../../../context/HodStreamContext';
 import SquareTimetableGrid from '../../../components/timetable/SquareTimetableGrid';
 
-export default function WorkloadManagement() {
+export default function WorkloadManagement({
+  isPrincipalView = false,
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+  filterContext = null,
+  onNavigateSection = null,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
   const { user } = useAuth();
   const { isSecondLanguageDept, classTeacherDisabled } = useHodStream();
@@ -52,10 +60,14 @@ export default function WorkloadManagement() {
   const loadWorkloads = async (monthVal = selectedMonth) => {
     try {
       setLoading(true);
+      const ctxParams = filterContext && typeof filterContext === 'object' ? { ...filterContext } : {};
+      if (ctxParams.department_id) {
+        ctxParams.department = ctxParams.department_id;
+      }
       const [res, yearsRes, hodLeaveRes] = await Promise.all([
-        hodService.getFacultyProfiles(),
+        hodService.getFacultyProfiles(ctxParams),
         hodService.getAcademicYears().catch(() => []),
-        hodService.getHodLeaveWorkloadSummary({ month: monthVal }).catch(() => null),
+        hodService.getHodLeaveWorkloadSummary({ month: monthVal, ...ctxParams }).catch(() => null),
       ]);
       setFacultyList(Array.isArray(res) ? res : []);
       setHodSummaryRows(Array.isArray(hodLeaveRes?.faculty_summaries) ? hodLeaveRes.faculty_summaries : []);
@@ -75,7 +87,13 @@ export default function WorkloadManagement() {
 
   useEffect(() => {
     loadWorkloads(selectedMonth);
-  }, [selectedMonth]);
+  }, [
+    selectedMonth,
+    filterContext?.department_id,
+    filterContext?.academic_year_id,
+    filterContext?.year_number,
+    filterContext?.semester,
+  ]);
 
   const summaryByFacultyId = useMemo(() => {
     const map = {};
@@ -123,8 +141,9 @@ export default function WorkloadManagement() {
       setLoading(true);
       setFeedback(null);
       setSelectedDay('ALL');
+      const ctxParams = filterContext && typeof filterContext === 'object' ? { ...filterContext } : {};
       const [data, periodsRes] = await Promise.all([
-        hodService.getFacultyWorkloadDetail(facultyId, { month: monthOverride }),
+        hodService.getFacultyWorkloadDetail(facultyId, { month: monthOverride, ...ctxParams }),
         hodService.getPeriods ? hodService.getPeriods().catch(() => []) : Promise.resolve([]),
       ]);
       setSelectedWorkload(data);
@@ -226,13 +245,15 @@ export default function WorkloadManagement() {
             />
           </div>
 
-          <button
-            type="button"
-            onClick={() => navigate('/hod/faculty/subject-allocation')}
-            className="flex items-center gap-1.5 px-4 py-2 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 stroke-[3]" /> Assign Workload
-          </button>
+          {!isReadOnlyMode && (
+            <button
+              type="button"
+              onClick={() => navigate('/hod/faculty/subject-allocation')}
+              className="flex items-center gap-1.5 px-4 py-2 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 stroke-[3]" /> Assign Workload
+            </button>
+          )}
 
           {activeAcademicYear && (
             <div className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs">
@@ -244,6 +265,7 @@ export default function WorkloadManagement() {
       </div>
 
       {/* Faculty Sub-Navigation Tabs */}
+      {!isPrincipalView && (
       <div className="flex items-center gap-5 sm:gap-6 border-b border-slate-200 text-xs font-bold text-slate-500 overflow-x-auto">
         <button
           type="button"
@@ -297,6 +319,7 @@ export default function WorkloadManagement() {
           Substitutions
         </button>
       </div>
+      )}
 
       {feedback && (
         <div

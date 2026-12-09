@@ -18,13 +18,22 @@ import {
   BarChart3,
   UserPlus,
   Lock,
+  RefreshCw,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import { useAuth } from '../../../context/AuthContext';
 import { useHodStream } from '../../../context/HodStreamContext';
 import AddFacultyModal from '../../../components/hod/AddFacultyModal';
 
-export default function TeachersProfiles() {
+export default function TeachersProfiles({
+  isPrincipalView = false,
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+  filterContext = null,
+  onNavigateSection = null,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
   const { user } = useAuth();
   const { isEnglishDept, isSecondLanguageDept, classTeacherDisabled } = useHodStream();
@@ -40,6 +49,7 @@ export default function TeachersProfiles() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
+  const [loadError, setLoadError] = useState('');
 
   // Directory Data
   const [facultyList, setFacultyList] = useState([]);
@@ -78,27 +88,62 @@ export default function TeachersProfiles() {
     return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   };
 
-  // Load Directory Data from PostgreSQL API
+  // Load Directory Data from PostgreSQL API with per-request isolation and compact payload
   const loadFacultyData = async () => {
     try {
       setLoading(true);
-      const [listRes, statsRes, yearsRes] = await Promise.all([
-        hodService.getFacultyProfiles(),
-        hodService.getFacultyDirectoryStats(),
-        hodService.getAcademicYears().catch(() => []),
+      setLoadError('');
+      const ctxParams = filterContext && typeof filterContext === 'object' ? { ...filterContext } : {};
+      if (ctxParams.department_id) {
+        ctxParams.department = ctxParams.department_id;
+      }
+      const [listOutcome, statsOutcome, yearsOutcome] = await Promise.allSettled([
+        hodService.getFacultyProfiles({ ...ctxParams, compact: true }),
+        hodService.getFacultyDirectoryStats(ctxParams),
+        hodService.getAcademicYears(),
       ]);
 
-      setFacultyList(Array.isArray(listRes) ? listRes : []);
-      if (statsRes) {
-        setDirectoryStats(statsRes);
+      if (listOutcome.status === 'fulfilled') {
+        const list = Array.isArray(listOutcome.value) ? listOutcome.value : [];
+        setFacultyList(list);
+
+        if (statsOutcome.status === 'fulfilled' && statsOutcome.value) {
+          setDirectoryStats(statsOutcome.value);
+        } else {
+          // Derive live directory stats from the returned PostgreSQL faculty list if stats endpoint timed out
+          const total = list.length;
+          const active = list.filter((f) => Boolean(f.is_active)).length;
+          const pending = list.filter(
+            (f) => !String(f.qualification || '').trim() || !String(f.specialization || '').trim()
+          ).length;
+          setDirectoryStats({
+            total_faculty: total,
+            active_profiles: active,
+            pending_review: pending,
+            completion_percentage: total > 0 ? Math.round((active / total) * 1000) / 10 : 100,
+          });
+        }
+      } else {
+        const err = listOutcome.reason;
+        console.error('Failed to load faculty directory:', err);
+        setLoadError(
+          err?.userMessage ||
+            err?.response?.data?.detail ||
+            'Unable to load teachers list. Please retry.'
+        );
       }
-      if (Array.isArray(yearsRes) && yearsRes.length > 0) {
-        const currentYr = yearsRes.find((y) => y.is_current && !y.is_archived) || yearsRes.find((y) => !y.is_archived) || yearsRes[0];
+
+      if (yearsOutcome.status === 'fulfilled' && Array.isArray(yearsOutcome.value) && yearsOutcome.value.length > 0) {
+        const yearsRes = yearsOutcome.value;
+        const currentYr =
+          yearsRes.find((y) => y.is_current && !y.is_archived) ||
+          yearsRes.find((y) => !y.is_archived) ||
+          yearsRes[0];
         setActiveAcademicYear(currentYr?.name || '');
       }
     } catch (err) {
-      console.error('Failed to load faculty directory:', err);
-      setFeedback({ type: 'error', text: err.response?.data?.detail || 'Unable to load teachers list. Please refresh the page.' });
+      console.error('Unexpected error loading faculty directory:', err);
+      setLoadError(err?.userMessage || err?.response?.data?.detail || 'Unable to load teachers list. Please retry.');
     } finally {
       setLoading(false);
     }
@@ -106,7 +151,12 @@ export default function TeachersProfiles() {
 
   useEffect(() => {
     loadFacultyData();
-  }, []);
+  }, [
+    filterContext?.department_id,
+    filterContext?.academic_year_id,
+    filterContext?.year_number,
+    filterContext?.semester,
+  ]);
 
   // Filtered List for Directory Table
   const filteredFaculty = useMemo(() => {
@@ -231,7 +281,7 @@ export default function TeachersProfiles() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
-          {viewMode === 'DIRECTORY' && (
+          {viewMode === 'DIRECTORY' && !isReadOnlyMode && (
             <button
               type="button"
               onClick={() => setShowAddModal(true)}
@@ -250,6 +300,7 @@ export default function TeachersProfiles() {
       </div>
 
       {/* Faculty Sub-Navigation Tabs */}
+      {!isPrincipalView && (
       <div className="flex items-center gap-5 sm:gap-6 border-b border-slate-200 text-xs font-bold text-slate-500 overflow-x-auto">
         <button
           type="button"
@@ -303,6 +354,7 @@ export default function TeachersProfiles() {
           Substitutions
         </button>
       </div>
+      )}
 
       {feedback && (
         <div
@@ -318,6 +370,24 @@ export default function TeachersProfiles() {
             <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
           )}
           <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {loadError && (
+        <div className="p-3.5 rounded-2xl text-xs font-bold bg-rose-50 text-rose-800 border border-rose-200 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={loadFacultyData}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-200 text-rose-700 hover:bg-rose-100 text-[11px] font-bold transition cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+            Retry
+          </button>
         </div>
       )}
 
@@ -434,6 +504,20 @@ export default function TeachersProfiles() {
                         <span>Fetching teacher profiles...</span>
                       </td>
                     </tr>
+                  ) : loadError && facultyList.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-14 text-center text-slate-500 space-y-2">
+                        <p className="font-bold text-rose-700">{loadError}</p>
+                        <button
+                          type="button"
+                          onClick={loadFacultyData}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold transition cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Retry Loading Faculty
+                        </button>
+                      </td>
+                    </tr>
                   ) : filteredFaculty.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-14 text-center text-slate-400 space-y-1">
@@ -523,9 +607,9 @@ export default function TeachersProfiles() {
               >
                 <BarChart3 className="w-3.5 h-3.5" /> Workload &amp; Timetable
               </button>
-              {selectedFaculty.role === 'HOD' || String(selectedFaculty.user_id) === String(user?.id) ? (
+              {selectedFaculty.role === 'HOD' || String(selectedFaculty.user_id) === String(user?.id) || isReadOnlyMode ? (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-bold">
-                  <Lock className="w-3 h-3" /> Read-Only in HOD Mode
+                  <Lock className="w-3 h-3" /> {isReadOnlyMode ? 'View Only' : 'Read-Only in HOD Mode'}
                 </span>
               ) : (
                 <button

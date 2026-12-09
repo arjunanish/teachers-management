@@ -13,7 +13,9 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { principalService } from '../../api/principalService';
-import SquareTimetableGrid from '../../components/timetable/SquareTimetableGrid';
+import SquareTimetableGrid, {
+  formatSubjectTypeLabel,
+} from '../../components/timetable/SquareTimetableGrid';
 
 const DAYS_OF_WEEK = [
   { code: 'MON', label: 'Monday' },
@@ -245,6 +247,7 @@ export default function PrincipalTimetable() {
       slot_type: isBasketElectiveSlot ? 'BASKET_ELECTIVE' : 'CORE',
       academic_class: Number(selectedClassId),
       teacher_assignment: Number(selectedAssignmentId),
+      course_category: matchedAssigned?.paper_type || 'CORE',
       classroom: selectedClassroomId ? Number(selectedClassroomId) : null,
       replace_existing: replaceExisting,
     };
@@ -494,10 +497,13 @@ export default function PrincipalTimetable() {
                     }`}
                   >
                     <BookOpen className="w-3.5 h-3.5 text-[#085447] shrink-0" />
-                    <span className="font-mono font-bold text-[#085447]">{item.subject_code}</span>
+                    <span className="font-mono font-bold text-[#085447]">
+                      {formatSubjectTypeLabel(item.paper_type)}
+                    </span>
+                    <span className="text-slate-600">{item.subject_code}</span>
                     <span className="font-semibold">{item.teacher_name}</span>
                     <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
-                      {item.teacher_department_code || item.paper_type}
+                      {item.teacher_department_code || formatSubjectTypeLabel(item.paper_type)}
                     </span>
                     {item.is_sharing && (
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-teal-100 text-[#085447] font-bold">
@@ -604,7 +610,7 @@ export default function PrincipalTimetable() {
                         value={String(s.assignment_id)}
                         disabled={isLockedOther}
                       >
-                        {s.subject_code} — {s.subject_name} | {s.teacher_name} (
+                        [{formatSubjectTypeLabel(s.paper_type)}] {s.subject_code} — {s.subject_name} | {s.teacher_name} (
                         {s.teacher_department_code || 'Dept'}
                         {s.is_sharing ? ' · SHARED' : ''})
                         {isLockedOther ? ` [Locked to ${locked.teacher_name}]` : ''}

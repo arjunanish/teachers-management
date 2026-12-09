@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Search,
   Filter,
@@ -19,7 +19,14 @@ import {
 } from 'lucide-react';
 import apiClient from '../../api/client';
 
-export default function TeacherFine() {
+export default function TeacherFine({
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+  filterContext = null,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const [fines, setFines] = useState([]);
   const [students, setStudents] = useState([]);
   const [metrics, setMetrics] = useState({
@@ -53,10 +60,15 @@ export default function TeacherFine() {
   const [amount, setAmount] = useState('500');
   const [fineDate, setFineDate] = useState(new Date().toISOString().split('T')[0]);
 
-  const loadFineData = async () => {
+  const loadFineData = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await apiClient.get('/faculty/fines/');
+      const params = {};
+      if (filterContext?.department_id) params.department_id = filterContext.department_id;
+      if (filterContext?.academic_year_id) params.academic_year_id = filterContext.academic_year_id;
+      if (filterContext?.year_number) params.year_number = filterContext.year_number;
+      if (filterContext?.semester) params.semester = filterContext.semester;
+      const res = await apiClient.get('/faculty/fines/', { params });
       if (res.data) {
         setFines(res.data.fines || []);
         setMetrics(
@@ -80,11 +92,17 @@ export default function TeacherFine() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [
+    filterContext?.department_id,
+    filterContext?.academic_year_id,
+    filterContext?.year_number,
+    filterContext?.semester,
+    selectedEnrollmentId,
+  ]);
 
   useEffect(() => {
     loadFineData();
-  }, []);
+  }, [loadFineData]);
 
   const filteredFines = useMemo(() => {
     return fines.filter((item) => {
@@ -239,29 +257,33 @@ export default function TeacherFine() {
   }
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16 font-sans text-slate-800">
+    <div className={isEmbeddedReadOnly ? "space-y-3 pb-4 font-sans text-slate-800" : "space-y-6 max-w-7xl mx-auto pb-16 font-sans text-slate-800"}>
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-medium text-slate-400 mb-1">
-            <span>Class teacher</span>
-            <span>&rsaquo;</span>
-            <span className="text-slate-700 font-bold">Fine</span>
+      {!isEmbeddedReadOnly && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-medium text-slate-400 mb-1">
+              <span>Class teacher</span>
+              <span>&rsaquo;</span>
+              <span className="text-slate-700 font-bold">Fine</span>
+            </div>
+            <h1 className="text-2xl font-black text-slate-900 tracking-tight">Fine</h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Class fine register · Track issued fines, outstanding balances and payment receipts.
+            </p>
           </div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight">Fine</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Class fine register · Track issued fines, outstanding balances and payment receipts.
-          </p>
-        </div>
 
-        <button
-          onClick={handleOpenAddModal}
-          className="px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add Fine</span>
-        </button>
-      </div>
+          {!isReadOnlyMode && (
+            <button
+              onClick={handleOpenAddModal}
+              className="px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Fine</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {actionMessage.text && (
         <div className="p-3 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-2">
@@ -271,28 +293,28 @@ export default function TeacherFine() {
       )}
 
       {/* 4 Summary Metric Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs">
+      <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 ${isEmbeddedReadOnly ? 'gap-3' : 'gap-4'}`}>
+        <div className={`bg-white rounded-2xl border border-slate-200/90 ${isEmbeddedReadOnly ? 'p-3.5' : 'p-5'} shadow-xs`}>
           <div className="text-[11px] font-medium text-slate-400">Total fines issued</div>
-          <div className="text-2xl font-black text-slate-900 mt-1">₹{metrics.total_issued.toLocaleString()}</div>
+          <div className={`${isEmbeddedReadOnly ? 'text-xl' : 'text-2xl'} font-black text-slate-900 mt-1`}>₹{metrics.total_issued.toLocaleString()}</div>
           <div className="text-[11px] text-slate-400 mt-1">{metrics.total_records} fine records this semester</div>
         </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs">
+        <div className={`bg-white rounded-2xl border border-slate-200/90 ${isEmbeddedReadOnly ? 'p-3.5' : 'p-5'} shadow-xs`}>
           <div className="text-[11px] font-medium text-slate-400">Outstanding fines</div>
-          <div className="text-2xl font-black text-slate-900 mt-1">₹{metrics.outstanding.toLocaleString()}</div>
+          <div className={`${isEmbeddedReadOnly ? 'text-xl' : 'text-2xl'} font-black text-slate-900 mt-1`}>₹{metrics.outstanding.toLocaleString()}</div>
           <div className="text-[11px] text-slate-400 mt-1">{metrics.unpaid_records} unpaid records</div>
         </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs">
+        <div className={`bg-white rounded-2xl border border-slate-200/90 ${isEmbeddedReadOnly ? 'p-3.5' : 'p-5'} shadow-xs`}>
           <div className="text-[11px] font-medium text-slate-400">Amount collected</div>
-          <div className="text-2xl font-black text-slate-900 mt-1">₹{metrics.collected.toLocaleString()}</div>
+          <div className={`${isEmbeddedReadOnly ? 'text-xl' : 'text-2xl'} font-black text-slate-900 mt-1`}>₹{metrics.collected.toLocaleString()}</div>
           <div className="text-[11px] text-slate-400 mt-1">{metrics.paid_records} paid records</div>
         </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs">
+        <div className={`bg-white rounded-2xl border border-slate-200/90 ${isEmbeddedReadOnly ? 'p-3.5' : 'p-5'} shadow-xs`}>
           <div className="text-[11px] font-medium text-slate-400">Students with dues</div>
-          <div className="text-2xl font-black text-slate-900 mt-1">
+          <div className={`${isEmbeddedReadOnly ? 'text-xl' : 'text-2xl'} font-black text-slate-900 mt-1`}>
             {String(metrics.students_with_dues).padStart(2, '0')}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">Payment reminders available</div>
@@ -327,13 +349,15 @@ export default function TeacherFine() {
           </div>
         </div>
 
-        <button
-          onClick={handleSendReminders}
-          className="px-3.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
-        >
-          <Bell className="w-3.5 h-3.5 text-slate-500" />
-          <span>Send reminders</span>
-        </button>
+        {!isReadOnlyMode && (
+          <button
+            onClick={handleSendReminders}
+            className="px-3.5 py-2 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 rounded-xl text-xs font-bold transition shadow-xs flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+          >
+            <Bell className="w-3.5 h-3.5 text-slate-500" />
+            <span>Send reminders</span>
+          </button>
+        )}
       </div>
 
       {/* Main Table */}
@@ -399,28 +423,32 @@ export default function TeacherFine() {
                             </button>
                           )}
 
-                          {/* Edit Button */}
-                          <button
-                            onClick={() => handleOpenEditModal(row)}
-                            title="Edit fine"
-                            className="p-1.5 border border-slate-200 hover:bg-slate-100 text-slate-600 rounded-lg transition cursor-pointer"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
+                          {!isReadOnlyMode && (
+                            <>
+                              {/* Edit Button */}
+                              <button
+                                onClick={() => handleOpenEditModal(row)}
+                                title="Edit fine"
+                                className="p-1.5 border border-slate-200 hover:bg-slate-100 text-slate-600 rounded-lg transition cursor-pointer"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
 
-                          {/* Delete Button */}
-                          <button
-                            onClick={() => handleDeleteFine(row.id)}
-                            disabled={actionLoadingId === row.id}
-                            title="Delete fine"
-                            className="p-1.5 border border-rose-200 hover:bg-rose-50 text-rose-600 rounded-lg transition cursor-pointer disabled:opacity-50"
-                          >
-                            {actionLoadingId === row.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Trash2 className="w-3.5 h-3.5" />
-                            )}
-                          </button>
+                              {/* Delete Button */}
+                              <button
+                                onClick={() => handleDeleteFine(row.id)}
+                                disabled={actionLoadingId === row.id}
+                                title="Delete fine"
+                                className="p-1.5 border border-rose-200 hover:bg-rose-50 text-rose-600 rounded-lg transition cursor-pointer disabled:opacity-50"
+                              >
+                                {actionLoadingId === row.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -580,18 +608,20 @@ export default function TeacherFine() {
             <div className="pt-2 flex items-center justify-between gap-2">
               <button
                 onClick={() => setDetailsModalItem(null)}
-                className="w-1/2 py-2 border border-slate-200 text-slate-600 rounded-xl font-bold hover:bg-slate-50 cursor-pointer text-xs"
+                className={`${isReadOnlyMode ? 'w-full' : 'w-1/2'} py-2 border border-slate-200 text-slate-600 rounded-xl font-bold hover:bg-slate-50 cursor-pointer text-xs`}
               >
                 Close
               </button>
-              <button
-                onClick={() => handleMarkAsPaid(detailsModalItem.id)}
-                disabled={submitting}
-                className="w-1/2 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl font-bold shadow-xs cursor-pointer text-xs flex items-center justify-center gap-1.5"
-              >
-                {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Mark as Paid</span>
-              </button>
+              {!isReadOnlyMode && (
+                <button
+                  onClick={() => handleMarkAsPaid(detailsModalItem.id)}
+                  disabled={submitting}
+                  className="w-1/2 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl font-bold shadow-xs cursor-pointer text-xs flex items-center justify-center gap-1.5"
+                >
+                  {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Mark as Paid</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

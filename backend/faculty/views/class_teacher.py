@@ -501,10 +501,22 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
                 return target
 
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
-            return AcademicClass.objects.filter(is_active=True).first()
+            from common.utils import resolve_principal_scoped_department
+            scoped_d = resolve_principal_scoped_department(user, request=request)
+            qs = AcademicClass.objects.filter(is_active=True, academic_year__is_archived=False)
+            dept_filter = request.query_params.get('department_id') or request.query_params.get('department') or (scoped_d.id if scoped_d else None)
+            if dept_filter and str(dept_filter).isdigit():
+                qs = qs.filter(course__department_id=int(dept_filter))
+            ay_id = request.query_params.get('academic_year_id')
+            yr_num = request.query_params.get('year_number')
+            if ay_id and str(ay_id).isdigit():
+                qs = qs.filter(academic_year_id=int(ay_id))
+            if yr_num and str(yr_num).isdigit():
+                qs = qs.filter(year_number=int(yr_num))
+            return qs.order_by('-academic_year__start_date', 'year_number', 'id').first()
         elif user.role == CustomUser.Role.HOD:
             dept = resolve_safe_hod_department(user)
-            return AcademicClass.objects.filter(course__department=dept, is_active=True).first() if dept else None
+            return AcademicClass.objects.filter(course__department=dept, is_active=True, academic_year__is_archived=False).first() if dept else None
         elif user.role == CustomUser.Role.TEACHER:
             return resolve_active_class_for_class_teacher(user)
 
@@ -549,6 +561,8 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
                 })
 
             return Response({
+                "is_read_only": True,
+                "can_edit": False,
                 "metrics": {
                     "total_issued": int(total_issued),
                     "total_records": len(all_fines),
@@ -563,29 +577,62 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
             }, status=status.HTTP_200_OK)
 
         class_id = request.query_params.get('class_id') or request.query_params.get('academic_class_id')
-        ct_class = self.get_teacher_class(user, class_id=class_id)
-        if not ct_class:
-            return Response({
-                "metrics": {
-                    "total_issued": 0,
-                    "total_records": 0,
-                    "outstanding": 0,
-                    "unpaid_records": 0,
-                    "collected": 0,
-                    "paid_records": 0,
-                    "students_with_dues": 0
-                },
-                "fines": [],
-                "students": []
-            }, status=status.HTTP_200_OK)
+        ay_id = request.query_params.get('academic_year_id')
+        yr_num = request.query_params.get('year_number')
+        sem_param = request.query_params.get('semester')
+        dept_param = request.query_params.get('department_id') or request.query_params.get('department')
 
-        fines_qs = StudentFine.objects.filter(
-            enrollment__academic_class=ct_class
-        ).select_related(
-            'enrollment__student__user',
-            'enrollment__academic_class',
-            'issued_by'
-        )
+        if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            from common.utils import resolve_principal_scoped_department, get_admin_enabled_semesters_for_class
+            scoped_d = resolve_principal_scoped_department(user, request=request) if user.role == CustomUser.Role.PRINCIPAL else None
+            cls_qs = AcademicClass.objects.filter(is_active=True, academic_year__is_archived=False)
+            eff_dept = dept_param if (dept_param and str(dept_param).isdigit()) else (scoped_d.id if scoped_d else None)
+            if eff_dept:
+                cls_qs = cls_qs.filter(course__department_id=int(eff_dept))
+            if class_id and str(class_id).isdigit():
+                cls_qs = cls_qs.filter(id=int(class_id))
+            if ay_id and str(ay_id).isdigit():
+                cls_qs = cls_qs.filter(academic_year_id=int(ay_id))
+            if yr_num and str(yr_num).isdigit():
+                cls_qs = cls_qs.filter(year_number=int(yr_num))
+            matched_classes = [
+                ac for ac in cls_qs
+                if not (sem_param and str(sem_param).isdigit() and int(sem_param) not in get_admin_enabled_semesters_for_class(ac))
+            ]
+            fines_qs = StudentFine.objects.filter(
+                enrollment__academic_class__in=matched_classes
+            ).select_related(
+                'enrollment__student__user',
+                'enrollment__academic_class',
+                'issued_by'
+            ) if matched_classes else StudentFine.objects.none()
+            ct_class = matched_classes[0] if len(matched_classes) == 1 else None
+        else:
+            ct_class = self.get_teacher_class(user, class_id=class_id)
+            if not ct_class:
+                return Response({
+                    "is_read_only": False,
+                    "can_edit": True,
+                    "metrics": {
+                        "total_issued": 0,
+                        "total_records": 0,
+                        "outstanding": 0,
+                        "unpaid_records": 0,
+                        "collected": 0,
+                        "paid_records": 0,
+                        "students_with_dues": 0
+                    },
+                    "fines": [],
+                    "students": []
+                }, status=status.HTTP_200_OK)
+
+            fines_qs = StudentFine.objects.filter(
+                enrollment__academic_class=ct_class
+            ).select_related(
+                'enrollment__student__user',
+                'enrollment__academic_class',
+                'issued_by'
+            )
 
         all_fines = list(fines_qs)
         unpaid_fines = [f for f in all_fines if f.status == StudentFine.PaymentStatus.UNPAID]
@@ -635,6 +682,8 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
                     })
 
         return Response({
+            "is_read_only": user.role == CustomUser.Role.PRINCIPAL,
+            "can_edit": user.role != CustomUser.Role.PRINCIPAL,
             "metrics": {
                 "total_issued": int(total_issued),
                 "total_records": len(all_fines),
@@ -649,6 +698,8 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
         }, status=status.HTTP_200_OK)
 
     def create(self, request, *args, **kwargs):
+        if request.user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot issue student fines.")
         enrollment_id = request.data.get('enrollment_id')
         fine_type = request.data.get('fine_type', 'Disciplinary')
         reason = request.data.get('reason', '').strip()
@@ -671,7 +722,7 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
             dept = resolve_safe_hod_department(request.user)
             if not dept or target_class.course.department_id != dept.id:
                 raise PermissionDenied("You can only issue fines for students in your department.")
-        elif request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        elif request.user.role != CustomUser.Role.ADMIN:
             raise PermissionDenied("You do not have permission to issue fines.")
 
         try:
@@ -701,9 +752,16 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
 
         return Response({"status": "success", "id": str(fine.id)}, status=status.HTTP_201_CREATED)
 
+    def update(self, request, pk=None, *args, **kwargs):
+        if request.user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot update fine records.")
+        return self.partial_update(request, pk=pk, *args, **kwargs)
+
     def partial_update(self, request, pk=None, *args, **kwargs):
         user = request.user
-        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot update fine records.")
+        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
             raise PermissionDenied("You are not authorized to update fine records.")
 
         fine = StudentFine.objects.filter(id=pk).select_related('enrollment__academic_class__course').first()
@@ -753,7 +811,9 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
 
     def destroy(self, request, pk=None, *args, **kwargs):
         user = request.user
-        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot delete fine records.")
+        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
             raise PermissionDenied("You are not authorized to delete fines.")
 
         fine = StudentFine.objects.filter(id=pk).select_related('enrollment__academic_class__course').first()
@@ -775,7 +835,9 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='mark-paid')
     def mark_paid(self, request, pk=None):
         user = request.user
-        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot mark fines as paid.")
+        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
             raise PermissionDenied("You are not authorized to mark fines as paid.")
 
         fine = StudentFine.objects.filter(id=pk).select_related('enrollment__academic_class__course').first()
@@ -805,6 +867,8 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='send-reminders')
     def send_reminders(self, request):
+        if request.user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot send fine reminders.")
         ct_class = self.get_teacher_class(request.user)
         unpaid = StudentFine.objects.filter(status=StudentFine.PaymentStatus.UNPAID)
         if ct_class:
@@ -983,6 +1047,11 @@ class TeacherNotesViewSet(viewsets.ModelViewSet):
             if dept and note_dept and note_dept.id == dept.id:
                 return True
         raise PermissionDenied("You can only modify or delete notes that you uploaded or belong to your department.")
+
+    def update(self, request, pk=None, *args, **kwargs):
+        if request.user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot update fine records.")
+        return self.partial_update(request, pk=pk, *args, **kwargs)
 
     def partial_update(self, request, pk=None, *args, **kwargs):
         note = SubjectNote.objects.filter(id=pk).select_related('academic_class__course__department', 'subject__course__department', 'uploaded_by').first()
@@ -1184,6 +1253,10 @@ class TeacherStudentOfficialDetailsView(APIView):
         g_email = getattr(student, 'guardian_email', '') or student.user.email
         g_rel = 'Father' if getattr(student, 'father_name', '') else ('Mother' if getattr(student, 'mother_name', '') else 'Guardian')
 
+        from students.models import ParentStudentLink
+        link = ParentStudentLink.objects.filter(student=student).select_related('parent__user').first()
+        parent_uname = link.parent.user.username if (link and link.parent and link.parent.user) else ''
+
         return Response({
             "id": str(student.id),
             "full_name": student.user.get_full_name() or student.user.username,
@@ -1200,11 +1273,13 @@ class TeacherStudentOfficialDetailsView(APIView):
             "guardian_phone": g_phone,
             "guardian_email": g_email,
             "guardian_relationship": g_rel,
+            "parent_username": parent_uname,
             "guardian": {
                 "name": g_name,
                 "phone": g_phone,
                 "email": g_email,
                 "relationship": g_rel,
+                "username": parent_uname,
             },
             "address": getattr(student, 'address', '') or '',
             "home_city": getattr(student, 'address', '') or '',
@@ -1268,6 +1343,9 @@ class TeacherStudentOfficialDetailsView(APIView):
             if enr:
                 enr.roll_number = str(data['roll_number']).strip().upper()
                 enr.save(update_fields=['roll_number'])
+
+        from students.views.utils import sync_student_parent_account
+        sync_student_parent_account(student, data)
 
         return Response({
             "status": "success",

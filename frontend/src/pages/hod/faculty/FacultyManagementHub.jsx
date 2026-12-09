@@ -13,7 +13,6 @@ import {
   CheckCircle2,
   BookOpenCheck,
   Repeat,
-  ExternalLink,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import { useAuth } from '../../../context/AuthContext';
@@ -132,18 +131,6 @@ export default function FacultyManagementHub() {
       icon: BookOpenCheck,
       path: '/hod/faculty/log-book',
     },
-    ...(isSecondLanguageDept
-      ? []
-      : [
-          {
-            key: 'external',
-            title: 'External',
-            subtitle: 'View outgoing students in Language, MDC, Minor 1 & Minor 2 courses.',
-            badge: 'Outgoing',
-            icon: ExternalLink,
-            path: '/hod/external-students',
-          },
-        ]),
   ];
 
   return (

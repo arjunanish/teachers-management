@@ -94,13 +94,39 @@ const principalService = {
     return res.data;
   },
 
+  getFacultyFilterOptions: async (params = {}) => {
+    const res = await apiClient.get('/principal/faculty-filter-options/', { params });
+    return res.data;
+  },
+
   createDepartment: async (payload) => {
     const res = await apiClient.post('/principal/departments/add/', payload);
     return res.data;
   },
 
   updateDepartment: async (id, payload) => {
-    const res = await apiClient.patch(`/academics/departments/${id}/`, payload);
+    const res = await apiClient.patch(`/principal/departments/${Number(id)}/`, payload);
+    return res.data;
+  },
+
+  deleteDepartment: async (id) => {
+    const res = await apiClient.delete(`/principal/departments/${Number(id)}/`);
+    return res.data;
+  },
+
+  // Principal Profile & Password Management
+  getPrincipalProfile: async () => {
+    const res = await apiClient.get('/principal/profile/');
+    return res.data;
+  },
+
+  updatePrincipalProfile: async (payload) => {
+    const res = await apiClient.patch('/principal/profile/', payload);
+    return res.data;
+  },
+
+  changePassword: async (payload) => {
+    const res = await apiClient.post('/auth/change-password/', payload);
     return res.data;
   },
 
@@ -149,6 +175,79 @@ const principalService = {
 
   bulkSaveTimetable: async (payload) => {
     const res = await apiClient.post('/timetable/slots/bulk-save/', payload);
+    return res.data;
+  },
+
+  // Principal <-> Department Faculty / HOD Direct Messaging
+  getMessagingDirectory: async (params = {}) => {
+    const res = await apiClient.get('/notifications/principal-messages/directory/', { params });
+    return res.data;
+  },
+
+  getMessagingThread: async (facultyId) => {
+    const res = await apiClient.get(`/notifications/principal-messages/thread/${facultyId}/`);
+    return res.data;
+  },
+
+  sendFacultyMessage: async (payload = {}) => {
+    if (payload.attachment) {
+      const fd = new FormData();
+      if (payload.faculty_id) fd.append('faculty_id', payload.faculty_id);
+      if (payload.department_id) fd.append('department_id', String(payload.department_id));
+      if (payload.message) fd.append('message', payload.message);
+      fd.append('attachment', payload.attachment);
+      const res = await apiClient.post('/notifications/principal-messages/send/', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      return res.data;
+    }
+    const res = await apiClient.post('/notifications/principal-messages/send/', payload);
+    return res.data;
+  },
+
+  downloadMessageAttachment: async (messageId, filename = 'attachment') => {
+    const res = await apiClient.get(`/notifications/principal-messages/attachment/${messageId}/`, {
+      responseType: 'blob',
+    });
+    if (res.data instanceof Blob) {
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || 'attachment';
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+    return res.data;
+  },
+
+  getFacultyPrincipalConversations: async () => {
+    const res = await apiClient.get('/notifications/faculty-principal/conversations/');
+    return res.data;
+  },
+
+  getFacultyPrincipalMessages: async (conversationId) => {
+    const res = await apiClient.get(
+      `/notifications/faculty-principal/conversations/${conversationId}/messages/`
+    );
+    return res.data;
+  },
+
+  sendFacultyPrincipalReply: async (conversationId, payload = {}) => {
+    if (payload.attachment) {
+      const fd = new FormData();
+      if (payload.message) fd.append('message', payload.message);
+      fd.append('attachment', payload.attachment);
+      const res = await apiClient.post(
+        `/notifications/faculty-principal/conversations/${conversationId}/messages/`,
+        fd,
+        { headers: { 'Content-Type': 'multipart/form-data' } }
+      );
+      return res.data;
+    }
+    const res = await apiClient.post(
+      `/notifications/faculty-principal/conversations/${conversationId}/messages/`,
+      payload
+    );
     return res.data;
   },
 };

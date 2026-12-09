@@ -6,8 +6,8 @@ export const logbookService = {
     return res.data;
   },
 
-  updateLogBookEntry: async (entryId, payload) => {
-    const res = await apiClient.patch(`/attendance/logbook/${entryId}/`, payload);
+  updateLogBookEntry: async (entryId, payload, params = {}) => {
+    const res = await apiClient.patch(`/attendance/logbook/${entryId}/`, payload, { params });
     return res.data;
   },
 };

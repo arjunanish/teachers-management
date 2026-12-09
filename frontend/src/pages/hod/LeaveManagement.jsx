@@ -18,8 +18,21 @@ import {
   X,
 } from 'lucide-react';
 import { subjectTeacherService } from '../../api/subjectTeacher';
+import { principalService } from '../../api/principalService';
 
-export default function LeaveManagement() {
+export default function LeaveManagement({
+  isPrincipalView = false,
+  isPrincipalReadOnly = false,
+  isPrincipalLeaveConsole = false,
+  readOnly = false,
+  canEdit = true,
+  filterContext = null,
+  onNavigateSection = null,
+  onBackToHub = null,
+}) {
+  const isReadOnlyMode = Boolean(
+    isPrincipalView || isPrincipalReadOnly || isPrincipalLeaveConsole || readOnly || !canEdit
+  );
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const highlightedLeaveId = Number(searchParams.get('leaveId')) || null;
@@ -34,6 +47,8 @@ export default function LeaveManagement() {
   const [statusFilter, setStatusFilter] = useState('');
   const [selectedMonth, setSelectedMonth] = useState('ALL');
   const [selectedFacultyId, setSelectedFacultyId] = useState('');
+  const [principalDepts, setPrincipalDepts] = useState([]);
+  const [selectedDeptId, setSelectedDeptId] = useState('');
   const [loading, setLoading] = useState(true);
   const [actionId, setActionId] = useState(null);
   const [savingSubsId, setSavingSubsId] = useState(null);
@@ -52,11 +67,25 @@ export default function LeaveManagement() {
   const [quotaRows, setQuotaRows] = useState([]);
   const [savingQuotas, setSavingQuotas] = useState(false);
 
+  useEffect(() => {
+    if (!isPrincipalLeaveConsole) return;
+    principalService
+      .getFacultyFilterOptions()
+      .then((res) => {
+        setPrincipalDepts(Array.isArray(res?.departments) ? res.departments : []);
+      })
+      .catch(() => {});
+  }, [isPrincipalLeaveConsole]);
+
   const loadLeaveData = useCallback(async () => {
     setLoading(true);
     setFeedback({ type: '', message: '' });
     try {
-      const reqParams = {};
+      const ctxParams = filterContext && typeof filterContext === 'object' ? { ...filterContext } : {};
+      if (isPrincipalLeaveConsole && selectedDeptId) {
+        ctxParams.department_id = selectedDeptId;
+      }
+      const reqParams = { ...ctxParams };
       if (statusFilter) reqParams.status = statusFilter;
       if (selectedMonth && selectedMonth !== 'ALL') reqParams.month = selectedMonth;
       if (selectedFacultyId) reqParams.faculty_id = selectedFacultyId;
@@ -65,7 +94,7 @@ export default function LeaveManagement() {
 
       const [list, summaryRes] = await Promise.all([
         subjectTeacherService.getHodLeaveRequests(reqParams),
-        subjectTeacherService.getHodLeaveSummary({ month: summaryMonth }).catch(() => null),
+        subjectTeacherService.getHodLeaveSummary({ month: summaryMonth, ...ctxParams }).catch(() => null),
       ]);
 
       const safeList = Array.isArray(list) ? list : [];
@@ -91,7 +120,18 @@ export default function LeaveManagement() {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, selectedMonth, selectedFacultyId, currentMonthStr]);
+  }, [
+    statusFilter,
+    selectedMonth,
+    selectedFacultyId,
+    selectedDeptId,
+    isPrincipalLeaveConsole,
+    currentMonthStr,
+    filterContext?.department_id,
+    filterContext?.academic_year_id,
+    filterContext?.year_number,
+    filterContext?.semester,
+  ]);
 
   useEffect(() => {
     loadLeaveData();
@@ -305,45 +345,85 @@ export default function LeaveManagement() {
     }
   };
 
+  const handlePrincipalDecision = async (lr, decision) => {
+    setActionId(lr.id);
+    setFeedback({ type: '', message: '' });
+    try {
+      await subjectTeacherService.principalReviewLeave(lr.id, decision);
+      setFeedback({
+        type: 'success',
+        message:
+          decision === 'APPROVED'
+            ? `Final leave approval recorded for ${lr.requester_name}.`
+            : `Leave request for ${lr.requester_name} rejected by Principal.`,
+      });
+      await loadLeaveData();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message:
+          err?.userMessage ||
+          err?.response?.data?.detail ||
+          'Failed to process Principal leave decision.',
+      });
+    } finally {
+      setActionId(null);
+    }
+  };
+
   return (
     <div className="w-full max-w-[1600px] mx-auto space-y-5 pb-12 animate-fadeIn">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs">
         <div>
-          <button
-            type="button"
-            onClick={() => navigate('/hod/faculty')}
-            className="flex items-center gap-1.5 text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-1 hover:underline cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Faculty Hub
-          </button>
+          {!isPrincipalView && !isPrincipalLeaveConsole && (
+            <button
+              type="button"
+              onClick={() => navigate('/hod/faculty')}
+              className="flex items-center gap-1.5 text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-1 hover:underline cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Faculty Hub
+            </button>
+          )}
           <h2 className="text-xl font-black text-slate-900 tracking-tight flex items-center gap-2">
             <UserCheck className="w-5 h-5 text-teal-700" />
-            Department Leave &amp; Substitution Management
+            {isPrincipalLeaveConsole
+              ? 'Institution Leave Management'
+              : 'Department Leave & Substitution Management'}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Review leave quotas, monthly leave analytics, assign/override free substitute faculty, and approve requests.
+            {isPrincipalLeaveConsole
+              ? 'Monitor faculty leave requests across departments and perform final Principal approval for HOD-approved requests.'
+              : 'Review leave quotas, monthly leave analytics, assign/override free substitute faculty, and approve requests.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => navigate('/hod/faculty/substitutions')}
+            onClick={() =>
+              isPrincipalLeaveConsole
+                ? navigate('/principal/substitutions')
+                : isPrincipalView && typeof onNavigateSection === 'function'
+                ? onNavigateSection('SUBSTITUTIONS')
+                : navigate('/hod/faculty/substitutions')
+            }
             className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-bold text-slate-700 cursor-pointer"
           >
             <Repeat className="w-3.5 h-3.5 text-teal-700" />
             <span>Substitutions View</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleOpenQuotaModal}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-xl text-xs font-bold text-[#085447] cursor-pointer"
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span>Quota Policy</span>
-          </button>
+          {!isReadOnlyMode && (
+            <button
+              type="button"
+              onClick={handleOpenQuotaModal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-xl text-xs font-bold text-[#085447] cursor-pointer"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>Quota Policy</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -431,119 +511,84 @@ export default function LeaveManagement() {
         </div>
       </div>
 
-      {/* Filters & Faculty Summary Grid */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
-            <Users className="w-4 h-4 text-teal-700" />
-            Faculty Leave &amp; Working Hours Summary ({facultySummaries.length})
-          </h3>
+      {/* Compact Filter Toolbar */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+          {[
+            { label: 'ALL', value: '' },
+            { label: 'PENDING', value: 'PENDING' },
+            { label: 'APPROVED', value: 'APPROVED' },
+            { label: 'REJECTED', value: 'REJECTED' },
+          ].map((tab) => (
+            <button
+              key={tab.label}
+              type="button"
+              onClick={() => setStatusFilter(tab.value)}
+              className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                statusFilter === tab.value
+                  ? 'bg-white text-teal-800 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
-              {[
-                { label: 'ALL', value: '' },
-                { label: 'PENDING', value: 'PENDING' },
-                { label: 'APPROVED', value: 'APPROVED' },
-                { label: 'REJECTED', value: 'REJECTED' },
-              ].map((tab) => (
-                <button
-                  key={tab.label}
-                  type="button"
-                  onClick={() => setStatusFilter(tab.value)}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                    statusFilter === tab.value
-                      ? 'bg-white text-teal-800 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <select
-                value={selectedMonth === 'ALL' ? 'ALL' : 'CUSTOM'}
-                onChange={(e) =>
-                  setSelectedMonth(e.target.value === 'ALL' ? 'ALL' : currentMonthStr)
-                }
-                className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
-              >
-                <option value="ALL">All Months</option>
-                <option value="CUSTOM">Filter Month</option>
-              </select>
-              {selectedMonth !== 'ALL' && (
-                <input
-                  type="month"
-                  value={selectedMonth}
-                  onChange={(e) => setSelectedMonth(e.target.value || currentMonthStr)}
-                  className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
-                />
-              )}
-            </div>
-
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isPrincipalLeaveConsole && (
             <select
-              value={selectedFacultyId}
-              onChange={(e) => setSelectedFacultyId(e.target.value)}
+              value={selectedDeptId}
+              onChange={(e) => {
+                setSelectedDeptId(e.target.value);
+                setSelectedFacultyId('');
+              }}
+              aria-label="Filter Leave Requests by Department"
               className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:border-teal-600"
             >
-              <option value="">All Faculty ({facultySummaries.length})</option>
-              {facultySummaries.map((f) => (
-                <option key={f.requester_id} value={f.requester_id}>
-                  {f.full_name} ({f.leave_taken ?? 0}d taken)
+              <option value="">All Departments</option>
+              {principalDepts.map((d) => (
+                <option key={d.id} value={String(d.id)}>
+                  {d.name} ({d.code})
                 </option>
               ))}
             </select>
-          </div>
-        </div>
+          )}
 
-        {facultySummaries.length === 0 ? (
-          <p className="text-xs text-slate-500 py-2">No active faculty found in this department.</p>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {facultySummaries.map((fac) => {
-              const isSelected = String(selectedFacultyId) === String(fac.requester_id);
-              const wh = fac.working_hours || {};
-              return (
-                <button
-                  key={fac.requester_id}
-                  type="button"
-                  onClick={() =>
-                    setSelectedFacultyId(isSelected ? '' : String(fac.requester_id))
-                  }
-                  className={`text-left p-3.5 rounded-xl border transition cursor-pointer space-y-1.5 ${
-                    isSelected
-                      ? 'border-teal-600 bg-teal-50/70 ring-1 ring-teal-600'
-                      : 'border-slate-200 bg-slate-50/40 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-black text-slate-900 truncate">
-                      {fac.full_name}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-teal-100 text-teal-900 shrink-0">
-                      {fac.leave_taken ?? 0}d taken
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-600 font-semibold flex items-center justify-between gap-2">
-                    <span>Month: {fac.monthly_leave_days ?? 0}d ({fac.monthly_leave_count ?? 0})</span>
-                    <span className="text-[#085447] font-bold">
-                      {fac.remaining_leave !== null && fac.remaining_leave !== undefined
-                        ? `Left: ${fac.remaining_leave}d`
-                        : `${fac.total_requests} req`}
-                    </span>
-                  </div>
-                  {wh.total_weekly_hours !== undefined && (
-                    <div className="text-[10.5px] font-mono text-slate-500 pt-1 border-t border-slate-200/70">
-                      Work: {wh.total_weekly_hours}h ({wh.base_weekly_periods || 0} reg + {wh.substituted_periods || 0} sub)
-                    </div>
-                  )}
-                </button>
-              );
-            })}
+          <div className="flex items-center gap-1.5">
+            <select
+              value={selectedMonth === 'ALL' ? 'ALL' : 'CUSTOM'}
+              onChange={(e) =>
+                setSelectedMonth(e.target.value === 'ALL' ? 'ALL' : currentMonthStr)
+              }
+              className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
+            >
+              <option value="ALL">All Months</option>
+              <option value="CUSTOM">Filter Month</option>
+            </select>
+            {selectedMonth !== 'ALL' && (
+              <input
+                type="month"
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value || currentMonthStr)}
+                className="px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
+              />
+            )}
           </div>
-        )}
+
+          <select
+            value={selectedFacultyId}
+            onChange={(e) => setSelectedFacultyId(e.target.value)}
+            className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:border-teal-600"
+          >
+            <option value="">All Faculty ({facultySummaries.length})</option>
+            {facultySummaries.map((f) => (
+              <option key={f.requester_id} value={f.requester_id}>
+                {f.full_name}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* Leave Requests List */}
@@ -626,7 +671,7 @@ export default function LeaveManagement() {
                         <Repeat className="w-3.5 h-3.5 text-teal-700" />
                         Assigned Timetable &amp; Substitute Teachers
                       </span>
-                      {lr.hod_status !== 'REJECTED' && (
+                      {!isReadOnlyMode && lr.hod_status !== 'REJECTED' && (
                         <div className="inline-flex items-center gap-1.5">
                           {isSubsLocked ? (
                             <button
@@ -748,6 +793,14 @@ export default function LeaveManagement() {
                                 </td>
                                 <td className="py-2.5 px-3">
                                   {lr.hod_status !== 'REJECTED' ? (
+                                    isReadOnlyMode ? (
+                                      <span className="font-semibold text-slate-900">
+                                        {sub.teacher_name || 'Unassigned'}
+                                        {sub.substitute_department_name && sub.is_cross_department
+                                          ? ` (${sub.substitute_department_name})`
+                                          : ''}
+                                      </span>
+                                    ) : (
                                     <div className="space-y-1 max-w-[280px]">
                                       {!isSubsLocked && (
                                         <div className="flex items-center justify-between gap-1.5">
@@ -820,6 +873,7 @@ export default function LeaveManagement() {
                                         </p>
                                       )}
                                     </div>
+                                    )
                                   ) : (
                                     <span className="font-semibold text-slate-900">
                                       {sub.teacher_name || 'Unassigned'}
@@ -851,7 +905,36 @@ export default function LeaveManagement() {
                   );
                 })()}
 
-                {isPendingHod && (
+                {isPrincipalLeaveConsole &&
+                  lr.hod_status === 'APPROVED' &&
+                  lr.principal_status === 'PENDING' && (
+                    <div className="pt-3 border-t border-slate-100 flex justify-end gap-2.5">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handlePrincipalDecision(lr, 'REJECTED')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold border border-rose-200 text-rose-700 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>Principal Reject</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handlePrincipalDecision(lr, 'APPROVED')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#085447] hover:bg-[#064237] text-white cursor-pointer disabled:opacity-50"
+                      >
+                        {actionId === lr.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>Principal Approve</span>
+                      </button>
+                    </div>
+                  )}
+
+                {!isReadOnlyMode && isPendingHod && (
                   <div className="pt-3 border-t border-slate-100 flex justify-end gap-2.5">
                     <button
                       type="button"

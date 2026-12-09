@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   RefreshCw,
   Filter,
+  Plus,
 } from 'lucide-react';
 import { logbookService } from '../../api/logbookService';
 
@@ -24,28 +25,25 @@ const ROLE_CONFIG = {
     showFacultyFilter: false,
     showDepartmentFilter: false,
     showScopeSwitcher: false,
+    allowEdit: true,
   },
   CLASS_TEACHER: {
     defaultScope: 'CLASS_TEACHER',
     title: 'Class Log Book',
-    subtitle: 'Monitor all topics covered across subjects, faculty, dates, and periods for your class.',
+    subtitle: 'View topics covered across subjects, faculty, dates, and periods for your class.',
     showFacultyFilter: true,
     showDepartmentFilter: false,
-    showScopeSwitcher: true,
-    secondaryScope: 'SUBJECT_TEACHER',
-    primaryLabel: 'Class Log Book',
-    secondaryLabel: 'My Teaching Log Book',
+    showScopeSwitcher: false,
+    allowEdit: false,
   },
   HOD: {
     defaultScope: 'HOD',
     title: 'Department Digital Log Book',
-    subtitle: 'Review faculty teaching logs and substitution coverage across your department.',
+    subtitle: 'View faculty teaching logs and substitution coverage across your department.',
     showFacultyFilter: true,
     showDepartmentFilter: false,
-    showScopeSwitcher: true,
-    secondaryScope: 'SUBJECT_TEACHER',
-    primaryLabel: 'Department Faculty Logs',
-    secondaryLabel: 'My Teaching Entries',
+    showScopeSwitcher: false,
+    allowEdit: false,
   },
   STUDENT: {
     defaultScope: 'STUDENT',
@@ -54,25 +52,55 @@ const ROLE_CONFIG = {
     showFacultyFilter: false,
     showDepartmentFilter: false,
     showScopeSwitcher: false,
+    allowEdit: false,
   },
   PRINCIPAL: {
     defaultScope: 'PRINCIPAL',
     title: 'Institution Digital Log Book',
-    subtitle: 'Institution-wide academic topic coverage and substitution log oversight.',
+    subtitle: 'View institution-wide academic topic coverage and substitution logs.',
     showFacultyFilter: true,
     showDepartmentFilter: true,
     showScopeSwitcher: false,
+    allowEdit: false,
   },
 };
 
-export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
-  const cfg = ROLE_CONFIG[role] || ROLE_CONFIG.SUBJECT_TEACHER;
+const DELIVERY_MODES = ['Lecture', 'Lab', 'Interactive'];
 
-  const [activeScope, setActiveScope] = useState(cfg.defaultScope);
+function parseTopicsList(rawTopics) {
+  if (!rawTopics) return [];
+  if (Array.isArray(rawTopics)) return rawTopics.filter(Boolean);
+  return String(rawTopics)
+    .split(/[\n,]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+export default function DigitalLogBookView({
+  role = 'SUBJECT_TEACHER',
+  isPrincipalView = false,
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit,
+}) {
+  const effectiveRole = ROLE_CONFIG[role] ? role : 'SUBJECT_TEACHER';
+  const cfg = ROLE_CONFIG[effectiveRole];
+
+  // HOD, Class Teacher, Principal, and Student are view-only; Subject Teacher can add/edit topics
+  const isRoleViewOnly = effectiveRole !== 'SUBJECT_TEACHER';
+  const canSubjectTeacherEdit =
+    !isRoleViewOnly &&
+    !Boolean(isPrincipalView || isPrincipalReadOnly || readOnly) &&
+    (typeof canEdit === 'boolean' ? canEdit : cfg.allowEdit);
+
+  // Derive activeScope directly from resolved role to prevent stale scope requests on mode switch
+  const activeScope = cfg.defaultScope;
   const [loading, setLoading] = useState(true);
   const [entries, setEntries] = useState([]);
   const [filtersMeta, setFiltersMeta] = useState({
     enabled_year_semesters: [],
+    years: [],
+    semesters: [],
     classes: [],
     faculty_options: [],
     subjects: [],
@@ -85,21 +113,33 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
   const [datePreset, setDatePreset] = useState('all'); // 'all' | 'today' | 'yesterday' | 'custom'
   const [customDate, setCustomDate] = useState('');
   const [selectedFacultyId, setSelectedFacultyId] = useState('');
-  const [selectedYearSem, setSelectedYearSem] = useState(''); // "<year>-<sem>"
+  const [selectedYear, setSelectedYear] = useState('');
+  const [selectedSemester, setSelectedSemester] = useState('');
   const [selectedSubjectId, setSelectedSubjectId] = useState('');
   const [selectedDepartmentId, setSelectedDepartmentId] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Inline editor state
-  const [editingId, setEditingId] = useState(null);
-  const [draftTopics, setDraftTopics] = useState('');
+  // Modal state for Subject Teacher "Record Topics Covered"
+  const [modalEntry, setModalEntry] = useState(null);
+  const [moduleUnit, setModuleUnit] = useState('');
+  const [topicInput, setTopicInput] = useState('');
+  const [topicsList, setTopicsList] = useState([]);
+  const [selectedChecklist, setSelectedChecklist] = useState([]);
+  const [deliveryMode, setDeliveryMode] = useState('Lecture');
   const [draftRemarks, setDraftRemarks] = useState('');
   const [savingId, setSavingId] = useState(null);
   const [feedback, setFeedback] = useState(null);
 
+  // Reset filters when switching between HOD view and Subject Teacher mode
   useEffect(() => {
-    setActiveScope(cfg.defaultScope);
-  }, [cfg.defaultScope]);
+    setSelectedFacultyId('');
+    setSelectedSubjectId('');
+    setSelectedDepartmentId('');
+    setSelectedYear('');
+    setSelectedSemester('');
+    setSearchQuery('');
+    setModalEntry(null);
+  }, [effectiveRole]);
 
   const fetchEntries = useCallback(async () => {
     try {
@@ -118,11 +158,8 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
       if (selectedFacultyId) params.faculty_id = selectedFacultyId;
       if (selectedSubjectId) params.subject_id = selectedSubjectId;
       if (selectedDepartmentId) params.department_id = selectedDepartmentId;
-      if (selectedYearSem && selectedYearSem.includes('-')) {
-        const [yr, sem] = selectedYearSem.split('-');
-        if (yr) params.year_number = yr;
-        if (sem) params.semester_number = sem;
-      }
+      if (selectedYear) params.year_number = selectedYear;
+      if (selectedSemester) params.semester_number = selectedSemester;
       if (searchQuery.trim()) params.search = searchQuery.trim();
 
       const data = await logbookService.getLogBookEntries(params);
@@ -130,6 +167,8 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
       if (data?.filters) {
         setFiltersMeta({
           enabled_year_semesters: data.filters.enabled_year_semesters || [],
+          years: data.filters.years || [],
+          semesters: data.filters.semesters || [],
           classes: data.filters.classes || [],
           faculty_options: data.filters.faculty_options || [],
           subjects: data.filters.subjects || [],
@@ -151,7 +190,8 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
     selectedFacultyId,
     selectedSubjectId,
     selectedDepartmentId,
-    selectedYearSem,
+    selectedYear,
+    selectedSemester,
     searchQuery,
   ]);
 
@@ -162,39 +202,151 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
     return () => clearTimeout(timer);
   }, [fetchEntries]);
 
-  const startEdit = (entry) => {
-    setEditingId(entry.id);
-    setDraftTopics(entry.topics_taught || '');
-    setDraftRemarks(entry.remarks || '');
+  const checklistOptions = useMemo(() => {
+    const rawOptions =
+      modalEntry?.syllabus_checklist ||
+      modalEntry?.module_topics ||
+      modalEntry?.checklist_items ||
+      [];
+    if (Array.isArray(rawOptions) && rawOptions.length > 0) {
+      return rawOptions.map((item) =>
+        typeof item === 'string' ? item : item?.title || item?.name || String(item)
+      );
+    }
+    return topicsList;
+  }, [modalEntry, topicsList]);
+
+  const openTopicsModal = (entry) => {
+    if (!canSubjectTeacherEdit) return;
+    const initialTopics = parseTopicsList(entry.topics_taught);
+    setModalEntry(entry);
+    setModuleUnit(entry.module_unit || entry.unit_name || entry.module || '');
+    setTopicsList(initialTopics);
+    setTopicInput('');
+    setSelectedChecklist(
+      Array.isArray(entry.selected_checklist) ? entry.selected_checklist : initialTopics
+    );
+    setDeliveryMode(
+      DELIVERY_MODES.includes(entry.delivery_mode) ? entry.delivery_mode : 'Lecture'
+    );
+    setDraftRemarks(entry.remarks || entry.homework || '');
     setFeedback(null);
   };
 
-  const cancelEdit = () => {
-    setEditingId(null);
-    setDraftTopics('');
+  const closeTopicsModal = () => {
+    setModalEntry(null);
+    setModuleUnit('');
+    setTopicInput('');
+    setTopicsList([]);
+    setSelectedChecklist([]);
+    setDeliveryMode('Lecture');
     setDraftRemarks('');
   };
 
-  const handleSaveEntry = async (entryId) => {
+  const handleAddTopicChip = (valueToAdd) => {
+    const clean = String(valueToAdd || '').trim();
+    if (!clean) return;
+    setTopicsList((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    setTopicInput('');
+  };
+
+  const handleTopicKeyDown = (e) => {
+    if (e.key === 'Enter' || e.key === ',') {
+      e.preventDefault();
+      handleAddTopicChip(topicInput);
+    }
+  };
+
+  const handleRemoveTopicChip = (topicToRemove) => {
+    setTopicsList((prev) => prev.filter((item) => item !== topicToRemove));
+  };
+
+  const handleToggleChecklistItem = (itemLabel) => {
+    setSelectedChecklist((prev) => {
+      const exists = prev.includes(itemLabel);
+      const next = exists ? prev.filter((i) => i !== itemLabel) : [...prev, itemLabel];
+      if (!exists) {
+        setTopicsList((tPrev) => (tPrev.includes(itemLabel) ? tPrev : [...tPrev, itemLabel]));
+      }
+      return next;
+    });
+  };
+
+  const handleSaveModalTopics = async (e) => {
+    e.preventDefault();
+    if (!modalEntry) return;
+
+    const finalTopics = [...topicsList];
+    if (topicInput.trim()) {
+      const pending = topicInput.trim();
+      if (!finalTopics.includes(pending)) finalTopics.push(pending);
+    }
+
+    const combinedTopicsText = finalTopics.join(', ');
+
     try {
-      setSavingId(entryId);
+      setSavingId(modalEntry.id);
       setFeedback(null);
-      const updated = await logbookService.updateLogBookEntry(entryId, {
-        topics_taught: draftTopics,
-        remarks: draftRemarks,
+
+      const payload = {
+        topics_taught: combinedTopicsText,
+        module_unit: moduleUnit.trim(),
+        delivery_mode: deliveryMode,
+        selected_checklist: selectedChecklist,
+        remarks: draftRemarks.trim(),
+      };
+
+      const updated = await logbookService.updateLogBookEntry(modalEntry.id, payload, {
+        scope: activeScope,
       });
-      setEntries((prev) => prev.map((item) => (item.id === entryId ? { ...item, ...updated } : item)));
-      setEditingId(null);
-      setFeedback({ type: 'success', message: 'Log book entry updated successfully.' });
+      setEntries((prev) =>
+        prev.map((item) =>
+          item.id === modalEntry.id
+            ? {
+                ...item,
+                ...payload,
+                ...updated,
+                topics_taught: updated?.topics_taught ?? combinedTopicsText,
+              }
+            : item
+        )
+      );
+      setFeedback({ type: 'success', message: 'Topics covered saved to log book.' });
+      closeTopicsModal();
     } catch (err) {
       setFeedback({
         type: 'error',
-        message: err?.response?.data?.detail || err?.message || 'Failed to update log book entry.',
+        message: err?.response?.data?.detail || err?.message || 'Failed to save log book topics.',
       });
     } finally {
       setSavingId(null);
     }
   };
+
+  const availableYears = useMemo(() => {
+    if (Array.isArray(filtersMeta.years) && filtersMeta.years.length > 0) {
+      return filtersMeta.years;
+    }
+    return Array.from(
+      new Set((filtersMeta.enabled_year_semesters || []).map((ys) => ys.year_number).filter(Boolean))
+    ).sort((a, b) => a - b);
+  }, [filtersMeta.years, filtersMeta.enabled_year_semesters]);
+
+  const availableSemesters = useMemo(() => {
+    const sems =
+      Array.isArray(filtersMeta.semesters) && filtersMeta.semesters.length > 0
+        ? filtersMeta.semesters
+        : Array.from(
+            new Set(
+              (filtersMeta.enabled_year_semesters || [])
+                .map((ys) => ys.semester_number)
+                .filter(Boolean)
+            )
+          ).sort((a, b) => a - b);
+    if (!selectedYear) return sems;
+    const yr = Number(selectedYear);
+    return sems.filter((s) => Number(s) === yr * 2 - 1 || Number(s) === yr * 2);
+  }, [filtersMeta.semesters, filtersMeta.enabled_year_semesters, selectedYear]);
 
   const stats = useMemo(() => {
     const total = entries.length;
@@ -217,40 +369,6 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {cfg.showScopeSwitcher && (
-              <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200/80">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveScope(cfg.defaultScope);
-                    setEditingId(null);
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                    activeScope === cfg.defaultScope
-                      ? 'bg-[#085447] text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {cfg.primaryLabel}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveScope(cfg.secondaryScope);
-                    setSelectedFacultyId('');
-                    setEditingId(null);
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                    activeScope === cfg.secondaryScope
-                      ? 'bg-[#085447] text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {cfg.secondaryLabel}
-                </button>
-              </div>
-            )}
-
             <button
               type="button"
               onClick={fetchEntries}
@@ -326,7 +444,7 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -338,26 +456,62 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
               />
             </div>
 
+            {cfg.showDepartmentFilter && filtersMeta.departments.length > 0 && (
+              <select
+                value={selectedDepartmentId}
+                onChange={(e) => {
+                  setSelectedDepartmentId(e.target.value);
+                  setSelectedFacultyId('');
+                  setSelectedSubjectId('');
+                }}
+                aria-label="Filter by Department"
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
+              >
+                <option value="">All Departments</option>
+                {filtersMeta.departments.map((d) => (
+                  <option key={d.id} value={String(d.id)}>
+                    {d.name} ({d.code})
+                  </option>
+                ))}
+              </select>
+            )}
+
             <select
-              value={selectedYearSem}
-              onChange={(e) => setSelectedYearSem(e.target.value)}
+              value={selectedYear}
+              onChange={(e) => {
+                setSelectedYear(e.target.value);
+                setSelectedSemester('');
+              }}
+              aria-label="Filter by Year"
               className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
             >
-              <option value="">All Admin-Enabled Years &amp; Semesters</option>
-              {filtersMeta.enabled_year_semesters.map((ys) => (
-                <option
-                  key={`${ys.year_number}-${ys.semester_number}`}
-                  value={`${ys.year_number}-${ys.semester_number}`}
-                >
-                  {ys.label}
+              <option value="">All Years</option>
+              {availableYears.map((yr) => (
+                <option key={yr} value={String(yr)}>
+                  Year {yr}
                 </option>
               ))}
             </select>
 
-            {cfg.showFacultyFilter && activeScope !== 'SUBJECT_TEACHER' && (
+            <select
+              value={selectedSemester}
+              onChange={(e) => setSelectedSemester(e.target.value)}
+              aria-label="Filter by Semester"
+              className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
+            >
+              <option value="">All Semesters</option>
+              {availableSemesters.map((sem) => (
+                <option key={sem} value={String(sem)}>
+                  Semester {sem}
+                </option>
+              ))}
+            </select>
+
+            {cfg.showFacultyFilter && (
               <select
                 value={selectedFacultyId}
                 onChange={(e) => setSelectedFacultyId(e.target.value)}
+                aria-label="Filter by Faculty"
                 className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
               >
                 <option value="">All Faculty</option>
@@ -372,6 +526,7 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
             <select
               value={selectedSubjectId}
               onChange={(e) => setSelectedSubjectId(e.target.value)}
+              aria-label="Filter by Subject"
               className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
             >
               <option value="">All Subjects</option>
@@ -381,26 +536,11 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
                 </option>
               ))}
             </select>
-
-            {cfg.showDepartmentFilter && filtersMeta.departments.length > 0 && (
-              <select
-                value={selectedDepartmentId}
-                onChange={(e) => setSelectedDepartmentId(e.target.value)}
-                className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
-              >
-                <option value="">All Departments</option>
-                {filtersMeta.departments.map((d) => (
-                  <option key={d.id} value={String(d.id)}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            )}
           </div>
         </div>
       </div>
 
-      {/* Approved Leave Notices (Visibility when Faculty is on Leave) */}
+      {/* Approved Leave Notices */}
       {role !== 'STUDENT' && leaveNotices.length > 0 && (
         <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3.5 space-y-2">
           <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
@@ -476,8 +616,8 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
       ) : (
         <div className="space-y-3">
           {entries.map((entry) => {
-            const isEditing = editingId === entry.id;
             const hasTopics = Boolean((entry.topics_taught || '').trim());
+            const showEditAction = canSubjectTeacherEdit && entry.can_edit !== false;
 
             return (
               <div
@@ -491,6 +631,12 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
                       <span className="px-2 py-0.5 rounded-lg bg-[#085447] text-white text-[10px] font-bold tracking-wide">
                         {entry.log_number}
                       </span>
+                      {entry.department_name && entry.department_name !== '—' && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-[#085447] border border-teal-200">
+                          {entry.department_name}
+                          {entry.department_code ? ` (${entry.department_code})` : ''}
+                        </span>
+                      )}
                       <span className="text-xs font-extrabold text-slate-900">
                         {entry.subject_code ? `${entry.subject_code} · ` : ''}
                         {entry.subject_name}
@@ -498,6 +644,11 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">
                         {entry.class_name} · {entry.year_semester_label}
                       </span>
+                      {entry.delivery_mode && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                          {entry.delivery_mode}
+                        </span>
+                      )}
                       {entry.is_substitution && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
                           <UserCheck className="w-3 h-3" />
@@ -536,95 +687,272 @@ export default function DigitalLogBookView({ role = 'SUBJECT_TEACHER' }) {
                     <span className="text-[10px] font-semibold text-slate-400">
                       Logged: {entry.logged_at_display}
                     </span>
-                    {entry.can_edit && !isEditing && (
+                    {showEditAction && (
                       <button
                         type="button"
-                        onClick={() => startEdit(entry)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 text-[11px] font-bold cursor-pointer"
+                        onClick={() => openTopicsModal(entry)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[11px] font-bold cursor-pointer shadow-2xs"
                       >
-                        <Edit3 className="w-3 h-3" />
-                        <span>{hasTopics ? 'Edit Topics' : 'Add Topics'}</span>
+                        {hasTopics ? (
+                          <>
+                            <Edit3 className="w-3 h-3 text-[#085447]" />
+                            <span>Edit Topics</span>
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="w-3.5 h-3.5 text-[#085447]" />
+                            <span>Add Topics</span>
+                          </>
+                        )}
                       </button>
                     )}
                   </div>
                 </div>
 
-                {/* Topics Covered / Inline Editor */}
-                {isEditing ? (
-                  <div className="rounded-xl bg-slate-50 border border-teal-200 p-3 space-y-2.5">
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                        Topics Taught / Portions Covered
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={draftTopics}
-                        onChange={(e) => setDraftTopics(e.target.value)}
-                        placeholder="Describe the unit, concepts, examples, or lab exercises covered in this period..."
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-[#085447]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                        Remarks (Optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={draftRemarks}
-                        onChange={(e) => setDraftRemarks(e.target.value)}
-                        placeholder="Assignment given, quiz announced, etc."
-                        className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-[#085447]"
-                      />
-                    </div>
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={cancelEdit}
-                        className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingId === entry.id}
-                        onClick={() => handleSaveEntry(entry.id)}
-                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-[#085447] hover:bg-[#064238] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        {savingId === entry.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Save className="w-3.5 h-3.5" />
-                        )}
-                        <span>{savingId === entry.id ? 'Saving...' : 'Save Log Book'}</span>
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    className={`rounded-xl px-3.5 py-2.5 text-xs border ${
-                      hasTopics
-                        ? 'bg-emerald-50/40 border-emerald-200/60 text-slate-800'
-                        : 'bg-slate-50 border-slate-200/70 text-slate-400 italic'
-                    }`}
-                  >
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-0.5 not-italic">
-                      Topics Covered
-                    </div>
-                    <p className="whitespace-pre-line leading-relaxed">
-                      {hasTopics
-                        ? entry.topics_taught
-                        : 'No topics entered yet. Click "Add Topics" to update this period log.'}
-                    </p>
-                    {entry.remarks && (
-                      <p className="mt-1.5 text-[11px] text-slate-500 not-italic">
-                        <strong>Remarks:</strong> {entry.remarks}
-                      </p>
+                {/* Topics Covered Display (Read-Only List Card) */}
+                <div
+                  className={`rounded-xl px-3.5 py-2.5 text-xs border ${
+                    hasTopics
+                      ? 'bg-emerald-50/40 border-emerald-200/60 text-slate-800'
+                      : 'bg-slate-50 border-slate-200/70 text-slate-400 italic'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-0.5 not-italic">
+                    <span>Topics Covered</span>
+                    {entry.module_unit && (
+                      <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 normal-case font-semibold">
+                        {entry.module_unit}
+                      </span>
                     )}
                   </div>
-                )}
+                  <p className="whitespace-pre-line leading-relaxed">
+                    {hasTopics
+                      ? entry.topics_taught
+                      : canSubjectTeacherEdit
+                        ? 'No topics entered yet. Click "Add Topics" to record this period log.'
+                        : 'No topics recorded for this period yet.'}
+                  </p>
+                  {entry.remarks && (
+                    <p className="mt-1.5 text-[11px] text-slate-500 not-italic">
+                      <strong>Remarks:</strong> {entry.remarks}
+                    </p>
+                  )}
+                </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Subject Teacher Modal: Record Topics Covered */}
+      {modalEntry && canSubjectTeacherEdit && (
+        <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl overflow-hidden my-auto">
+            {/* Modal Header */}
+            <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-3">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900">
+                  Record Topics Covered — {modalEntry.subject_code ? `${modalEntry.subject_code} · ` : ''}
+                  {modalEntry.subject_name}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={closeTopicsModal}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveModalTopics} className="px-6 pb-5 space-y-4">
+              {/* Session Summary Bar */}
+              <div className="rounded-xl bg-slate-100/90 px-3.5 py-2.5 text-[11px] font-medium text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  Date: <strong className="text-slate-900">{modalEntry.log_date}</strong>
+                </span>
+                <span className="text-slate-300">|</span>
+                <span>
+                  Period{' '}
+                  <strong className="text-slate-900">
+                    {modalEntry.period_number}
+                    {modalEntry.period_timing ? ` (${modalEntry.period_timing})` : ''}
+                  </strong>
+                </span>
+                <span className="text-slate-300">|</span>
+                <span>
+                  Batch: <strong className="text-slate-900">{modalEntry.class_name}</strong>
+                  {modalEntry.year_semester_label ? ` ${modalEntry.year_semester_label}` : ''}
+                </span>
+                {modalEntry.total_students > 0 && (
+                  <>
+                    <span className="text-slate-300">|</span>
+                    <span>
+                      Attendance:{' '}
+                      <strong className="text-slate-900">
+                        {modalEntry.present_count}P / {modalEntry.absent_count}A / {modalEntry.late_count}L
+                      </strong>
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {/* Module / Unit */}
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  Module / Unit
+                </label>
+                <input
+                  type="text"
+                  value={moduleUnit}
+                  onChange={(e) => setModuleUnit(e.target.value)}
+                  placeholder="Enter Module / Unit (e.g., Module 1: Introduction to Cloud)"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-800 focus:outline-none focus:border-[#085447]"
+                />
+              </div>
+
+              {/* Topics Covered (Tag Chips + Input) */}
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  Topics Covered
+                </label>
+                <div className="min-h-[44px] w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white focus-within:border-[#085447] flex flex-wrap items-center gap-1.5">
+                  {topicsList.map((topic) => (
+                    <span
+                      key={topic}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200/80 text-xs font-semibold text-slate-800"
+                    >
+                      <span>{topic}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveTopicChip(topic)}
+                        aria-label={`Remove ${topic}`}
+                        className="text-slate-500 hover:text-rose-600 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                  <input
+                    type="text"
+                    value={topicInput}
+                    onChange={(e) => setTopicInput(e.target.value)}
+                    onKeyDown={handleTopicKeyDown}
+                    placeholder={topicsList.length === 0 ? 'Type topic and press Enter...' : ''}
+                    className="flex-1 min-w-[140px] py-1 px-1 text-xs font-medium text-slate-800 bg-transparent focus:outline-none"
+                  />
+                  {topicInput.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => handleAddTopicChip(topicInput)}
+                      className="px-2 py-1 rounded-lg bg-emerald-50 text-[#085447] text-[11px] font-bold hover:bg-emerald-100 cursor-pointer"
+                    >
+                      Add
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Syllabus Checklist Selection */}
+              {checklistOptions.length > 0 && (
+                <div>
+                  <div className="text-[11px] font-semibold text-slate-500 mb-2">
+                    Syllabus Checklist Selection
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {checklistOptions.map((item) => {
+                      const checked = selectedChecklist.includes(item);
+                      return (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() => handleToggleChecklistItem(item)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition cursor-pointer ${
+                            checked
+                              ? 'bg-slate-100 border-slate-300 text-slate-900'
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span
+                            className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[10px] font-extrabold ${
+                              checked
+                                ? 'bg-slate-900 text-white'
+                                : 'border border-slate-300 text-transparent'
+                            }`}
+                          >
+                            ✓
+                          </span>
+                          <span>{item}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Delivery Mode */}
+              <div>
+                <div className="text-xs font-bold text-slate-800 mb-2">Delivery Mode</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {DELIVERY_MODES.map((mode) => {
+                    const active = deliveryMode === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setDeliveryMode(mode)}
+                        className={`px-4 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
+                          active
+                            ? 'bg-[#085447] text-white shadow-2xs'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200/70'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Homework / Remarks (Optional) */}
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                  Homework / Remarks (Optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={draftRemarks}
+                  onChange={(e) => setDraftRemarks(e.target.value)}
+                  placeholder="Optional: Add assignments, homework, or special remarks regarding this session..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-[#085447]"
+                />
+              </div>
+
+              {/* Modal Footer Actions */}
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={closeTopicsModal}
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingId === modalEntry.id}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#085447] hover:bg-[#064238] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {savingId === modalEntry.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>{savingId === modalEntry.id ? 'Saving...' : 'Save Topics'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

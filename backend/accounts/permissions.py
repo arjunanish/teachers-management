@@ -45,16 +45,22 @@ class IsActiveTeacher(BasePermission):
 
 class IsActiveHOD(BasePermission):
     """
-    Grants access only to authenticated users with role == 'HOD', status == 'ACTIVE',
-    and actively assigned to at least one active Department.
+    Grants access to active HODs assigned to a Department, or active
+    Principal/Admin users explicitly scoped to a Department via X-Department-Id.
     """
     def has_permission(self, request, view):
         if not (
             request.user and
             request.user.is_authenticated and
-            request.user.role == CustomUser.Role.HOD and
             request.user.account_status == CustomUser.AccountStatus.ACTIVE
         ):
+            return False
+
+        if request.user.role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN) or request.user.is_superuser:
+            from common.utils import resolve_principal_scoped_department
+            return bool(resolve_principal_scoped_department(request.user, request=request))
+
+        if request.user.role != CustomUser.Role.HOD:
             return False
 
         return Department.objects.filter(

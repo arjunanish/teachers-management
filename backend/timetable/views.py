@@ -11,7 +11,7 @@ from common.utils import (
     get_hod_managed_department_ids,
     resolve_hod_stream_context,
 )
-from academics.models import AcademicClass, Course, CourseBasket, Department
+from academics.models import AcademicClass, Course, CourseBasket, CourseBasketItem, Department
 
 from faculty.models import TeacherProfile, TeacherAssignment
 from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
@@ -25,12 +25,37 @@ from timetable.serializers import (
 from timetable.services import TimetableConflictService
 
 
+def resolve_assignment_paper_type(assignment, selected_class, selected_sem):
+    """Resolve the active paper_type for a TeacherAssignment from its basket item or matching cohort basket."""
+    if getattr(assignment, 'course_basket_item', None) and getattr(assignment.course_basket_item, 'paper_type', None):
+        return assignment.course_basket_item.paper_type
+    if selected_class and assignment.subject_id:
+        basket_qs = CourseBasketItem.objects.filter(
+            course_basket__academic_class__course_id=selected_class.course_id,
+            course_basket__academic_class__academic_year_id=selected_class.academic_year_id,
+            subject_id=assignment.subject_id,
+            is_active=True,
+        )
+        if selected_sem is not None:
+            sem_match = basket_qs.filter(course_basket__semester_number=selected_sem).values_list('paper_type', flat=True).first()
+            if sem_match:
+                return sem_match
+        any_match = basket_qs.values_list('paper_type', flat=True).first()
+        if any_match:
+            return any_match
+    return "CORE"
+
+
 def resolve_safe_hod_department(user):
     """
-    Safely resolves active HOD department for HODs without FieldError.
+    Safely resolves active HOD department (or scoped Principal department).
     """
     if not user or not user.is_authenticated:
         return None
+    from common.utils import resolve_principal_scoped_department
+    scoped = resolve_principal_scoped_department(user)
+    if scoped:
+        return scoped
     try:
         dept = get_active_hod_department(user, raise_exception=False)
         if dept:
@@ -1271,6 +1296,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 t_name = f"{tu.first_name} {tu.last_name}".strip() or tu.username if tu else "Faculty"
                 t_dept = a.teacher.department if (a.teacher and a.teacher.department) else None
                 is_shared_mapped = bool(getattr(a, 'target_department_id', None) or getattr(a, 'is_sharing', False))
+                resolved_paper_type = resolve_assignment_paper_type(a, selected_class, selected_sem)
                 allocated_subjects.append({
                     "id": str(a.id),
                     "assignment_id": str(a.id),
@@ -1283,7 +1309,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                     "teacher_department": t_dept.name if t_dept else "",
                     "teacher_department_code": t_dept.code if t_dept else "",
                     "course_basket_item_id": str(a.course_basket_item_id) if a.course_basket_item_id else None,
-                    "paper_type": a.course_basket_item.paper_type if a.course_basket_item else "CORE",
+                    "paper_type": resolved_paper_type,
                     "is_sharing": is_shared_mapped,
                     "is_schedulable": True,
                     "credits": getattr(a.subject, 'credits', 4),
@@ -1518,6 +1544,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
 
                 is_cross = bool(class_dept_id and t_dept and t_dept.id != class_dept_id)
                 is_approved = (not is_cross) or (a.approval_status == 'APPROVED')
+                resolved_paper_type = resolve_assignment_paper_type(a, selected_class, selected_sem)
 
                 allocated_subjects.append({
                     "id": str(a.id),
@@ -1531,7 +1558,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                     "teacher_department": t_dept.name if t_dept else "",
                     "teacher_department_code": t_dept.code if t_dept else "",
                     "course_basket_item_id": str(a.course_basket_item_id) if a.course_basket_item_id else None,
-                    "paper_type": a.course_basket_item.paper_type if a.course_basket_item else "CORE",
+                    "paper_type": resolved_paper_type,
                     "is_primary": bool(getattr(a, 'is_primary', True)),
                     "is_cross_department": is_cross,
                     "approval_status": a.approval_status or ('APPROVED' if not is_cross else 'PENDING'),

@@ -250,7 +250,10 @@ def _serialize_movement(obj, viewer_user=None):
     u = st.user if st else None
     enr = obj.enrollment
     dept = obj.department
-    ac = obj.academic_class
+    ac = obj.academic_class or (enr.academic_class if enr else None)
+    batch_name = ac.academic_year.name if (ac and ac.academic_year) else ""
+    course_name = ac.course.name if (ac and ac.course) else ""
+    course_code = ac.course.code if (ac and ac.course) else ""
 
     approver_name = ""
     if obj.approved_by:
@@ -285,6 +288,10 @@ def _serialize_movement(obj, viewer_user=None):
         "department_name": dept.name if dept else "",
         "academic_class_id": ac.id if ac else None,
         "class_name": str(ac) if ac else "",
+        "batch_name": batch_name,
+        "year_number": ac.year_number if ac else None,
+        "course_name": course_name,
+        "course_code": course_code,
         "semester_number": obj.semester_number,
         "movement_date": obj.movement_date.isoformat(),
         "exit_time": obj.exit_time.strftime("%H:%M") if obj.exit_time else None,
@@ -311,7 +318,7 @@ def _serialize_late_record(obj):
     u = st.user if st else None
     enr = obj.enrollment
     dept = obj.department
-    ac = obj.academic_class
+    ac = obj.academic_class or (enr.academic_class if enr else None)
     sub = obj.subject
     logged_by_name = ""
     if obj.logged_by:
@@ -343,6 +350,9 @@ def _serialize_late_record(obj):
         "academic_class_id": ac.id if ac else None,
         "class_name": str(ac) if ac else "",
         "batch_name": ac.academic_year.name if (ac and ac.academic_year) else "",
+        "year_number": ac.year_number if ac else None,
+        "course_name": ac.course.name if (ac and ac.course) else "",
+        "course_code": ac.course.code if (ac and ac.course) else "",
         "semester_number": obj.semester_number,
         "late_date": obj.late_date.isoformat(),
         "arrival_time": obj.arrival_time.strftime("%H:%M") if obj.arrival_time else None,
@@ -418,6 +428,7 @@ class MovementRequestViewSet(viewsets.ViewSet):
             "student__user",
             "student__department",
             "enrollment__academic_class__course__department",
+            "enrollment__academic_class__academic_year",
             "academic_class__course__department",
             "academic_class__academic_year",
             "department",
@@ -540,7 +551,9 @@ class MovementRequestViewSet(viewsets.ViewSet):
         dept_options = []
         if role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN):
             dept_options = list(
-                Department.objects.filter(is_active=True, is_language_department=False)
+                Department.objects.filter(is_active=True)
+                .filter(Q(is_language_department=False) | Q(students__isnull=False))
+                .distinct()
                 .order_by("name")
                 .values("id", "code", "name")
             )
@@ -823,7 +836,9 @@ class LateRecordListView(APIView):
         dept_options = []
         if role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN):
             dept_options = list(
-                Department.objects.filter(is_active=True, is_language_department=False)
+                Department.objects.filter(is_active=True)
+                .filter(Q(is_language_department=False) | Q(students__isnull=False))
+                .distinct()
                 .order_by("name")
                 .values("id", "code", "name")
             )

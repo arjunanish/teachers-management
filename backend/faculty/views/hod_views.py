@@ -76,7 +76,7 @@ class FacultyProfileListView(generics.ListAPIView):
         user = self.request.user
         qs = CustomUser.objects.filter(role=CustomUser.Role.TEACHER, is_active=True).order_by('first_name', 'last_name')
 
-        if user.role == CustomUser.Role.HOD:
+        if user.role in [CustomUser.Role.HOD, CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN]:
             managed_depts = get_hod_managed_departments(user, raise_exception=False)
             if managed_depts:
                 qs = qs.filter(Q(teacher_profile__department__in=managed_depts) | Q(headed_departments__in=managed_depts)).distinct()
@@ -144,9 +144,19 @@ class ClassTeacherAssignmentView(APIView):
                 if scoped_course:
                     class_qs = class_qs.filter(course=scoped_course)
             elif role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
-                dept_id = request.query_params.get('department')
+                from common.utils import resolve_principal_scoped_department
+                scoped_d = resolve_principal_scoped_department(user, request=request)
+                dept_id = request.query_params.get('department') or (scoped_d.id if scoped_d else None)
                 if dept_id:
                     class_qs = class_qs.filter(course__department_id=dept_id)
+
+            ay_id_param = str(request.query_params.get('academic_year_id') or '').strip()
+            yr_num_param = str(request.query_params.get('year_number') or '').strip()
+            sem_param = str(request.query_params.get('semester') or request.query_params.get('semester_number') or '').strip()
+            if ay_id_param.isdigit():
+                class_qs = class_qs.filter(academic_year_id=int(ay_id_param))
+            if yr_num_param.isdigit():
+                class_qs = class_qs.filter(year_number=int(yr_num_param))
             elif role == CustomUser.Role.TEACHER:
                 class_qs = class_qs.filter(
                     Q(class_teacher__user=user) | Q(class_teacher_mapping__faculty=user)
@@ -208,6 +218,8 @@ class ClassTeacherAssignmentView(APIView):
                         enabled_years.add(ac.year_number or 1)
 
                 sorted_sems = sorted(enabled_sems)
+                if sem_param.isdigit() and int(sem_param) not in sorted_sems:
+                    continue
                 rep_cls = sorted(
                     ac_list,
                     key=lambda c: (
@@ -547,6 +559,11 @@ class HODDepartmentCodeUpdateView(APIView):
         }, status=status.HTTP_200_OK)
 
     def post(self, request):
+        if getattr(request.user, 'role', '') == CustomUser.Role.PRINCIPAL:
+            return Response(
+                {"detail": "Principals have view-only access and cannot update department verification codes."},
+                status=status.HTTP_403_FORBIDDEN
+            )
         dept = resolve_safe_hod_department(request.user)
         if not dept:
             return Response(
@@ -1620,9 +1637,11 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
     def list(self, request):
         managed_depts = get_hod_managed_departments(request.user, raise_exception=False)
         dept = managed_depts[0] if managed_depts else resolve_safe_hod_department(request.user)
-        if not dept:
+        user_role = getattr(request.user, 'role', '')
+        unscoped_admin_or_principal = (user_role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] or request.user.is_superuser) and not dept
+        if not dept and not unscoped_admin_or_principal:
             return Response([], status=status.HTTP_200_OK)
-        target_depts = managed_depts if managed_depts else [dept]
+        target_depts = managed_depts if managed_depts else ([dept] if dept else [])
 
         pending_teachers = TeacherProfile.objects.filter(
             department__in=target_depts,
@@ -1654,7 +1673,7 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
         ).exclude(
             leave_request__principal_status=ApprovalStatusChoices.REJECTED
         )
-        if not is_admin_or_principal:
+        if not unscoped_admin_or_principal:
             pending_sub_qs = pending_sub_qs.filter(target_department__in=target_depts)
         pending_sub_qs = pending_sub_qs.select_related(
             'leave_request__requester__user',
@@ -1714,6 +1733,8 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
         Allows an active HOD to directly create an ACTIVE department faculty account
         without an external verification code.
         """
+        if getattr(request.user, 'role', '') == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot add faculty directly.")
         dept = resolve_safe_hod_department(request.user)
         if not dept:
             return Response({"detail": "HOD Department not resolved."}, status=status.HTTP_403_FORBIDDEN)
@@ -1771,6 +1792,8 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
 
     @action(detail=True, methods=['post'])
     def approve(self, request, pk=None):
+        if getattr(request.user, 'role', '') == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals cannot approve pending faculty registrations.")
         dept = resolve_safe_hod_department(request.user)
         try:
             teacher = TeacherProfile.objects.select_related('user').get(id=pk, department=dept)
@@ -1803,15 +1826,15 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
         managed_depts = get_hod_managed_departments(request.user, raise_exception=False)
         dept = managed_depts[0] if managed_depts else resolve_safe_hod_department(request.user)
         user_role = getattr(request.user, 'role', '')
-        is_admin_or_principal = user_role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] or request.user.is_superuser
-        if not dept and not is_admin_or_principal:
+        unscoped_admin_or_principal = (user_role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] or request.user.is_superuser) and not dept
+        if not dept and not unscoped_admin_or_principal:
             return Response([], status=status.HTTP_200_OK)
         target_depts = managed_depts if managed_depts else ([dept] if dept else [])
 
         pending_assignments = TeacherAssignment.objects.filter(
             approval_status='PENDING'
         )
-        if not is_admin_or_principal:
+        if not unscoped_admin_or_principal:
             pending_assignments = pending_assignments.filter(
                 Q(target_department__in=target_depts) |
                 Q(target_department__isnull=True, teacher__department__in=target_depts)
@@ -1903,7 +1926,7 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
             })
 
         pending_ct_qs = ClassTeacherAssignment.objects.filter(approval_status='PENDING')
-        if not is_admin_or_principal:
+        if not unscoped_admin_or_principal:
             pending_ct_qs = pending_ct_qs.filter(
                 Q(academic_class__course__department__in=target_depts) |
                 Q(source_department__in=target_depts)
@@ -1951,7 +1974,7 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
         ).exclude(
             leave_request__principal_status=ApprovalStatusChoices.REJECTED
         )
-        if not is_admin_or_principal:
+        if not unscoped_admin_or_principal:
             pending_sub_qs = pending_sub_qs.filter(target_department__in=target_depts)
         pending_sub_qs = pending_sub_qs.select_related(
             'leave_request__requester__user',
@@ -2011,6 +2034,8 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
         Allows an active HOD to directly create an ACTIVE department faculty account
         without an external verification code.
         """
+        if getattr(request.user, 'role', '') == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot add faculty directly.")
         dept = resolve_safe_hod_department(request.user)
         if not dept:
             return Response({"detail": "HOD Department not resolved."}, status=status.HTTP_403_FORBIDDEN)
@@ -2068,6 +2093,8 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
 
     @action(detail=True, methods=['post'], url_path='action-cross-department')
     def action_cross_department(self, request, pk=None):
+        if getattr(request.user, 'role', '') == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals cannot approve or reject HOD-level cross-department requests.")
         managed_depts = get_hod_managed_departments(request.user, raise_exception=False)
         dept = managed_depts[0] if managed_depts else resolve_safe_hod_department(request.user)
         managed_ids = {d.id for d in managed_depts} if managed_depts else ({dept.id} if dept else set())
@@ -2359,6 +2386,8 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
 
     @action(detail=True, methods=['post'])
     def reject(self, request, pk=None):
+        if getattr(request.user, 'role', '') == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals cannot reject pending faculty registrations.")
         dept = resolve_safe_hod_department(request.user)
         try:
             teacher = TeacherProfile.objects.select_related('user').get(id=pk, department=dept)
@@ -2474,7 +2503,7 @@ class HODFacultyManagementViewSet(viewsets.ViewSet):
         ).exclude(
             leave_request__principal_status=ApprovalStatusChoices.REJECTED
         )
-        if not is_admin_or_principal:
+        if not unscoped_admin_or_principal:
             pending_sub_qs = pending_sub_qs.filter(target_department__in=target_depts)
         pending_sub_qs = pending_sub_qs.select_related(
             'leave_request__requester__user',
@@ -2534,6 +2563,8 @@ class HODFacultyManagementViewSet(viewsets.ViewSet):
         Allows an active HOD to directly create an ACTIVE department faculty account
         without an external verification code.
         """
+        if getattr(request.user, 'role', '') == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot add faculty directly.")
         dept = resolve_safe_hod_department(request.user)
         if not dept:
             return Response({"detail": "HOD Department not resolved."}, status=status.HTTP_403_FORBIDDEN)

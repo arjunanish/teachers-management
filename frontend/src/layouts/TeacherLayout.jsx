@@ -19,11 +19,14 @@ import {
   FileText,
   ExternalLink,
   Clock,
+  TrendingUp,
+  MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { teacherService } from '../api/teacherService';
 import apiClient from '../api/client';
 import AdminSemesterPopup from '../components/AdminSemesterPopup';
+import chmmLogo from '../img/logos.png';
 
 export default function TeacherLayout() {
   const { user, logout } = useAuth();
@@ -291,7 +294,8 @@ export default function TeacherLayout() {
       icon: Users,
       badge: meta.isClassTeacher && meta.totalStudents > 0 ? meta.totalStudents : null,
     },
-    { name: 'External', path: '/teacher/external-students', icon: ExternalLink },
+    { name: 'Progress Report', path: '/teacher/progress-report', icon: TrendingUp },
+  
     { name: 'Timetable', path: '/teacher/timetable', icon: Calendar },
     { name: 'Substitutions', path: '/teacher/substitutions', icon: Repeat },
     {
@@ -302,6 +306,7 @@ export default function TeacherLayout() {
       isNotification: pendingApprovalsCount > 0,
     },
     { name: 'Notices', path: '/teacher/notices', icon: Megaphone },
+    { name: 'Messages', path: '/teacher/parent-messages', icon: MessageSquare },
     { name: 'Profile', path: '/teacher/profile', icon: User },
     { name: 'Settings', path: '/teacher/settings', icon: Settings },
     { name: 'Fine', path: '/teacher/fine', icon: Receipt },
@@ -329,95 +334,93 @@ export default function TeacherLayout() {
         />
       )}
 
-      {/* Deep Forest Green Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 h-screen bg-[#085447] text-white flex flex-col justify-between shrink-0 shadow-2xl transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 select-none ${
+        className={`fixed inset-y-0 left-0 z-50 w-64 h-full bg-[#085447] text-white flex flex-col overflow-hidden shrink-0 shadow-2xl transition-transform duration-300 ease-in-out lg:static lg:translate-x-0 select-none ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="flex flex-col flex-1 min-h-0">
-          <div className="px-5 pt-4 pb-2.5 flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
-                <span className="font-black text-emerald-300 text-sm">:::</span>
-              </div>
-              <div className="min-w-0">
-                <h1 className="text-sm font-bold tracking-tight text-white leading-tight truncate">
-                  CHMM College
-                </h1>
-                <p className="text-[10px] text-emerald-200/70 font-medium truncate">
-                  Department of {meta.department}
-                </p>
-              </div>
+        <div className="px-4 pt-4 pb-2.5 flex items-center justify-between gap-2 shrink-0 border-b border-white/10">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-white/95 p-1 flex items-center justify-center shrink-0">
+              <img
+                src={chmmLogo}
+                alt="CHMM College Logo"
+                className="w-full h-full object-contain"
+              />
             </div>
-
-            <button
-              onClick={() => setSidebarOpen(false)}
-              className="lg:hidden p-1 text-emerald-200/70 hover:text-white cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Class Teacher Module Card */}
-          <div className="px-4 py-1.5 shrink-0">
-            <div className="p-2.5 rounded-xl bg-black/15 border border-white/10">
-              <div className="text-[9px] font-bold uppercase tracking-wider text-emerald-300/90">
-                {meta.isClassTeacher ? 'Class Teacher Module' : 'Faculty Module'}
-              </div>
-              <div className="text-xs font-bold text-white mt-0.5 truncate" title={meta.className}>
-                {meta.className}
-              </div>
-              <div className="text-[10px] text-emerald-100/70 mt-0.5 truncate">
-                {meta.isClassTeacher
-                  ? `${meta.totalStudents} student${meta.totalStudents !== 1 ? 's' : ''}${
-                      meta.academicYear ? ` · ${meta.academicYear}` : ''
-                    }`
-                  : `Department of ${meta.department}`}
-              </div>
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold tracking-tight text-white leading-tight truncate">
+                CHMM College
+              </h1>
+              <p className="text-[10px] text-emerald-200/70 font-medium truncate">
+                Department of {meta.department}
+              </p>
             </div>
           </div>
 
-          {/* Nav Items */}
-          <nav className="px-3 py-1.5 space-y-0.5 flex-1 min-h-0 overflow-y-auto">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.name}
-                  to={item.path}
-                  end={item.path === '/teacher/dashboard'}
-                  className={({ isActive }) =>
-                    `flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
-                      isActive
-                        ? 'bg-[#137a6b] text-white font-semibold shadow-xs'
-                        : 'text-emerald-100/75 hover:bg-white/5 hover:text-white'
-                    }`
-                  }
-                >
-                  <div className="flex items-center gap-2.5 truncate">
-                    <Icon className="w-4 h-4 shrink-0 text-emerald-200/80" />
-                    <span className="truncate">{item.name}</span>
-                  </div>
-                  {item.badge !== null && item.badge !== undefined && (
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
-                        item.isNotification
-                          ? 'bg-amber-400 text-slate-950 shadow-xs animate-pulse'
-                          : 'bg-[#137a6b] text-white border border-white/20'
-                      }`}
-                    >
-                      {item.badge}
-                    </span>
-                  )}
-                </NavLink>
-              );
-            })}
-          </nav>
+          <button
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden p-1 text-emerald-200/70 hover:text-white cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        {/* Profile Pill & Signout */}
-        <div className="p-2.5 border-t border-white/10 space-y-1.5 shrink-0">
+        <div className="px-4 py-2 shrink-0">
+          <div className="p-2.5 rounded-xl bg-black/15 border border-white/10">
+            <div className="text-[9px] font-bold uppercase tracking-wider text-emerald-300/90">
+              {meta.isClassTeacher ? 'Class Teacher Module' : 'Faculty Module'}
+            </div>
+            <div className="text-xs font-bold text-white mt-0.5 truncate" title={meta.className}>
+              {meta.className}
+            </div>
+            <div className="text-[10px] text-emerald-100/70 mt-0.5 truncate">
+              {meta.isClassTeacher
+                ? `${meta.totalStudents} student${meta.totalStudents !== 1 ? 's' : ''}${
+                    meta.academicYear ? ` · ${meta.academicYear}` : ''
+                  }`
+                : `Department of ${meta.department}`}
+            </div>
+          </div>
+        </div>
+
+        <nav className="px-3 py-1 space-y-0.5 flex-1 min-h-0 overflow-y-auto">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.name}
+                to={item.path}
+                end={item.path === '/teacher/dashboard'}
+                className={({ isActive }) =>
+                  `flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition-all ${
+                    isActive
+                      ? 'bg-[#137a6b] text-white font-semibold shadow-xs'
+                      : 'text-emerald-100/75 hover:bg-white/5 hover:text-white'
+                  }`
+                }
+              >
+                <div className="flex items-center gap-2.5 truncate">
+                  <Icon className="w-4 h-4 shrink-0 text-emerald-200/80" />
+                  <span className="truncate">{item.name}</span>
+                </div>
+                {item.badge !== null && item.badge !== undefined && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                      item.isNotification
+                        ? 'bg-amber-400 text-slate-950 shadow-xs animate-pulse'
+                        : 'bg-[#137a6b] text-white border border-white/20'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        <div className="p-2.5 border-t border-white/10 space-y-1.5 shrink-0 max-h-44 overflow-y-auto">
           <button
             onClick={handleLogout}
             className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-emerald-100/70 hover:text-rose-300 hover:bg-rose-500/10 rounded-xl transition cursor-pointer"
@@ -455,8 +458,7 @@ export default function TeacherLayout() {
         </div>
       </aside>
 
-      {/* Main Top Header Bar & Content Outlet */}
-      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         <header className="h-14 px-5 sm:px-8 bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0 z-20">
           <div className="flex items-center gap-3">
             <button

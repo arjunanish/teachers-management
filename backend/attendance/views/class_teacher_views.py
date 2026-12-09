@@ -358,7 +358,8 @@ class DailyAttendanceSessionView(APIView):
 
         now = timezone.now()
         today_local = timezone.localdate()
-        is_privileged = user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
+        is_privileged = user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]
+        is_principal = user.role == CustomUser.Role.PRINCIPAL
         has_gov_cfg = bool(
             getattr(target_class, 'active_semesters', None)
             or getattr(target_class, 'active_semester', None) is not None
@@ -371,8 +372,10 @@ class DailyAttendanceSessionView(APIView):
         ):
             is_active_semester = False
 
-        # Class Teachers can only mark or edit attendance for today's date; HOD/Admin/Principal can manage past dates
-        if is_privileged:
+        # Class Teachers can only mark or edit attendance for today's date; HOD/Admin can manage past dates; Principal is view-only
+        if is_principal:
+            can_edit = False
+        elif is_privileged:
             can_edit = bool(target_date <= today_local)
         else:
             can_edit = bool(is_active_semester and target_date == today_local)
@@ -404,6 +407,7 @@ class DailyAttendanceSessionView(APIView):
             "is_recorded": is_recorded,
             "is_locked": session.is_locked if session else False,
             "can_edit": can_edit,
+            "is_read_only": not can_edit,
             "blocked_by_leave": blocked_by_leave,
             "blocked_reason": blocked_reason,
             **ct_meta,
@@ -432,7 +436,9 @@ class DailyAttendanceMarkView(APIView):
 
     def post(self, request):
         user = request.user
-        if user.role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot mark or edit class attendance.")
+        if user.role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN]:
             raise PermissionDenied("Only authorized faculty and administrators can mark class attendance.")
         data = request.data
         class_id = data.get('academic_class_id') or data.get('class_id')

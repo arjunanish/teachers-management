@@ -49,6 +49,7 @@ import HodStudentNotes from './pages/hod/students/HodStudentNotes';
 import HodStudentInternals from './pages/hod/students/HodStudentInternals';
 import HodStudentResults from './pages/hod/students/HodStudentResults';
 import HodStudentDisciplinary from './pages/hod/students/HodStudentDisciplinary';
+import HodStudentProgressReport from './pages/hod/students/HodStudentProgressReport';
 import HodInterDeptStudents from './pages/hod/HodInterDeptStudents';
 
 // Modular HOD Faculty Pages
@@ -77,6 +78,7 @@ import TeacherAttendance from './pages/class_teacher/student/TeacherAttendance';
 import TeacherMarks from './pages/class_teacher/student/TeacherMarks';
 import CourseRegistration from './pages/class_teacher/student/CourseRegistration';
 import TeacherNotes from './pages/class_teacher/student/TeacherNotes';
+import TeacherProgressReport from './pages/class_teacher/student/TeacherProgressReport';
 
 // Subject Teacher Layout & Pages (src/layouts/ & src/pages/subject_teacher/)
 import SubjectTeacherLayout from './layouts/SubjectTeacherLayout';
@@ -101,7 +103,14 @@ import SubjectTeacherUniversityPractical from './pages/subject_teacher/students/
 import PrincipalLayout from './layouts/PrincipalLayout';
 import PrincipalDashboard from './pages/principal/PrincipalDashboard';
 import PrincipalHODs from './pages/principal/PrincipalHODs';
+import PrincipalFacultyManagement from './pages/principal/PrincipalFacultyManagement';
+import PrincipalStudentsManagement from './pages/principal/PrincipalStudentsManagement';
+import PrincipalProgressReport from './pages/principal/PrincipalProgressReport';
 import PrincipalTimetable from './pages/principal/PrincipalTimetable';
+import PrincipalPendingApprovals from './pages/principal/PrincipalPendingApprovals';
+import PrincipalNotices from './pages/principal/PrincipalNotices';
+import PrincipalMessages from './pages/principal/PrincipalMessages';
+import PrincipalProfile from './pages/principal/PrincipalProfile';
 
 // Shared Role-Driven Substitutions View
 // Shared Substitution & Log Book Component (Explicit Role Props)
@@ -109,6 +118,20 @@ import SubstitutionsView from './components/substitutions/SubstitutionsView';
 import DigitalLogBookView from './components/logbook/DigitalLogBookView';
 import ExternalOutgoingStudents from './pages/common/ExternalOutgoingStudents';
 import LateMovementTracking from './pages/common/LateMovementTracking';
+import FacultyParentMessages from './pages/common/FacultyParentMessages';
+
+// Parent Portal Layout & Pages
+import ParentsLayout from './layouts/ParentsLayout';
+import ParentDashboard from './pages/parent/ParentDashboard';
+import ParentStudentProfile from './pages/parent/ParentStudentProfile';
+import ParentCourseSubjects from './pages/parent/ParentCourseSubjects';
+import ParentAttendance from './pages/parent/ParentAttendance';
+import ParentMarksResults from './pages/parent/ParentMarksResults';
+import ParentTimetable from './pages/parent/ParentTimetable';
+import ParentAnnouncements from './pages/parent/ParentAnnouncements';
+import ParentTeacherCommunication from './pages/parent/ParentTeacherCommunication';
+import ParentReportsDownloads from './pages/parent/ParentReportsDownloads';
+import ParentProfile from './pages/parent/ParentProfile';
 
 function SecondLanguageRestrictedGuard({ moduleName = 'Module', children }) {
   const { isSecondLanguageDept, classTeacherDisabled } = useHodStream();
@@ -286,6 +309,14 @@ export default function App() {
                   </SecondLanguageRestrictedGuard>
                 }
               />
+              <Route
+                path="students/progress-report"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="Progress Report">
+                    <HodStudentProgressReport />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
 
               {/* Modular Faculty Section with Sub-Routes */}
               <Route path="faculty" element={<HodFaculty />}>
@@ -304,16 +335,17 @@ export default function App() {
                 <Route path="leave" element={<LeaveManagement />} />
                 <Route path="leaves" element={<Navigate to="/hod/faculty/leave" replace />} />
                 <Route path="substitutions" element={<SubstitutionsView role="HOD" />} />
-                <Route path="log-book" element={<DigitalLogBookView role="HOD" />} />
+                <Route path="log-book" element={<DigitalLogBookView key="hod-faculty-logbook" role="HOD" />} />
               </Route>
 
               <Route path="pending-approvals" element={<HodPendingApprovals />} />
               <Route path="announcements" element={<HodAnnouncements />} />
+              <Route path="parent-messages" element={<FacultyParentMessages roleLabel="HOD" />} />
               <Route path="profile" element={<HodProfile />} />
               <Route path="timetable" element={<HodTimetable />} />
               <Route path="leave" element={<LeaveManagement />} />
               <Route path="substitutions" element={<SubstitutionsView role="HOD" />} />
-              <Route path="log-book" element={<DigitalLogBookView role="HOD" />} />
+              <Route path="log-book" element={<DigitalLogBookView key="hod-logbook" role="HOD" />} />
             </Route>
           </Route>
 
@@ -330,12 +362,14 @@ export default function App() {
               <Route path="substitutions" element={<SubstitutionsView role="CLASS_TEACHER" />} />
               <Route path="log-book" element={<DigitalLogBookView role="CLASS_TEACHER" />} />
               <Route path="notices" element={<TeacherNotices />} />
+              <Route path="parent-messages" element={<FacultyParentMessages roleLabel="Class Teacher" />} />
               <Route path="profile" element={<TeacherProfile />} />
               <Route path="settings" element={<TeacherSettings />} />
               <Route path="fine" element={<TeacherFine />} />
 
               {/* Class Teacher Student Sub-Modules */}
               <Route path="students" element={<TeacherStudents />} />
+              <Route path="progress-report" element={<TeacherProgressReport />} />
               <Route path="attendance" element={<TeacherAttendance />} />
               <Route path="marks" element={<TeacherMarks />} />
               <Route path="course-registration" element={<CourseRegistration />} />
@@ -353,11 +387,12 @@ export default function App() {
               <Route path="classes" element={<SubjectTeacherClasses />} />
               <Route path="attendance" element={<SubjectTeacherAttendance />} />
               <Route path="late-movement" element={<LateMovementTracking role="SUBJECT_TEACHER" />} />
-              <Route path="log-book" element={<DigitalLogBookView role="SUBJECT_TEACHER" />} />
+              <Route path="log-book" element={<DigitalLogBookView key="st-logbook" role="SUBJECT_TEACHER" />} />
               <Route path="timetable" element={<SubjectTeacherTimetable />} />
               <Route path="leave-request" element={<SubjectTeacherLeaveRequest />} />
               <Route path="substitutions" element={<SubstitutionsView role="SUBJECT_TEACHER" />} />
               <Route path="notices" element={<SubjectTeacherNotices />} />
+              <Route path="parent-messages" element={<FacultyParentMessages roleLabel="Subject Teacher" />} />
               <Route path="profile" element={<SubjectTeacherProfile />} />
               <Route path="settings" element={<SubjectTeacherProfile />} />
 
@@ -381,10 +416,32 @@ export default function App() {
               <Route path="dashboard" element={<PrincipalDashboard />} />
               <Route path="departments" element={<PrincipalHODs />} />
               <Route path="hods" element={<PrincipalHODs />} />
+              <Route path="approvals" element={<PrincipalPendingApprovals />} />
+              <Route path="notices" element={<PrincipalNotices />} />
+              <Route path="messages" element={<PrincipalMessages />} />
+              <Route path="faculty" element={<PrincipalFacultyManagement />} />
+              <Route path="students" element={<PrincipalStudentsManagement />} />
+              <Route path="progress-report" element={<PrincipalProgressReport />} />
               <Route path="timetable" element={<PrincipalTimetable />} />
+              <Route
+                path="log-book"
+                element={
+                  <DigitalLogBookView
+                    role="PRINCIPAL"
+                    isPrincipalView
+                    isPrincipalReadOnly
+                    readOnly
+                    canEdit={false}
+                  />
+                }
+              />
+              <Route
+                path="leaves"
+                element={<LeaveManagement isPrincipalLeaveConsole />}
+              />
               <Route path="substitutions" element={<SubstitutionsView role="PRINCIPAL" />} />
-              <Route path="external-students" element={<ExternalOutgoingStudents role="PRINCIPAL" />} />
               <Route path="late-movement" element={<LateMovementTracking role="PRINCIPAL" />} />
+              <Route path="profile" element={<PrincipalProfile />} />
               <Route path="*" element={<Navigate to="/principal/dashboard" replace />} />
             </Route>
           </Route>
@@ -406,6 +463,26 @@ export default function App() {
               <Route path="notes" element={<StudentNotes />} />
               <Route path="notices" element={<StudentNotices />} />
               <Route path="*" element={<Navigate to="/student/dashboard" replace />} />
+            </Route>
+          </Route>
+
+          {/* Parent Scope */}
+          <Route element={<ProtectedRoute allowedRoles={['PARENT']} />}>
+            <Route path="/parent" element={<ParentsLayout />}>
+              <Route index element={<Navigate to="/parent/dashboard" replace />} />
+              <Route path="dashboard" element={<ParentDashboard />} />
+              <Route path="student-profile" element={<ParentStudentProfile />} />
+              <Route path="courses" element={<ParentCourseSubjects />} />
+              <Route path="course-subjects" element={<Navigate to="/parent/courses" replace />} />
+              <Route path="attendance" element={<ParentAttendance />} />
+              <Route path="marks-results" element={<ParentMarksResults />} />
+              <Route path="timetable" element={<ParentTimetable />} />
+              <Route path="late-movement" element={<LateMovementTracking role="PARENT" />} />
+              <Route path="announcements" element={<ParentAnnouncements />} />
+              <Route path="communication" element={<ParentTeacherCommunication />} />
+              <Route path="reports" element={<ParentReportsDownloads />} />
+              <Route path="profile" element={<ParentProfile />} />
+              <Route path="*" element={<Navigate to="/parent/dashboard" replace />} />
             </Route>
           </Route>
 

@@ -31,7 +31,11 @@ export default function SharingSubjectAllocation({
   streamCode = '',
   streamLabel = '',
   courseId = null,
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
 }) {
+  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { activeStream, activeCourse, streamLabel: ctxStreamLabel } = useHodStream();
@@ -46,7 +50,7 @@ export default function SharingSubjectAllocation({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [routingItemId, setRoutingItemId] = useState(null);
-  const [isEditing, setIsEditing] = useState(true);
+  const [isEditing, setIsEditing] = useState(!isReadOnlyMode);
   const [toast, setToast] = useState(null);
 
   const showToast = useCallback((type, title, message) => {
@@ -412,11 +416,11 @@ export default function SharingSubjectAllocation({
             const entries = initialMap[c.basket_item_id]?.entries || [];
             return entries.length > 0 && entries.every((e) => Boolean(e.teacherId));
           });
-        setIsEditing(!allDone);
+        setIsEditing(isReadOnlyMode ? false : !allDone);
       } else {
         setActiveBasket(res?.id ? res : null);
         setActiveCourses([]);
-        setIsEditing(true);
+        setIsEditing(!isReadOnlyMode);
       }
     } finally {
       setLoading(false);
@@ -1130,6 +1134,7 @@ export default function SharingSubjectAllocation({
               </span>
             </div>
 
+            {!isReadOnlyMode && (
             <div className="flex items-center gap-2">
               {!isEditing && activeCourses.length > 0 && (
                 <button
@@ -1159,6 +1164,7 @@ export default function SharingSubjectAllocation({
                 <span>Save Faculty Allocation</span>
               </button>
             </div>
+            )}
           </div>
 
           <div className="px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-[11px] text-emerald-950 flex items-center gap-2">
@@ -1218,7 +1224,7 @@ export default function SharingSubjectAllocation({
                     const isFirstOpen =
                       openPickerTarget?.basketItemId === sub.basket_item_id &&
                       openPickerTarget?.rowKey === firstEntry.rowKey;
-                    const locked = !isEditing;
+                    const locked = isReadOnlyMode || !isEditing;
                     const sharingAllowed = Boolean(activeBasket?.has_common_subjects && sub.is_common);
                     const isAllRowTeachersSelected = isCourseStateValid(state);
                     const isChanged =
@@ -1568,7 +1574,7 @@ export default function SharingSubjectAllocation({
                               </span>
                             )}
                           </div>
-                          {canShowRouteBtn && (
+                          {!isReadOnlyMode && canShowRouteBtn && (
                             <div>
                               <button
                                 type="button"

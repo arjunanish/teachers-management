@@ -14,7 +14,14 @@ import {
 import { hodService } from '../../../api/hodService';
 import apiClient from '../../../api/client';
 
-export default function HodStudentDisciplinary() {
+export default function HodStudentDisciplinary({
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+  filterContext = null,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -126,11 +133,22 @@ export default function HodStudentDisciplinary() {
 
         setCohorts(deduped);
 
-        const paramBatch = searchParams.get('batch') || location.state?.batch;
-        const paramSem = searchParams.get('semester') || location.state?.semester;
+        const paramBatch =
+          filterContext?.academic_year_name || searchParams.get('batch') || location.state?.batch;
+        const paramSem =
+          filterContext?.semester || searchParams.get('semester') || location.state?.semester;
 
         if (deduped.length > 0) {
+          const ctxMatch = filterContext
+            ? deduped.find(
+                (c) =>
+                  (!paramBatch || c.batch_name === paramBatch) &&
+                  (!paramSem || String(c.sem_number) === String(paramSem))
+              ) ||
+              deduped.find((c) => paramBatch && c.batch_name === paramBatch)
+            : null;
           const exactMatch =
+            ctxMatch ||
             deduped.find((c) => String(c.id) === String(selectedClassId)) ||
             (paramBatch && paramSem
               ? deduped.find(
@@ -154,6 +172,21 @@ export default function HodStudentDisciplinary() {
       isMounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!filterContext || cohorts.length === 0) return;
+    const ctxBatch = filterContext.academic_year_name;
+    const ctxSem = filterContext.semester ? String(filterContext.semester) : '';
+    const match =
+      cohorts.find(
+        (c) =>
+          (!ctxBatch || c.batch_name === ctxBatch) &&
+          (!ctxSem || String(c.sem_number) === ctxSem)
+      ) || cohorts.find((c) => ctxBatch && c.batch_name === ctxBatch);
+    if (match && String(match.id) !== String(selectedClassId)) {
+      setSelectedClassId(String(match.id));
+    }
+  }, [cohorts, filterContext?.academic_year_name, filterContext?.semester]);
 
   const activeCohort = useMemo(() => {
     return cohorts.find((c) => String(c.id) === String(selectedClassId)) || cohorts[0] || null;
@@ -452,70 +485,78 @@ export default function HodStudentDisciplinary() {
   };
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col gap-4 pb-12 px-3 sm:px-0 font-sans text-slate-800">
-      <div className="flex items-center justify-between">
-        <button
-          onClick={() => navigate('/hod/students')}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" /> Back to Students
-        </button>
-      </div>
-
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
-            Disciplinary
-          </h1>
-          <p className="text-xs text-slate-400 font-medium mt-0.5">
-            Manage student conduct records, follow-ups and documented resolutions.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+    <div className={`w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col font-sans text-slate-800 ${isEmbeddedReadOnly ? 'gap-3 pb-4 px-0' : 'gap-4 pb-12 px-3 sm:px-0'}`}>
+      {!isEmbeddedReadOnly && (
+        <div className="flex items-center justify-between">
           <button
-            type="button"
-            onClick={handleExportCSV}
-            disabled={filteredRecords.length === 0}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer disabled:opacity-50"
+            onClick={() => navigate('/hod/students')}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5 text-slate-500" /> Export
-          </button>
-
-          <button
-            type="button"
-            disabled={students.length === 0}
-            onClick={() => setIsAddModalOpen(true)}
-            className="flex items-center gap-1.5 px-4 py-2 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
-          >
-            <Plus className="w-3.5 h-3.5" /> Add record
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Students
           </button>
         </div>
-      </div>
+      )}
+
+      {!isEmbeddedReadOnly && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+              Disciplinary
+            </h1>
+            <p className="text-xs text-slate-400 font-medium mt-0.5">
+              Manage student conduct records, follow-ups and documented resolutions.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportCSV}
+              disabled={filteredRecords.length === 0}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-500" /> Export
+            </button>
+
+            {!isReadOnlyMode && (
+              <button
+                type="button"
+                disabled={students.length === 0}
+                onClick={() => setIsAddModalOpen(true)}
+                className="flex items-center gap-1.5 px-4 py-2 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add record
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Sub-Navigation Tabs */}
-      <div className="border-b border-slate-200/80 pt-1">
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-          {SUB_NAV_TABS.map((tab) => {
-            const isActive = tab.label === 'Disciplinary';
-            return (
-              <button
-                key={tab.label}
-                onClick={() => {
-                  if (tab.label !== 'Disciplinary') navigateWithContext(tab.path);
-                }}
-                className={`px-4 py-2 text-xs font-bold transition-all whitespace-nowrap cursor-pointer rounded-t-xl ${
-                  isActive
-                    ? 'bg-teal-50/70 text-teal-800 border-b-2 border-teal-700 font-extrabold'
-                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+      {!isEmbeddedReadOnly && (
+        <div className="border-b border-slate-200/80 pt-1">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {SUB_NAV_TABS.map((tab) => {
+              const isActive = tab.label === 'Disciplinary';
+              return (
+                <button
+                  key={tab.label}
+                  onClick={() => {
+                    if (tab.label !== 'Disciplinary') navigateWithContext(tab.path);
+                  }}
+                  className={`px-4 py-2 text-xs font-bold transition-all whitespace-nowrap cursor-pointer rounded-t-xl ${
+                    isActive
+                      ? 'bg-teal-50/70 text-teal-800 border-b-2 border-teal-700 font-extrabold'
+                      : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {actionMsg && (
         <div className="p-3.5 rounded-xl text-xs font-bold flex items-center gap-2 bg-emerald-50 text-emerald-800 border border-emerald-200 animate-fadeIn">
@@ -564,7 +605,7 @@ export default function HodStudentDisciplinary() {
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+        <div className={`grid grid-cols-1 sm:grid-cols-2 ${isEmbeddedReadOnly ? 'lg:grid-cols-4' : 'lg:grid-cols-5'} gap-2.5`}>
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-2.5" />
             <input
@@ -579,26 +620,28 @@ export default function HodStudentDisciplinary() {
             />
           </div>
 
-          <div>
-            <select
-              value={selectedClassId}
-              onChange={(e) => {
-                setSelectedClassId(e.target.value);
-                setCurrentPage(1);
-              }}
-              className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
-            >
-              {cohorts.length === 0 ? (
-                <option value="">No Active Batches</option>
-              ) : (
-                cohorts.map((cls) => (
-                  <option key={`${cls.id}-${cls.sem_number}`} value={cls.id}>
-                    {cls.display_label}
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
+          {!isEmbeddedReadOnly && (
+            <div>
+              <select
+                value={selectedClassId}
+                onChange={(e) => {
+                  setSelectedClassId(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
+              >
+                {cohorts.length === 0 ? (
+                  <option value="">No Active Batches</option>
+                ) : (
+                  cohorts.map((cls) => (
+                    <option key={`${cls.id}-${cls.sem_number}`} value={cls.id}>
+                      {cls.display_label}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          )}
 
           <div>
             <select
@@ -855,15 +898,17 @@ export default function HodStudentDisciplinary() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2 pt-3 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={handleOpenEdit}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
-              >
-                <Edit3 className="w-3.5 h-3.5 text-slate-500" /> Edit record
-              </button>
-            </div>
+            {!isReadOnlyMode && (
+              <div className="flex items-center gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={handleOpenEdit}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-slate-500" /> Edit record
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

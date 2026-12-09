@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
-  GraduationCap,
   Lock,
   Mail,
   ArrowRight,
@@ -13,6 +12,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { subjectTeacherService } from '../api/subjectTeacher';
+import chmmCampusBg from '../img/chmm.png';
+import chmmLogo from '../img/logos.png';
 
 export default function Login() {
   const navigate = useNavigate();
@@ -35,7 +36,6 @@ export default function Login() {
       setErrorMsg(null);
       setAccountStatusError(null);
 
-      // Reset prior session role confirmation and mode on every fresh login
       sessionStorage.removeItem('role_choice_confirmed');
       localStorage.removeItem('teacher_active_mode');
       localStorage.removeItem('hod_active_mode');
@@ -74,6 +74,9 @@ export default function Login() {
           break;
         case 'STUDENT':
           navigate('/student/dashboard', { replace: true });
+          break;
+        case 'PARENT':
+          navigate('/parent/dashboard', { replace: true });
           break;
         case 'ADMIN':
           navigate('/admin/portal', { replace: true });
@@ -128,90 +131,80 @@ export default function Login() {
   };
 
   return (
-    /* Outer: exact viewport, no scroll on desktop; stack on mobile */
-    <div className="flex flex-col lg:flex-row lg:h-screen lg:overflow-hidden min-h-screen bg-[#F8FAF9] selection:bg-[#0D5C46] selection:text-white">
-      {/* ── LEFT PANEL: Campus photo with subtle gradient overlay ── */}
-      <div
-        className="relative lg:w-1/2 lg:h-full overflow-hidden
-                      /* Mobile: compact banner */
-                      h-36 sm:h-44 lg:h-auto flex-shrink-0"
-      >
-        {/* Campus photo — always crisp & visible */}
+    <div className="flex flex-col lg:flex-row lg:h-screen lg:overflow-hidden min-h-screen w-full overflow-x-hidden bg-[#F8FAF9] selection:bg-[#0D5C46] selection:text-white">
+      {/* ── LEFT / TOP CAMPUS HERO PANEL ── */}
+      <div className="relative lg:w-1/2 lg:h-full min-h-[290px] sm:min-h-[330px] lg:min-h-0 flex-shrink-0 overflow-hidden">
         <img
-          src="/chmm_campus.jpg"
+          src={chmmCampusBg}
           alt="CHMM College Campus"
           className="absolute inset-0 w-full h-full object-cover object-center"
         />
 
-        {/* Subtle overlay: only darkens bottom/edges; keeps building visible in the middle */}
-        <div className="absolute inset-0 bg-gradient-to-t from-[#06372f]/90 via-[#06372f]/40 to-black/25" />
+        <div className="absolute inset-0 bg-gradient-to-b from-[#052e27]/65 via-[#06372f]/50 to-[#04241e]/90 lg:bg-gradient-to-t lg:from-[#04241e]/90 lg:via-[#06372f]/45 lg:to-black/25" />
 
-        {/* Panel content — hidden on the mobile banner strip (too small) */}
-        <div className="hidden lg:flex relative z-10 h-full flex-col justify-between p-10 xl:p-14 text-white">
-          {/* Top: Logo badge */}
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-md border border-white/25 flex items-center justify-center shadow-lg">
-              <GraduationCap className="w-5 h-5 stroke-[2.2]" />
+        <div className="relative z-10 h-full flex flex-col justify-between p-5 sm:p-7 lg:p-10 xl:p-12 text-white">
+          {/* Top Brand Header */}
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white/95 p-1 flex items-center justify-center overflow-hidden shadow-sm shrink-0">
+              <img
+                src={chmmLogo}
+                alt="CHMM College Logo"
+                className="w-full h-full object-contain"
+              />
             </div>
             <div>
-              <h2 className="text-lg font-bold tracking-tight leading-none">CHMM College</h2>
-              <p className="text-[11px] text-emerald-200/90 font-medium mt-0.5">
+              <p className="text-sm sm:text-base font-bold tracking-tight leading-none text-white">
+                CHMM College
+              </p>
+              <p className="text-[11px] sm:text-xs text-emerald-100/85 font-medium mt-0.5 leading-none">
                 Academic administration
               </p>
             </div>
           </div>
 
-          {/* Bottom: single headline + tagline */}
-          <div className="space-y-3">
-            <span className="inline-block px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-200 bg-white/10 rounded-full border border-white/15">
+          {/* Hero Block: slightly shifted toward side on mobile/tablet, aligned cleanly on desktop */}
+          <div className="space-y-2 max-w-md pl-3 sm:pl-5 lg:pl-0 pt-6 lg:pt-0">
+            <span className="inline-block px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-100 bg-black/30 backdrop-blur-sm rounded-md border border-white/15">
               ACADEMIC PORTAL
             </span>
-            <h1 className="text-3xl xl:text-4xl font-black leading-[1.15] tracking-tight">
-              Together, for
-              <br />a brighter future.
+
+            <h1 className="text-3xl sm:text-4xl xl:text-[42px] font-extrabold leading-[1.12] tracking-tight text-white">
+              Welcome Back!
             </h1>
-            <p className="text-xs text-emerald-100/80 leading-relaxed max-w-xs">
-              A closer connection to academic excellence — follow progress, celebrate milestones, and
-              stay aligned with mentorship.
+
+            <h3 className="text-lg sm:text-xl font-bold text-emerald-100/95 tracking-tight">
+              Access. Manage. Grow.
+            </h3>
+
+            <p className="text-xs sm:text-sm text-emerald-50/85 leading-relaxed max-w-sm">
+              Connecting learning, people and campus administration through one unified platform.
             </p>
-            <div className="pt-4 border-t border-white/20">
-              <p className="text-[11px] text-emerald-200/70 font-medium">
-                Connected families. Confident learners.
+
+            <div className="hidden lg:block pt-4 border-t border-white/20">
+              <p className="text-[11px] text-emerald-100/75 font-medium">
+                Academic Excellence. Seamless Collaboration. Connected Campus.
               </p>
             </div>
           </div>
-        </div>
-
-        {/* Mobile mini-logo shown on the banner */}
-        <div className="lg:hidden absolute bottom-3 left-4 flex items-center gap-2 z-10">
-          <div className="w-7 h-7 rounded-xl bg-white/20 backdrop-blur border border-white/25 flex items-center justify-center">
-            <GraduationCap className="w-4 h-4 text-white stroke-[2.2]" />
-          </div>
-          <span className="text-sm font-bold text-white drop-shadow">CHMM College</span>
         </div>
       </div>
 
-      {/* ── RIGHT PANEL: Login form — scrollable if needed, but fits on desktop ── */}
-      <div className="flex-1 lg:h-full lg:overflow-y-auto flex flex-col bg-[#F8FAF9]">
-        {/* Vertically centered form wrapper */}
-        <div className="flex-1 flex flex-col justify-center px-6 sm:px-10 lg:px-14 xl:px-20 py-8 lg:py-6">
+      {/* ── RIGHT / BOTTOM SIGN-IN FORM PANEL ── */}
+      <div className="flex-1 w-full lg:h-full lg:overflow-y-auto flex flex-col justify-between bg-[#F8FAF9]">
+        <div className="flex-1 flex flex-col justify-center px-6 sm:px-10 lg:px-14 xl:px-20 py-7 lg:py-6">
           <div className="w-full max-w-sm mx-auto space-y-5">
-            {/* Heading */}
-            <div>
-              <span className="text-[10px] font-bold text-[#0D5C46] tracking-widest uppercase">
+            <div className="text-center">
+              <span className="text-[10px] font-bold text-[#0D5C46] tracking-widest uppercase block">
                 WELCOME TO CHMM
               </span>
-              <h2 className="text-2xl font-extrabold text-slate-900 tracking-tight mt-1 leading-tight">
-                Your child&apos;s journey.
-                <br />
-                All in one place.
+              <h2 className="text-3xl font-extrabold text-slate-900 tracking-tight mt-1">
+                Sign-in
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                Sign in to your account to stay connected.
+                Enter your credentials to continue
               </p>
             </div>
 
-            {/* Status / error banners */}
             {accountStatusError ? (
               <div
                 className={`p-3 rounded-xl border text-xs space-y-1 ${
@@ -237,12 +230,10 @@ export default function Login() {
               </div>
             ) : null}
 
-            {/* Form */}
-            <form onSubmit={handleSubmit} className="space-y-3">
-              {/* Email / username */}
+            <form onSubmit={handleSubmit} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Email, phone number, or username
+                  Email or username
                 </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -256,12 +247,11 @@ export default function Login() {
                     placeholder="name@chmm.edu, phone number, or username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-[#0D5C46] focus:ring-2 focus:ring-[#0D5C46]/10 transition shadow-sm"
+                    className="w-full pl-9 pr-3 py-2.5 bg-[#EEF3F7] border border-slate-200/80 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-[#0D5C46] focus:bg-white focus:ring-2 focus:ring-[#0D5C46]/10 transition"
                   />
                 </div>
               </div>
 
-              {/* Password */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Password
@@ -275,12 +265,12 @@ export default function Login() {
                     placeholder="••••••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full pl-9 pr-9 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-[#0D5C46] focus:ring-2 focus:ring-[#0D5C46]/10 transition shadow-sm"
+                    className="w-full pl-9 pr-9 py-2.5 bg-[#EEF3F7] border border-slate-200/80 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-[#0D5C46] focus:bg-white focus:ring-2 focus:ring-[#0D5C46]/10 transition"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-2 text-slate-400 hover:text-slate-600 transition"
+                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 transition"
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
                   >
                     {showPassword ? (
@@ -292,8 +282,7 @@ export default function Login() {
                 </div>
               </div>
 
-              {/* Remember me + Forgot */}
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex items-center justify-between text-xs pt-0.5">
                 <label className="flex items-center gap-1.5 cursor-pointer text-slate-600 select-none">
                   <input
                     type="checkbox"
@@ -311,11 +300,10 @@ export default function Login() {
                 </Link>
               </div>
 
-              {/* Submit */}
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-2.5 px-4 bg-[#0D5C46] hover:bg-[#0A4A38] text-white rounded-xl text-sm font-bold shadow-md shadow-[#0D5C46]/20 flex items-center justify-center gap-2 transition disabled:opacity-50"
+                className="w-full py-2.5 px-4 bg-[#0D5C46] hover:bg-[#0A4A38] text-white rounded-full text-sm font-bold shadow-md shadow-[#0D5C46]/20 flex items-center justify-center gap-2 transition disabled:opacity-50"
               >
                 {loading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -327,13 +315,12 @@ export default function Login() {
               </button>
             </form>
 
-            {/* Links */}
-            <div className="space-y-1.5 text-center text-xs">
+            <div className="space-y-1.5 text-center text-xs pt-1">
               <p className="text-slate-500">
                 Having trouble signing in?{' '}
                 <a
                   href="mailto:support@chmm.edu"
-                  className="font-semibold text-[#0D5C46] hover:underline"
+                  className="font-semibold text-slate-800 hover:underline"
                 >
                   Contact support
                 </a>
@@ -346,7 +333,6 @@ export default function Login() {
               </p>
             </div>
 
-            {/* Security notice */}
             <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
               <Lock className="w-3 h-3 shrink-0" />
               <span>Your academic information, kept secure.</span>
@@ -354,8 +340,7 @@ export default function Login() {
           </div>
         </div>
 
-        {/* Footer — pinned at the bottom of the right column */}
-        <div className="px-6 sm:px-10 lg:px-14 xl:px-20 py-4 border-t border-slate-200/60 flex flex-col sm:flex-row items-center justify-between text-[11px] text-slate-400 gap-1 flex-shrink-0">
+        <footer className="px-6 sm:px-10 lg:px-14 xl:px-20 py-4 border-t border-slate-200/60 flex flex-col sm:flex-row items-center justify-between text-[11px] text-slate-400 gap-1 flex-shrink-0">
           <span>© 2026 CHMM College. All rights reserved.</span>
           <div className="flex items-center gap-4">
             <Link to="#" className="hover:underline">
@@ -365,7 +350,7 @@ export default function Login() {
               Terms of service
             </Link>
           </div>
-        </div>
+        </footer>
       </div>
     </div>
   );

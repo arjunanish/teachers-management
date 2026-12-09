@@ -274,9 +274,10 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 raise PermissionDenied("This teaching assignment is currently inactive.")
             if not _is_assignment_attendance_open(assignment):
                 raise PermissionDenied("Attendance is currently disabled for this subject or semester.")
+        elif user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot mark subject lecture attendance.")
         elif user.role not in [
             CustomUser.Role.ADMIN,
-            CustomUser.Role.PRINCIPAL,
             CustomUser.Role.HOD
         ]:
             raise PermissionDenied("Only an authorized subject teacher or administrator can mark attendance.")
@@ -312,7 +313,10 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         instance = self.get_object()
         user = self.request.user
 
-        is_privileged = user.role in [CustomUser.Role.ADMIN, CustomUser.Role.HOD, CustomUser.Role.PRINCIPAL]
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot edit attendance sessions.")
+
+        is_privileged = user.role in [CustomUser.Role.ADMIN, CustomUser.Role.HOD]
 
         if user.role == CustomUser.Role.HOD:
             from common.utils import get_hod_managed_department_ids
@@ -373,11 +377,16 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             except Exception:
                 pass
 
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot delete attendance sessions.")
+        if user.role not in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]:
+            raise PermissionDenied("Only HOD or Admin can delete attendance sessions.")
+
     @action(detail=True, methods=['patch', 'post'], permission_classes=[IsAuthenticated])
     def lock(self, request, pk=None):
         user = request.user
-        if user.role not in [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
-            raise PermissionDenied("Only HOD, Principal, or Admin can lock attendance sessions.")
+        if user.role not in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]:
+            raise PermissionDenied("Only HOD or Admin can lock attendance sessions.")
 
         session = self.get_object()
         if user.role == CustomUser.Role.HOD:
@@ -608,7 +617,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
         sessions = qs.order_by('-session_date', '-period_number', '-id')[:60]
         now = timezone.now()
-        is_privileged = user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
+        is_privileged = user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]
+        is_principal = user.role == CustomUser.Role.PRINCIPAL
 
         results = []
         for s in sessions:
@@ -674,11 +684,11 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 "class_name": str(s.academic_class or (s.assignment.academic_class if s.assignment else "—")),
                 "assigned_teacher_name": assigned_teacher_name,
                 "is_own_assignment": is_owner,
-                "is_read_only": not (can_edit if not is_privileged else True),
+                "is_read_only": True if is_principal else (not (can_edit if not is_privileged else True)),
                 "is_locked": is_locked_effective,
                 "db_is_locked": s.is_locked,
                 "expired_24h": expired_24h,
-                "can_edit": can_edit if not is_privileged else True,
+                "can_edit": False if is_principal else (can_edit if not is_privileged else True),
                 "can_unlock": is_privileged,
                 "is_substitution": is_sub,
                 "substitute_teacher_name": substitute_teacher_name,
@@ -852,10 +862,13 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
         now = timezone.now()
         today_local = timezone.localdate()
-        is_privileged = user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
+        is_privileged = user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]
+        is_principal = user.role == CustomUser.Role.PRINCIPAL
         blocked_by_leave = False
         blocked_reason = ""
-        if is_privileged:
+        if is_principal:
+            can_edit = False
+        elif is_privileged:
             can_edit = bool(target_date <= today_local)
         else:
             can_edit = bool(target_date == today_local)
@@ -948,7 +961,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             s_pres = s_recs.filter(status__in=['PRESENT', 'LATE']).count()
             s_late = s_recs.filter(status='LATE').count()
             s_abs = s_recs.filter(status='ABSENT').count()
-            s_can_edit = (not s.is_locked) and (now <= s.created_at + timedelta(hours=24))
+            s_can_edit = False if is_principal else ((not s.is_locked) and (now <= s.created_at + timedelta(hours=24)))
             date_wise_history.append({
                 'session_id': s.id,
                 'date': s.session_date.isoformat(),
@@ -1007,7 +1020,9 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='class-mark', permission_classes=[IsAuthenticated])
     def class_mark(self, request):
         user = request.user
-        if user.role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot mark class attendance.")
+        if user.role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN]:
             raise PermissionDenied("Only authorized faculty and administrators can mark class attendance.")
         data = request.data
         session_date_str = data.get('session_date')
@@ -1286,7 +1301,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
         if is_ct_scope and ct_class:
             from students.views.class_teacher_views import get_batch_enabled_semesters
-            batch_sems = get_batch_enabled_semesters(ct_class)
+            batch_sems = get_batch_enabled_semesters(ct_class, role_key='CLASS_TEACHER')
             for s in batch_sems:
                 yr_for_s = (int(s) - 1) // 2 + 1
                 cls_for_s = next((c for c in ct_batch_classes if c.year_number == yr_for_s), ct_class)
@@ -1768,7 +1783,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         else:
             can_edit_window, is_locked, expired_24h, lock_deadline = True, False, False, None
 
-        is_privileged = user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
+        is_privileged = user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]
+        is_principal = user.role == CustomUser.Role.PRINCIPAL
         is_owner_or_sub = (
             user.role != CustomUser.Role.TEACHER
             or bool(assignment.teacher and assignment.teacher.user_id == user.id)
@@ -1787,7 +1803,9 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             and now <= session_obj.unlocked_at + timedelta(hours=24)
         )
         teacher_date_allowed = (target_date == today_local) or unlocked_past_edit
-        if is_privileged:
+        if is_principal:
+            can_edit = False
+        elif is_privileged:
             can_edit = bool(target_date <= today_local)
         else:
             can_edit = bool(
@@ -1835,6 +1853,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             "db_is_locked": bool(session_obj.is_locked) if session_obj else False,
             "expired_24h": expired_24h,
             "can_edit": can_edit,
+            "can_unlock": is_privileged,
+            "is_read_only": not can_edit,
             "is_attendance_enabled": is_open,
             "is_active_semester": is_active_sem,
             "is_own_assignment": is_owner_or_sub,
@@ -1868,8 +1888,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='unlock', permission_classes=[IsAuthenticated])
     def unlock_session(self, request, pk=None):
         user = request.user
-        if user.role not in [CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
-            raise PermissionDenied("Only HOD, Principal, or Admin can unlock attendance sessions.")
+        if user.role not in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]:
+            raise PermissionDenied("Only HOD or Admin can unlock attendance sessions.")
 
         session = self.get_object()
         if user.role == CustomUser.Role.HOD:
@@ -2306,7 +2326,9 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             "scheduled_periods": timetable_info.get('scheduled_periods', []),
             "available_periods": available_periods,
             "marked_status_label": m_label,
-            "can_edit": target_date <= timezone.localdate(),
+            "can_edit": False if user.role == CustomUser.Role.PRINCIPAL else (target_date <= timezone.localdate()),
+            "can_unlock": user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN],
+            "is_read_only": user.role == CustomUser.Role.PRINCIPAL,
             "sessions": filtered_sessions_list,
             "all_day_sessions": sessions_list,
             "recent_dates": recent_dates,
@@ -2539,6 +2561,9 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             period_cards.append({
                 "key": f"session-{sess.id}",
                 "session_id": sess.id,
+                "can_edit": user.role != CustomUser.Role.PRINCIPAL,
+                "can_unlock": user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN],
+                "is_read_only": user.role == CustomUser.Role.PRINCIPAL,
                 "period_number": sess.period_number,
                 "period_timing": resolve_period_timing(
                     sess.period_number,
@@ -2677,6 +2702,9 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         ]
 
         return Response({
+            "is_read_only": user.role == CustomUser.Role.PRINCIPAL,
+            "can_edit": user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN],
+            "can_unlock": user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN],
             "class_info": {
                 "id": target_class.id,
                 "name": str(target_class),

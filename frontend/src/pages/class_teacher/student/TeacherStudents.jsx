@@ -8,13 +8,13 @@ import TeacherInternalMarks from './TeacherInternalMarks';
 import TeacherResults from './TeacherResults';
 import TeacherDisciplinary from './TeacherDisciplinary';
 import TeacherNotes from './TeacherNotes';
+import TeacherProgressReport from './TeacherProgressReport';
 import TeacherFine from '../TeacherFine';
 import ImportPreviousSemesterButton from '../../../components/teacher/ImportPreviousSemesterButton';
 import {
   Users,
   Search,
   BookOpen,
-  Award,
   FileCheck,
   ShieldAlert,
   Receipt,
@@ -30,9 +30,9 @@ import {
   EyeOff,
   Lock,
   ExternalLink,
+  TrendingUp,
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
-import { hodService } from '../../../api/hodService';
 
 export default function TeacherStudents() {
   const navigate = useNavigate();
@@ -51,7 +51,7 @@ export default function TeacherStudents() {
   const [selectedStudentId, setSelectedStudentId] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Complete 4-Section Add Student Modal State
+  // Complete 4-Section Add Student Modal State (Includes Parent Portal Login Credentials)
   const initialAddForm = {
     full_name: '',
     admission_number: '',
@@ -73,6 +73,9 @@ export default function TeacherStudents() {
     guardian_relationship: 'Father',
     guardian_phone: '',
     guardian_email: '',
+    parent_username: '',
+    parent_password: '',
+    parent_confirm_password: '',
   };
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -81,6 +84,8 @@ export default function TeacherStudents() {
   const [formErrors, setFormErrors] = useState({});
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [showParentPassword, setShowParentPassword] = useState(false);
+  const [showParentConfirmPassword, setShowParentConfirmPassword] = useState(false);
   const [hubBanner, setHubBanner] = useState(null);
 
   // Computed Age from DOB
@@ -97,12 +102,16 @@ export default function TeacherStudents() {
     return age >= 0 ? age : null;
   }, [addFormData.date_of_birth]);
 
-  const fetchRosterAndGovernance = useCallback(async () => {
+  const fetchRosterAndGovernance = useCallback(async (semOverride = null) => {
     try {
       setLoading(true);
       setError(null);
 
-      const rosterRes = await teacherService.getClassRoster();
+      const params = {};
+      if (semOverride) {
+        params.semester = semOverride;
+      }
+      const rosterRes = await teacherService.getClassRoster(params);
       setData(rosterRes);
 
       const rawSems = Array.isArray(rosterRes?.enabled_semesters)
@@ -114,8 +123,18 @@ export default function TeacherStudents() {
         : [];
       const activeSems = rawSems.map(Number).filter(Boolean).sort((a, b) => a - b);
 
+      const popSems = Array.isArray(rosterRes?.populated_semesters)
+        ? rosterRes.populated_semesters.map(String)
+        : [];
+      if (popSems.length > 0) {
+        setImportedSemesters(new Set(popSems));
+      }
+
       setEnabledSemesters(activeSems);
       setSelectedSemester((prev) => {
+        if (semOverride && activeSems.includes(Number(semOverride))) {
+          return String(semOverride);
+        }
         if (prev && activeSems.includes(Number(prev))) return prev;
         if (rosterRes?.active_semester && activeSems.includes(Number(rosterRes.active_semester))) {
           return String(rosterRes.active_semester);
@@ -150,10 +169,15 @@ export default function TeacherStudents() {
     setViewMode('profile');
   };
 
-  // Import button is enabled ONLY when Admin enabled this semester and it hasn't been finalized yet
-  const isSelectedSemEnabledByAdmin =
-    selectedSemester && enabledSemesters.includes(Number(selectedSemester));
-  const isCurrentSemAlreadyImported = importedSemesters.has(String(selectedSemester));
+  const resetAddModalState = () => {
+    setIsAddModalOpen(false);
+    setAddFormData(initialAddForm);
+    setFormErrors({});
+    setShowPassword(false);
+    setShowConfirmPassword(false);
+    setShowParentPassword(false);
+    setShowParentConfirmPassword(false);
+  };
 
   const handleAddStudentSubmit = async (e) => {
     e.preventDefault();
@@ -166,14 +190,41 @@ export default function TeacherStudents() {
     if (addFormData.password !== addFormData.confirm_password) {
       clientErrors.confirm_password = ['Password and Confirm Password do not match.'];
     }
+
+    const hasAnyParentCredential = Boolean(
+      addFormData.parent_username.trim() ||
+        addFormData.parent_password ||
+        addFormData.parent_confirm_password
+    );
+    if (hasAnyParentCredential) {
+      if (!addFormData.parent_password || addFormData.parent_password.length < 6) {
+        clientErrors.parent_password = ['Parent password must be at least 6 characters long.'];
+      }
+      if (addFormData.parent_password !== addFormData.parent_confirm_password) {
+        clientErrors.parent_confirm_password = [
+          'Parent password and Confirm Parent Password do not match.',
+        ];
+      }
+    }
+
     if (Object.keys(clientErrors).length > 0) {
       setFormErrors(clientErrors);
       return;
     }
 
+    const normalizedGuardianEmail = addFormData.guardian_email.trim().toLowerCase();
+    const normalizedGuardianPhone = addFormData.guardian_phone.trim();
+    const resolvedParentUsername =
+      addFormData.parent_username.trim() ||
+      normalizedGuardianEmail ||
+      normalizedGuardianPhone ||
+      null;
+
     setIsSubmittingAdd(true);
     try {
       const res = await teacherService.addStudent({
+        academic_class_id: data?.class_id || data?.id || undefined,
+        semester: activeSemProp || undefined,
         full_name: addFormData.full_name.trim(),
         admission_number: addFormData.admission_number.trim(),
         register_number: addFormData.register_number.trim() || null,
@@ -196,14 +247,19 @@ export default function TeacherStudents() {
           addFormData.mother_name
         ).trim(),
         guardian_relationship: addFormData.guardian_relationship,
-        guardian_phone: addFormData.guardian_phone.trim(),
-        guardian_email: addFormData.guardian_email.trim().toLowerCase(),
+        guardian_phone: normalizedGuardianPhone,
+        guardian_email: normalizedGuardianEmail,
+        parent_username: resolvedParentUsername,
+        parent_password: addFormData.parent_password || null,
+        parent_confirm_password: addFormData.parent_confirm_password || null,
       });
 
-      setIsAddModalOpen(false);
-      setAddFormData(initialAddForm);
-      setShowPassword(false);
-      setShowConfirmPassword(false);
+      resetAddModalState();
+
+      const parentLoginInfo =
+        resolvedParentUsername && addFormData.parent_password
+          ? ` Parent login username: ${resolvedParentUsername}.`
+          : '';
 
       setHubBanner({
         type: 'success',
@@ -212,11 +268,11 @@ export default function TeacherStudents() {
           res.detail ||
           `Student ${res.full_name || ''} registered and activated! Login username is ${addFormData.email
             .trim()
-            .toLowerCase()}.`,
+            .toLowerCase()}.${parentLoginInfo}`,
       });
       setTimeout(() => setHubBanner(null), 7000);
 
-      await fetchRosterAndGovernance();
+      await fetchRosterAndGovernance(activeSemProp);
     } catch (err) {
       console.error('Error adding student:', err);
       if (err.response?.data?.errors) {
@@ -269,9 +325,6 @@ export default function TeacherStudents() {
     (data?.active_semester ? String(data.active_semester) : '') ||
     (enabledSemesters.length > 0 ? String(enabledSemesters[enabledSemesters.length - 1]) : '');
 
-  // ==============================================================
-  // MODULAR SUB-VIEW RENDERING
-  // ==============================================================
   if (viewMode === 'profile' && selectedStudentId) {
     return (
       <StudentProfileDetail
@@ -292,8 +345,6 @@ export default function TeacherStudents() {
       />
     );
   }
-
-  
 
   if (viewMode === 'internals') {
     return (
@@ -331,14 +382,19 @@ export default function TeacherStudents() {
     return (
       <StudentDirectory
         data={data}
+        initialSemester={activeSemProp}
         onBack={() => {
           setViewMode('hub');
-          fetchRosterAndGovernance();
+          fetchRosterAndGovernance(activeSemProp);
         }}
         onSelectStudent={(id) => handleOpenProfile(id, 'directory')}
         onOpenProfile={(id) => handleOpenProfile(id, 'directory')}
       />
     );
+  }
+
+  if (viewMode === 'progress-report') {
+    return <TeacherProgressReport onBack={() => setViewMode('hub')} />;
   }
 
   if (viewMode === 'fine') {
@@ -376,6 +432,11 @@ export default function TeacherStudents() {
     addFormData.confirm_password.length > 0 &&
     addFormData.password === addFormData.confirm_password;
 
+  const parentPasswordsMatch =
+    addFormData.parent_password.length > 0 &&
+    addFormData.parent_confirm_password.length > 0 &&
+    addFormData.parent_password === addFormData.parent_confirm_password;
+
   const hubCards = [
     {
       key: 'directory',
@@ -397,7 +458,6 @@ export default function TeacherStudents() {
       badgeStyle: 'text-indigo-600 bg-indigo-50',
       hoverBtn: 'hover:bg-indigo-50 hover:text-indigo-800',
     },
-   
     {
       key: 'internals',
       title: 'Internal Marks',
@@ -407,6 +467,16 @@ export default function TeacherStudents() {
       iconBg: 'bg-teal-50 text-teal-600',
       badgeStyle: 'text-teal-700 bg-teal-50',
       hoverBtn: 'hover:bg-teal-50 hover:text-teal-800',
+    },
+    {
+      key: 'progress-report',
+      title: 'Progress Report',
+      desc: 'Timetable-style square boxes of reached semester internal marks per student.',
+      badge: `Sem ${activeSemProp}`,
+      icon: TrendingUp,
+      iconBg: 'bg-emerald-50 text-[#085447]',
+      badgeStyle: 'text-[#085447] bg-emerald-50',
+      hoverBtn: 'hover:bg-emerald-50 hover:text-emerald-800',
     },
     {
       key: 'results',
@@ -466,9 +536,6 @@ export default function TeacherStudents() {
     return !q || c.title.toLowerCase().includes(q) || c.desc.toLowerCase().includes(q);
   });
 
-  // ==============================================================
-  // LEVEL 1: STUDENTS HUB (CONTROLS ABOVE THE 8 CARDS)
-  // ==============================================================
   return (
     <div className="w-full max-w-[1500px] mx-auto space-y-6 pb-12 px-3 sm:px-0 font-sans animate-fadeIn">
       {/* Header Row with Import Previous Semester + Add Student right above the cards */}
@@ -489,11 +556,18 @@ export default function TeacherStudents() {
           <ImportPreviousSemesterButton
             targetClassId={data?.class_id || data?.id}
             targetSemester={activeSemProp}
-            disabled={!isSelectedSemEnabledByAdmin}
-            isAlreadyImported={isCurrentSemAlreadyImported}
-            onImportSuccess={async () => {
-              setImportedSemesters((prev) => new Set([...prev, String(activeSemProp)]));
-              await fetchRosterAndGovernance();
+            pendingSemesters={data?.pending_import_semesters || []}
+            onImportSuccess={async (resData) => {
+              const importedList = Array.isArray(resData?.imported_semesters)
+                ? resData.imported_semesters
+                : [activeSemProp].filter(Boolean);
+              setImportedSemesters((prev) => new Set([...prev, ...importedList.map(String)]));
+              const nextSem = importedList[importedList.length - 1] || activeSemProp;
+              if (resData?.message) {
+                setHubBanner({ type: 'success', text: resData.message });
+                setTimeout(() => setHubBanner(null), 7000);
+              }
+              await fetchRosterAndGovernance(nextSem);
             }}
             onRequestAddStudent={() => {
               setFormErrors({});
@@ -559,7 +633,11 @@ export default function TeacherStudents() {
           <span className="text-[11px] font-bold text-teal-800">Active Semester:</span>
           <select
             value={activeSemProp}
-            onChange={(e) => setSelectedSemester(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setSelectedSemester(val);
+              fetchRosterAndGovernance(val);
+            }}
             className="bg-transparent text-xs font-bold text-[#085447] outline-none cursor-pointer"
           >
             {enabledSemesters.length === 0 ? (
@@ -579,7 +657,7 @@ export default function TeacherStudents() {
         </div>
       </div>
 
-      {/* THE 8 HUB CARDS GRID */}
+      {/* THE HUB CARDS GRID */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {visibleCards.map((card) => {
           const IconComponent = card.icon;
@@ -633,7 +711,7 @@ export default function TeacherStudents() {
               </div>
               <button
                 type="button"
-                onClick={() => setIsAddModalOpen(false)}
+                onClick={resetAddModalState}
                 className="p-1.5 hover:bg-slate-200 rounded-full text-slate-400 hover:text-slate-700 transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -650,13 +728,13 @@ export default function TeacherStudents() {
                 </div>
               )}
 
-              {/* Section 1: Portal Login Credentials (Email = Username + Password) */}
+              {/* Section 1: Student Portal Login Credentials */}
               <div className="bg-teal-50/40 p-4 rounded-2xl border border-teal-200/70 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Lock className="w-3.5 h-3.5 text-teal-800" />
                     <h4 className="text-xs font-bold text-teal-900 uppercase tracking-wider">
-                      Portal Login Credentials
+                      Student Portal Login Credentials
                     </h4>
                   </div>
                   <span className="text-[10px] font-bold text-teal-800 bg-white px-2 py-0.5 rounded-md border border-teal-200">
@@ -997,14 +1075,20 @@ export default function TeacherStudents() {
                 </div>
               </div>
 
-              {/* Section 4: Parent / Guardian Details */}
-              <div className="pt-2 border-t border-slate-100">
-                <div className="flex items-center gap-2 mb-2 pb-1 border-b border-slate-100">
-                  <span className="w-2 h-2 rounded-full bg-teal-800"></span>
-                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                    Parent / Guardian Details
-                  </h4>
+              {/* Section 4: Parent / Guardian Details & Parent Portal Login */}
+              <div className="pt-2 border-t border-slate-100 space-y-3.5">
+                <div className="flex items-center justify-between pb-1 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-teal-800"></span>
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                      Parent / Guardian Details &amp; Portal Login
+                    </h4>
+                  </div>
+                  <span className="text-[10px] font-semibold text-slate-500">
+                    Username can be email, phone, or custom ID
+                  </span>
                 </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
                   <div>
                     <label className="block text-slate-700 font-semibold mb-1">
@@ -1079,6 +1163,11 @@ export default function TeacherStudents() {
                       }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
                     />
+                    {formErrors?.guardian_phone && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">
+                        {formErrors.guardian_phone.join(' ')}
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -1094,6 +1183,130 @@ export default function TeacherStudents() {
                       }
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
                     />
+                    {formErrors?.guardian_email && (
+                      <p className="text-[11px] text-rose-600 font-medium mt-1">
+                        {formErrors.guardian_email.join(' ')}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Parent Login Username, Password & Confirm Password */}
+                <div className="bg-emerald-50/50 p-3.5 rounded-2xl border border-emerald-200/70 space-y-3">
+                  <div className="flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-[#085447]" />
+                    <span className="text-[11px] font-bold text-[#085447] uppercase tracking-wider">
+                      Parent Portal Credentials
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                    <div>
+                      <label className="block text-slate-700 font-semibold mb-1">
+                        Parent Username
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Email, phone, or username"
+                        value={addFormData.parent_username}
+                        onChange={(e) =>
+                          setAddFormData({ ...addFormData, parent_username: e.target.value })
+                        }
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                      />
+                      {formErrors?.parent_username && (
+                        <p className="text-[11px] text-rose-600 font-medium mt-1">
+                          {formErrors.parent_username.join(' ')}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-semibold mb-1">
+                        Parent Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showParentPassword ? 'text' : 'password'}
+                          minLength={6}
+                          placeholder="Min 6 characters"
+                          value={addFormData.parent_password}
+                          onChange={(e) =>
+                            setAddFormData({ ...addFormData, parent_password: e.target.value })
+                          }
+                          className="w-full pl-3 pr-8 py-2 bg-white border border-slate-200 rounded-xl outline-none focus:border-teal-700 font-medium text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowParentPassword((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          {showParentPassword ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      {formErrors?.parent_password && (
+                        <p className="text-[11px] text-rose-600 font-medium mt-1">
+                          {formErrors.parent_password.join(' ')}
+                        </p>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-semibold mb-1">
+                        Confirm Parent Password
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showParentConfirmPassword ? 'text' : 'password'}
+                          minLength={6}
+                          placeholder="Re-enter parent password"
+                          value={addFormData.parent_confirm_password}
+                          onChange={(e) =>
+                            setAddFormData({
+                              ...addFormData,
+                              parent_confirm_password: e.target.value,
+                            })
+                          }
+                          className={`w-full pl-3 pr-8 py-2 bg-white border rounded-xl outline-none font-medium text-slate-900 ${
+                            addFormData.parent_confirm_password && !parentPasswordsMatch
+                              ? 'border-rose-400 focus:border-rose-500'
+                              : parentPasswordsMatch
+                              ? 'border-emerald-400 focus:border-emerald-600'
+                              : 'border-slate-200 focus:border-teal-700'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowParentConfirmPassword((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          {showParentConfirmPassword ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      {addFormData.parent_confirm_password && !parentPasswordsMatch && (
+                        <p className="text-[11px] text-rose-600 font-semibold mt-1">
+                          Passwords do not match
+                        </p>
+                      )}
+                      {parentPasswordsMatch && (
+                        <p className="text-[11px] text-emerald-700 font-semibold mt-1">
+                          Passwords match
+                        </p>
+                      )}
+                      {formErrors?.parent_confirm_password && (
+                        <p className="text-[11px] text-rose-600 font-medium mt-1">
+                          {formErrors.parent_confirm_password.join(' ')}
+                        </p>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1102,7 +1315,7 @@ export default function TeacherStudents() {
               <div className="p-4 bg-slate-50 -mx-6 -mb-6 mt-4 border-t border-slate-100 flex items-center justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setIsAddModalOpen(false)}
+                  onClick={resetAddModalState}
                   className="px-4 py-2 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
                 >
                   Cancel
@@ -1110,7 +1323,9 @@ export default function TeacherStudents() {
                 <button
                   type="submit"
                   disabled={
-                    isSubmittingAdd || (addFormData.confirm_password.length > 0 && !passwordsMatch)
+                    isSubmittingAdd ||
+                    (addFormData.confirm_password.length > 0 && !passwordsMatch) ||
+                    (addFormData.parent_confirm_password.length > 0 && !parentPasswordsMatch)
                   }
                   className="px-5 py-2 bg-teal-800 hover:bg-teal-900 disabled:opacity-50 text-white rounded-xl text-xs font-semibold shadow-sm transition flex items-center gap-1.5 cursor-pointer"
                 >

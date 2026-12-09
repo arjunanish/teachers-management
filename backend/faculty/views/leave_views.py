@@ -217,7 +217,68 @@ def _compute_period_duration_hours(period_obj):
     return round(diff / 60.0, 2) if diff > 0 else 1.0
 
 
-def compute_teacher_working_hours(teacher_profile, target_date=None):
+def _extract_academic_context_params(request):
+    if not request or not hasattr(request, "query_params"):
+        return None, None, None
+    ay_raw = str(request.query_params.get("academic_year_id") or "").strip()
+    yr_raw = str(request.query_params.get("year_number") or "").strip()
+    sem_raw = str(request.query_params.get("semester") or request.query_params.get("semester_number") or "").strip()
+    ay_id = int(ay_raw) if ay_raw.isdigit() else None
+    yr_num = int(yr_raw) if yr_raw.isdigit() else None
+    sem_num = int(sem_raw) if sem_raw.isdigit() else None
+    return ay_id, yr_num, sem_num
+
+
+def assignment_matches_academic_context(assignment, academic_year_id=None, year_number=None, semester=None):
+    if not any([academic_year_id, year_number, semester]):
+        return True
+    ac = getattr(assignment, "academic_class", None)
+    if academic_year_id and (not ac or ac.academic_year_id != int(academic_year_id)):
+        return False
+    if year_number and (not ac or ac.year_number != int(year_number)):
+        return False
+    if semester:
+        cbi = getattr(assignment, "course_basket_item", None)
+        sub = getattr(assignment, "subject", None)
+        sem_val = (
+            (cbi.course_basket.semester_number if cbi and getattr(cbi, "course_basket", None) else None)
+            or (getattr(sub, "semester_number", None) if sub else None)
+            or (ac.active_semester if ac else None)
+        )
+        if not sem_val or int(sem_val) != int(semester):
+            return False
+    return True
+
+
+def slot_matches_academic_context(slot, academic_year_id=None, year_number=None, semester=None):
+    if not any([academic_year_id, year_number, semester]):
+        return True
+    ta = getattr(slot, "teacher_assignment", None)
+    ac = getattr(slot, "academic_class", None) or (getattr(ta, "academic_class", None) if ta else None)
+    if academic_year_id and (not ac or ac.academic_year_id != int(academic_year_id)):
+        return False
+    if year_number and (not ac or ac.year_number != int(year_number)):
+        return False
+    if semester:
+        cbi = getattr(slot, "course_basket_item", None) or (getattr(ta, "course_basket_item", None) if ta else None)
+        sub = getattr(ta, "subject", None) if ta else None
+        sem_val = (
+            (cbi.course_basket.semester_number if cbi and getattr(cbi, "course_basket", None) else None)
+            or (getattr(sub, "semester_number", None) if sub else None)
+            or (ac.active_semester if ac else None)
+        )
+        if not sem_val or int(sem_val) != int(semester):
+            return False
+    return True
+
+
+def compute_teacher_working_hours(
+    teacher_profile,
+    target_date=None,
+    academic_year_id=None,
+    year_number=None,
+    semester=None,
+):
     """
     Computes base weekly scheduled hours/periods from active TimetableSlots
     (excluding substitutions) plus current-week (Mon-Sun) dynamic substitution
@@ -242,13 +303,24 @@ def compute_teacher_working_hours(teacher_profile, target_date=None):
             "week_end": week_end.isoformat(),
         }
 
-    regular_slots = list(
-        TimetableSlot.objects.filter(
+    regular_slots = [
+        sl
+        for sl in TimetableSlot.objects.filter(
             is_active=True,
             teacher_assignment__teacher=teacher_profile,
             teacher_assignment__is_active=True,
-        ).select_related("period", "academic_class")
-    )
+        ).select_related(
+            "period",
+            "academic_class",
+            "teacher_assignment__academic_class",
+            "teacher_assignment__subject",
+            "teacher_assignment__course_basket_item__course_basket",
+            "course_basket_item__course_basket",
+        )
+        if slot_matches_academic_context(
+            sl, academic_year_id=academic_year_id, year_number=year_number, semester=semester
+        )
+    ]
 
     seen_regular = set()
     base_periods = 0
@@ -277,9 +349,8 @@ def compute_teacher_working_hours(teacher_profile, target_date=None):
     covered_slot_keys = set()
     covered_date_periods = set()
 
+    has_ctx = any([academic_year_id, year_number, semester])
     for sub in approved_week_subs:
-        substituted_periods += 1
-        covered_date_periods.add((sub.date, sub.period))
         day_code = DAY_TO_CODE.get(sub.date.weekday())
         matched_slot = None
         if day_code:
@@ -290,7 +361,14 @@ def compute_teacher_working_hours(teacher_profile, target_date=None):
                     period__period_number=sub.period,
                     teacher_assignment__teacher=sub.leave_request.requester,
                 )
-                .select_related("period")
+                .select_related(
+                    "period",
+                    "academic_class",
+                    "teacher_assignment__academic_class",
+                    "teacher_assignment__subject",
+                    "teacher_assignment__course_basket_item__course_basket",
+                    "course_basket_item__course_basket",
+                )
                 .first()
             )
             if not matched_slot:
@@ -301,9 +379,24 @@ def compute_teacher_working_hours(teacher_profile, target_date=None):
                         period__period_number=sub.period,
                         substitute_teacher=teacher_profile,
                     )
-                    .select_related("period")
+                    .select_related(
+                        "period",
+                        "academic_class",
+                        "teacher_assignment__academic_class",
+                        "teacher_assignment__subject",
+                        "teacher_assignment__course_basket_item__course_basket",
+                        "course_basket_item__course_basket",
+                    )
                     .first()
                 )
+        if has_ctx and matched_slot and not slot_matches_academic_context(
+            matched_slot, academic_year_id=academic_year_id, year_number=year_number, semester=semester
+        ):
+            continue
+        if has_ctx and not matched_slot:
+            continue
+        substituted_periods += 1
+        covered_date_periods.add((sub.date, sub.period))
         if matched_slot:
             covered_slot_keys.add(matched_slot.id)
             substituted_hours += _compute_period_duration_hours(matched_slot.period)
@@ -322,10 +415,20 @@ def compute_teacher_working_hours(teacher_profile, target_date=None):
             Q(substitute_teacher=teacher_profile)
             | Q(leave_substitution__substitute_teacher=teacher_profile)
         )
-        .select_related("timetable_slot__period", "assignment")
+        .select_related(
+            "timetable_slot__period",
+            "timetable_slot__academic_class",
+            "assignment__academic_class",
+            "assignment__subject",
+            "assignment__course_basket_item__course_basket",
+        )
     )
     for sess in recorded_week_sub_sessions:
         if sess.assignment_id and sess.assignment.teacher_id == teacher_profile.id and not sess.leave_substitution_id:
+            continue
+        if has_ctx and sess.assignment and not assignment_matches_academic_context(
+            sess.assignment, academic_year_id=academic_year_id, year_number=year_number, semester=semester
+        ):
             continue
         dp_key = (sess.session_date, sess.period_number)
         if dp_key in covered_date_periods:
@@ -339,15 +442,26 @@ def compute_teacher_working_hours(teacher_profile, target_date=None):
             substituted_hours += 1.0
 
     # Include any manual TimetableSlot.substitute_teacher assignments not already covered in this week
-    extra_sub_slots = (
-        TimetableSlot.objects.filter(
+    extra_sub_slots = [
+        sl
+        for sl in TimetableSlot.objects.filter(
             is_active=True,
             substitute_teacher=teacher_profile,
         )
         .exclude(id__in=covered_slot_keys)
         .exclude(teacher_assignment__teacher=teacher_profile)
-        .select_related("period")
-    )
+        .select_related(
+            "period",
+            "academic_class",
+            "teacher_assignment__academic_class",
+            "teacher_assignment__subject",
+            "teacher_assignment__course_basket_item__course_basket",
+            "course_basket_item__course_basket",
+        )
+        if slot_matches_academic_context(
+            sl, academic_year_id=academic_year_id, year_number=year_number, semester=semester
+        )
+    ]
     for slot in extra_sub_slots:
         substituted_periods += 1
         substituted_hours += _compute_period_duration_hours(slot.period)
@@ -501,7 +615,12 @@ def compute_teacher_monthly_workload_and_leave(teacher_profile, month_param=None
     }
 
 
-def build_teacher_timetable_schedule(teacher_profile):
+def build_teacher_timetable_schedule(
+    teacher_profile,
+    academic_year_id=None,
+    year_number=None,
+    semester=None,
+):
     """
     Returns deduplicated serialized TimetableSlots for an individual faculty member,
     combining regular teaching slots, manual slot substitutions, and approved leave substitutions.
@@ -541,6 +660,10 @@ def build_teacher_timetable_schedule(teacher_profile):
     schedule_items = []
 
     for slot in slots_qs:
+        if not slot_matches_academic_context(
+            slot, academic_year_id=academic_year_id, year_number=year_number, semester=semester
+        ):
+            continue
         if slot.id in seen_slot_ids:
             continue
         cell_key = (slot.period_id, slot.academic_class_id)
@@ -614,7 +737,13 @@ def build_teacher_timetable_schedule(teacher_profile):
             .first()
         )
 
-        if matched_slot and matched_slot.id not in seen_slot_ids:
+        if (
+            matched_slot
+            and matched_slot.id not in seen_slot_ids
+            and slot_matches_academic_context(
+                matched_slot, academic_year_id=academic_year_id, year_number=year_number, semester=semester
+            )
+        ):
             seen_slot_ids.add(matched_slot.id)
             covered_day_period.add(dp_key)
             item = TimetableSlotReadSerializer(matched_slot).data
@@ -1745,7 +1874,7 @@ class FacultyLeaveHodActionView(APIView):
         role = str(getattr(request.user, "role", "") or "").upper()
         is_admin = role == "ADMIN" or request.user.is_superuser
         if role != "HOD" and not is_admin:
-            return Response({"detail": "Only HOD can perform this action."}, status=status.HTTP_403_FORBIDDEN)
+            return Response({"detail": "Only HOD or Admin can perform HOD-stage leave actions."}, status=status.HTTP_403_FORBIDDEN)
 
         with transaction.atomic():
             lr = get_object_or_404(
@@ -1845,18 +1974,48 @@ class FacultyLeaveHodListView(APIView):
     def get(self, request):
         role = str(getattr(request.user, "role", "") or "").upper()
         is_admin = role == "ADMIN" or request.user.is_superuser
-        if role != "HOD" and not is_admin:
-            return Response({"detail": "Only HOD can access department leave requests."}, status=status.HTTP_403_FORBIDDEN)
+        from common.utils import resolve_principal_scoped_department
+        scoped_principal_dept = resolve_principal_scoped_department(request.user, request=request) if role == "PRINCIPAL" else None
+        if role not in ("HOD", "PRINCIPAL") and not is_admin:
+            return Response({"detail": "Only HOD or Principal can access department leave requests."}, status=status.HTTP_403_FORBIDDEN)
 
         qs = FacultyLeaveRequest.objects.select_related(
             "requester__user", "requester__department"
         ).prefetch_related("substitutions__substitute_teacher__user").order_by("-created_at", "-id")
 
-        if not is_admin:
+        dept_filter = request.query_params.get("department_id") or (str(scoped_principal_dept.id) if scoped_principal_dept else None)
+        if role == "PRINCIPAL" and dept_filter and str(dept_filter).isdigit():
+            qs = qs.filter(requester__department_id=int(dept_filter))
+        elif role == "HOD" and not is_admin:
             dept_ids = _resolve_user_hod_department_ids(request.user)
             if not dept_ids:
                 return Response([], status=status.HTTP_200_OK)
             qs = qs.filter(requester__department_id__in=dept_ids)
+
+        ay_id_ctx, yr_num_ctx, sem_num_ctx = _extract_academic_context_params(request)
+        if any([ay_id_ctx, yr_num_ctx, sem_num_ctx]):
+            ctx_tas = [
+                ta
+                for ta in TeacherAssignment.objects.filter(is_active=True)
+                .exclude(approval_status="REJECTED")
+                .select_related("academic_class", "subject", "course_basket_item__course_basket")
+                if assignment_matches_academic_context(
+                    ta, academic_year_id=ay_id_ctx, year_number=yr_num_ctx, semester=sem_num_ctx
+                )
+            ]
+            ctx_teacher_ids = {ta.teacher_id for ta in ctx_tas if ta.teacher_id}
+            ct_qs = AcademicClass.objects.filter(is_active=True, academic_year__is_archived=False)
+            if ay_id_ctx:
+                ct_qs = ct_qs.filter(academic_year_id=ay_id_ctx)
+            if yr_num_ctx:
+                ct_qs = ct_qs.filter(year_number=yr_num_ctx)
+            for ac_row in ct_qs:
+                sems_for_ac = get_admin_enabled_semesters_for_class(ac_row)
+                if sem_num_ctx and sem_num_ctx not in sems_for_ac and ac_row.active_semester != sem_num_ctx:
+                    continue
+                if ac_row.class_teacher_id:
+                    ctx_teacher_ids.add(ac_row.class_teacher_id)
+            qs = qs.filter(requester_id__in=ctx_teacher_ids) if ctx_teacher_ids else qs.none()
 
         status_filter = request.query_params.get("status")
         if status_filter and status_filter.upper() != "ALL":
@@ -1904,7 +2063,9 @@ class FacultyLeaveHodSummaryView(APIView):
                 department_id__in=dept_ids, is_active=True
             ).select_related("user", "department")
         else:
-            dept_filter = request.query_params.get("department_id")
+            from common.utils import resolve_principal_scoped_department
+            scoped_p = resolve_principal_scoped_department(request.user, request=request)
+            dept_filter = request.query_params.get("department_id") or (str(scoped_p.id) if scoped_p else None)
             teachers_qs = TeacherProfile.objects.filter(is_active=True).select_related("user", "department")
             if dept_filter and str(dept_filter).isdigit():
                 teachers_qs = teachers_qs.filter(department_id=int(dept_filter))
@@ -1922,9 +2083,16 @@ class FacultyLeaveHodSummaryView(APIView):
         dept_quota_sum = 0
         has_any_quota = False
 
+        ay_id_ctx, yr_num_ctx, sem_num_ctx = _extract_academic_context_params(request)
+
         for tp in teachers_qs:
             lsum = compute_teacher_leave_summary(tp, month_start=month_start, month_end=month_end)
-            wh = compute_teacher_working_hours(tp)
+            wh = compute_teacher_working_hours(
+                tp,
+                academic_year_id=ay_id_ctx,
+                year_number=yr_num_ctx,
+                semester=sem_num_ctx,
+            )
             monthly_wl = compute_teacher_monthly_workload_and_leave(
                 tp, month_param=month_param, year_param=year_param
             )
@@ -2082,6 +2250,11 @@ class FacultyLeavePrincipalListView(APIView):
             "requester__user", "requester__department"
         ).prefetch_related("substitutions__substitute_teacher__user").order_by("-created_at", "-id")
 
+        from common.utils import resolve_principal_scoped_department
+        scoped_dept = resolve_principal_scoped_department(request.user, request=request) if role == "PRINCIPAL" else None
+        if scoped_dept:
+            qs = qs.filter(requester__department=scoped_dept)
+
         if request.query_params.get("all") != "true":
             qs = qs.filter(hod_status=ApprovalStatusChoices.APPROVED)
 
@@ -2138,7 +2311,7 @@ class FacultyLeaveSubstitutionsUpdateView(APIView):
         role = str(getattr(request.user, "role", "") or "").upper()
         is_admin = role == "ADMIN" or request.user.is_superuser
         if role != "HOD" and not is_admin:
-            return Response({"detail": "Only HOD can update substitutions."}, status=status.HTTP_403_FORBIDDEN)
+            return Response({"detail": "Only HOD or Admin can update leave substitutions."}, status=status.HTTP_403_FORBIDDEN)
 
         with transaction.atomic():
             lr = get_object_or_404(
@@ -2238,10 +2411,13 @@ class FacultySubstitutionListView(APIView):
         if req_scope not in ["SUBJECT_TEACHER", "CLASS_TEACHER", "HOD", "PRINCIPAL"]:
             return Response({"detail": "Invalid substitution scope."}, status=status.HTTP_400_BAD_REQUEST)
 
+        from common.utils import resolve_principal_scoped_department
+        scoped_principal_dept = resolve_principal_scoped_department(user, request=request) if role == "PRINCIPAL" else None
+
         # Enforce strict RBAC per requested scope
         if req_scope == "PRINCIPAL" and role != "PRINCIPAL" and not is_admin:
             return Response({"detail": "Only Principal can access institutional substitutions."}, status=status.HTTP_403_FORBIDDEN)
-        if req_scope == "HOD" and role != "HOD" and not is_admin:
+        if req_scope == "HOD" and role != "HOD" and not scoped_principal_dept and not is_admin:
             return Response({"detail": "Only HOD can access department substitutions."}, status=status.HTTP_403_FORBIDDEN)
         if req_scope in ["SUBJECT_TEACHER", "CLASS_TEACHER"] and role not in ["TEACHER", "HOD", "ADMIN"] and not is_admin:
             return Response({"detail": "Only faculty can access this substitution view."}, status=status.HTTP_403_FORBIDDEN)
@@ -2423,7 +2599,8 @@ class FacultySubstitutionListView(APIView):
         date_filter = str(request.query_params.get("date") or "").strip()
         status_filter = str(request.query_params.get("status") or "").upper().strip()
         year_param = request.query_params.get("year_number")
-        sem_param = request.query_params.get("semester_number")
+        sem_param = request.query_params.get("semester") or request.query_params.get("semester_number")
+        ay_id_param = request.query_params.get("academic_year_id")
         ys_param = str(request.query_params.get("year_semester") or "").strip()
         class_filter = request.query_params.get("academic_class_id")
         search_param = str(request.query_params.get("search") or "").strip().lower()
@@ -2527,6 +2704,8 @@ class FacultySubstitutionListView(APIView):
             seen_logical_keys.add(logical_key)
 
             # Apply Year & Semester / Date / Class / Faculty / Status / Search filters (before direction split so card counts reflect filters)
+            if ay_id_param and str(ay_id_param).isdigit() and (not ac or ac.academic_year_id != int(ay_id_param)):
+                continue
             if year_param and str(year_param).isdigit() and yr_num != int(year_param):
                 continue
             if sem_param and str(sem_param).isdigit() and sem_num != int(sem_param):

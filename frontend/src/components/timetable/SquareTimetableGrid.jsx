@@ -45,6 +45,43 @@ export const getSlotTone = (subjectCode = '') => {
   return SLOT_STYLES[hash % SLOT_STYLES.length];
 };
 
+const SUBJECT_TYPE_LABELS = {
+  CORE: 'Core',
+  MAJOR: 'Major',
+  MINOR: 'Minor',
+  MINOR_1: 'Minor 1',
+  MINOR1: 'Minor 1',
+  'MINOR 1': 'Minor 1',
+  MINOR_2: 'Minor 2',
+  MINOR2: 'Minor 2',
+  'MINOR 2': 'Minor 2',
+  MDC: 'MDC',
+  MULTI: 'MDC',
+  MULTIDISCIPLINARY: 'MDC',
+  'MULTI-DISCIPLINARY': 'MDC',
+  ELECTIVE: 'Elective',
+  DES: 'DES',
+  DSE: 'DSE',
+  SEC: 'SEC',
+  VAC: 'VAC',
+  AEC: 'AEC',
+  LANGUAGE: 'Second Language',
+  SECOND_LANG: 'Second Language',
+  'SECOND LANGUAGE': 'Second Language',
+  PRACTICAL: 'Practical',
+  FOUNDATION: 'Foundation',
+};
+
+export const formatSubjectTypeLabel = (rawType) => {
+  const key = String(rawType || '').trim().toUpperCase();
+  if (!key) return 'Core';
+  if (SUBJECT_TYPE_LABELS[key]) return SUBJECT_TYPE_LABELS[key];
+  return key
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+};
+
 export const normalizeSlotFields = (slot) => {
   const pd = slot?.period_detail || (typeof slot?.period === 'object' ? slot.period : {}) || {};
   const dayCode = String(pd.day_of_week || slot?.day_of_week || '').toUpperCase().slice(0, 3);
@@ -59,6 +96,12 @@ export const normalizeSlotFields = (slot) => {
   const subjectCode = slot?.subject_code || slot?.teacher_assignment_detail?.subject_code || '';
   const subjectName =
     slot?.subject_name || slot?.teacher_assignment_detail?.subject_name || slot?.subject || 'Subject';
+  const paperType =
+    slot?.paper_type ||
+    slot?.teacher_assignment_detail?.paper_type ||
+    slot?.course_category ||
+    (slot?.slot_type === 'BASKET_ELECTIVE' ? 'ELECTIVE' : 'CORE');
+  const subjectTypeLabel = formatSubjectTypeLabel(paperType);
   const teacherName = slot?.teacher_name || slot?.faculty_name || slot?.faculty || '';
   const className = slot?.academic_class_name || slot?.class_label || '';
   const classroom = slot?.classroom_number || slot?.room || '';
@@ -74,6 +117,8 @@ export const normalizeSlotFields = (slot) => {
     timeRange,
     subjectCode,
     subjectName,
+    paperType,
+    subjectTypeLabel,
     teacherName,
     className,
     classroom,
@@ -228,7 +273,7 @@ export default function SquareTimetableGrid({
                   return (
                     <div
                       key={`break-${cellKey}`}
-                      className="h-[88px] rounded-xl border border-dashed border-slate-200 bg-slate-50/70 flex flex-col items-center justify-center gap-0.5 text-slate-400"
+                      className="min-h-[96px] rounded-xl border border-dashed border-slate-200 bg-slate-50/70 flex flex-col items-center justify-center gap-0.5 text-slate-400"
                     >
                       <Coffee className="w-3.5 h-3.5" />
                       <span className="text-[9.5px] font-bold uppercase tracking-wider">Break</span>
@@ -243,7 +288,7 @@ export default function SquareTimetableGrid({
                         key={`empty-${cellKey}`}
                         type="button"
                         onClick={() => onCreateSlot(day.code, col)}
-                        className="h-[88px] rounded-xl border border-dashed border-slate-200 hover:border-[#085447] hover:bg-emerald-50/30 transition flex flex-col items-center justify-center gap-0.5 text-slate-300 hover:text-[#085447] cursor-pointer"
+                        className="min-h-[96px] rounded-xl border border-dashed border-slate-200 hover:border-[#085447] hover:bg-emerald-50/30 transition flex flex-col items-center justify-center gap-0.5 text-slate-300 hover:text-[#085447] cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span className="text-[9.5px] font-bold">Assign</span>
@@ -253,7 +298,7 @@ export default function SquareTimetableGrid({
                   return (
                     <div
                       key={`free-${cellKey}`}
-                      className="h-[88px] rounded-xl border border-dashed border-slate-200/70 bg-slate-50/30 flex items-center justify-center text-[10px] font-medium text-slate-300"
+                      className="min-h-[96px] rounded-xl border border-dashed border-slate-200/70 bg-slate-50/30 flex items-center justify-center text-[10px] font-medium text-slate-300"
                     >
                       {emptyLabel}
                     </div>
@@ -268,13 +313,13 @@ export default function SquareTimetableGrid({
                 return (
                   <div
                     key={`card-${cellKey}`}
-                    className={`h-[88px] rounded-xl border ${toneClass} p-2 flex flex-col justify-between transition group relative overflow-hidden`}
+                    className={`min-h-[96px] rounded-xl border ${toneClass} p-2 flex flex-col justify-between transition group relative overflow-hidden`}
                   >
                     <div className="min-w-0">
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-[9.5px] font-mono font-extrabold text-[#085447] truncate">
-                          {primary.subjectCode || `P${col.period_number}`}
-                        </span>
+                        <h4 className="text-[12px] font-black text-[#085447] leading-tight truncate">
+                          {primary.subjectTypeLabel}
+                        </h4>
                         <div className="flex items-center gap-0.5 shrink-0">
                           {primary.isPendingApproval && (
                             <span
@@ -329,24 +374,27 @@ export default function SquareTimetableGrid({
                         </div>
                       </div>
 
-                      <p className="text-[11px] font-extrabold text-slate-900 leading-tight truncate mt-0.5">
+                      <p className="text-[11px] font-bold text-slate-900 leading-tight truncate mt-1">
+                        {primary.subjectCode ? `${primary.subjectCode} · ` : ''}
                         {primary.subjectName}
                       </p>
                     </div>
 
-                    <div className="flex items-center justify-between gap-1 text-[10px] text-slate-600 truncate pt-1 border-t border-slate-200/60">
-                      <span className="font-semibold text-slate-700 truncate">
-                        {showClassLabel && primary.className
-                          ? primary.className
-                          : showTeacher && primary.teacherName
-                          ? primary.teacherName
-                          : primary.timeRange}
-                      </span>
-                      {showClassLabel && showTeacher && primary.teacherName && (
-                        <span className="text-[9.5px] text-slate-500 truncate max-w-[45%]">
+                    <div className="space-y-0.5 pt-1 border-t border-slate-200/60 min-w-0">
+                      {showTeacher && primary.teacherName && (
+                        <p className="text-[10.5px] font-semibold text-slate-700 leading-tight truncate">
                           {primary.teacherName}
-                        </span>
+                        </p>
                       )}
+                      {showClassLabel && primary.className ? (
+                        <p className="text-[10px] font-medium text-slate-500 leading-tight truncate">
+                          {primary.className}
+                        </p>
+                      ) : (!showTeacher || !primary.teacherName) && primary.timeRange ? (
+                        <p className="text-[10px] text-slate-500 leading-tight truncate">
+                          {primary.timeRange}
+                        </p>
+                      ) : null}
                     </div>
                   </div>
                 );
@@ -372,7 +420,7 @@ export default function SquareTimetableGrid({
                   return (
                     <div
                       key={`mob-brk-${cellKey}`}
-                      className="h-[82px] rounded-xl border border-dashed border-slate-200 bg-slate-50/70 flex flex-col items-center justify-center gap-0.5 text-slate-400"
+                      className="min-h-[88px] rounded-xl border border-dashed border-slate-200 bg-slate-50/70 flex flex-col items-center justify-center gap-0.5 text-slate-400"
                     >
                       <Coffee className="w-3.5 h-3.5" />
                       <span className="text-[9px] font-bold uppercase">Break</span>
@@ -385,7 +433,7 @@ export default function SquareTimetableGrid({
                       key={`mob-add-${cellKey}`}
                       type="button"
                       onClick={() => onCreateSlot(day.code, col)}
-                      className="h-[82px] rounded-xl border border-dashed border-slate-200 hover:border-[#085447] flex flex-col items-center justify-center gap-0.5 text-slate-400 cursor-pointer"
+                      className="min-h-[88px] rounded-xl border border-dashed border-slate-200 hover:border-[#085447] flex flex-col items-center justify-center gap-0.5 text-slate-400 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span className="text-[9.5px] font-bold">P{col.period_number}</span>
@@ -393,7 +441,7 @@ export default function SquareTimetableGrid({
                   ) : (
                     <div
                       key={`mob-free-${cellKey}`}
-                      className="h-[82px] rounded-xl border border-dashed border-slate-200/70 bg-slate-50/30 flex items-center justify-center text-[10px] text-slate-300"
+                      className="min-h-[88px] rounded-xl border border-dashed border-slate-200/70 bg-slate-50/30 flex items-center justify-center text-[10px] text-slate-300"
                     >
                       {emptyLabel}
                     </div>
@@ -406,13 +454,13 @@ export default function SquareTimetableGrid({
                 return (
                   <div
                     key={`mob-card-${cellKey}`}
-                    className={`h-[82px] rounded-xl border ${toneClass} p-2 flex flex-col justify-between overflow-hidden`}
+                    className={`min-h-[88px] rounded-xl border ${toneClass} p-2 flex flex-col justify-between overflow-hidden`}
                   >
                     <div className="min-w-0">
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-[9px] font-mono font-extrabold text-[#085447] truncate">
-                          {primary.subjectCode || `P${col.period_number}`}
-                        </span>
+                        <h4 className="text-[11.5px] font-black text-[#085447] leading-tight truncate">
+                          {primary.subjectTypeLabel}
+                        </h4>
                         <div className="flex items-center gap-1 shrink-0">
                           {primary.isPendingApproval && (
                             <span className="text-[8px] font-bold px-1 rounded bg-amber-100 text-amber-900 border border-amber-300">
@@ -437,16 +485,26 @@ export default function SquareTimetableGrid({
                           </span>
                         </div>
                       </div>
-                      <p className="text-[10.5px] font-extrabold text-slate-900 truncate mt-0.5">
+                      <p className="text-[10.5px] font-bold text-slate-900 leading-tight truncate mt-0.5">
+                        {primary.subjectCode ? `${primary.subjectCode} · ` : ''}
                         {primary.subjectName}
                       </p>
                     </div>
-                    <div className="text-[9.5px] text-slate-600 truncate border-t border-slate-200/60 pt-0.5">
-                      {showClassLabel && primary.className
-                        ? primary.className
-                        : showTeacher && primary.teacherName
-                        ? primary.teacherName
-                        : primary.classroom || ''}
+                    <div className="space-y-0.5 border-t border-slate-200/60 pt-0.5 min-w-0">
+                      {showTeacher && primary.teacherName && (
+                        <p className="text-[9.5px] font-semibold text-slate-700 leading-tight truncate">
+                          {primary.teacherName}
+                        </p>
+                      )}
+                      {showClassLabel && primary.className ? (
+                        <p className="text-[9.5px] text-slate-500 leading-tight truncate">
+                          {primary.className}
+                        </p>
+                      ) : (!showTeacher || !primary.teacherName) && primary.classroom ? (
+                        <p className="text-[9.5px] text-slate-500 leading-tight truncate">
+                          {primary.classroom}
+                        </p>
+                      ) : null}
                     </div>
                   </div>
                 );

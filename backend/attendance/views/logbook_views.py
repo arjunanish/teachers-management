@@ -24,6 +24,9 @@ class DigitalLogBookEntrySerializer(serializers.ModelSerializer):
     log_number = serializers.SerializerMethodField()
     attendance_session_id = serializers.IntegerField(read_only=True)
     year_semester_label = serializers.SerializerMethodField()
+    department_id = serializers.SerializerMethodField()
+    department_name = serializers.SerializerMethodField()
+    department_code = serializers.SerializerMethodField()
     class_name = serializers.SerializerMethodField()
     subject_code = serializers.CharField(source="subject.code", read_only=True)
     subject_name = serializers.CharField(source="subject.name", read_only=True)
@@ -50,6 +53,9 @@ class DigitalLogBookEntrySerializer(serializers.ModelSerializer):
             "year_number",
             "semester_number",
             "year_semester_label",
+            "department_id",
+            "department_name",
+            "department_code",
             "academic_class",
             "class_name",
             "subject",
@@ -103,6 +109,24 @@ class DigitalLogBookEntrySerializer(serializers.ModelSerializer):
             return f"Year {obj.year_number}"
         return "—"
 
+    def get_department_id(self, obj):
+        ac = obj.academic_class
+        if ac and ac.course and ac.course.department_id:
+            return ac.course.department_id
+        return None
+
+    def get_department_name(self, obj):
+        ac = obj.academic_class
+        if ac and ac.course and ac.course.department:
+            return ac.course.department.name
+        return "—"
+
+    def get_department_code(self, obj):
+        ac = obj.academic_class
+        if ac and ac.course and ac.course.department:
+            return ac.course.department.code
+        return ""
+
     def get_class_name(self, obj):
         return str(obj.academic_class) if obj.academic_class else "—"
 
@@ -148,9 +172,10 @@ class DigitalLogBookEntrySerializer(serializers.ModelSerializer):
         if user.role == CustomUser.Role.PRINCIPAL:
             return False
         scope = str(request.query_params.get("scope") or "").upper().strip() if request else ""
-        if scope in ("CLASS_TEACHER", "STUDENT", "PRINCIPAL"):
-            return bool(obj.faculty and obj.faculty.user_id == user.id and scope == "SUBJECT_TEACHER")
-        return bool(obj.faculty and obj.faculty.user_id == user.id)
+        # Strictly allow editing only in Subject Teacher scope for the faculty member who conducted the class
+        if scope == "SUBJECT_TEACHER":
+            return bool(obj.faculty and obj.faculty.user_id == user.id)
+        return False
 
     def _session_counts(self, obj):
         if not hasattr(obj, "_cached_counts"):
@@ -253,6 +278,9 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
             return "HOD"
 
         if user.role == CustomUser.Role.PRINCIPAL:
+            from common.utils import resolve_principal_scoped_department
+            if raw_scope == "HOD" and resolve_principal_scoped_department(user, request=request):
+                return "HOD"
             if raw_scope == "SUBJECT_TEACHER":
                 return "SUBJECT_TEACHER"
             return "PRINCIPAL"
@@ -371,9 +399,28 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
             )
 
         if scope == "HOD":
-            dept = get_active_hod_department(user, raise_exception=True)
+            from common.utils import (
+                get_hod_managed_department_ids,
+                resolve_hod_stream_context,
+                resolve_principal_scoped_department,
+            )
+            scoped_p_dept = (
+                resolve_principal_scoped_department(user, request=self.request)
+                if user.role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN)
+                else None
+            )
+            if scoped_p_dept:
+                dept_ids = {scoped_p_dept.id}
+            else:
+                dept = get_active_hod_department(user, raise_exception=True)
+                dept_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
+            hod_qs = qs.filter(academic_class__course__department_id__in=dept_ids)
+            if user.role == CustomUser.Role.HOD:
+                _, _, scoped_course = resolve_hod_stream_context(user, request=self.request)
+                if scoped_course:
+                    hod_qs = hod_qs.filter(academic_class__course=scoped_course)
             return self._filter_by_admin_enabled_semesters(
-                qs.filter(academic_class__course__department=dept).distinct(),
+                hod_qs.distinct(),
                 role_key="HOD",
             )
 
@@ -392,10 +439,52 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
         faculty_qs = TeacherProfile.objects.filter(is_active=True).select_related("user", "department")
 
         dept = None
-        if user.role == CustomUser.Role.HOD:
-            dept = get_active_hod_department(user, raise_exception=True)
-            classes_qs = classes_qs.filter(course__department=dept)
-            faculty_qs = faculty_qs.filter(department=dept)
+        dept_ids = set()
+        req_dept_id = request.query_params.get("department_id")
+
+        if scope == "SUBJECT_TEACHER":
+            # Filter strictly to classes taught or covered by the logged-in user (no HOD department leak)
+            from faculty.models import TeacherAssignment
+            taught_class_ids = set(
+                TeacherAssignment.objects.filter(teacher__user=user, is_active=True)
+                .values_list("academic_class_id", flat=True)
+            )
+            taught_class_ids.update(
+                DigitalLogBookEntry.objects.filter(
+                    Q(faculty__user=user) | Q(absent_faculty__user=user)
+                ).values_list("academic_class_id", flat=True)
+            )
+            classes_qs = classes_qs.filter(id__in=taught_class_ids)
+            faculty_qs = TeacherProfile.objects.none()
+        elif scope == "HOD":
+            from common.utils import (
+                get_hod_managed_department_ids,
+                resolve_hod_stream_context,
+                resolve_principal_scoped_department,
+            )
+            scoped_p_dept = (
+                resolve_principal_scoped_department(user, request=request)
+                if user.role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN)
+                else None
+            )
+            if scoped_p_dept:
+                dept = scoped_p_dept
+                dept_ids = {scoped_p_dept.id}
+            else:
+                dept = get_active_hod_department(user, raise_exception=True)
+                dept_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
+            classes_qs = classes_qs.filter(course__department_id__in=dept_ids)
+            if user.role == CustomUser.Role.HOD:
+                _, _, scoped_course = resolve_hod_stream_context(user, request=request)
+                if scoped_course:
+                    classes_qs = classes_qs.filter(course=scoped_course)
+            faculty_qs = faculty_qs.filter(department_id__in=dept_ids)
+        elif user.role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN) and req_dept_id and str(req_dept_id).isdigit():
+            dept = Department.objects.filter(id=int(req_dept_id), is_active=True).first()
+            if dept:
+                dept_ids = {dept.id}
+                classes_qs = classes_qs.filter(course__department=dept)
+                faculty_qs = faculty_qs.filter(department=dept)
         elif scope == "CLASS_TEACHER" and user.role == CustomUser.Role.TEACHER:
             ct_ids = self._get_class_teacher_class_ids(user)
             classes_qs = classes_qs.filter(id__in=ct_ids)
@@ -433,6 +522,8 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
             enabled_ys_map.values(),
             key=lambda x: (x["year_number"], x["semester_number"]),
         )
+        enabled_years = sorted({item["year_number"] for item in enabled_year_semesters})
+        enabled_semesters = sorted({item["semester_number"] for item in enabled_year_semesters})
 
         faculty_options = [
             {
@@ -451,12 +542,13 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
             .select_related("requester__user")
             .prefetch_related("substitutions__substitute_teacher__user")
         )
-        if user.role == CustomUser.Role.HOD and dept:
-            leave_qs = leave_qs.filter(requester__department=dept)
-        elif scope == "SUBJECT_TEACHER":
+        if scope == "SUBJECT_TEACHER":
             leave_qs = leave_qs.filter(
                 Q(requester__user=user) | Q(substitutions__substitute_teacher__user=user)
             ).distinct()
+        elif scope == "HOD" and (dept_ids or dept):
+            target_dept_ids = dept_ids or {dept.id}
+            leave_qs = leave_qs.filter(requester__department_id__in=target_dept_ids)
         elif scope == "STUDENT":
             leave_qs = FacultyLeaveRequest.objects.none()
 
@@ -519,6 +611,8 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
 
         return {
             "enabled_year_semesters": enabled_year_semesters,
+            "years": enabled_years,
+            "semesters": enabled_semesters,
             "classes": class_options,
             "faculty_options": faculty_options,
             "departments": departments,
@@ -612,6 +706,8 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
                 "results": serializer.data,
                 "filters": {
                     "enabled_year_semesters": filter_data["enabled_year_semesters"],
+                    "years": filter_data["years"],
+                    "semesters": filter_data["semesters"],
                     "classes": filter_data["classes"],
                     "faculty_options": filter_data["faculty_options"],
                     "subjects": sorted(subj_seen.values(), key=lambda x: (x.get("name") or "")),
@@ -622,15 +718,38 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
+    def create(self, request, *args, **kwargs):
+        if getattr(request.user, "role", None) == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principal log book view is read-only.")
+        return super().create(request, *args, **kwargs)
+
+    def update(self, request, *args, **kwargs):
+        if getattr(request.user, "role", None) == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principal log book view is read-only.")
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        if getattr(request.user, "role", None) == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principal log book view is read-only.")
+        return super().partial_update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        if getattr(request.user, "role", None) == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principal log book view is read-only.")
+        return super().destroy(request, *args, **kwargs)
+
     def perform_update(self, serializer):
         instance = self.get_object()
         user = self.request.user
+        scope = self._resolve_scope(self.request)
 
         if user.role == CustomUser.Role.STUDENT:
             raise PermissionDenied("Students cannot edit log book entries.")
         if user.role == CustomUser.Role.PRINCIPAL:
             raise PermissionDenied("Principal log book view is read-only.")
         if user.role != CustomUser.Role.ADMIN:
+            if scope != "SUBJECT_TEACHER":
+                raise PermissionDenied("HOD and Class Teacher log book views are read-only. Switch to Subject Teacher mode to edit topics.")
             if not instance.faculty or instance.faculty.user_id != user.id:
                 raise PermissionDenied(
                     "Only the faculty member who taught this period can edit its topics taught."

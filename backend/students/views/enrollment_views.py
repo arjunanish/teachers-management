@@ -69,8 +69,10 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
             return qs.distinct().order_by('id')
 
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            from common.utils import resolve_principal_scoped_department
+            scoped_d = resolve_principal_scoped_department(user, request=self.request)
             qs = StudentMaster.objects.all().select_related('user', 'department')
-            dept_id = self.request.query_params.get('department')
+            dept_id = self.request.query_params.get('department') or (scoped_d.id if scoped_d else None)
             if dept_id:
                 qs = qs.filter(department_id=dept_id)
             if class_id:
@@ -160,8 +162,10 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
     def teacher_update(self, request, pk=None):
         student = self.get_object()
         user = request.user
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot edit student profiles.")
 
-        is_admin = user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] or user.is_staff or user.is_superuser
+        is_admin = user.role == CustomUser.Role.ADMIN or user.is_staff or user.is_superuser
         is_teacher = False
         is_hod = False
 
@@ -254,57 +258,8 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
                 enr.roll_number = str(data['roll_number']).strip().upper()
                 enr.save(update_fields=['roll_number'])
 
-        guardian_data = data.get('guardian')
-        if guardian_data and isinstance(guardian_data, dict):
-            link = ParentStudentLink.objects.filter(student=student).first()
-            if link and link.parent and link.parent.user:
-                p_user = link.parent.user
-                if 'name' in guardian_data and guardian_data['name']:
-                    names = guardian_data['name'].split(' ', 1)
-                    p_user.first_name = names[0]
-                    p_user.last_name = names[1] if len(names) > 1 else ''
-                if 'email' in guardian_data and guardian_data['email']:
-                    p_user.email = guardian_data['email']
-                if 'phone' in guardian_data and hasattr(p_user, 'phone_number'):
-                    p_user.phone_number = guardian_data['phone']
-                p_user.save()
-
-                if 'relationship' in guardian_data:
-                    rel_type = str(guardian_data['relationship']).upper()
-                    if rel_type in ['FATHER', 'MOTHER', 'GUARDIAN']:
-                        link.relationship_type = rel_type
-                    link.save()
-                if 'phone' in guardian_data:
-                    link.parent.alternate_phone = guardian_data['phone']
-                    link.parent.save()
-            elif guardian_data.get('name'):
-                g_name = guardian_data['name'].strip()
-                names = g_name.split(' ', 1)
-                g_email = guardian_data.get('email') or f"parent_{student.admission_number.lower()}@chmm.edu"
-                p_user, _ = CustomUser.objects.get_or_create(
-                    email=g_email,
-                    defaults={
-                        'username': f"parent_{student.admission_number.lower()}",
-                        'first_name': names[0],
-                        'last_name': names[1] if len(names) > 1 else '',
-                        'role': CustomUser.Role.PARENT,
-                        'account_status': CustomUser.AccountStatus.ACTIVE,
-                        'phone_number': guardian_data.get('phone') or None
-                    }
-                )
-                p_prof, _ = ParentProfile.objects.get_or_create(
-                    user=p_user,
-                    defaults={'alternate_phone': guardian_data.get('phone') or ''}
-                )
-                rel_type = str(guardian_data.get('relationship', 'GUARDIAN')).upper()
-                if rel_type not in ['FATHER', 'MOTHER', 'GUARDIAN']:
-                    rel_type = 'GUARDIAN'
-                ParentStudentLink.objects.create(
-                    parent=p_prof,
-                    student=student,
-                    relationship_type=rel_type,
-                    is_primary_contact=True
-                )
+        from .utils import sync_student_parent_account
+        sync_student_parent_account(student, data)
 
         return Response({"detail": "Student profile updated successfully."}, status=status.HTTP_200_OK)
 
@@ -333,6 +288,10 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
             return qs.filter(academic_class__course__department=dept)
 
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            from common.utils import resolve_principal_scoped_department
+            scoped_d = resolve_principal_scoped_department(user, request=self.request)
+            if scoped_d:
+                return qs.filter(academic_class__course__department=scoped_d)
             return qs.all()
 
         if user.role == CustomUser.Role.TEACHER:
@@ -369,8 +328,10 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='withdraw-student')
     def withdraw_student(self, request):
         user = request.user
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot withdraw students.")
         teacher = getattr(user, 'teacher_profile', None)
-        if not teacher and user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        if not teacher and user.role != CustomUser.Role.ADMIN:
             raise PermissionDenied("Teacher profile authorization required.")
 
         enrollment_id = request.data.get('enrollment_id')
@@ -399,7 +360,9 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post', 'delete'], url_path='delete-student')
     def delete_student(self, request):
         user = request.user
-        allowed_roles = [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot delete student records.")
+        allowed_roles = [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN]
         if user.role not in allowed_roles and not user.is_staff:
             raise PermissionDenied("You do not have permission to delete student records.")
 
@@ -500,7 +463,7 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='bulk-csv-upload')
     def bulk_csv_upload(self, request):
-        if request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
+        if request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD]:
             return Response({"error": "Unauthorized."}, status=status.HTTP_403_FORBIDDEN)
 
         class_id = request.data.get('class_id')
@@ -633,6 +596,12 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
         if user.role == CustomUser.Role.TEACHER:
             teacher_prof = getattr(user, 'teacher_profile', None)
             from faculty.models import ClassTeacherAssignment
+            batch_class_ids = set(
+                AcademicClass.objects.filter(
+                    course_id=target_class.course_id,
+                    academic_year_id=target_class.academic_year_id,
+                ).values_list('id', flat=True)
+            )
             assigned_ids = set(
                 ClassTeacherAssignment.objects.filter(faculty=user).values_list('academic_class_id', flat=True)
             )
@@ -640,7 +609,7 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
                 assigned_ids.update(
                     AcademicClass.objects.filter(class_teacher=teacher_prof).values_list('id', flat=True)
                 )
-            if target_class.id not in assigned_ids:
+            if not (assigned_ids & batch_class_ids):
                 raise PermissionDenied("Unauthorized.")
         elif user.role == CustomUser.Role.HOD:
             dept = get_active_hod_department(user, raise_exception=True)
@@ -649,7 +618,8 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
         elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
             raise PermissionDenied("Unauthorized.")
 
-        enabled_sems = get_batch_enabled_semesters(target_class)
+        sem_role_key = 'CLASS_TEACHER' if user.role == CustomUser.Role.TEACHER else None
+        enabled_sems = get_batch_enabled_semesters(target_class, role_key=sem_role_key)
         populated_sems = get_populated_semesters_for_batch(target_class)
         pending_target_sems = [s for s in enabled_sems if s not in populated_sems]
 
@@ -757,6 +727,12 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
         if user.role == CustomUser.Role.TEACHER:
             teacher_prof = getattr(user, 'teacher_profile', None)
             from faculty.models import ClassTeacherAssignment
+            batch_class_ids = set(
+                AcademicClass.objects.filter(
+                    course_id=base_class.course_id,
+                    academic_year_id=base_class.academic_year_id,
+                ).values_list('id', flat=True)
+            )
             assigned_ids = set(
                 ClassTeacherAssignment.objects.filter(faculty=user).values_list('academic_class_id', flat=True)
             )
@@ -764,13 +740,13 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
                 assigned_ids.update(
                     AcademicClass.objects.filter(class_teacher=teacher_prof).values_list('id', flat=True)
                 )
-            if base_class.id not in assigned_ids:
+            if not (assigned_ids & batch_class_ids):
                 raise PermissionDenied("Only the assigned Class Teacher can import students into this cohort.")
         elif user.role == CustomUser.Role.HOD:
             dept = get_active_hod_department(user, raise_exception=True)
             if base_class.course.department_id != dept.id:
                 raise PermissionDenied("Class does not belong to your department.")
-        elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        elif user.role != CustomUser.Role.ADMIN:
             raise PermissionDenied("Unauthorized.")
 
         # Resolve source class in the same batch & course
@@ -841,16 +817,20 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
         with transaction.atomic():
             for sem_num in clean_sems:
                 yr_num = (sem_num - 1) // 2 + 1
-                dest_class, _ = AcademicClass.objects.get_or_create(
+                dest_class, created_cls = AcademicClass.objects.get_or_create(
                     course=base_class.course,
                     academic_year=base_class.academic_year,
                     year_number=yr_num,
                     defaults={
                         'class_teacher': base_class.class_teacher,
                         'active_semester': sem_num,
+                        'active_semesters': [sem_num],
                         'is_active': True,
                     }
                 )
+                if not created_cls and not dest_class.is_active:
+                    dest_class.is_active = True
+                    dest_class.save(update_fields=['is_active', 'updated_at'])
 
                 for enr in source_enrollments:
                     sid = str(enr.student_id)
@@ -885,6 +865,10 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
                 imp_list.add(sem_num)
                 cfg['imported_semesters'] = sorted(list(imp_list))
                 AcademicClass.objects.filter(pk=dest_class.pk).update(portal_sync_config=cfg)
+
+            if base_class.academic_year_id:
+                from faculty.views.utils import sync_batch_class_teachers
+                sync_batch_class_teachers(academic_year_id=base_class.academic_year_id)
 
         sem_labels = ", ".join(f"Sem {s}" for s in clean_sems)
         return Response({
@@ -1403,8 +1387,10 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='teacher-allocate')
     def teacher_allocate(self, request):
         user = request.user
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot modify student allocations.")
         teacher = getattr(user, 'teacher_profile', None)
-        if not teacher and user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        if not teacher and user.role != CustomUser.Role.ADMIN:
             raise PermissionDenied("Teacher profile authorization required.")
 
         student_id = request.data.get('student_id')
@@ -1958,7 +1944,7 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
             dept = get_active_hod_department(user, raise_exception=True)
             if enrollment.academic_class.course.department_id != dept.id:
                 raise PermissionDenied("You cannot modify course registrations for students outside your department.")
-        elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        elif user.role != CustomUser.Role.ADMIN:
             raise PermissionDenied("Unauthorized.")
 
         clean_item_ids = [int(x) for x in selected_item_ids if str(x).isdigit()]
@@ -2335,7 +2321,9 @@ class StudentDisciplinaryView(APIView):
     def post(self, request):
         user = request.user
         role = getattr(user, 'role', '')
-        if role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        if role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot record disciplinary incidents.")
+        if role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN]:
             raise PermissionDenied("Only faculty, HOD, or administrators can record disciplinary incidents.")
 
         student_ref = request.data.get('student') or request.data.get('student_id')
@@ -2406,7 +2394,9 @@ class StudentDisciplinaryView(APIView):
             return Response({"detail": "Record ID is required."}, status=status.HTTP_400_BAD_REQUEST)
         user = request.user
         role = getattr(user, 'role', '')
-        if role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        if role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot modify disciplinary records.")
+        if role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN]:
             raise PermissionDenied("Unauthorized to modify disciplinary records.")
 
         fine_obj = StudentFine.objects.select_related('enrollment__academic_class__course__department').filter(pk=pk).first()

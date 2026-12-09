@@ -1,7 +1,7 @@
 import os
 import logging
-from django.db import models, transaction
-from django.db.models import Q
+from django.db import IntegrityError, models, transaction
+from django.db.models import ProtectedError, Q
 from django.utils import timezone
 from rest_framework import generics, status, viewsets
 from rest_framework.decorators import action
@@ -18,7 +18,7 @@ from academics.models import Department, DepartmentHODAssignment, Course, Academ
 from notifications.models import Notification
 from common.utils import get_active_hod_department
 
-from .models import CustomUser
+from .models import CustomUser, PrincipalProfile
 from .permissions import IsInstitutionalAdmin, IsCollegePrincipal, IsActiveHOD, IsActiveTeacher
 from .serializers import (
     CustomTokenObtainPairSerializer,
@@ -554,6 +554,219 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             "batches": batches,
         }, status=status.HTTP_200_OK)
 
+    @action(detail=False, methods=['get'], url_path='dashboard-summary')
+    def dashboard_summary(self, request):
+        from .principal_portal_helpers import build_principal_dashboard_summary
+        academic_year_param = request.query_params.get('academic_year')
+        return Response(
+            build_principal_dashboard_summary(_get_department_student_count, academic_year_param),
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=False, methods=['get'], url_path='today-timetable')
+    def today_timetable(self, request):
+        from .principal_portal_helpers import build_principal_today_timetable
+        return Response(build_principal_today_timetable(), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='notices')
+    def notices(self, request):
+        from .principal_portal_helpers import build_principal_notices
+        limit = request.query_params.get('limit', 10)
+        return Response(build_principal_notices(limit=limit), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='pending-approvals')
+    def pending_approvals(self, request):
+        from .principal_portal_helpers import build_principal_pending_approvals
+        return Response(build_principal_pending_approvals(), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path=r'pending-approvals/(?P<item_id>[^/.]+)/(?P<decision_action>approve|reject)')
+    def review_pending_approval(self, request, item_id=None, decision_action=None):
+        from .principal_portal_helpers import execute_principal_approval_decision
+        reason = request.data.get('rejection_reason') or request.data.get('remarks') or ''
+        ok, msg = execute_principal_approval_decision(
+            item_id,
+            decision_action,
+            request.user,
+            reason=reason,
+            assign_fn=_execute_hod_assignment_atomic,
+        )
+        if ok == "FORBIDDEN":
+            return Response({"detail": msg}, status=status.HTTP_403_FORBIDDEN)
+        if ok is None:
+            return Response({"detail": msg}, status=status.HTTP_404_NOT_FOUND)
+        if not ok:
+            return Response({"detail": msg}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"message": msg}, status=status.HTTP_200_OK)
+
+    def _get_active_dept_or_404(self, department_id):
+        return Department.objects.filter(id=department_id, is_active=True).first()
+
+    @action(detail=False, methods=['get'], url_path=r'departments/(?P<department_id>\d+)/faculty')
+    def department_faculty(self, request, department_id=None):
+        from .principal_portal_helpers import build_dept_faculty_payload
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(build_dept_faculty_payload(dept), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path=r'departments/(?P<department_id>\d+)/log-book')
+    def department_logbook(self, request, department_id=None):
+        from .principal_portal_helpers import build_dept_logbook_payload
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(build_dept_logbook_payload(dept), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path=r'departments/(?P<department_id>\d+)/students-overview')
+    def department_students_overview(self, request, department_id=None):
+        from .principal_portal_helpers import build_dept_students_overview_payload
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(
+            build_dept_students_overview_payload(
+                dept,
+                year_param=request.query_params.get('year'),
+                sem_param=request.query_params.get('semester'),
+            ),
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=False, methods=['get'], url_path=r'departments/(?P<department_id>\d+)/timetable')
+    def department_timetable(self, request, department_id=None):
+        from .principal_portal_helpers import build_dept_timetable_payload
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(
+            build_dept_timetable_payload(
+                dept,
+                year_param=request.query_params.get('year'),
+                sem_param=request.query_params.get('semester'),
+            ),
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=False, methods=['get'], url_path=r'departments/(?P<department_id>\d+)/reports')
+    def department_reports(self, request, department_id=None):
+        from .principal_portal_helpers import build_dept_reports_payload
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(
+            build_dept_reports_payload(
+                dept,
+                _get_department_student_count,
+                year_param=request.query_params.get('year'),
+                sem_param=request.query_params.get('semester'),
+            ),
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=False, methods=['get'], url_path=r'departments/(?P<department_id>\d+)/pending-approvals')
+    def department_pending_approvals(self, request, department_id=None):
+        from .principal_portal_helpers import build_dept_pending_approvals_payload
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(build_dept_pending_approvals_payload(dept), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path=r'departments/(?P<department_id>\d+)/pending-approvals/(?P<item_id>[^/.]+)/decision')
+    def department_pending_approval_decision(self, request, department_id=None, item_id=None):
+        from .principal_portal_helpers import execute_principal_approval_decision
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        decision = request.data.get('decision')
+        reason = request.data.get('remarks') or request.data.get('rejection_reason') or ''
+        ok, msg = execute_principal_approval_decision(
+            item_id, decision, request.user, reason=reason, assign_fn=_execute_hod_assignment_atomic
+        )
+        if ok == "FORBIDDEN":
+            return Response({"detail": msg}, status=status.HTTP_403_FORBIDDEN)
+        if ok is None:
+            return Response({"detail": msg}, status=status.HTTP_404_NOT_FOUND)
+        if not ok:
+            return Response({"detail": msg}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"message": msg}, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path=r'departments/(?P<department_id>\d+)/subjects')
+    def department_subjects(self, request, department_id=None):
+        from .principal_portal_helpers import build_dept_subjects_payload
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(
+            build_dept_subjects_payload(
+                dept,
+                year_param=request.query_params.get('year'),
+                sem_param=request.query_params.get('semester'),
+            ),
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=False, methods=['get'], url_path=r'departments/(?P<department_id>\d+)/substitutions')
+    def department_substitutions(self, request, department_id=None):
+        from .principal_portal_helpers import build_dept_substitutions_payload
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(build_dept_substitutions_payload(dept), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path=r'departments/(?P<department_id>\d+)/substitutions/(?P<sub_id>\d+)/decision')
+    def department_substitution_decision(self, request, department_id=None, sub_id=None):
+        from .principal_portal_helpers import execute_principal_approval_decision
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        ok, msg = execute_principal_approval_decision(
+            f"sub_{sub_id}",
+            request.data.get('decision'),
+            request.user,
+        )
+        if ok == "FORBIDDEN":
+            return Response({"detail": msg}, status=status.HTTP_403_FORBIDDEN)
+        if ok is None:
+            return Response({"detail": msg}, status=status.HTTP_404_NOT_FOUND)
+        if not ok:
+            return Response({"detail": msg}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"message": msg}, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path=r'departments/(?P<department_id>\d+)/leave-requests')
+    def department_leave_requests(self, request, department_id=None):
+        from .principal_portal_helpers import build_dept_leave_requests_payload
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        return Response(build_dept_leave_requests_payload(dept), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path=r'departments/(?P<department_id>\d+)/leave-requests/(?P<leave_id>[^/.]+)/decision')
+    def department_leave_decision(self, request, department_id=None, leave_id=None):
+        from .principal_portal_helpers import execute_dept_leave_decision
+        dept = self._get_active_dept_or_404(department_id)
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+        ok, msg = execute_dept_leave_decision(
+            dept,
+            leave_id,
+            request.data.get('decision'),
+            request.user,
+            remarks=request.data.get('remarks') or '',
+        )
+        if ok == "FORBIDDEN":
+            return Response({"detail": msg}, status=status.HTTP_403_FORBIDDEN)
+        if ok is None:
+            return Response({"detail": msg}, status=status.HTTP_404_NOT_FOUND)
+        if not ok:
+            return Response({"detail": msg}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"message": msg}, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='faculty-filter-options')
+    def faculty_filter_options(self, request):
+        from .principal_portal_helpers import build_principal_faculty_filter_options
+        dept_id = request.query_params.get('department_id')
+        return Response(build_principal_faculty_filter_options(department_id=dept_id), status=status.HTTP_200_OK)
+
     @action(detail=False, methods=['get'], url_path='dashboard')
     def dashboard(self, request):
         try:
@@ -998,6 +1211,258 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             )
 
         return Response({"message": f"HOD candidate '{candidate.username}' was rejected."}, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get', 'patch', 'put'], url_path='profile')
+    def principal_profile(self, request):
+        """
+        GET/PATCH/PUT /api/v1/principal/profile/
+        Returns and updates the logged-in Principal's profile details in PostgreSQL.
+        """
+        from datetime import date as dt_date
+
+        user = request.user
+        profile, _ = PrincipalProfile.objects.get_or_create(user=user)
+
+        def _serialize_profile():
+            return {
+                "id": str(user.id),
+                "username": user.username,
+                "email": user.email,
+                "first_name": user.first_name or "",
+                "last_name": user.last_name or "",
+                "full_name": user.get_full_name().strip() or user.username,
+                "phone_number": user.phone_number or "",
+                "role": user.role,
+                "account_status": user.account_status,
+                "employee_id": profile.employee_id or "",
+                "designation": profile.designation or "",
+                "qualification": profile.qualification or "",
+                "qualifications": profile.qualification or "",
+                "specialization": profile.specialization or "",
+                "experience_years": profile.experience_years,
+                "date_of_birth": profile.date_of_birth.isoformat() if profile.date_of_birth else None,
+                "blood_group": profile.blood_group or "",
+                "office_location": profile.office_location or "",
+                "joining_date": profile.joining_date.isoformat() if profile.joining_date else None,
+                "bio": profile.bio or "",
+            }
+
+        if request.method == 'GET':
+            return Response(_serialize_profile(), status=status.HTTP_200_OK)
+
+        data = request.data
+        with transaction.atomic():
+            if 'first_name' in data:
+                user.first_name = str(data.get('first_name') or '').strip()
+            if 'last_name' in data:
+                user.last_name = str(data.get('last_name') or '').strip()
+            if 'phone_number' in data:
+                user.phone_number = str(data.get('phone_number') or '').strip() or None
+            user.save(update_fields=['first_name', 'last_name', 'phone_number', 'updated_at'])
+
+            for fld in ['employee_id', 'designation', 'specialization', 'blood_group', 'office_location', 'bio']:
+                if fld in data:
+                    setattr(profile, fld, str(data.get(fld) or '').strip())
+
+            if 'qualification' in data or 'qualifications' in data:
+                qual_val = data.get('qualification') if 'qualification' in data else data.get('qualifications')
+                profile.qualification = str(qual_val or '').strip()
+
+            if 'experience_years' in data:
+                raw_exp = data.get('experience_years')
+                if raw_exp in (None, ''):
+                    profile.experience_years = None
+                else:
+                    try:
+                        parsed_exp = int(raw_exp)
+                        if parsed_exp < 0 or parsed_exp > 80:
+                            return Response(
+                                {"detail": "Experience years must be between 0 and 80."},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        profile.experience_years = parsed_exp
+                    except (ValueError, TypeError):
+                        return Response(
+                            {"detail": "Experience years must be a valid integer."},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
+            for date_fld in ['date_of_birth', 'joining_date']:
+                if date_fld in data:
+                    raw_d = data.get(date_fld)
+                    if not raw_d:
+                        setattr(profile, date_fld, None)
+                    else:
+                        try:
+                            setattr(profile, date_fld, dt_date.fromisoformat(str(raw_d)[:10]))
+                        except ValueError:
+                            return Response(
+                                {"detail": f"Invalid format for {date_fld}. Expected YYYY-MM-DD."},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+
+            profile.save()
+
+        return Response(_serialize_profile(), status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get', 'patch', 'put', 'delete'], url_path=r'departments/(?P<department_id>\d+)')
+    def manage_department(self, request, department_id=None):
+        """
+        GET/PATCH/PUT/DELETE /api/v1/principal/departments/<department_id>/
+        Allows Principal/Admin to inspect, edit, or delete departments cleanly with
+        protected/linked-record error handling.
+        """
+        from common.utils import classify_language_department, ensure_english_department_streams
+
+        dept = Department.objects.filter(id=department_id, is_active=True).first()
+        if not dept:
+            return Response({"detail": "Active department not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if request.method == 'GET':
+            return Response({
+                "id": dept.id,
+                "name": dept.name,
+                "code": dept.code,
+                "is_language_department": dept.is_language_department,
+                "hod_id": str(dept.hod_id) if dept.hod_id else None,
+                **classify_language_department(dept),
+            }, status=status.HTTP_200_OK)
+
+        if request.method in ('PATCH', 'PUT'):
+            name = str(request.data.get('name') if 'name' in request.data else dept.name).strip()
+            code = str(request.data.get('code') if 'code' in request.data else dept.code).strip().upper()
+            if not name or not code:
+                return Response(
+                    {"detail": "Department Name and Code are required."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            dup = Department.objects.filter(Q(code__iexact=code) | Q(name__iexact=name)).exclude(id=dept.id).first()
+            if dup:
+                return Response(
+                    {"detail": f"Another department with code '{code}' or name '{name}' already exists."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            dept_type = str(request.data.get('department_type') or '').strip().upper()
+            if 'is_language_department' in request.data:
+                is_lang = bool(request.data.get('is_language_department'))
+            elif dept_type:
+                is_lang = dept_type in ('ENGLISH', 'SECOND_LANGUAGE', 'OTHER_LANGUAGE', 'LANGUAGE')
+            else:
+                is_lang = dept.is_language_department
+
+            with transaction.atomic():
+                dept.name = name
+                dept.code = code
+                dept.is_language_department = is_lang
+                dept.save(update_fields=['name', 'code', 'is_language_department', 'updated_at'])
+
+                cls_info = classify_language_department(dept)
+                if cls_info['is_language_department'] and not dept.is_language_department:
+                    dept.is_language_department = True
+                    dept.save(update_fields=['is_language_department', 'updated_at'])
+
+                if cls_info['is_english_department'] or dept_type == 'ENGLISH':
+                    ensure_english_department_streams(dept)
+
+                if dept.is_language_department or cls_info['is_language_department']:
+                    from academics.views.utils import ensure_language_department_courses, sync_language_departments_with_admin_semesters
+                    ensure_language_department_courses(departments=[dept])
+                    sync_language_departments_with_admin_semesters(departments=[dept])
+
+                # Optional HOD assignment / revocation from the Edit Department modal
+                if 'hod_user_id' in request.data:
+                    raw_hod_id = request.data.get('hod_user_id')
+                    if raw_hod_id in (None, '', 'NONE'):
+                        DepartmentHODAssignment.objects.filter(department=dept, is_active=True).update(
+                            is_active=False,
+                            end_date=timezone.now().date(),
+                        )
+                        if dept.hod_id is not None:
+                            dept.hod = None
+                            dept.save(update_fields=['hod', 'updated_at'])
+                    else:
+                        candidate = CustomUser.objects.filter(
+                            id=raw_hod_id,
+                            role__in=[CustomUser.Role.HOD, CustomUser.Role.TEACHER],
+                            account_status__in=[CustomUser.AccountStatus.PENDING, CustomUser.AccountStatus.ACTIVE],
+                        ).first()
+                        if not candidate:
+                            return Response(
+                                {"detail": "Selected HOD candidate was not found or is ineligible."},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        _execute_hod_assignment_atomic(dept, candidate, request.user)
+
+                AuditLog.objects.create(
+                    user=request.user,
+                    action="DEPARTMENT_UPDATED",
+                    module="ACADEMICS",
+                    object_type="Department",
+                    object_id=str(dept.id),
+                    metadata={"code": dept.code, "name": dept.name, "is_language_department": dept.is_language_department},
+                )
+
+            return Response({
+                "message": f"Department '{dept.name}' ({dept.code}) updated successfully.",
+                "department": {
+                    "id": dept.id,
+                    "name": dept.name,
+                    "code": dept.code,
+                    "is_language_department": dept.is_language_department,
+                    "hod_id": str(dept.hod_id) if dept.hod_id else None,
+                    **classify_language_department(dept),
+                },
+            }, status=status.HTTP_200_OK)
+
+        # DELETE handling with explicit linked-record & ProtectedError protection
+        linked_parts = []
+        courses_cnt = Course.objects.filter(department=dept).count()
+        faculty_cnt = TeacherProfile.objects.filter(department=dept).count()
+        students_cnt = StudentMaster.objects.filter(department=dept).count()
+        if courses_cnt:
+            linked_parts.append(f"{courses_cnt} course(s)")
+        if faculty_cnt:
+            linked_parts.append(f"{faculty_cnt} faculty profile(s)")
+        if students_cnt:
+            linked_parts.append(f"{students_cnt} student record(s)")
+
+        if linked_parts:
+            return Response(
+                {
+                    "detail": f"Cannot delete '{dept.name}': linked {', '.join(linked_parts)} still belong to this department.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        dept_name_snapshot = dept.name
+        dept_code_snapshot = dept.code
+        dept_id_snapshot = dept.id
+        try:
+            with transaction.atomic():
+                DepartmentHODAssignment.objects.filter(department=dept).delete()
+                dept.delete()
+                AuditLog.objects.create(
+                    user=request.user,
+                    action="DEPARTMENT_DELETED",
+                    module="ACADEMICS",
+                    object_type="Department",
+                    object_id=str(dept_id_snapshot),
+                    metadata={"code": dept_code_snapshot, "name": dept_name_snapshot},
+                )
+        except (ProtectedError, IntegrityError):
+            return Response(
+                {
+                    "detail": f"Cannot delete '{dept_name_snapshot}': other academic, attendance, or notice records reference this department.",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            {"message": f"Department '{dept_name_snapshot}' ({dept_code_snapshot}) deleted successfully."},
+            status=status.HTTP_200_OK,
+        )
 
 
 class PrincipalRegistrationView(generics.CreateAPIView):

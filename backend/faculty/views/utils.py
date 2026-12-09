@@ -6,9 +6,14 @@ from ..models import TeacherProfile, ClassTeacherAssignment
 
 
 def resolve_safe_hod_department(user):
-    """Safely resolves the active Department for an HOD user."""
+    """Safely resolves the active Department for an HOD user or scoped Principal."""
     if not user or not getattr(user, 'is_authenticated', False):
         return None
+
+    from common.utils import resolve_principal_scoped_department
+    scoped = resolve_principal_scoped_department(user)
+    if scoped:
+        return scoped
 
     assignment = (
         DepartmentHODAssignment.objects.filter(hod=user, is_active=True)

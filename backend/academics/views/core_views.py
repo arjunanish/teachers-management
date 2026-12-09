@@ -135,7 +135,9 @@ class AcademicClassViewSet(viewsets.ModelViewSet):
                 return qs.filter(Q(department__in=managed_depts) | Q(course__department__in=managed_depts), is_active=True).distinct()
             return qs.filter(course__department__in=managed_depts, is_active=True).distinct()
         if user_role in ['ADMIN', 'PRINCIPAL'] or user.is_superuser:
-            dept_id = self.request.query_params.get('department')
+            from common.utils import resolve_principal_scoped_department
+            scoped_d = resolve_principal_scoped_department(user, request=self.request)
+            dept_id = self.request.query_params.get('department') or (str(scoped_d.id) if scoped_d else None)
             if dept_id:
                 if hasattr(AcademicClass, 'department'):
                     qs = qs.filter(department_id=dept_id)

@@ -13,7 +13,14 @@ import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
 import MarksResultSheet from '../../../components/marks/MarksResultSheet';
 
-export default function HodStudentResults() {
+export default function HodStudentResults({
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+  filterContext = null,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -96,8 +103,12 @@ export default function HodStudentResults() {
         setCohorts(formatted);
 
         if (formatted.length > 0) {
+          const ctxBatch = filterContext?.academic_year_name;
+          const ctxSem = filterContext?.semester ? String(filterContext.semester) : '';
           const validBatch =
-            selectedBatch && formatted.some((c) => c.batch_name === selectedBatch)
+            ctxBatch && formatted.some((c) => c.batch_name === ctxBatch)
+              ? ctxBatch
+              : selectedBatch && formatted.some((c) => c.batch_name === selectedBatch)
               ? selectedBatch
               : formatted[0].batch_name;
           setSelectedBatch(validBatch);
@@ -106,7 +117,12 @@ export default function HodStudentResults() {
             .filter((c) => c.batch_name === validBatch)
             .map((c) => String(c.sem_number));
 
-          if (!selectedResultSemester || !semsForBatch.includes(String(selectedResultSemester))) {
+          if (ctxSem && semsForBatch.includes(ctxSem)) {
+            setSelectedResultSemester(ctxSem);
+          } else if (
+            !selectedResultSemester ||
+            !semsForBatch.includes(String(selectedResultSemester))
+          ) {
             setSelectedResultSemester(semsForBatch[0] || '');
           }
         } else {
@@ -125,6 +141,23 @@ export default function HodStudentResults() {
       isMounted = false;
     };
   }, [deptCode]);
+
+  useEffect(() => {
+    if (!filterContext || cohorts.length === 0) return;
+    const ctxBatch = filterContext.academic_year_name;
+    if (ctxBatch && cohorts.some((c) => c.batch_name === ctxBatch) && selectedBatch !== ctxBatch) {
+      setSelectedBatch(ctxBatch);
+    }
+    const targetBatch =
+      ctxBatch && cohorts.some((c) => c.batch_name === ctxBatch) ? ctxBatch : selectedBatch;
+    const ctxSem = filterContext.semester ? String(filterContext.semester) : '';
+    const batchSems = cohorts
+      .filter((c) => c.batch_name === targetBatch)
+      .map((c) => String(c.sem_number));
+    if (ctxSem && batchSems.includes(ctxSem) && String(selectedResultSemester) !== ctxSem) {
+      setSelectedResultSemester(ctxSem);
+    }
+  }, [cohorts, filterContext?.academic_year_name, filterContext?.semester]);
 
   const availableBatches = useMemo(() => {
     return Array.from(new Set(cohorts.map((c) => c.batch_name)));
@@ -305,79 +338,85 @@ export default function HodStudentResults() {
   };
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col gap-4 pb-12 px-3 sm:px-0 font-sans text-slate-800">
-      <div className="flex items-center justify-between">
-        {selectedStudent ? (
-          <button
-            onClick={() => setSelectedStudent(null)}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Students Roster
-          </button>
-        ) : (
-          <button
-            onClick={() => navigate('/hod/students')}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Students
-          </button>
-        )}
-      </div>
-
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
-            STUDENT MANAGEMENT
-          </p>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Results</h1>
-          <p className="text-xs text-slate-400 font-medium">
-            Semester performance, course grades and official academic outcomes.
-          </p>
+    <div className={`w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col font-sans text-slate-800 ${isEmbeddedReadOnly ? 'gap-3 pb-4 px-0' : 'gap-4 pb-12 px-3 sm:px-0'}`}>
+      {(!isEmbeddedReadOnly || selectedStudent) && (
+        <div className="flex items-center justify-between">
+          {selectedStudent ? (
+            <button
+              onClick={() => setSelectedStudent(null)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Students Roster
+            </button>
+          ) : (
+            <button
+              onClick={() => navigate('/hod/students')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Students
+            </button>
+          )}
         </div>
+      )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExportCSV}
-            disabled={filteredStudents.length === 0}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5 text-slate-500" /> Export
-          </button>
+      {!isEmbeddedReadOnly && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
+              STUDENT MANAGEMENT
+            </p>
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Results</h1>
+            <p className="text-xs text-slate-400 font-medium">
+              Semester performance, course grades and official academic outcomes.
+            </p>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="flex items-center gap-1.5 px-4 py-2 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-          >
-            <FileText className="w-3.5 h-3.5" /> Download statement
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportCSV}
+              disabled={filteredStudents.length === 0}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-500" /> Export
+            </button>
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="flex items-center gap-1.5 px-4 py-2 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" /> Download statement
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Sub-Navigation Tabs */}
-      <div className="border-b border-slate-200/80 pt-1">
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-          {SUB_NAV_TABS.map((tab) => {
-            const isActive = tab.label === 'Results';
-            return (
-              <button
-                key={tab.label}
-                onClick={() => {
-                  if (tab.label !== 'Results') navigateWithContext(tab.path);
-                }}
-                className={`px-4 py-2 text-xs font-bold transition-all whitespace-nowrap cursor-pointer rounded-t-xl ${
-                  isActive
-                    ? 'bg-teal-50/70 text-teal-800 border-b-2 border-teal-700 font-extrabold'
-                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+      {!isEmbeddedReadOnly && (
+        <div className="border-b border-slate-200/80 pt-1">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {SUB_NAV_TABS.map((tab) => {
+              const isActive = tab.label === 'Results';
+              return (
+                <button
+                  key={tab.label}
+                  onClick={() => {
+                    if (tab.label !== 'Results') navigateWithContext(tab.path);
+                  }}
+                  className={`px-4 py-2 text-xs font-bold transition-all whitespace-nowrap cursor-pointer rounded-t-xl ${
+                    isActive
+                      ? 'bg-teal-50/70 text-teal-800 border-b-2 border-teal-700 font-extrabold'
+                      : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {selectedStudent ? (
         <div className="space-y-4 animate-fadeIn">
@@ -428,7 +467,7 @@ export default function HodStudentResults() {
       ) : (
         <div className="space-y-4">
           <div className="bg-white rounded-2xl p-3.5 border border-slate-100 shadow-2xs space-y-2">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div className={`grid grid-cols-1 ${isEmbeddedReadOnly ? 'sm:grid-cols-2' : 'sm:grid-cols-2 lg:grid-cols-4'} gap-2.5`}>
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                 <input
@@ -443,41 +482,45 @@ export default function HodStudentResults() {
                 />
               </div>
 
-              <div>
-                <select
-                  value={selectedBatch}
-                  onChange={(e) => setSelectedBatch(e.target.value)}
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
-                >
-                  {availableBatches.length === 0 ? (
-                    <option value="">No Active Batches</option>
-                  ) : (
-                    availableBatches.map((b) => (
-                      <option key={b} value={b}>
-                        Batch · {b}
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
+              {!isEmbeddedReadOnly && (
+                <div>
+                  <select
+                    value={selectedBatch}
+                    onChange={(e) => setSelectedBatch(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
+                  >
+                    {availableBatches.length === 0 ? (
+                      <option value="">No Active Batches</option>
+                    ) : (
+                      availableBatches.map((b) => (
+                        <option key={b} value={b}>
+                          Batch · {b}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              )}
 
-              <div>
-                <select
-                  value={selectedResultSemester}
-                  onChange={(e) => setSelectedResultSemester(e.target.value)}
-                  className="w-full px-3 py-1.5 bg-slate-50 border border-teal-300 rounded-xl text-xs font-bold text-[#0f766e] outline-none cursor-pointer"
-                >
-                  {availableSemesters.length === 0 ? (
-                    <option value="">No Semesters Enabled</option>
-                  ) : (
-                    availableSemesters.map((sNum) => (
-                      <option key={sNum} value={sNum}>
-                        Semester {sNum}
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
+              {!isEmbeddedReadOnly && (
+                <div>
+                  <select
+                    value={selectedResultSemester}
+                    onChange={(e) => setSelectedResultSemester(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-teal-300 rounded-xl text-xs font-bold text-[#0f766e] outline-none cursor-pointer"
+                  >
+                    {availableSemesters.length === 0 ? (
+                      <option value="">No Semesters Enabled</option>
+                    ) : (
+                      availableSemesters.map((sNum) => (
+                        <option key={sNum} value={sNum}>
+                          Semester {sNum}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <select

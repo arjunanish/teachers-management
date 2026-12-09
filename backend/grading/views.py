@@ -76,6 +76,9 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
         user = self.request.user
 
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot modify assessments.")
+
         if not user.is_authenticated:
 
             return Assessment.objects.none()
@@ -142,6 +145,9 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
         user = self.request.user
 
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot modify assessments.")
+
         assignment = serializer.validated_data['assignment']
 
         if user.role == CustomUser.Role.TEACHER:
@@ -161,7 +167,9 @@ class AssessmentViewSet(viewsets.ModelViewSet):
             if not is_own_teaching and assignment.academic_class.course.department_id not in managed_ids:
                 raise PermissionDenied("You cannot manage assessments outside your department.")
 
-        elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        elif user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot create assessments.")
+        elif user.role != CustomUser.Role.ADMIN:
 
             raise PermissionDenied("Only an authorized subject teacher or administrator can create assessments.")
 
@@ -172,6 +180,9 @@ class AssessmentViewSet(viewsets.ModelViewSet):
         instance = self.get_object()
 
         user = self.request.user
+
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot modify assessments.")
 
         # 1. Class Teachers cannot modify assessments belonging to other teachers
 
@@ -373,7 +384,9 @@ class AssessmentViewSet(viewsets.ModelViewSet):
         Subject teacher submits marks to HOD for formal approval.
         """
         user = request.user
-        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot submit marks for approval.")
+        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
             raise PermissionDenied("You are not authorized to submit marks for approval.")
 
         assessment = self.get_object()
@@ -414,7 +427,9 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
         """
 
-        if request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD, CustomUser.Role.PRINCIPAL]:
+        if request.user.role == CustomUser.Role.PRINCIPAL:
+            return Response({"error": "Principals have view-only access and cannot approve marks."}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD]:
 
             return Response({"error": "Only HODs or Administrators can approve marks."}, status=status.HTTP_403_FORBIDDEN)
 
@@ -502,6 +517,9 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
+
+        if user.role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot modify assessments.")
         if not user or not user.is_authenticated:
             return StudentMark.objects.none()
 
@@ -945,6 +963,16 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
             )
             is_st = TeacherAssignment.objects.filter(academic_class=enrollment.academic_class, teacher__user=user, is_active=True).exists()
             if not is_ct and not is_st:
+                from common.utils import get_assignment_target_students_queryset
+                user_tas = TeacherAssignment.objects.filter(
+                    teacher__user=user,
+                    is_active=True,
+                ).select_related('academic_class', 'course_basket_item', 'subject')
+                is_st = any(
+                    get_assignment_target_students_queryset(ta).filter(id=enrollment.id).exists()
+                    for ta in user_tas
+                )
+            if not is_ct and not is_st:
                 raise PermissionDenied("You are not authorized to view this student's marksheet.")
         elif user.role == CustomUser.Role.HOD:
             dept = get_active_hod_department(user, raise_exception=True)
@@ -1084,7 +1112,10 @@ def _resolve_authorized_assignment(user, assignment_id, require_primary_for_teac
         target_dept_id = getattr(assignment, 'target_department_id', None)
         if not is_own_teaching and not (managed_ids & {class_dept_id, subj_dept_id, target_dept_id}):
             raise PermissionDenied("This subject assignment belongs to another department.")
-    elif user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+    elif user.role == CustomUser.Role.PRINCIPAL:
+        if require_primary_for_teacher:
+            raise PermissionDenied("Principals have view-only access and cannot modify or clear marks.")
+    elif user.role != CustomUser.Role.ADMIN:
         raise PermissionDenied("Unauthorized role.")
 
     return assignment

@@ -26,7 +26,12 @@ import { hodService } from '../../api/hodService';
 import { useHodStream } from '../../context/HodStreamContext';
 import SharingSubjectAllocation from './language_hod/SharingSubjectAllocation';
 
-export default function HodSubjectAllocation() {
+export default function HodSubjectAllocation({
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { isLanguageDept, isEnglishDept, isSecondLanguageDept, activeCourse, activeStream, streamLabel } = useHodStream();
@@ -37,7 +42,7 @@ export default function HodSubjectAllocation() {
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [isEditing, setIsEditing] = useState(true);
+  const [isEditing, setIsEditing] = useState(!isReadOnlyMode);
 
   const [toast, setToast] = useState(null);
 
@@ -445,17 +450,17 @@ export default function HodSubjectAllocation() {
             const entry = currentAllocations[sub.basket_item_id];
             return entry && Array.isArray(entry.teacherIds) && entry.teacherIds.length > 0;
           });
-        setIsEditing(!allSaved);
+        setIsEditing(isReadOnlyMode ? false : !allSaved);
       } else {
         setActiveBasket(res?.id ? res : null);
         setActiveCourses([]);
-        setIsEditing(true);
+        setIsEditing(!isReadOnlyMode);
       }
     } catch (err) {
       console.error('Failed to fetch cohort package:', err);
       setActiveBasket(null);
       setActiveCourses([]);
-      setIsEditing(true);
+      setIsEditing(!isReadOnlyMode);
     } finally {
       setLoading(false);
     }
@@ -822,6 +827,9 @@ export default function HodSubjectAllocation() {
         streamCode={isEnglishDept ? activeStream : ''}
         streamLabel={isEnglishDept ? streamLabel : departmentInfo.name}
         courseId={activeCourse?.id || null}
+        isPrincipalReadOnly={isReadOnlyMode}
+        readOnly={isReadOnlyMode}
+        canEdit={!isReadOnlyMode}
       />
     );
   }
@@ -1328,7 +1336,7 @@ export default function HodSubjectAllocation() {
                 {assignedCount}/{assignableCourses.length} Assigned
               </span>
 
-              {!isEditing && assignableCourses.length > 0 && (
+              {!isReadOnlyMode && !isEditing && assignableCourses.length > 0 && (
                 <button
                   type="button"
                   onClick={handleEnableEditMode}
@@ -1339,6 +1347,7 @@ export default function HodSubjectAllocation() {
                 </button>
               )}
 
+              {!isReadOnlyMode && (
               <button
                 type="button"
                 onClick={handleSaveAllocations}
@@ -1362,6 +1371,7 @@ export default function HodSubjectAllocation() {
                     : 'Save Faculty Allocation'}
                 </span>
               </button>
+              )}
             </div>
           </div>
 
@@ -1426,7 +1436,7 @@ export default function HodSubjectAllocation() {
                     const assignedTeacher = primaryTeacherObj || selectedTeacherObjs[0] || null;
                     const isDropdownOpen = openDropdownId === sub.basket_item_id;
 
-                    const isLocked = !isEditing;
+                    const isLocked = isReadOnlyMode || !isEditing;
 
                     const isCrossDept = selectedTeacherObjs.some(
                       (tObj) =>

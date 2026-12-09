@@ -2,30 +2,36 @@ from rest_framework.permissions import BasePermission
 from accounts.models import CustomUser
 from rest_framework.permissions import SAFE_METHODS
 from rest_framework import permissions
-from common.utils import get_active_hod_department
+from common.utils import get_active_hod_department, resolve_principal_scoped_department
 
 
 class IsActiveHODUser(permissions.BasePermission):
     """
-    Grants access only to authenticated users with role HOD, ACTIVE account status,
-    and a currently active DepartmentHODAssignment.
+    Grants access to active HODs with an assigned department, or active
+    Principal/Admin users explicitly scoped to an active department via X-Department-Id.
     """
     message = "Access restricted to active Head of Departments with an active department assignment."
 
     def has_permission(self, request, view):
         if not (request.user and request.user.is_authenticated):
             return False
-        if request.user.role != CustomUser.Role.HOD:
-            return False
         if request.user.account_status != CustomUser.AccountStatus.ACTIVE:
             return False
-        
-        # Must resolve an active department assignment
+
+        if request.user.role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN) or request.user.is_superuser:
+            dept = resolve_principal_scoped_department(request.user, request=request)
+            if not dept:
+                return False
+            request.hod_department = dept
+            return True
+
+        if request.user.role != CustomUser.Role.HOD:
+            return False
+
         dept = get_active_hod_department(request.user, raise_exception=False)
         if not dept:
             return False
-        
-        # Attach resolved department to request for zero-redundant queries downstream
+
         request.hod_department = dept
         return True
 

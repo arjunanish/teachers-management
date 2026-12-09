@@ -16,13 +16,14 @@ import {
   LogOut,
   Menu,
   X,
-  GraduationCap,
   FileText,
   Clock,
+  MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { subjectTeacherService } from '../api/subjectTeacher';
 import AdminSemesterPopup from '../components/AdminSemesterPopup';
+import chmmLogo from '../img/logos.png';
 
 const NAV_ITEMS = [
   { label: 'Dashboard', to: '/subject-teacher/dashboard', icon: LayoutDashboard },
@@ -34,10 +35,11 @@ const NAV_ITEMS = [
   { label: 'Marks', to: '/subject-teacher/students/internal-marks', icon: FileSpreadsheet },
   { label: 'Timetable', to: '/subject-teacher/timetable', icon: Calendar },
   { label: 'Notices', to: '/subject-teacher/notices', icon: Bell },
+  { label: 'Messages', to: '/subject-teacher/parent-messages', icon: MessageSquare },
   { label: 'Leave Request', to: '/subject-teacher/leave-request', icon: CalendarOff },
   { label: 'Substitutions', to: '/subject-teacher/substitutions', icon: Repeat },
   { label: 'Profile', to: '/subject-teacher/profile', icon: UserCircle },
-  { label: 'Settings', to: '/subject-teacher/settings', icon: Settings },
+
 ];
 
 export default function SubjectTeacherLayout({ children }) {
@@ -105,83 +107,90 @@ export default function SubjectTeacherLayout({ children }) {
   const currentNav = NAV_ITEMS.find((n) => location.pathname.startsWith(n.to));
 
   return (
-    <div className="h-screen overflow-hidden bg-[#f5f7f8] text-slate-900 flex">
+    <div className="h-screen overflow-hidden bg-[#f3f6f5] text-slate-900 flex">
       {sidebarOpen && (
         <div
           onClick={() => setSidebarOpen(false)}
-          className="fixed inset-0 z-40 bg-slate-900/35 lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-950/60 lg:hidden backdrop-blur-xs"
         />
       )}
 
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-50 h-screen w-56 bg-[#085447] text-white flex flex-col justify-between transition-transform duration-200 shrink-0 ${
+        className={`fixed lg:static inset-y-0 left-0 z-50 h-full w-64 bg-[#085447] text-white flex flex-col overflow-hidden transition-transform duration-300 ease-in-out shrink-0 shadow-2xl select-none ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="p-3 flex-1 min-h-0 flex flex-col justify-between overflow-hidden">
-          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/10 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
-                <GraduationCap className="w-4 h-4 text-emerald-100" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-bold tracking-tight truncate">Subject Teacher</p>
-                {deptText && (
-                  <p className="text-[10px] text-emerald-100/75 truncate">{deptText}</p>
-                )}
-              </div>
+        {/* Top Brand Header */}
+        <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-white/95 p-1 flex items-center justify-center shrink-0">
+              <img
+                src={chmmLogo}
+                alt="CHMM College Logo"
+                className="w-full h-full object-contain"
+              />
             </div>
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(false)}
-              className="lg:hidden p-1 rounded-lg hover:bg-white/10 text-white/80 cursor-pointer"
-              aria-label="Close navigation"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="min-w-0">
+              <p className="text-xs font-bold tracking-tight text-white leading-tight truncate">
+                CHMM College
+              </p>
+              <p className="text-[10px] text-emerald-200/80 font-medium truncate">
+                {deptText ? 'Faculty Portal' : 'Subject Teacher'}
+              </p>
+            </div>
           </div>
-
-          <nav className="mt-2 space-y-0.5 flex-1 overflow-y-auto pr-0.5">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={({ isActive }) =>
-                    `flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold transition ${
-                      isActive
-                        ? 'bg-white/15 text-white'
-                        : 'text-emerald-50/80 hover:bg-white/10 hover:text-white'
-                    }`
-                  }
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </NavLink>
-              );
-            })}
-          </nav>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            className="lg:hidden p-1 text-emerald-200/60 hover:text-white cursor-pointer"
+            aria-label="Close navigation"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        <div className="p-2.5 border-t border-white/10 space-y-1.5 shrink-0">
+        {/* Scrollable Nav Items */}
+        <nav className="p-3 space-y-1 flex-1 min-h-0 overflow-y-auto">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                className={({ isActive }) =>
+                  `flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${
+                    isActive
+                      ? 'bg-[#158074] text-white shadow-sm'
+                      : 'text-emerald-100/75 hover:bg-white/5 hover:text-white'
+                  }`
+                }
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        {/* Bottom Profile & Logout (Never stuck or clipped) */}
+        <div className="p-3 border-t border-white/10 space-y-1.5 shrink-0 max-h-44 overflow-y-auto">
           <button
             type="button"
             onClick={handleLogout}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-emerald-100/90 hover:bg-white/10 hover:text-white transition cursor-pointer"
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-emerald-100/85 hover:bg-white/10 hover:text-white transition cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <LogOut className="w-4 h-4 shrink-0" />
             <span>Logout</span>
           </button>
 
           {fullName && (
-            <div className="flex items-center gap-2 px-2 py-1 rounded-lg bg-white/10">
-              <div className="w-6 h-6 rounded-full bg-white text-[#085447] font-bold text-[10px] flex items-center justify-center shrink-0">
+            <div className="flex items-center gap-2.5 p-2 rounded-xl bg-white/5 border border-white/5">
+              <div className="w-8 h-8 rounded-full bg-[#158074] text-emerald-100 font-bold text-xs flex items-center justify-center shrink-0">
                 {initials}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-semibold text-white truncate">{fullName}</p>
-                <p className="text-[9.5px] text-emerald-100/75 truncate">
+                <p className="text-xs font-bold text-white truncate leading-tight">{fullName}</p>
+                <p className="text-[10px] text-emerald-300/80 font-medium truncate">
                   {profile?.employee_id || (isHodUser ? 'HOD · Faculty' : 'Subject teacher')}
                 </p>
               </div>
@@ -190,23 +199,24 @@ export default function SubjectTeacherLayout({ children }) {
         </div>
       </aside>
 
-      <div className="flex-1 min-w-0 h-screen flex flex-col overflow-hidden">
-        <header className="shrink-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200/80 px-3.5 sm:px-5 h-12 flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 min-w-0">
+      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+        <header className="shrink-0 z-20 bg-white border-b border-slate-200/80 px-4 sm:px-6 h-14 flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0"
+              className="lg:hidden p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer shrink-0"
               aria-label="Open navigation"
             >
               <Menu className="w-4 h-4" />
             </button>
-            <div className="flex items-center gap-1.5 text-xs text-slate-500 truncate">
-              <span className="hidden sm:inline">Subject teacher</span>
-              <span className="hidden sm:inline text-slate-300">&gt;</span>
-              <span className="font-semibold text-slate-800 truncate">
+            <div className="min-w-0">
+              <p className="text-[9px] font-bold tracking-wider text-teal-800 uppercase">
+                SUBJECT TEACHER PORTAL
+              </p>
+              <h2 className="text-sm sm:text-base font-black text-slate-900 tracking-tight leading-none mt-0.5 truncate">
                 {currentNav?.label || 'Dashboard'}
-              </span>
+              </h2>
             </div>
           </div>
 
@@ -231,13 +241,13 @@ export default function SubjectTeacherLayout({ children }) {
                 <span>Class Teacher</span>
               </button>
             )}
-            <div className="w-8 h-8 rounded-full bg-[#e6f2ef] text-[#085447] font-bold text-xs flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-full bg-[#158074] text-emerald-100 font-bold text-xs flex items-center justify-center shrink-0">
               {initials}
             </div>
           </div>
         </header>
 
-        <main className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 max-w-[1520px] w-full mx-auto">
+        <main className="flex-1 min-h-0 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 pb-16 max-w-[1520px] w-full mx-auto">
           {children || <Outlet />}
         </main>
         <AdminSemesterPopup />

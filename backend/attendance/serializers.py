@@ -46,6 +46,9 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
     is_substitution = serializers.SerializerMethodField()
     period_timing = serializers.SerializerMethodField()
     log_entry_id = serializers.SerializerMethodField()
+    can_edit = serializers.SerializerMethodField()
+    can_unlock = serializers.SerializerMethodField()
+    is_read_only = serializers.SerializerMethodField()
 
     class Meta:
         model = AttendanceSession
@@ -53,10 +56,30 @@ class AttendanceSessionSerializer(serializers.ModelSerializer):
             'id', 'timetable_slot', 'assignment', 'subject_code', 'subject_name',
             'academic_class_name', 'session_date', 'period_number', 'period_timing',
             'session_type', 'is_locked', 'unlocked_at', 'remarks',
-            'substitute_teacher', 'substitute_teacher_name', 'absent_teacher_name',
-            'is_substitution', 'log_entry_id', 'records', 'created_at'
+            'substitute_teacher_name', 'absent_teacher_name', 'substitute_teacher',
+            'is_substitution', 'log_entry_id', 'can_edit', 'can_unlock', 'is_read_only',
+            'records', 'created_at'
         ]
         read_only_fields = ['id', 'created_at', 'unlocked_at']
+
+    def _get_request_role(self):
+        req = self.context.get('request') if hasattr(self, 'context') and self.context else None
+        user = getattr(req, 'user', None)
+        return getattr(user, 'role', None)
+
+    def get_can_edit(self, obj):
+        role = self._get_request_role()
+        if role == 'PRINCIPAL':
+            return False
+        if role in ('HOD', 'ADMIN'):
+            return True
+        return not bool(obj.is_locked)
+
+    def get_can_unlock(self, obj):
+        return self._get_request_role() in ('HOD', 'ADMIN')
+
+    def get_is_read_only(self, obj):
+        return not self.get_can_edit(obj)
 
     def get_substitute_teacher_name(self, obj):
         if obj.substitute_teacher and obj.substitute_teacher.user:

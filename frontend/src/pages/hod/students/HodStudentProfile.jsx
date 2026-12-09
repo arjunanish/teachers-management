@@ -17,7 +17,14 @@ import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
 import MarksResultSheet from '../../../components/marks/MarksResultSheet';
 
-export default function HodStudentProfile() {
+export default function HodStudentProfile({
+  isPrincipalReadOnly = false,
+  readOnly = false,
+  canEdit = true,
+  filterContext = null,
+}) {
+  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -122,11 +129,24 @@ export default function HodStudentProfile() {
 
         setCohorts(deduped);
 
-        const paramBatch = searchParams.get('batch') || location.state?.batch;
-        const paramSem = searchParams.get('semester') || location.state?.semester;
+        const paramBatch =
+          filterContext?.academic_year_name || searchParams.get('batch') || location.state?.batch;
+        const paramSem =
+          filterContext?.semester || searchParams.get('semester') || location.state?.semester;
+        const paramYear = filterContext?.year_number;
 
         if (deduped.length > 0) {
+          const ctxMatch = filterContext
+            ? deduped.find(
+                (c) =>
+                  (!paramBatch || c.batch_name === paramBatch) &&
+                  (!paramSem || String(c.sem_number) === String(paramSem))
+              ) ||
+              deduped.find((c) => paramBatch && c.batch_name === paramBatch) ||
+              deduped.find((c) => paramYear && String(c.year_number) === String(paramYear))
+            : null;
           const exactMatch =
+            ctxMatch ||
             deduped.find((c) => String(c.id) === String(selectedClassId)) ||
             (paramBatch && paramSem
               ? deduped.find(
@@ -149,6 +169,33 @@ export default function HodStudentProfile() {
       isMounted = false;
     };
   }, [deptCode]);
+
+  useEffect(() => {
+    if (!filterContext || cohorts.length === 0) return;
+    const match =
+      cohorts.find(
+        (c) =>
+          (!filterContext.academic_year_name ||
+            c.batch_name === filterContext.academic_year_name) &&
+          (!filterContext.semester || String(c.sem_number) === String(filterContext.semester))
+      ) ||
+      cohorts.find(
+        (c) =>
+          filterContext.academic_year_name && c.batch_name === filterContext.academic_year_name
+      ) ||
+      cohorts.find(
+        (c) => filterContext.year_number && String(c.year_number) === String(filterContext.year_number)
+      );
+    if (match && String(match.id) !== String(selectedClassId)) {
+      setSelectedClassId(String(match.id));
+      setSelectedStudent(null);
+    }
+  }, [
+    cohorts,
+    filterContext?.academic_year_name,
+    filterContext?.year_number,
+    filterContext?.semester,
+  ]);
 
   const activeCohort = useMemo(() => {
     return cohorts.find((c) => String(c.id) === String(selectedClassId)) || cohorts[0] || null;
@@ -482,104 +529,112 @@ export default function HodStudentProfile() {
     : [];
 
   return (
-    <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col gap-4 pb-12 px-3 sm:px-0 font-sans text-slate-800">
-      <div className="flex items-center justify-between">
-        {selectedStudent ? (
-          <button
-            onClick={() => setSelectedStudent(null)}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Students Roster
-          </button>
-        ) : (
-          <button
-            onClick={() => navigate('/hod/students')}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Students
-          </button>
-        )}
-      </div>
-
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
-            STUDENT MANAGEMENT
-          </p>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-            {selectedStudent ? 'Profile' : 'Student Profile'}
-          </h1>
-          <p className="text-xs text-slate-400 font-medium">
-            {selectedStudent
-              ? 'Personal details, guardian contacts and academic enrollment.'
-              : 'Review academic rosters, student dossiers and contact records.'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+    <div className={`w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col font-sans text-slate-800 ${isEmbeddedReadOnly ? 'gap-3 pb-4 px-0' : 'gap-4 pb-12 px-3 sm:px-0'}`}>
+      {(!isEmbeddedReadOnly || selectedStudent) && (
+        <div className="flex items-center justify-between">
           {selectedStudent ? (
-            <>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5 text-slate-500" /> Print
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenEdit}
-                className="flex items-center gap-1.5 px-4 py-2 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-              >
-                <Edit3 className="w-3.5 h-3.5" /> Edit profile
-              </button>
-            </>
+            <button
+              onClick={() => setSelectedStudent(null)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Students Roster
+            </button>
           ) : (
-            <>
-              <button
-                type="button"
-                onClick={handleExportCSV}
-                disabled={filteredStudents.length === 0}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer disabled:opacity-50"
-              >
-                <Download className="w-3.5 h-3.5 text-slate-500" /> Export
-              </button>
-              <button
-                type="button"
-                onClick={fetchStudents}
-                className="p-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-slate-600 shadow-2xs transition cursor-pointer"
-                title="Refresh Roster"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-              </button>
-            </>
+            <button
+              onClick={() => navigate('/hod/students')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 hover:text-teal-800 transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Students
+            </button>
           )}
         </div>
-      </div>
+      )}
+
+      {!isEmbeddedReadOnly && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-[10px] font-bold text-teal-700 uppercase tracking-wider mb-0.5">
+              STUDENT MANAGEMENT
+            </p>
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+              {selectedStudent ? 'Profile' : 'Student Profile'}
+            </h1>
+            <p className="text-xs text-slate-400 font-medium">
+              {selectedStudent
+                ? 'Personal details, guardian contacts and academic enrollment.'
+                : 'Review academic rosters, student dossiers and contact records.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedStudent ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5 text-slate-500" /> Print
+                </button>
+                {!isReadOnlyMode && (
+                  <button
+                    type="button"
+                    onClick={handleOpenEdit}
+                    className="flex items-center gap-1.5 px-4 py-2 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" /> Edit profile
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleExportCSV}
+                  disabled={filteredStudents.length === 0}
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-500" /> Export
+                </button>
+                <button
+                  type="button"
+                  onClick={fetchStudents}
+                  className="p-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-slate-600 shadow-2xs transition cursor-pointer"
+                  title="Refresh Roster"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Sub-Navigation Tabs */}
-      <div className="border-b border-slate-200/80 pt-1">
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-          {SUB_NAV_TABS.map((tab) => {
-            const isActive = tab.label === 'Profile';
-            return (
-              <button
-                key={tab.label}
-                onClick={() => {
-                  if (tab.label !== 'Profile') navigateWithContext(tab.path);
-                }}
-                className={`px-4 py-2 text-xs font-bold transition-all whitespace-nowrap cursor-pointer rounded-t-xl ${
-                  isActive
-                    ? 'bg-teal-50/70 text-teal-800 border-b-2 border-teal-700 font-extrabold'
-                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+      {!isEmbeddedReadOnly && (
+        <div className="border-b border-slate-200/80 pt-1">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {SUB_NAV_TABS.map((tab) => {
+              const isActive = tab.label === 'Profile';
+              return (
+                <button
+                  key={tab.label}
+                  onClick={() => {
+                    if (tab.label !== 'Profile') navigateWithContext(tab.path);
+                  }}
+                  className={`px-4 py-2 text-xs font-bold transition-all whitespace-nowrap cursor-pointer rounded-t-xl ${
+                    isActive
+                      ? 'bg-teal-50/70 text-teal-800 border-b-2 border-teal-700 font-extrabold'
+                      : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {actionMsg && (
         <div className="p-3.5 rounded-xl text-xs font-bold flex items-center gap-2 bg-emerald-50 text-emerald-800 border border-emerald-200">
@@ -590,7 +645,7 @@ export default function HodStudentProfile() {
 
       {/* Quick Jumper Bar */}
       <div className="bg-white rounded-2xl p-3 border border-slate-100 shadow-2xs space-y-2">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className={`grid grid-cols-1 ${isEmbeddedReadOnly ? 'sm:grid-cols-2' : 'sm:grid-cols-2 lg:grid-cols-4'} gap-2.5`}>
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
             <input
@@ -605,32 +660,36 @@ export default function HodStudentProfile() {
             />
           </div>
 
-          <div>
-            <select
-              value={selectedClassId}
-              onChange={(e) => {
-                setSelectedClassId(e.target.value);
-                setSelectedStudent(null);
-              }}
-              className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
-            >
-              {cohorts.length === 0 ? (
-                <option value="">No Admin-enabled batches</option>
-              ) : (
-                cohorts.map((cls) => (
-                  <option key={`${cls.id}-${cls.sem_number}`} value={cls.id}>
-                    {cls.display_label}
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
-
-          <div>
-            <div className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 truncate">
-              Class · {activeCohort?.course_code || deptCode} S{activeCohort?.sem_number || '—'}
+          {!isEmbeddedReadOnly && (
+            <div>
+              <select
+                value={selectedClassId}
+                onChange={(e) => {
+                  setSelectedClassId(e.target.value);
+                  setSelectedStudent(null);
+                }}
+                className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
+              >
+                {cohorts.length === 0 ? (
+                  <option value="">No Admin-enabled batches</option>
+                ) : (
+                  cohorts.map((cls) => (
+                    <option key={`${cls.id}-${cls.sem_number}`} value={cls.id}>
+                      {cls.display_label}
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
-          </div>
+          )}
+
+          {!isEmbeddedReadOnly && (
+            <div>
+              <div className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 truncate">
+                Class · {activeCohort?.course_code || deptCode} S{activeCohort?.sem_number || '—'}
+              </div>
+            </div>
+          )}
 
           <div>
             <select
@@ -703,15 +762,17 @@ export default function HodStudentProfile() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 self-start sm:self-auto">
-              <button
-                type="button"
-                onClick={handleOpenEdit}
-                className="px-3.5 py-1.5 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5"
-              >
-                <Edit3 className="w-3.5 h-3.5" /> Edit profile
-              </button>
-            </div>
+            {!isReadOnlyMode && (
+              <div className="flex items-center gap-2 self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={handleOpenEdit}
+                  className="px-3.5 py-1.5 bg-[#0f766e] hover:bg-[#0d655e] text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5"
+                >
+                  <Edit3 className="w-3.5 h-3.5" /> Edit profile
+                </button>
+              </div>
+            )}
           </div>
 
           {dossierLoading && (
