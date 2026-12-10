@@ -1,5 +1,6 @@
 from django.db import transaction
 from django.db.models import Q
+from django.utils.dateparse import parse_time
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -11,7 +12,7 @@ from common.utils import (
     get_hod_managed_department_ids,
     resolve_hod_stream_context,
 )
-from academics.models import AcademicClass, Course, CourseBasket, CourseBasketItem, Department
+from academics.models import AcademicClass, AcademicYear, Course, CourseBasket, CourseBasketItem, Department
 
 from faculty.models import TeacherProfile, TeacherAssignment
 from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
@@ -21,6 +22,7 @@ from timetable.serializers import (
     PeriodDefinitionSerializer,
     TimetableSlotReadSerializer,
     TimetableSlotWriteSerializer,
+    resolve_subject_category_display,
 )
 from timetable.services import TimetableConflictService
 
@@ -129,7 +131,8 @@ class PeriodDefinitionViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='bulk-update-timings')
     def bulk_update_timings(self, request):
         """
-        Update daily period start/end timings across schedules (HOD/Admin/Principal only).
+        Update existing daily periods and/or add new period definitions across active schedules
+        (HOD/Admin/Principal only). Persists MON-FRI (plus SAT if already present) in PostgreSQL.
         """
         if request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL, CustomUser.Role.HOD]:
             return Response(
@@ -138,31 +141,92 @@ class PeriodDefinitionViewSet(viewsets.ModelViewSet):
             )
 
         timings_data = request.data.get('timings', [])
-        if not timings_data:
-            return Response({"detail": "timings list required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not isinstance(timings_data, list) or not timings_data:
+            return Response({"detail": "A non-empty timings list is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        normalized_items = []
+        seen_period_nums = set()
+        for idx, item in enumerate(timings_data):
+            if not isinstance(item, dict):
+                return Response({"detail": f"Invalid timing entry at index {idx}."}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                p_num = int(item.get('period_number'))
+            except (TypeError, ValueError):
+                return Response({"detail": f"Invalid period_number at row {idx + 1}."}, status=status.HTTP_400_BAD_REQUEST)
+            if p_num < 1 or p_num > 20:
+                return Response({"detail": f"Period number must be between 1 and 20 (got {p_num})."}, status=status.HTTP_400_BAD_REQUEST)
+            if p_num in seen_period_nums:
+                return Response({"detail": f"Duplicate period number {p_num} in payload."}, status=status.HTTP_400_BAD_REQUEST)
+            seen_period_nums.add(p_num)
+
+            raw_start = str(item.get('start_time') or '').strip()
+            raw_end = str(item.get('end_time') or '').strip()
+            s_time = parse_time(raw_start)
+            e_time = parse_time(raw_end)
+            if not s_time or not e_time:
+                return Response(
+                    {"detail": f"Valid start_time and end_time (HH:MM) are required for Period {p_num}."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            if s_time >= e_time:
+                return Response(
+                    {"detail": f"End time must be strictly after start time for Period {p_num}."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            is_break = bool(item.get('is_break', False))
+            p_name = str(item.get('name') or '').strip() or ('Break' if is_break else f'Period {p_num}')
+            normalized_items.append({
+                'period_number': p_num,
+                'start_time': s_time,
+                'end_time': e_time,
+                'is_break': is_break,
+                'name': p_name,
+            })
+
+        raw_ay_id = request.data.get('academic_year_id') or request.data.get('academic_year')
+        if raw_ay_id:
+            target_years = list(AcademicYear.objects.filter(id=raw_ay_id))
+            if not target_years:
+                return Response({"detail": "Selected academic year not found."}, status=status.HTTP_404_NOT_FOUND)
+        else:
+            existing_ay_ids = set(PeriodDefinition.objects.values_list('academic_year_id', flat=True).distinct())
+            active_ay_ids = set(AcademicYear.objects.filter(is_archived=False).values_list('id', flat=True))
+            target_years = list(AcademicYear.objects.filter(id__in=(existing_ay_ids | active_ay_ids)).order_by('-start_date'))
+            if not target_years:
+                return Response(
+                    {"detail": "No active academic year found to store period timings."},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+        default_days = ['MON', 'TUE', 'WED', 'THU', 'FRI']
+        if PeriodDefinition.objects.filter(day_of_week='SAT').exists():
+            default_days.append('SAT')
 
         with transaction.atomic():
-            for item in timings_data:
-                p_num = item.get('period_number')
-                s_time = item.get('start_time')
-                e_time = item.get('end_time')
-                p_name = item.get('name')
+            for item in normalized_items:
+                for ay in target_years:
+                    ay_days = list(
+                        PeriodDefinition.objects.filter(academic_year=ay).values_list('day_of_week', flat=True).distinct()
+                    )
+                    target_days = sorted(set(default_days) | set(ay_days), key=lambda d: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'].index(d) if d in ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'] else 99)
+                    for day_code in target_days:
+                        PeriodDefinition.objects.update_or_create(
+                            academic_year=ay,
+                            day_of_week=day_code,
+                            period_number=item['period_number'],
+                            defaults={
+                                'start_time': item['start_time'],
+                                'end_time': item['end_time'],
+                                'is_break': item['is_break'],
+                                'name': item['name'],
+                            }
+                        )
 
-                update_fields = {}
-                if s_time:
-                    update_fields['start_time'] = s_time
-                if e_time:
-                    update_fields['end_time'] = e_time
-                if p_name:
-                    update_fields['name'] = p_name
-
-                if update_fields and p_num is not None:
-                    PeriodDefinition.objects.filter(period_number=p_num).update(**update_fields)
-
-        all_periods = PeriodDefinition.objects.all().order_by('day_of_week', 'period_number')
+        all_periods = PeriodDefinition.objects.select_related('academic_year').order_by('day_of_week', 'period_number')
         serializer = self.get_serializer(all_periods, many=True)
         return Response({
-            "detail": "Period timings updated successfully across all college schedules.",
+            "detail": "Period timings saved across all college schedules.",
             "periods": serializer.data
         }, status=status.HTTP_200_OK)
 
@@ -248,6 +312,118 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
 
         return qs
 
+    def _class_slot_scope_q(self, class_id):
+        """
+        Builds a Q filter matching slots directly owned by class_id as well as
+        approved cross-department, English AEC, Second Language, and MDC shared slots
+        linked to class_id, its department, or its registered students in the same batch/year.
+        """
+        target_cls = AcademicClass.objects.select_related('course').filter(id=class_id).first()
+        scope_q = Q(academic_class_id=class_id)
+        if target_cls:
+            class_dept_id = target_cls.course.department_id if target_cls.course else None
+            scope_q |= Q(teacher_assignment__academic_class_id=class_id, is_active=True)
+            if class_dept_id and target_cls.academic_year_id:
+                scope_q |= Q(
+                    is_active=True,
+                    teacher_assignment__is_active=True,
+                    teacher_assignment__target_department_id=class_dept_id,
+                    teacher_assignment__academic_class__academic_year_id=target_cls.academic_year_id,
+                    teacher_assignment__academic_class__year_number=target_cls.year_number,
+                )
+                scope_q |= Q(
+                    is_active=True,
+                    teacher_assignment__is_active=True,
+                    teacher_assignment__target_department__isnull=True,
+                    teacher_assignment__academic_class__academic_year_id=target_cls.academic_year_id,
+                    teacher_assignment__academic_class__year_number=target_cls.year_number,
+                ) & (
+                    Q(teacher_assignment__is_sharing=True, teacher_assignment__course_basket_item__is_common_subject=True)
+                    | Q(
+                        teacher_assignment__teacher__department__is_language_department=True,
+                        teacher_assignment__course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE', 'AEC', 'MDC'],
+                    )
+                    | Q(
+                        teacher_assignment__academic_class__course__department__is_language_department=True,
+                        teacher_assignment__course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE', 'AEC', 'MDC'],
+                    )
+                )
+            enrolled_cbi_ids = list(
+                StudentSubjectEnrollment.objects.filter(
+                    student_academic_enrollment__academic_class_id=class_id,
+                    status__in=['REGISTERED', 'ENROLLED', 'APPROVED'],
+                    course_basket_item__isnull=False,
+                ).values_list('course_basket_item_id', flat=True).distinct()
+            )
+            if enrolled_cbi_ids:
+                scope_q |= Q(
+                    is_active=True,
+                    teacher_assignment__is_active=True,
+                    teacher_assignment__course_basket_item_id__in=enrolled_cbi_ids,
+                )
+        return scope_q
+
+    def _deduplicate_slot_list(self, slot_rows, requested_class_id=None):
+        """
+        Ensures each (day, period, class) cell appears at most once, prioritizing
+        direct home-class slots and Master-locked slots over stale/cross-class entries
+        and consolidating multi-option Language/MDC slots cleanly.
+        """
+        if not slot_rows:
+            return []
+
+        deduped = {}
+        for s in slot_rows:
+            day_code = s.period.day_of_week if s.period else ''
+            p_num = s.period.period_number if s.period else None
+            key = (day_code, p_num) if requested_class_id is not None else (s.academic_class_id, day_code, p_num)
+
+            is_direct = 1 if (requested_class_id is not None and s.academic_class_id == requested_class_id) else 0
+            new_rank = (
+                is_direct,
+                1 if getattr(s, 'is_locked', False) else 0,
+                1 if s.is_active else 0,
+                s.id,
+            )
+            existing = deduped.get(key)
+            if existing is None:
+                deduped[key] = s
+            else:
+                old_direct = 1 if (requested_class_id is not None and existing.academic_class_id == requested_class_id) else 0
+                old_rank = (
+                    old_direct,
+                    1 if getattr(existing, 'is_locked', False) else 0,
+                    1 if existing.is_active else 0,
+                    existing.id,
+                )
+                if new_rank > old_rank:
+                    deduped[key] = s
+
+        result = list(deduped.values())
+        day_order = {'MON': 1, 'TUE': 2, 'WED': 3, 'THU': 4, 'FRI': 5, 'SAT': 6, 'SUN': 7}
+        result.sort(
+            key=lambda s: (
+                day_order.get(str(getattr(s.period, 'day_of_week', '') or '').upper(), 9),
+                getattr(s.period, 'period_number', 99) or 99,
+                s.id,
+            )
+        )
+        return result
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        raw_class_id = request.query_params.get('academic_class') or request.query_params.get('class_id')
+        req_class_id = self._parse_optional_int_param(raw_class_id, 'academic_class')
+        slots = self._deduplicate_slot_list(list(queryset), requested_class_id=req_class_id)
+
+        page = self.paginate_queryset(slots)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+
+        serializer = self.get_serializer(slots, many=True)
+        return Response(serializer.data)
+
     def get_queryset(self):
         user = self.request.user
         if not user or not user.is_authenticated:
@@ -262,6 +438,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             'academic_class__course__department',
             'teacher_assignment__teacher__user',
             'teacher_assignment__teacher__department',
+            'teacher_assignment__target_department',
             'teacher_assignment__subject',
             'teacher_assignment__course_basket_item__course_basket',
             'course_basket_item__course_basket',
@@ -290,12 +467,15 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
 
         # 1. Admin & Principal
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
-            qs = qs.filter(active_approved_q)
+            qs = qs.filter(active_approved_q).filter(
+                academic_class__is_active=True,
+                academic_class__academic_year__is_archived=False,
+            )
             if teacher_param is not None:
                 qs = qs.filter(Q(teacher_assignment__teacher_id=teacher_param) | Q(substitute_teacher_id=teacher_param))
             if class_id is not None:
-                qs = qs.filter(academic_class_id=class_id)
-            return qs.order_by('period__day_of_week', 'period__period_number')
+                qs = qs.filter(self._class_slot_scope_q(class_id))
+            return qs.distinct().order_by('period__day_of_week', 'period__period_number')
 
         # 2. HOD & Teaching Faculty (Strict Portal-Role Isolation: subject_teacher vs class_teacher vs hod)
         if user.role in [CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
@@ -347,11 +527,13 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                         raise permissions.exceptions.PermissionDenied(
                             "Cannot view timetable slots for classes outside your department."
                         )
+                    qs = qs.filter(self._class_slot_scope_q(class_id))
+                else:
+                    qs = qs.filter(academic_class__course__department_id__in=managed_ids)
+                    _, _, scoped_course = resolve_hod_stream_context(user, request=self.request)
+                    if scoped_course:
+                        qs = qs.filter(academic_class__course=scoped_course)
 
-                qs = qs.filter(academic_class__course__department_id__in=managed_ids)
-                _, _, scoped_course = resolve_hod_stream_context(user, request=self.request)
-                if scoped_course and class_id is None:
-                    qs = qs.filter(academic_class__course=scoped_course)
                 if teacher_param is not None:
                     qs = qs.filter(active_approved_q).filter(
                         Q(teacher_assignment__teacher_id=teacher_param) | Q(substitute_teacher_id=teacher_param)
@@ -360,9 +542,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                     qs = qs.filter(
                         active_approved_q | Q(is_active=False, teacher_assignment__approval_status='PENDING')
                     )
-                if class_id is not None:
-                    qs = qs.filter(academic_class_id=class_id)
-                return qs.order_by('period__day_of_week', 'period__period_number')
+                return qs.distinct().order_by('period__day_of_week', 'period__period_number')
 
             # Default TEACHER fallback (no explicit scope param)
             qs = qs.filter(active_approved_q)
@@ -495,7 +675,15 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         """
         if not period:
             return
-        qs = TimetableSlot.objects.filter(period=period, is_active=True).select_related(
+        if getattr(period, 'day_of_week', None) and getattr(period, 'period_number', None):
+            qs = TimetableSlot.objects.filter(
+                period__day_of_week=period.day_of_week,
+                period__period_number=period.period_number,
+                is_active=True,
+            )
+        else:
+            qs = TimetableSlot.objects.filter(period=period, is_active=True)
+        qs = qs.select_related(
             'academic_class__academic_year',
             'teacher_assignment__subject',
             'teacher_assignment__course_basket_item__course_basket',
@@ -1019,6 +1207,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             del_qs.delete()
 
             new_slots = []
+            seen_period_keys = set()
             for slot_item in slots_data:
                 period_id = slot_item.get('period') or slot_item.get('period_id')
                 assignment_id = slot_item.get('teacher_assignment') or slot_item.get('teacher_assignment_id')
@@ -1027,14 +1216,32 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 course_category = slot_item.get('course_category') or 'CORE'
 
                 if period_id and assignment_id:
+                    p_obj = PeriodDefinition.objects.filter(id=period_id).first()
+                    p_dedup_key = (
+                        (p_obj.day_of_week, p_obj.period_number)
+                        if p_obj
+                        else ('ID', int(period_id))
+                    )
+                    if p_dedup_key in seen_period_keys:
+                        continue
+                    seen_period_keys.add(p_dedup_key)
+
                     ta_obj = assignments_by_id.get(int(assignment_id))
                     is_pending_cross = self._validate_assignment_approval(ta_obj) if ta_obj else False
                     if not is_pending_cross:
-                        TimetableSlot.objects.filter(
-                            period_id=period_id,
-                            academic_class=target_class,
-                            is_active=True,
-                        ).update(is_active=False)
+                        if p_obj:
+                            TimetableSlot.objects.filter(
+                                period__day_of_week=p_obj.day_of_week,
+                                period__period_number=p_obj.period_number,
+                                academic_class=target_class,
+                                is_active=True,
+                            ).update(is_active=False)
+                        else:
+                            TimetableSlot.objects.filter(
+                                period_id=period_id,
+                                academic_class=target_class,
+                                is_active=True,
+                            ).update(is_active=False)
                     if is_pending_cross and ta_obj:
                         pending_notifications.append(ta_obj)
                     new_slots.append(TimetableSlot(
@@ -1168,6 +1375,390 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             'periods': periods
         }, status=status.HTTP_200_OK)
 
+    def _get_master_category_map(self, target_class, target_sem):
+        """
+        Resolve deduplicated Subject Type -> TeacherAssignment options and weekly locks
+        for an AcademicClass and semester under Principal Master Timetable rules.
+        """
+        if not target_class or target_sem is None:
+            return [], {}
+
+        class_dept_id = target_class.course.department_id if target_class.course else None
+        sem_filter_q = (
+            Q(course_basket_item__course_basket__semester_number=target_sem) |
+            Q(subject__semester_number=target_sem)
+        )
+        approved_status_q = (
+            Q(approval_status__in=['APPROVED', 'ACTIVE'])
+            | Q(approval_status__isnull=True)
+            | Q(approval_status='')
+        )
+
+        basket_items_qs = CourseBasketItem.objects.filter(
+            course_basket__academic_class=target_class,
+            course_basket__semester_number=target_sem,
+            course_basket__is_active=True,
+        )
+        active_basket_subject_ids = set(
+            basket_items_qs.filter(is_active=True).values_list('subject_id', flat=True)
+        )
+        inactive_basket_subject_ids = (
+            set(basket_items_qs.filter(is_active=False).values_list('subject_id', flat=True))
+            - active_basket_subject_ids
+        )
+
+        direct_tas = TeacherAssignment.objects.filter(
+            academic_class=target_class,
+            is_active=True,
+        ).filter(approved_status_q).filter(sem_filter_q).exclude(
+            course_basket_item__is_active=False
+        ).select_related(
+            'subject', 'teacher__user', 'teacher__department', 'course_basket_item__course_basket', 'target_department'
+        )
+
+        if active_basket_subject_ids:
+            direct_tas = direct_tas.exclude(
+                Q(course_basket_item__isnull=True) & ~Q(subject_id__in=active_basket_subject_ids)
+            )
+        elif inactive_basket_subject_ids:
+            direct_tas = direct_tas.exclude(
+                Q(course_basket_item__isnull=True) & Q(subject_id__in=inactive_basket_subject_ids)
+            )
+
+        shared_tas = TeacherAssignment.objects.none()
+        if class_dept_id and target_class.academic_year_id:
+            enrolled_cbi_ids = list(
+                StudentSubjectEnrollment.objects.filter(
+                    student_academic_enrollment__academic_class=target_class,
+                    status__in=['REGISTERED', 'ENROLLED', 'APPROVED'],
+                    course_basket_item__isnull=False,
+                ).values_list('course_basket_item_id', flat=True).distinct()
+            )
+            shared_tas = TeacherAssignment.objects.filter(
+                academic_class__academic_year_id=target_class.academic_year_id,
+                academic_class__year_number=target_class.year_number,
+                is_active=True,
+            ).filter(approved_status_q).filter(sem_filter_q).filter(
+                Q(target_department_id=class_dept_id)
+                | Q(
+                    target_department__isnull=True,
+                    is_sharing=True,
+                    course_basket_item__is_common_subject=True,
+                )
+                | Q(
+                    target_department__isnull=True,
+                    teacher__department__is_language_department=True,
+                    course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE', 'AEC', 'MDC'],
+                )
+                | Q(
+                    target_department__isnull=True,
+                    academic_class__course__department__is_language_department=True,
+                    course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE', 'AEC', 'MDC'],
+                )
+                | (Q(course_basket_item_id__in=enrolled_cbi_ids) if enrolled_cbi_ids else Q(pk__in=[]))
+            ).exclude(
+                course_basket_item__is_active=False
+            ).select_related(
+                'subject',
+                'teacher__user',
+                'teacher__department',
+                'academic_class__course__department',
+                'course_basket_item__course_basket',
+                'target_department',
+            )
+
+        existing_locked = list(
+            TimetableSlot.objects.filter(
+                self._class_slot_scope_q(target_class.id),
+                is_active=True,
+                is_locked=True,
+            ).filter(
+                Q(course_basket_item__course_basket__semester_number=target_sem) |
+                Q(teacher_assignment__course_basket_item__course_basket__semester_number=target_sem) |
+                Q(teacher_assignment__subject__semester_number=target_sem)
+            ).select_related('teacher_assignment__teacher__user', 'teacher_assignment__subject')
+        )
+        scheduled_ta_ids = {ls.teacher_assignment_id for ls in existing_locked if ls.teacher_assignment_id}
+
+        ordered_tas = sorted(
+            list(direct_tas) + list(shared_tas),
+            key=lambda ta: (
+                0 if ta.id in scheduled_ta_ids else 1,
+                0 if ta.academic_class_id == target_class.id else 1,
+                0 if ta.course_basket_item_id else 1,
+                ta.id,
+            ),
+        )
+
+        category_entries = []
+        seen_categories = set()
+        for a in ordered_tas:
+            if not a.subject:
+                continue
+            t_dept = a.teacher.department if (a.teacher and a.teacher.department) else None
+            cls_dept = a.academic_class.course.department if (a.academic_class and a.academic_class.course) else None
+            is_language_shared = bool(
+                (t_dept and getattr(t_dept, 'is_language_department', False))
+                or (cls_dept and getattr(cls_dept, 'is_language_department', False))
+            ) and a.academic_class_id != target_class.id
+            is_shared_mapped = bool(getattr(a, 'target_department_id', None) or getattr(a, 'is_sharing', False) or is_language_shared)
+            resolved_paper_type = resolve_assignment_paper_type(a, target_class, target_sem)
+            category_display = resolve_subject_category_display(
+                resolved_paper_type,
+                teacher_dept=t_dept or cls_dept,
+                class_dept=cls_dept,
+                subject_code=a.subject.code,
+            )
+            if category_display in seen_categories:
+                continue
+            seen_categories.add(category_display)
+            category_entries.append({
+                "assignment": a,
+                "id": str(a.id),
+                "assignment_id": str(a.id),
+                "assignment_class_id": str(target_class.id),
+                "subject_id": str(a.subject_id),
+                "course_basket_item_id": str(a.course_basket_item_id) if a.course_basket_item_id else None,
+                "paper_type": resolved_paper_type,
+                "subject_category_display": category_display,
+                "is_sharing": is_shared_mapped,
+                "is_schedulable": True,
+            })
+
+        locked_subject_teachers = {}
+        for ls in existing_locked:
+            ta = ls.teacher_assignment
+            if not ta or not ta.subject_id:
+                continue
+            lock_key = (
+                f"{ta.subject_id}__{ta.target_department_id}"
+                if getattr(ta, 'target_department_id', None)
+                else str(ta.subject_id)
+            )
+            if lock_key not in locked_subject_teachers:
+                locked_subject_teachers[lock_key] = {
+                    "assignment_id": str(ta.id),
+                }
+
+        return category_entries, locked_subject_teachers
+
+    @action(detail=False, methods=['post'], url_path='master-bulk-assign')
+    def master_bulk_assign(self, request):
+        """
+        POST /api/v1/timetable/slots/master-bulk-assign/
+        Allows Principal or System Admin to assign a Subject Type across multiple classes/departments
+        for a given day, period number, and Semester (1-3) in PostgreSQL.
+        """
+        user = request.user
+        if user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            return Response(
+                {"detail": "Only Principal or System Admin can perform bulk Master Timetable assignment."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        raw_class_ids = request.data.get('academic_class_ids') or []
+        raw_dept_ids = request.data.get('department_ids') or []
+        raw_sem = request.data.get('semester')
+        day_of_week = str(request.data.get('day_of_week') or '').strip().upper()
+        raw_period_num = request.data.get('period_number')
+        raw_category = str(request.data.get('subject_category') or '').strip()
+        replace_existing = bool(request.data.get('replace_existing', False))
+        raw_classroom_id = request.data.get('classroom')
+
+        try:
+            sem_int = int(raw_sem)
+        except (TypeError, ValueError):
+            return Response({"detail": "Valid semester number is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if sem_int < 1 or sem_int > 3:
+            return Response(
+                {"detail": "Principal Master Timetable bulk assignment is scoped to Semesters 1 to 3."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if day_of_week not in ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']:
+            return Response({"detail": "Valid day_of_week (MON-SAT) is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            period_num = int(raw_period_num)
+        except (TypeError, ValueError):
+            return Response({"detail": "Valid period_number is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not raw_category:
+            return Response({"detail": "subject_category is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        canonical_category = resolve_subject_category_display(raw_category)
+
+        classroom = None
+        if raw_classroom_id:
+            classroom = Classroom.objects.filter(id=raw_classroom_id, is_active=True).first()
+            if not classroom:
+                return Response({"detail": "Selected classroom not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        target_classes_qs = AcademicClass.objects.filter(
+            is_active=True,
+            academic_year__is_archived=False,
+        ).select_related('course__department', 'academic_year').order_by(
+            'course__department__name', 'year_number', 'id'
+        )
+        if raw_class_ids:
+            try:
+                parsed_class_ids = [int(cid) for cid in raw_class_ids]
+            except (TypeError, ValueError):
+                return Response({"detail": "academic_class_ids must be valid numeric IDs."}, status=status.HTTP_400_BAD_REQUEST)
+            target_classes_qs = target_classes_qs.filter(id__in=parsed_class_ids)
+        elif raw_dept_ids:
+            try:
+                parsed_dept_ids = [int(did) for did in raw_dept_ids]
+            except (TypeError, ValueError):
+                return Response({"detail": "department_ids must be valid numeric IDs."}, status=status.HTTP_400_BAD_REQUEST)
+            target_classes_qs = target_classes_qs.filter(course__department_id__in=parsed_dept_ids)
+        else:
+            return Response(
+                {"detail": "Select at least one department or class to assign."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        target_classes = list(target_classes_qs)
+        if not target_classes:
+            return Response({"detail": "No active classes matched the selection."}, status=status.HTTP_400_BAD_REQUEST)
+
+        reference_period = PeriodDefinition.objects.filter(
+            day_of_week=day_of_week,
+            period_number=period_num,
+        ).order_by('-academic_year__is_current', 'id').first()
+        if not reference_period:
+            return Response(
+                {"detail": f"Period {period_num} on {day_of_week} is not configured in Period Timings."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        if reference_period.is_break:
+            return Response(
+                {"detail": f"Period {period_num} ({reference_period.name or 'Break'}) is marked as a break and cannot host classes."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        from common.utils import get_admin_enabled_semesters_for_class
+
+        scheduled = []
+        skipped = []
+
+        role_scope = 'PRINCIPAL' if user.role == CustomUser.Role.PRINCIPAL else None
+
+        with transaction.atomic():
+            for cls in target_classes:
+                enabled_sems = [int(s) for s in get_admin_enabled_semesters_for_class(cls, role_key=role_scope)]
+                if sem_int not in enabled_sems:
+                    skipped.append({
+                        "academic_class_id": str(cls.id),
+                        "academic_class_name": str(cls),
+                        "reason": f"Semester {sem_int} is not currently enabled for this batch."
+                    })
+                    continue
+
+                category_entries, _ = self._get_master_category_map(cls, sem_int)
+                matched_entry = next(
+                    (
+                        item for item in category_entries
+                        if item['subject_category_display'].upper() == canonical_category.upper()
+                        or item['paper_type'].upper() == raw_category.upper()
+                    ),
+                    None
+                )
+                if not matched_entry:
+                    skipped.append({
+                        "academic_class_id": str(cls.id),
+                        "academic_class_name": str(cls),
+                        "reason": f"No approved assignment found for {canonical_category} in Semester {sem_int}."
+                    })
+                    continue
+
+                assignment = matched_entry['assignment']
+                cbi = assignment.course_basket_item
+                slot_type = (
+                    TimetableSlot.SlotType.BASKET_ELECTIVE
+                    if cbi is not None
+                    else TimetableSlot.SlotType.CORE
+                )
+
+                period_obj = PeriodDefinition.objects.filter(
+                    academic_year=cls.academic_year,
+                    day_of_week=day_of_week,
+                    period_number=period_num,
+                ).first()
+                if not period_obj and cls.academic_year:
+                    period_obj = PeriodDefinition.objects.create(
+                        academic_year=cls.academic_year,
+                        day_of_week=day_of_week,
+                        period_number=period_num,
+                        start_time=reference_period.start_time,
+                        end_time=reference_period.end_time,
+                        is_break=reference_period.is_break,
+                        name=reference_period.name,
+                    )
+                if not period_obj:
+                    skipped.append({
+                        "academic_class_id": str(cls.id),
+                        "academic_class_name": str(cls),
+                        "reason": f"No Period {period_num} definition available for batch academic year."
+                    })
+                    continue
+
+                with transaction.atomic():
+                    conflicts = TimetableConflictService.check_conflicts(
+                        period=period_obj,
+                        teacher_assignment=assignment,
+                        slot_type=slot_type,
+                        academic_class=cls,
+                        course_basket_item=cbi,
+                        classroom=classroom,
+                        replace_existing=replace_existing,
+                    )
+                    if conflicts:
+                        skipped.append({
+                            "academic_class_id": str(cls.id),
+                            "academic_class_name": str(cls),
+                            "reason": conflicts[0].get('message') or 'Schedule conflict detected.'
+                        })
+                        continue
+
+                    self._archive_conflicting_slots_before_save(
+                        period=period_obj,
+                        academic_class=cls,
+                        classroom=classroom,
+                        replace_existing=replace_existing,
+                    )
+                    slot = TimetableSlot.objects.create(
+                        period=period_obj,
+                        slot_type=slot_type,
+                        academic_class=cls,
+                        teacher_assignment=assignment,
+                        course_basket_item=cbi,
+                        course_category=matched_entry['subject_category_display'],
+                        classroom=classroom,
+                        is_locked=True,
+                        scheduled_by_role='PRINCIPAL',
+                        is_active=True,
+                    )
+                    scheduled.append({
+                        "slot_id": str(slot.id),
+                        "academic_class_id": str(cls.id),
+                        "academic_class_name": str(cls),
+                        "subject_category": matched_entry['subject_category_display'],
+                    })
+
+        status_code = status.HTTP_200_OK if scheduled else status.HTTP_400_BAD_REQUEST
+        return Response({
+            "detail": (
+                f"Assigned {canonical_category} across {len(scheduled)} class(es)."
+                + (f" Skipped {len(skipped)} class(es)." if skipped else "")
+            ),
+            "scheduled_count": len(scheduled),
+            "skipped_count": len(skipped),
+            "scheduled": scheduled,
+            "skipped": skipped,
+        }, status=status_code)
+
     @action(detail=False, methods=['get'], url_path='master-config')
     def master_config(self, request):
         """
@@ -1199,10 +1790,11 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         departments_map = {}
         years_map = {}
 
+        role_scope = 'PRINCIPAL' if user.role == CustomUser.Role.PRINCIPAL else None
+
         for c in basket_classes:
-            sems_all = get_admin_enabled_semesters_for_class(c, role_key='HOD')
-            master_sems = [s for s in sems_all if int(s) <= 3]
-            if not master_sems:
+            sems_all = sorted([int(s) for s in get_admin_enabled_semesters_for_class(c, role_key=role_scope)])
+            if not sems_all:
                 continue
 
             dept_obj = c.course.department if c.course else None
@@ -1235,8 +1827,9 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 "year_display": format_year_display(c.year_number),
                 "academic_year_id": str(c.academic_year_id) if c.academic_year_id else None,
                 "academic_year_name": str(c.academic_year.name) if c.academic_year else "",
-                "semesters": master_sems,
-                "active_semester": master_sems[0],
+                "semesters": sems_all,
+                "editable_semesters": [s for s in sems_all if s <= 3],
+                "active_semester": sems_all[0],
                 "is_semester_enabled": True,
             })
 
@@ -1249,7 +1842,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             selected_class = basket_classes.filter(id=int(classes_list[0]['id'])).first()
 
         selected_class_sems = (
-            [s for s in get_admin_enabled_semesters_for_class(selected_class, role_key='HOD') if int(s) <= 3]
+            sorted([int(s) for s in get_admin_enabled_semesters_for_class(selected_class, role_key=role_scope)])
             if selected_class else []
         )
 
@@ -1263,76 +1856,11 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         allocated_subjects = []
         locked_subject_teachers = {}
         if selected_class and selected_sem:
-            class_dept_id = selected_class.course.department_id if selected_class.course else None
-            sem_filter_q = (
-                Q(course_basket_item__course_basket__semester_number=selected_sem) |
-                Q(subject__semester_number=selected_sem)
-            )
-            direct_tas = TeacherAssignment.objects.filter(
-                academic_class=selected_class,
-                is_active=True,
-                approval_status='APPROVED',
-            ).filter(sem_filter_q).select_related(
-                'subject', 'teacher__user', 'teacher__department', 'course_basket_item__course_basket', 'target_department'
-            )
-
-            shared_tas = TeacherAssignment.objects.none()
-            if class_dept_id and selected_class.academic_year_id:
-                shared_tas = TeacherAssignment.objects.filter(
-                    target_department_id=class_dept_id,
-                    academic_class__academic_year_id=selected_class.academic_year_id,
-                    is_active=True,
-                    approval_status='APPROVED',
-                ).filter(sem_filter_q).select_related(
-                    'subject', 'teacher__user', 'teacher__department', 'course_basket_item__course_basket', 'target_department'
-                )
-
-            seen_ta = set()
-            for a in list(direct_tas) + list(shared_tas):
-                if a.id in seen_ta or not a.subject:
-                    continue
-                seen_ta.add(a.id)
-                tu = a.teacher.user if (a.teacher and a.teacher.user) else None
-                t_name = f"{tu.first_name} {tu.last_name}".strip() or tu.username if tu else "Faculty"
-                t_dept = a.teacher.department if (a.teacher and a.teacher.department) else None
-                is_shared_mapped = bool(getattr(a, 'target_department_id', None) or getattr(a, 'is_sharing', False))
-                resolved_paper_type = resolve_assignment_paper_type(a, selected_class, selected_sem)
-                allocated_subjects.append({
-                    "id": str(a.id),
-                    "assignment_id": str(a.id),
-                    "assignment_class_id": str(selected_class.id),
-                    "subject_id": str(a.subject_id),
-                    "subject_code": a.subject.code,
-                    "subject_name": a.subject.name,
-                    "teacher_name": t_name,
-                    "teacher_id": str(a.teacher_id) if a.teacher_id else None,
-                    "teacher_department": t_dept.name if t_dept else "",
-                    "teacher_department_code": t_dept.code if t_dept else "",
-                    "course_basket_item_id": str(a.course_basket_item_id) if a.course_basket_item_id else None,
-                    "paper_type": resolved_paper_type,
-                    "is_sharing": is_shared_mapped,
-                    "is_schedulable": True,
-                    "credits": getattr(a.subject, 'credits', 4),
-                })
-
-            existing_locked = TimetableSlot.objects.filter(
-                academic_class=selected_class,
-                is_active=True,
-                is_locked=True,
-            ).filter(
-                Q(course_basket_item__course_basket__semester_number=selected_sem) |
-                Q(teacher_assignment__course_basket_item__course_basket__semester_number=selected_sem) |
-                Q(teacher_assignment__subject__semester_number=selected_sem)
-            ).select_related('teacher_assignment__teacher__user', 'teacher_assignment__subject')
-            for ls in existing_locked:
-                ta = ls.teacher_assignment
-                if ta and ta.subject_id and str(ta.subject_id) not in locked_subject_teachers:
-                    tu = ta.teacher.user if (ta.teacher and ta.teacher.user) else None
-                    locked_subject_teachers[str(ta.subject_id)] = {
-                        "assignment_id": str(ta.id),
-                        "teacher_id": str(ta.teacher_id),
-                        "teacher_name": (f"{tu.first_name} {tu.last_name}".strip() or tu.username) if tu else "Faculty",
-                    }
+            raw_entries, locked_subject_teachers = self._get_master_category_map(selected_class, selected_sem)
+            allocated_subjects = [
+                {k: v for k, v in entry.items() if k != 'assignment'}
+                for entry in raw_entries
+            ]
 
         classrooms = ClassroomSerializer(
             Classroom.objects.filter(is_active=True).order_by('room_number'),
@@ -1497,6 +2025,19 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         if selected_class and selected_sem and is_sem_enabled:
             class_dept_id = selected_class.course.department_id if selected_class.course else None
 
+            basket_items_qs = CourseBasketItem.objects.filter(
+                course_basket__academic_class=selected_class,
+                course_basket__semester_number=selected_sem,
+                course_basket__is_active=True,
+            )
+            active_basket_subject_ids = set(
+                basket_items_qs.filter(is_active=True).values_list('subject_id', flat=True)
+            )
+            inactive_basket_subject_ids = (
+                set(basket_items_qs.filter(is_active=False).values_list('subject_id', flat=True))
+                - active_basket_subject_ids
+            )
+
             base_ta_qs = TeacherAssignment.objects.filter(
                 Q(is_active=True) | Q(approval_status='PENDING')
             ).exclude(
@@ -1504,15 +2045,29 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             ).filter(
                 Q(course_basket_item__course_basket__semester_number=selected_sem) |
                 Q(subject__semester_number=selected_sem)
+            ).exclude(
+                course_basket_item__is_active=False
             ).select_related(
                 'subject',
                 'teacher__user',
                 'teacher__department',
                 'course_basket_item__course_basket',
-                'academic_class'
+                'academic_class',
+                'target_department',
             )
 
             assignments = list(base_ta_qs.filter(academic_class=selected_class))
+            if active_basket_subject_ids:
+                assignments = [
+                    a for a in assignments
+                    if a.course_basket_item_id or a.subject_id in active_basket_subject_ids
+                ]
+            elif inactive_basket_subject_ids:
+                assignments = [
+                    a for a in assignments
+                    if a.course_basket_item_id or a.subject_id not in inactive_basket_subject_ids
+                ]
+
             if not assignments and selected_class.course_id and selected_class.academic_year_id:
                 # Fallback to sibling cohort class in the same programme & admission batch when Admin enabled the semester across batch years
                 assignments = list(
@@ -1527,17 +2082,17 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                         target_department_id=class_dept_id,
                         academic_class__academic_year_id=selected_class.academic_year_id,
                         is_active=True,
-                        approval_status='APPROVED',
+                        approval_status__in=['APPROVED', 'ACTIVE'],
                     )
                 )
                 assignments.extend(shared_incoming)
 
             seen = set()
-            for a in assignments:
+            for a in sorted(assignments, key=lambda x: (0 if x.course_basket_item_id else 1, x.id)):
                 sub = a.subject
-                if not sub or (sub.id, a.teacher_id) in seen:
+                if not sub or (sub.id, a.teacher_id, a.target_department_id) in seen:
                     continue
-                seen.add((sub.id, a.teacher_id))
+                seen.add((sub.id, a.teacher_id, a.target_department_id))
                 tu = a.teacher.user if (a.teacher and a.teacher.user) else None
                 t_name = f"{tu.first_name} {tu.last_name}".strip() or tu.username if tu else "Faculty Assigned"
                 t_dept = a.teacher.department if (a.teacher and a.teacher.department) else None

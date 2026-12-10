@@ -63,10 +63,18 @@ class TimetableConflictService:
     ) -> List[Dict[str, Any]]:
         conflicts = []
 
-        active_slots_qs = TimetableSlot.objects.filter(
-            period=period,
-            is_active=True
-        ).select_related(
+        if period and getattr(period, 'day_of_week', None) and getattr(period, 'period_number', None):
+            active_slots_qs = TimetableSlot.objects.filter(
+                period__day_of_week=period.day_of_week,
+                period__period_number=period.period_number,
+                is_active=True,
+            )
+        else:
+            active_slots_qs = TimetableSlot.objects.filter(
+                period=period,
+                is_active=True,
+            )
+        active_slots_qs = active_slots_qs.select_related(
             'academic_class__course',
             'academic_class__academic_year',
             'teacher_assignment__teacher__user',
@@ -92,12 +100,24 @@ class TimetableConflictService:
 
         active_slots = active_slots_qs.filter(id__in=[sid for sid in live_slot_ids if sid not in replaced_slot_ids])
 
-        # 1. Teacher Clash Detection (Global across all live assignments)
+        # 1. Teacher Clash Detection (Global across all live assignments, allowing combined shared/language lectures)
         if teacher_assignment:
             teacher_id = teacher_assignment.teacher_id
-            clashing_teacher_slot = active_slots.filter(
-                teacher_assignment__teacher_id=teacher_id
-            ).first()
+            teacher_cbi = getattr(teacher_assignment, 'course_basket_item', None) or course_basket_item
+            paper_type_upper = str(getattr(teacher_cbi, 'paper_type', '') or '').upper()
+            is_combined_shared = bool(
+                slot_type == 'BASKET_ELECTIVE'
+                or getattr(teacher_assignment, 'is_sharing', False)
+                or getattr(teacher_cbi, 'is_common_subject', False)
+                or paper_type_upper in ('LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE', 'AEC', 'MDC')
+            )
+            teacher_clash_qs = active_slots.filter(teacher_assignment__teacher_id=teacher_id)
+            if is_combined_shared:
+                teacher_clash_qs = teacher_clash_qs.exclude(
+                    Q(teacher_assignment_id=teacher_assignment.id)
+                    | Q(teacher_assignment__subject_id=teacher_assignment.subject_id)
+                )
+            clashing_teacher_slot = teacher_clash_qs.first()
 
             if clashing_teacher_slot:
                 teacher_name = (

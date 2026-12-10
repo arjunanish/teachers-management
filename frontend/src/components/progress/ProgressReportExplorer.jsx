@@ -5,6 +5,7 @@ import {
   Users,
   Search,
   ChevronRight,
+  ChevronLeft,
   ArrowLeft,
   Loader2,
   AlertCircle,
@@ -14,6 +15,8 @@ import {
 import apiClient from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import StudentProgressReportBoxes from './StudentProgressReportBoxes';
+
+const PAGE_SIZE = 10;
 
 /**
  * Shared cohort -> batch -> student drilldown for Square-Box Progress Reports.
@@ -47,17 +50,25 @@ export default function ProgressReportExplorer({
   const [students, setStudents] = useState([]);
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
 
   useEffect(() => {
     if (externalDepartmentId && String(externalDepartmentId) !== String(selectedDeptId)) {
       setSelectedDeptId(String(externalDepartmentId));
       setSelectedBatch(null);
       setSelectedStudent(null);
+      setCurrentPage(1);
     }
   }, [externalDepartmentId, selectedDeptId]);
 
   const fetchCohorts = useCallback(
-    async ({ deptId = null, classId = null, year = filterYear, sem = filterSemester, sort = sortBy } = {}) => {
+    async ({
+      deptId = null,
+      classId = null,
+      year = filterYear,
+      sem = filterSemester,
+      sort = sortBy,
+    } = {}) => {
       if (authLoading) return;
       if (!isAuthenticated || !user) {
         setLoading(false);
@@ -103,6 +114,7 @@ export default function ProgressReportExplorer({
 
         const stuList = Array.isArray(payload.students) ? payload.students : [];
         setStudents(stuList);
+        setCurrentPage(1);
 
         if (classId) {
           const found = batchList.find(
@@ -143,6 +155,7 @@ export default function ProgressReportExplorer({
     setFilterYear('');
     setFilterSemester('');
     setSearchQuery('');
+    setCurrentPage(1);
     if (typeof onDepartmentChange === 'function') {
       onDepartmentChange(nextDeptId);
     }
@@ -153,6 +166,7 @@ export default function ProgressReportExplorer({
     setSelectedBatch(batch);
     setSelectedStudent(null);
     setSearchQuery('');
+    setCurrentPage(1);
     fetchCohorts({
       deptId: selectedDeptId || externalDepartmentId || null,
       classId: batch.academic_class_id,
@@ -191,6 +205,22 @@ export default function ProgressReportExplorer({
     return sorted;
   }, [students, searchQuery, sortBy]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredStudents.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+
+  const paginatedStudents = useMemo(() => {
+    const startIdx = (safePage - 1) * PAGE_SIZE;
+    return filteredStudents.slice(startIdx, startIdx + PAGE_SIZE);
+  }, [filteredStudents, safePage]);
+
+  const pageNumbers = useMemo(() => {
+    if (totalPages <= 7) {
+      return Array.from({ length: totalPages }, (_, i) => i + 1);
+    }
+    const pages = new Set([1, totalPages, safePage, safePage - 1, safePage + 1]);
+    return [...pages].filter((p) => p >= 1 && p <= totalPages).sort((a, b) => a - b);
+  }, [totalPages, safePage]);
+
   if (selectedStudent) {
     return (
       <StudentProgressReportBoxes
@@ -208,7 +238,7 @@ export default function ProgressReportExplorer({
 
   return (
     <div className="space-y-4 text-slate-800 animate-fadeIn">
-      {/* Header & Top Department Filter (Principal standalone or contextual header) */}
+      {/* Header & Top Department Filter */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 flex-wrap">
@@ -234,7 +264,7 @@ export default function ProgressReportExplorer({
               </div>
               <p className="text-xs text-slate-500 font-medium">
                 {selectedBatch
-                  ? `${selectedBatch.batch_label} · Click any student to view semester progress boxes`
+                  ? `${selectedBatch.batch_label} · Click a student to open their semester progress report`
                   : role === 'CLASS_TEACHER'
                   ? 'Select a student from your class list to inspect reached semester internal marks'
                   : 'Select a batch cohort to view students and open individual square-box progress reports'}
@@ -276,6 +306,7 @@ export default function ProgressReportExplorer({
                     const yr = e.target.value;
                     setFilterYear(yr);
                     setSelectedBatch(null);
+                    setCurrentPage(1);
                     fetchCohorts({
                       deptId: selectedDeptId || externalDepartmentId || null,
                       year: yr,
@@ -306,6 +337,7 @@ export default function ProgressReportExplorer({
                     const sm = e.target.value;
                     setFilterSemester(sm);
                     setSelectedBatch(null);
+                    setCurrentPage(1);
                     fetchCohorts({
                       deptId: selectedDeptId || externalDepartmentId || null,
                       year: filterYear,
@@ -334,6 +366,7 @@ export default function ProgressReportExplorer({
               onClick={() => {
                 setSelectedBatch(null);
                 setSearchQuery('');
+                setCurrentPage(1);
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
             >
@@ -347,7 +380,7 @@ export default function ProgressReportExplorer({
           </div>
         )}
 
-        {/* Class Teacher cohort selector when a teacher has multiple years in their batch */}
+        {/* Class Teacher cohort selector */}
         {startAtStudents && batches.length > 1 && (
           <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
             <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 mr-1">
@@ -401,7 +434,7 @@ export default function ProgressReportExplorer({
           <p className="text-xs font-bold">Loading batches and student rosters...</p>
         </div>
       ) : !selectedBatch && !startAtStudents ? (
-        /* Step 1 (Principal / HOD): Batches Grid */
+        /* Step 1: Batches Grid */
         batches.length === 0 ? (
           <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-1.5">
             <Layers className="w-7 h-7 text-slate-300 mx-auto" />
@@ -456,26 +489,32 @@ export default function ProgressReportExplorer({
           <p className="text-xs font-bold">Loading students list...</p>
         </div>
       ) : (
-        /* Step 2: Students List -> Click Student to open Square-Box Progress Report */
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        /* Step 2: Structured Paginated Students List */
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
+          <div className="px-4 py-3.5 bg-[#F8FAF9] border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2 flex-1">
-              <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <div className="relative flex-1 min-w-[210px] max-w-sm">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   placeholder="Search by student name, roll or admission no..."
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:border-[#085447]"
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  className="w-full pl-8 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium outline-none focus:border-[#085447] focus:ring-2 focus:ring-[#085447]/10 transition"
                 />
               </div>
 
               <select
                 aria-label="Sort students"
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value)}
-                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-[#085447] cursor-pointer"
+                onChange={(e) => {
+                  setSortBy(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-[#085447] cursor-pointer"
               >
                 <option value="roll">Sort: Roll No</option>
                 <option value="name">Sort: Name (A–Z)</option>
@@ -484,66 +523,165 @@ export default function ProgressReportExplorer({
                 <option value="attendance_asc">Sort: Attendance Low–High</option>
               </select>
             </div>
-            <span className="text-xs font-bold text-slate-500">
-              Showing {filteredStudents.length} of {students.length} students
-            </span>
+
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-600">
+              <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700">
+                Total: <strong className="text-[#085447]">{filteredStudents.length}</strong>
+              </span>
+            </div>
           </div>
 
           {filteredStudents.length === 0 ? (
-            <div className="py-10 text-center text-xs font-semibold text-slate-400 border border-dashed border-slate-200 rounded-xl bg-slate-50/50">
-              No enrolled students found in this batch cohort.
+            <div className="py-12 px-4 text-center text-xs font-semibold text-slate-400 bg-white">
+              No enrolled students found matching your search or filter.
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200">
-                    <th className="py-2.5 px-3">Roll No</th>
-                    <th className="py-2.5 px-3">Student Name</th>
-                    <th className="py-2.5 px-3">Admission No</th>
-                    <th className="py-2.5 px-3">Attendance</th>
-                    <th className="py-2.5 px-3 text-right">Progress Report</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredStudents.map((stu) => (
-                    <tr
-                      key={stu.student_id}
-                      onClick={() => setSelectedStudent(stu)}
-                      className="hover:bg-emerald-50/40 transition cursor-pointer"
-                    >
-                      <td className="py-2.5 px-3 font-mono font-bold text-slate-700">
-                        {stu.roll_number || '—'}
-                      </td>
-                      <td className="py-2.5 px-3 font-bold text-slate-900">
-                        {stu.full_name}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-600">
-                        {stu.admission_number || '—'}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono font-semibold text-[#085447]">
-                        {stu.attendance_percentage !== null && stu.attendance_percentage !== undefined
-                          ? `${stu.attendance_percentage}%`
-                          : '—'}
-                      </td>
-                      <td className="py-2.5 px-3 text-right">
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#EAF6F2]/60 text-[10px] font-extrabold uppercase tracking-wider text-[#085447] border-b border-slate-200">
+                      <th className="py-3 px-4">Roll No</th>
+                      <th className="py-3 px-4">Student</th>
+                      <th className="py-3 px-4">Admission No</th>
+                      <th className="py-3 px-4">Attendance</th>
+                      <th className="py-3 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {paginatedStudents.map((stu) => {
+                      const attVal =
+                        stu.attendance_percentage !== null &&
+                        stu.attendance_percentage !== undefined
+                          ? Number(stu.attendance_percentage)
+                          : null;
+                      const initials = (stu.full_name || 'ST')
+                        .split(' ')
+                        .filter(Boolean)
+                        .slice(0, 2)
+                        .map((part) => part[0])
+                        .join('')
+                        .toUpperCase();
+
+                      return (
+                        <tr
+                          key={stu.student_id}
+                          onClick={() => setSelectedStudent(stu)}
+                          className="hover:bg-emerald-50/45 transition cursor-pointer group"
+                        >
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 font-mono font-bold text-slate-800 text-[11px]">
+                              {stu.roll_number || '—'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-2.5">
+                              <div className="w-8 h-8 rounded-xl bg-teal-50 border border-teal-200/70 text-[#085447] font-black text-[11px] flex items-center justify-center shrink-0">
+                                {initials}
+                              </div>
+                              <span className="font-bold text-slate-900 group-hover:text-[#085447] transition">
+                                {stu.full_name}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
+                            {stu.admission_number || '—'}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            {attVal !== null ? (
+                              <span
+                                className={`inline-flex items-center px-2.5 py-0.5 rounded-full font-mono font-bold text-[11px] border ${
+                                  attVal >= 75
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                                }`}
+                              >
+                                {attVal}%
+                              </span>
+                            ) : (
+                              <span className="font-mono text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedStudent(stu);
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-[11px] font-bold shadow-2xs transition cursor-pointer"
+                            >
+                              <span>View</span>
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination Footer */}
+              <div className="px-4 py-3 bg-[#F8FAF9] border-t border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                <p className="text-slate-500 font-medium">
+                  Showing{' '}
+                  <strong className="text-slate-800">
+                    {(safePage - 1) * PAGE_SIZE + 1}
+                  </strong>{' '}
+                  to{' '}
+                  <strong className="text-slate-800">
+                    {Math.min(safePage * PAGE_SIZE, filteredStudents.length)}
+                  </strong>{' '}
+                  of <strong className="text-slate-800">{filteredStudents.length}</strong> students
+                </p>
+
+                <div className="flex items-center gap-1.5 self-end sm:self-auto">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Prev</span>
+                  </button>
+
+                  {pageNumbers.map((pageNum, idx) => {
+                    const prevNum = pageNumbers[idx - 1];
+                    const showEllipsis = prevNum && pageNum - prevNum > 1;
+                    return (
+                      <React.Fragment key={pageNum}>
+                        {showEllipsis && (
+                          <span className="px-1.5 text-slate-400 font-bold">…</span>
+                        )}
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedStudent(stu);
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#085447] hover:bg-[#064237] text-white text-[11px] font-bold transition cursor-pointer"
+                          onClick={() => setCurrentPage(pageNum)}
+                          className={`min-w-[32px] h-8 px-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                            safePage === pageNum
+                              ? 'bg-[#085447] text-white shadow-2xs'
+                              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                          }`}
                         >
-                          <span>Open Report</span>
-                          <ChevronRight className="w-3 h-3" />
+                          {pageNum}
                         </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      </React.Fragment>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </>
           )}
         </div>
       )}

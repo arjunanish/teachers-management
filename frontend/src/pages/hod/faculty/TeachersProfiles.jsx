@@ -19,6 +19,7 @@ import {
   UserPlus,
   Lock,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import { useAuth } from '../../../context/AuthContext';
@@ -68,9 +69,11 @@ export default function TeachersProfiles({
   // Selected Faculty for Detailed View
   const [selectedFaculty, setSelectedFaculty] = useState(null);
 
-  // Edit Profile Modal
+  // Edit & Delete Faculty Modals
   const [showAddModal, setShowAddModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
+  const [facultyToDelete, setFacultyToDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const [editForm, setEditForm] = useState({
     first_name: '',
     last_name: '',
@@ -79,6 +82,26 @@ export default function TeachersProfiles({
     qualification: '',
     specialization: '',
   });
+
+  const extractApiError = (err, fallback) => {
+    const data = err?.response?.data;
+    if (!data) return fallback;
+    if (typeof data === 'string') return data;
+    const prioritized = data.detail || data.phone_number || data.email || data.first_name || data.last_name;
+    if (prioritized) {
+      return Array.isArray(prioritized) ? prioritized[0] : String(prioritized);
+    }
+    const firstVal = Object.values(data).find((v) => v !== null && v !== undefined && String(v).trim() !== '');
+    if (firstVal) {
+      return Array.isArray(firstVal) ? firstVal[0] : String(firstVal);
+    }
+    return fallback;
+  };
+
+  const canModifyFaculty = (facultyObj) => {
+    if (!facultyObj || isReadOnlyMode) return false;
+    return facultyObj.role !== 'HOD' && String(facultyObj.user_id) !== String(user?.id);
+  };
 
   const getInitials = (name) => {
     if (!name) return 'TR';
@@ -217,15 +240,19 @@ export default function TeachersProfiles({
   };
 
   // Open Edit Profile Modal
-  const handleOpenEdit = () => {
-    if (!selectedFaculty) return;
+  const handleOpenEdit = (targetFaculty = null) => {
+    const target = targetFaculty?.id ? targetFaculty : selectedFaculty;
+    if (!target) return;
+    if (targetFaculty?.id) {
+      setSelectedFaculty(target);
+    }
     setEditForm({
-      first_name: selectedFaculty.first_name || '',
-      last_name: selectedFaculty.last_name || '',
-      email: selectedFaculty.email || '',
-      phone_number: selectedFaculty.phone_number || '',
-      qualification: selectedFaculty.qualification || '',
-      specialization: selectedFaculty.specialization || '',
+      first_name: target.first_name || target.user?.first_name || '',
+      last_name: target.last_name || target.user?.last_name || '',
+      email: target.email || target.user?.email || '',
+      phone_number: target.phone_number || '',
+      qualification: target.qualification || '',
+      specialization: target.specialization || '',
     });
     setShowEditModal(true);
   };
@@ -238,12 +265,12 @@ export default function TeachersProfiles({
     try {
       setSaving(true);
       const updated = await hodService.updateFacultyProfile(selectedFaculty.id, {
-        qualification: editForm.qualification,
-        specialization: editForm.specialization,
+        qualification: String(editForm.qualification || '').trim(),
+        specialization: String(editForm.specialization || '').trim(),
         user: {
-          first_name: editForm.first_name,
-          last_name: editForm.last_name,
-          phone_number: editForm.phone_number,
+          first_name: String(editForm.first_name || '').trim(),
+          last_name: String(editForm.last_name || '').trim(),
+          phone_number: String(editForm.phone_number || '').trim(),
         },
       });
 
@@ -252,13 +279,41 @@ export default function TeachersProfiles({
       setFeedback({ type: 'success', text: 'Teacher profile updated successfully.' });
       await loadFacultyData();
     } catch (err) {
-      const errMsg =
-        err.response?.data?.email?.[0] ||
-        err.response?.data?.detail ||
-        'Failed to save changes. Please verify input data.';
-      setFeedback({ type: 'error', text: errMsg });
+      setFeedback({
+        type: 'error',
+        text: extractApiError(err, 'Failed to save changes. Please verify input data.'),
+      });
     } finally {
       setSaving(false);
+      setTimeout(() => setFeedback(null), 4000);
+    }
+  };
+
+  // Delete or deactivate faculty profile with confirmation
+  const handleConfirmDelete = async () => {
+    if (!facultyToDelete?.id) return;
+
+    try {
+      setDeleting(true);
+      const deletedId = facultyToDelete.id;
+      const res = await hodService.deleteFacultyProfile(deletedId);
+      setFacultyToDelete(null);
+      if (selectedFaculty?.id === deletedId) {
+        setSelectedFaculty(null);
+        setViewMode('DIRECTORY');
+      }
+      setFeedback({
+        type: 'success',
+        text: res?.detail || 'Faculty member removed successfully.',
+      });
+      await loadFacultyData();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: extractApiError(err, 'Failed to remove faculty member.'),
+      });
+    } finally {
+      setDeleting(false);
       setTimeout(() => setFeedback(null), 4000);
     }
   };
@@ -494,19 +549,20 @@ export default function TeachersProfiles({
                     <th className="py-2.5 px-3">Qualification</th>
                     <th className="py-2.5 px-3">Designation</th>
                     <th className="py-2.5 px-3 text-right">Status</th>
+                    {!isReadOnlyMode && <th className="py-2.5 px-3 text-right">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {loading ? (
                     <tr>
-                      <td colSpan={6} className="py-14 text-center text-slate-400">
+                      <td colSpan={isReadOnlyMode ? 6 : 7} className="py-14 text-center text-slate-400">
                         <Loader2 className="w-6 h-6 animate-spin text-teal-700 mx-auto mb-2" />
                         <span>Fetching teacher profiles...</span>
                       </td>
                     </tr>
                   ) : loadError && facultyList.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-14 text-center text-slate-500 space-y-2">
+                      <td colSpan={isReadOnlyMode ? 6 : 7} className="py-14 text-center text-slate-500 space-y-2">
                         <p className="font-bold text-rose-700">{loadError}</p>
                         <button
                           type="button"
@@ -520,7 +576,7 @@ export default function TeachersProfiles({
                     </tr>
                   ) : filteredFaculty.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-14 text-center text-slate-400 space-y-1">
+                      <td colSpan={isReadOnlyMode ? 6 : 7} className="py-14 text-center text-slate-400 space-y-1">
                         <p className="font-bold text-slate-600">No teachers found</p>
                         <p className="text-[11px]">
                           {searchQuery
@@ -574,6 +630,35 @@ export default function TeachersProfiles({
                             {f.is_active ? 'Active' : 'Inactive'}
                           </span>
                         </td>
+                        {!isReadOnlyMode && (
+                          <td
+                            className="py-3 px-3 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {canModifyFaculty(f) ? (
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEdit(f)}
+                                  title="Edit Faculty Profile"
+                                  className="p-1.5 rounded-lg text-slate-500 hover:text-[#085447] hover:bg-teal-50 transition cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setFacultyToDelete(f)}
+                                  title="Remove Faculty"
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-[10px] font-semibold text-slate-400">—</span>
+                            )}
+                          </td>
+                        )}
                       </tr>
                     ))
                   )}
@@ -612,13 +697,22 @@ export default function TeachersProfiles({
                   <Lock className="w-3 h-3" /> {isReadOnlyMode ? 'View Only' : 'Read-Only in HOD Mode'}
                 </span>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleOpenEdit}
-                  className="flex items-center justify-center gap-1.5 px-4 py-2 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" /> Edit Profile Details
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEdit()}
+                    className="flex items-center justify-center gap-1.5 px-4 py-2 bg-[#107b70] hover:bg-[#0d685f] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /> Edit Profile Details
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFacultyToDelete(selectedFaculty)}
+                    className="flex items-center justify-center gap-1.5 px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Remove Faculty
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -972,6 +1066,50 @@ export default function TeachersProfiles({
           setTimeout(() => setFeedback(null), 4000);
         }}
       />
+
+      {facultyToDelete && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-3xl p-6 shadow-2xl border border-slate-100 space-y-4 animate-fadeIn">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900">Remove Faculty Member</h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  Are you sure you want to remove{' '}
+                  <span className="font-bold text-slate-800">{facultyToDelete.full_name}</span> from your
+                  department faculty directory?
+                </p>
+                <p className="text-[11px] text-slate-400 mt-2">
+                  Active class teacher and subject assignments will be cleared. If historical attendance or
+                  marks records exist, the profile will be safely deactivated to preserve academic history.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setFacultyToDelete(null)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {deleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                Confirm Remove
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

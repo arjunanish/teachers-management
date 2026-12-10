@@ -1,6 +1,6 @@
 from datetime import date as dt_date, timedelta
-from django.db import transaction
-from django.db.models import Q, Count, F
+from django.db import IntegrityError, transaction
+from django.db.models import Q, Count, F, ProtectedError
 from django.utils import timezone
 
 from rest_framework import viewsets, status, exceptions
@@ -421,8 +421,13 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         if role in ['ADMIN', 'PRINCIPAL'] or user.is_staff or user.is_superuser:
             return
         if role == 'HOD':
+            from common.utils import get_hod_managed_departments
+            managed_depts = get_hod_managed_departments(user, raise_exception=False)
+            allowed_dept_ids = {d.id for d in managed_depts if d} if managed_depts else set()
             dept = resolve_safe_hod_department(user)
-            if teacher_obj.user_id != user.id and (not dept or teacher_obj.department_id != dept.id):
+            if dept:
+                allowed_dept_ids.add(dept.id)
+            if teacher_obj.user_id != user.id and teacher_obj.department_id not in allowed_dept_ids:
                 raise exceptions.PermissionDenied("You cannot access faculty profiles outside your department.")
             return
         if teacher_obj.user_id != user.id:
@@ -449,6 +454,56 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         self.perform_update(serializer)
         return Response(serializer.data)
+
+    def destroy(self, request, *args, **kwargs):
+        """
+        Safely remove or deactivate a faculty profile for authorized HOD/Admin users.
+        Hard-deletes unreferenced profiles cleanly and falls back to deactivation when
+        historical academic/attendance records reference the teacher via protected FKs.
+        """
+        user = request.user
+        role = str(getattr(user, 'role', '') or '').upper()
+        if role == 'PRINCIPAL':
+            raise exceptions.PermissionDenied("Principals have view-only access and cannot remove faculty profiles.")
+        if role not in ['ADMIN', 'HOD'] and not getattr(user, 'is_staff', False) and not getattr(user, 'is_superuser', False):
+            raise exceptions.PermissionDenied("You do not have permission to delete faculty profiles.")
+
+        instance = self._get_scoped_teacher_or_raise(request, kwargs.get('pk'), allow_teacher=False)
+        target_user = getattr(instance, 'user', None)
+
+        if instance.user_id == user.id:
+            raise exceptions.PermissionDenied("You cannot delete your own faculty profile.")
+        if str(getattr(target_user, 'role', '') or '').upper() == 'HOD' and role != 'ADMIN' and not getattr(user, 'is_superuser', False):
+            raise exceptions.PermissionDenied("Department Head accounts cannot be removed from the faculty directory.")
+
+        mode = 'deactivated'
+        with transaction.atomic():
+            AcademicClass.objects.filter(class_teacher=instance).update(class_teacher=None)
+            if instance.user_id:
+                ClassTeacherAssignment.objects.filter(faculty_id=instance.user_id).delete()
+
+            try:
+                with transaction.atomic():
+                    TeacherAssignment.objects.filter(teacher=instance).delete()
+                    instance.delete()
+                    if target_user and not getattr(target_user, 'is_superuser', False):
+                        target_user.delete()
+                    mode = 'deleted'
+            except (ProtectedError, IntegrityError):
+                TeacherAssignment.objects.filter(teacher=instance).update(is_active=False)
+                instance.is_active = False
+                instance.employee_id = None
+                instance.save(update_fields=['is_active', 'employee_id', 'updated_at'])
+                if target_user and not getattr(target_user, 'is_superuser', False):
+                    target_user.is_active = False
+                    target_user.account_status = CustomUser.AccountStatus.SUSPENDED
+                    target_user.save(update_fields=['is_active', 'account_status'])
+                mode = 'deactivated'
+
+        return Response(
+            {"detail": "Faculty member removed successfully.", "mode": mode},
+            status=status.HTTP_200_OK,
+        )
 
     def perform_update(self, serializer):
         instance = serializer.instance
@@ -828,85 +883,110 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
 
             user_data = request.data.get('user')
             submitted_email = user_data.get('email') if isinstance(user_data, dict) else request.data.get('email')
-            if submitted_email is not None and str(submitted_email).strip().lower() != (request.user.email or '').lower():
+            if submitted_email is not None and str(submitted_email).strip() and str(submitted_email).strip().lower() != (request.user.email or '').strip().lower():
                 return Response(
                     {"detail": "Email address is locked and cannot be changed.", "email": "Email cannot be changed."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
             submitted_username = user_data.get('username') if isinstance(user_data, dict) else request.data.get('username')
-            if submitted_username is not None and str(submitted_username).strip().lower() != (request.user.username or '').lower():
+            if submitted_username is not None and str(submitted_username).strip() and str(submitted_username).strip().lower() != (request.user.username or '').strip().lower():
                 return Response(
                     {"detail": "Username is locked and cannot be changed.", "username": "Username cannot be changed."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            user_updated = False
-            first_name_val = user_data.get('first_name') if isinstance(user_data, dict) and 'first_name' in user_data else request.data.get('first_name')
-            last_name_val = user_data.get('last_name') if isinstance(user_data, dict) and 'last_name' in user_data else request.data.get('last_name')
-            phone_val = user_data.get('phone_number') if isinstance(user_data, dict) and 'phone_number' in user_data else request.data.get('phone_number')
+            with transaction.atomic():
+                user_updated = False
+                first_name_val = user_data.get('first_name') if isinstance(user_data, dict) and 'first_name' in user_data else request.data.get('first_name')
+                last_name_val = user_data.get('last_name') if isinstance(user_data, dict) and 'last_name' in user_data else request.data.get('last_name')
+                full_name_val = user_data.get('full_name') if isinstance(user_data, dict) and 'full_name' in user_data else request.data.get('full_name')
+                phone_val = user_data.get('phone_number') if isinstance(user_data, dict) and 'phone_number' in user_data else request.data.get('phone_number')
 
-            if first_name_val is not None:
-                request.user.first_name = str(first_name_val).strip()
-                user_updated = True
-            if last_name_val is not None:
-                request.user.last_name = str(last_name_val).strip()
-                user_updated = True
-            if phone_val is not None:
-                clean_phone = str(phone_val).strip()
-                if clean_phone:
-                    if len(normalize_phone_digits(clean_phone)) < 7:
-                        return Response(
-                            {"detail": "Please enter a valid phone number (at least 7 digits).", "phone_number": "Invalid phone number."},
-                            status=status.HTTP_400_BAD_REQUEST,
-                        )
-                    collisions = [u for u in find_users_by_phone(clean_phone) if u.pk != request.user.pk]
-                    if collisions:
-                        return Response(
-                            {"detail": "A user with this phone number already exists.", "phone_number": "Phone number already in use."},
-                            status=status.HTTP_400_BAD_REQUEST,
-                        )
-                request.user.phone_number = clean_phone
-                user_updated = True
+                # Preserve exact user-entered casing; accept full_name fallback when first_name is omitted
+                if first_name_val is None and full_name_val is not None:
+                    raw_full = str(full_name_val).strip()
+                    if raw_full:
+                        parts = raw_full.split(None, 1)
+                        first_name_val = parts[0]
+                        if last_name_val is None:
+                            last_name_val = parts[1] if len(parts) > 1 else ''
 
-            if user_updated:
-                request.user.save()
-
-            if 'employee_id' in request.data:
-                clean_emp_id = str(request.data.get('employee_id') or '').strip().upper() or None
-                if clean_emp_id and TeacherProfile.objects.filter(employee_id__iexact=clean_emp_id).exclude(pk=profile.pk).exists():
-                    return Response(
-                        {"detail": "This Employee / Faculty ID is already assigned to another faculty member.", "employee_id": "Duplicate Employee ID."},
-                        status=status.HTTP_400_BAD_REQUEST,
+                if first_name_val is not None:
+                    request.user.first_name = str(first_name_val).strip()
+                    user_updated = True
+                if last_name_val is not None:
+                    request.user.last_name = str(last_name_val).strip()
+                    user_updated = True
+                if phone_val is not None:
+                    clean_phone = str(phone_val).strip()
+                    existing_phone = str(getattr(request.user, 'phone_number', '') or '').strip()
+                    existing_digits = normalize_phone_digits(existing_phone)
+                    new_digits = normalize_phone_digits(clean_phone)
+                    phone_changed = (
+                        clean_phone.lower() != existing_phone.lower()
+                        and not (existing_digits and new_digits and existing_digits == new_digits)
                     )
-                profile.employee_id = clean_emp_id
+                    if clean_phone:
+                        if len(new_digits) < 7:
+                            return Response(
+                                {"detail": "Please enter a valid phone number (at least 7 digits).", "phone_number": "Invalid phone number."},
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        if phone_changed:
+                            collisions = [
+                                u for u in find_users_by_phone(clean_phone)
+                                if u.pk != request.user.pk and getattr(u, 'is_active', True)
+                            ]
+                            if collisions:
+                                return Response(
+                                    {"detail": "A user with this phone number already exists.", "phone_number": "Phone number already in use."},
+                                    status=status.HTTP_400_BAD_REQUEST,
+                                )
+                    request.user.phone_number = clean_phone
+                    user_updated = True
 
-            if 'date_of_birth' in request.data:
-                raw_dob = request.data.get('date_of_birth')
-                if raw_dob in (None, '', 'null'):
-                    profile.date_of_birth = None
-                else:
-                    try:
-                        profile.date_of_birth = dt_date.fromisoformat(str(raw_dob).strip())
-                    except ValueError:
+                if user_updated:
+                    request.user.save()
+
+                if 'employee_id' in request.data:
+                    raw_emp_id = request.data.get('employee_id')
+                    clean_emp_id = None if raw_emp_id in (None, '', 'null') else (str(raw_emp_id).strip().upper() or None)
+                    if clean_emp_id and TeacherProfile.objects.filter(employee_id__iexact=clean_emp_id).exclude(pk=profile.pk).exists():
                         return Response(
-                            {"detail": "Invalid Date of Birth format. Use YYYY-MM-DD.", "date_of_birth": "Invalid date."},
+                            {"detail": "This Employee / Faculty ID is already assigned to another faculty member.", "employee_id": "Duplicate Employee ID."},
                             status=status.HTTP_400_BAD_REQUEST,
                         )
+                    profile.employee_id = clean_emp_id
 
-            for text_field in ['qualification', 'specialization', 'designation', 'office_location', 'blood_group', 'certificates', 'bio']:
-                if text_field in request.data and hasattr(profile, text_field):
-                    setattr(profile, text_field, str(request.data.get(text_field) or '').strip())
+                for date_field, label in [('date_of_birth', 'Date of Birth'), ('joining_date', 'Joining Date')]:
+                    if date_field in request.data and hasattr(profile, date_field):
+                        raw_dt = request.data.get(date_field)
+                        if raw_dt in (None, '', 'null'):
+                            setattr(profile, date_field, None)
+                        else:
+                            try:
+                                setattr(profile, date_field, dt_date.fromisoformat(str(raw_dt).strip()))
+                            except ValueError:
+                                return Response(
+                                    {"detail": f"Invalid {label} format. Use YYYY-MM-DD.", date_field: "Invalid date."},
+                                    status=status.HTTP_400_BAD_REQUEST,
+                                )
 
-            if 'profile_picture' in request.FILES and hasattr(profile, 'profile_picture'):
-                profile.profile_picture = request.FILES['profile_picture']
-            elif 'avatar' in request.FILES and hasattr(profile, 'profile_picture'):
-                profile.profile_picture = request.FILES['avatar']
-            elif 'profile_picture' in request.data and request.data.get('profile_picture') in [None, '', 'null']:
-                if hasattr(profile, 'profile_picture'):
-                    profile.profile_picture = None
+                for text_field in ['qualification', 'specialization', 'designation', 'office_location', 'blood_group', 'certificates', 'bio']:
+                    if text_field in request.data and hasattr(profile, text_field):
+                        raw_val = request.data.get(text_field)
+                        setattr(profile, text_field, '' if raw_val in (None, 'null') else str(raw_val).strip())
 
-            profile.save()
+                if 'profile_picture' in request.FILES and hasattr(profile, 'profile_picture'):
+                    profile.profile_picture = request.FILES['profile_picture']
+                elif 'avatar' in request.FILES and hasattr(profile, 'profile_picture'):
+                    profile.profile_picture = request.FILES['avatar']
+                elif 'profile_picture' in request.data and request.data.get('profile_picture') in [None, '', 'null']:
+                    if hasattr(profile, 'profile_picture'):
+                        profile.profile_picture = None
+
+                profile.save()
 
         serializer = self.get_serializer(profile)
         data = dict(serializer.data)
@@ -1138,7 +1218,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 'subject',
                 'academic_class__course',
                 'academic_class__academic_year',
-                'course_basket_item'
+                'course_basket_item__course_basket'
             ).order_by('academic_class__year_number', 'subject__code')
         )
 
@@ -1154,7 +1234,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 continue
 
             sem_num = (
-                getattr(assign.course_basket_item, 'semester_number', None)
+                (assign.course_basket_item.course_basket.semester_number if assign.course_basket_item and assign.course_basket_item.course_basket_id else None)
                 or getattr(sub, 'semester_number', None)
                 or (ac.year_number * 2 - 1 if ac.year_number else 1)
             )

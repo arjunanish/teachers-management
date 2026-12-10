@@ -2328,6 +2328,20 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
                     if conflicts:
                         slot_conflicts.extend([c['message'] for c in conflicts])
                     else:
+                        # Archive any stale disabled-semester slot on the same day/period before activating
+                        if slot.period and slot.academic_class_id:
+                            stale_qs = TimetableSlot.objects.filter(
+                                period__day_of_week=slot.period.day_of_week,
+                                period__period_number=slot.period.period_number,
+                                academic_class_id=slot.academic_class_id,
+                                is_active=True,
+                            ).exclude(pk=slot.id)
+                            stale_ids = [
+                                st.id for st in stale_qs
+                                if TimetableConflictService.is_stale_disabled_semester_slot(st)
+                            ]
+                            if stale_ids:
+                                TimetableSlot.objects.filter(id__in=stale_ids).update(is_active=False)
                         slot.is_active = True
                         slot.save(update_fields=['is_active', 'updated_at'])
                         activated_slots += 1
@@ -2427,7 +2441,8 @@ class HODFacultyManagementViewSet(viewsets.ViewSet):
         ensure_hod_teacher_profile(request.user, dept)
 
         teachers = TeacherProfile.objects.filter(
-            Q(department=dept) | Q(user=request.user)
+            Q(department=dept) | Q(user=request.user),
+            is_active=True,
         ).select_related('user', 'department').distinct().order_by('id')
 
         data = []

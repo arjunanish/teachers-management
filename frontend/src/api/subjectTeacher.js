@@ -210,11 +210,22 @@ export const subjectTeacherService = {
     }
   },
 
-  getLeavePeriodsForRange: async ({ from_date, to_date }) => {
+  getLeavePeriodsForRange: async ({
+    from_date,
+    to_date,
+    duration_type = 'FULL_DAY',
+    half_day_session = '',
+    start_time = '',
+    end_time = '',
+  }) => {
     try {
-      const res = await apiClient.get('/faculty/leaves/affected-periods/', {
-        params: { from_date, to_date },
-      });
+      const params = { from_date, to_date, duration_type };
+      if (duration_type === 'HALF_DAY') {
+        if (half_day_session) params.half_day_session = half_day_session;
+        if (start_time) params.start_time = start_time;
+        if (end_time) params.end_time = end_time;
+      }
+      const res = await apiClient.get('/faculty/leaves/affected-periods/', { params });
       return res.data;
     } catch (err) {
       if (err?.response?.status === 404) return { periods: [], other_departments: [] };

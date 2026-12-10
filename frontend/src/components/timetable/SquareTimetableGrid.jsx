@@ -68,6 +68,8 @@ const SUBJECT_TYPE_LABELS = {
   LANGUAGE: 'Second Language',
   SECOND_LANG: 'Second Language',
   'SECOND LANGUAGE': 'Second Language',
+  'SECOND LANGUAGE AEC': 'Second Language',
+  'ENGLISH AEC': 'AEC',
   PRACTICAL: 'Practical',
   FOUNDATION: 'Foundation',
 };
@@ -97,11 +99,15 @@ export const normalizeSlotFields = (slot) => {
   const subjectName =
     slot?.subject_name || slot?.teacher_assignment_detail?.subject_name || slot?.subject || 'Subject';
   const paperType =
+    slot?.subject_category_display ||
     slot?.paper_type ||
     slot?.teacher_assignment_detail?.paper_type ||
     slot?.course_category ||
     (slot?.slot_type === 'BASKET_ELECTIVE' ? 'ELECTIVE' : 'CORE');
   const subjectTypeLabel = formatSubjectTypeLabel(paperType);
+  const subjectCategoryUpper = slot?.subject_category_display
+    ? String(slot.subject_category_display).toUpperCase()
+    : subjectTypeLabel.toUpperCase();
   const teacherName = slot?.teacher_name || slot?.faculty_name || slot?.faculty || '';
   const className = slot?.academic_class_name || slot?.class_label || '';
   const classroom = slot?.classroom_number || slot?.room || '';
@@ -119,6 +125,7 @@ export const normalizeSlotFields = (slot) => {
     subjectName,
     paperType,
     subjectTypeLabel,
+    subjectCategoryUpper,
     teacherName,
     className,
     classroom,
@@ -130,6 +137,7 @@ export const normalizeSlotFields = (slot) => {
       slot?.teacher_department_code ||
       slot?.teacher_assignment_detail?.teacher_department_code ||
       '',
+    targetDeptCode: slot?.target_department_code || '',
     isSubstitute: Boolean(slot?.is_substitute || slot?.substitute_teacher),
     isLocked: Boolean(slot?.is_locked),
     isPendingApproval: Boolean(
@@ -150,6 +158,7 @@ export default function SquareTimetableGrid({
   onDeleteSlot,
   showTeacher = true,
   showClassLabel = true,
+  categoryOnly = false,
   emptyLabel = 'Free',
 }) {
   // Build ordered period columns from DB PeriodDefinitions and slot data
@@ -195,7 +204,7 @@ export default function SquareTimetableGrid({
     return base;
   }, [periods, slots, selectedDay]);
 
-  // Index normalized slots by day and period number
+  // Index normalized slots by day and period number while preventing duplicate cell entries
   const slotMatrix = useMemo(() => {
     const matrix = {};
     slots.forEach((s) => {
@@ -203,7 +212,25 @@ export default function SquareTimetableGrid({
       if (!n.dayCode || !n.periodNumber) return;
       const key = `${n.dayCode}_${n.periodNumber}`;
       if (!matrix[key]) matrix[key] = [];
+      const duplicateIdx = matrix[key].findIndex(
+        (existing) =>
+          String(existing.id) === String(n.id) ||
+          (existing.subjectCode &&
+            existing.subjectCode === n.subjectCode &&
+            existing.teacherName === n.teacherName &&
+            existing.className === n.className)
+      );
+      if (duplicateIdx >= 0) {
+        const existing = matrix[key][duplicateIdx];
+        if ((n.isLocked && !existing.isLocked) || Number(n.raw?.id || 0) > Number(existing.raw?.id || 0)) {
+          matrix[key][duplicateIdx] = n;
+        }
+        return;
+      }
       matrix[key].push(n);
+    });
+    Object.keys(matrix).forEach((key) => {
+      matrix[key].sort((a, b) => (b.isLocked ? 1 : 0) - (a.isLocked ? 1 : 0));
     });
     return matrix;
   }, [slots]);
@@ -317,9 +344,15 @@ export default function SquareTimetableGrid({
                   >
                     <div className="min-w-0">
                       <div className="flex items-center justify-between gap-1">
-                        <h4 className="text-[12px] font-black text-[#085447] leading-tight truncate">
-                          {primary.subjectTypeLabel}
-                        </h4>
+                        {categoryOnly ? (
+                          <span className="inline-block px-2 py-0.5 rounded-md bg-white/95 border border-slate-200/90 text-[10.5px] font-black uppercase tracking-wider text-[#085447] truncate">
+                            {primary.subjectCategoryUpper}
+                          </span>
+                        ) : (
+                          <h4 className="text-[12px] font-black text-[#085447] leading-tight truncate">
+                            {primary.subjectTypeLabel}
+                          </h4>
+                        )}
                         <div className="flex items-center gap-0.5 shrink-0">
                           {primary.isPendingApproval && (
                             <span
@@ -329,7 +362,7 @@ export default function SquareTimetableGrid({
                               PENDING
                             </span>
                           )}
-                          {primary.isLocked && (
+                          {!categoryOnly && primary.isLocked && (
                             <span
                               className="text-[8px] font-bold px-1 py-0.2 rounded bg-teal-100 text-[#085447] border border-teal-200"
                               title="Scheduled & locked by Principal Master Timetable"
@@ -337,7 +370,7 @@ export default function SquareTimetableGrid({
                               MASTER
                             </span>
                           )}
-                          {primary.isSubstitute && (
+                          {!categoryOnly && primary.isSubstitute && (
                             <span className="text-[8.5px] font-bold px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-200">
                               SUB
                             </span>
@@ -374,28 +407,41 @@ export default function SquareTimetableGrid({
                         </div>
                       </div>
 
-                      <p className="text-[11px] font-bold text-slate-900 leading-tight truncate mt-1">
-                        {primary.subjectCode ? `${primary.subjectCode} · ` : ''}
-                        {primary.subjectName}
-                      </p>
-                    </div>
-
-                    <div className="space-y-0.5 pt-1 border-t border-slate-200/60 min-w-0">
-                      {showTeacher && primary.teacherName && (
-                        <p className="text-[10.5px] font-semibold text-slate-700 leading-tight truncate">
-                          {primary.teacherName}
+                      {!categoryOnly && (
+                        <p className="text-[11px] font-bold text-slate-900 leading-tight truncate mt-1">
+                          {primary.subjectCode ? `${primary.subjectCode} · ` : ''}
+                          {primary.subjectName}
                         </p>
                       )}
-                      {showClassLabel && primary.className ? (
-                        <p className="text-[10px] font-medium text-slate-500 leading-tight truncate">
-                          {primary.className}
-                        </p>
-                      ) : (!showTeacher || !primary.teacherName) && primary.timeRange ? (
-                        <p className="text-[10px] text-slate-500 leading-tight truncate">
-                          {primary.timeRange}
-                        </p>
-                      ) : null}
                     </div>
+
+                    {categoryOnly ? (
+                      <div className="pt-1 flex items-center justify-between gap-1 min-w-0">
+                        {primary.isLocked && (
+                          <span className="text-[8.5px] font-bold uppercase tracking-wider text-teal-800/80">
+                            MASTER
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-0.5 pt-1 border-t border-slate-200/60 min-w-0">
+                        {showTeacher && primary.teacherName && (
+                          <p className="text-[10.5px] font-semibold text-slate-700 leading-tight truncate">
+                            {primary.teacherName}
+                          </p>
+                        )}
+                        {showClassLabel && primary.className ? (
+                          <p className="text-[10px] font-medium text-slate-500 leading-tight truncate">
+                            {primary.className}
+                            {primary.targetDeptCode ? ` → ${primary.targetDeptCode}` : ''}
+                          </p>
+                        ) : (!showTeacher || !primary.teacherName) && primary.timeRange ? (
+                          <p className="text-[10px] text-slate-500 leading-tight truncate">
+                            {primary.timeRange}
+                          </p>
+                        ) : null}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -458,16 +504,22 @@ export default function SquareTimetableGrid({
                   >
                     <div className="min-w-0">
                       <div className="flex items-center justify-between gap-1">
-                        <h4 className="text-[11.5px] font-black text-[#085447] leading-tight truncate">
-                          {primary.subjectTypeLabel}
-                        </h4>
+                        {categoryOnly ? (
+                          <span className="inline-block px-1.5 py-0.5 rounded bg-white/95 border border-slate-200/90 text-[10px] font-black uppercase tracking-wider text-[#085447] truncate">
+                            {primary.subjectCategoryUpper}
+                          </span>
+                        ) : (
+                          <h4 className="text-[11.5px] font-black text-[#085447] leading-tight truncate">
+                            {primary.subjectTypeLabel}
+                          </h4>
+                        )}
                         <div className="flex items-center gap-1 shrink-0">
                           {primary.isPendingApproval && (
                             <span className="text-[8px] font-bold px-1 rounded bg-amber-100 text-amber-900 border border-amber-300">
                               PENDING
                             </span>
                           )}
-                          {primary.isLocked && (
+                          {!categoryOnly && primary.isLocked && (
                             <span
                               className="text-[8px] font-bold px-1 py-0.2 rounded bg-teal-100 text-[#085447] border border-teal-200"
                               title="Scheduled & locked by Principal Master Timetable"
@@ -475,7 +527,7 @@ export default function SquareTimetableGrid({
                               MASTER
                             </span>
                           )}
-                          {primary.isSubstitute && (
+                          {!categoryOnly && primary.isSubstitute && (
                             <span className="text-[8px] font-bold px-1 rounded bg-amber-100 text-amber-900 border border-amber-200">
                               SUB
                             </span>
@@ -485,17 +537,28 @@ export default function SquareTimetableGrid({
                           </span>
                         </div>
                       </div>
-                      <p className="text-[10.5px] font-bold text-slate-900 leading-tight truncate mt-0.5">
-                        {primary.subjectCode ? `${primary.subjectCode} · ` : ''}
-                        {primary.subjectName}
-                      </p>
-                    </div>
-                    <div className="space-y-0.5 border-t border-slate-200/60 pt-0.5 min-w-0">
-                      {showTeacher && primary.teacherName && (
-                        <p className="text-[9.5px] font-semibold text-slate-700 leading-tight truncate">
-                          {primary.teacherName}
+                      {!categoryOnly && (
+                        <p className="text-[10.5px] font-bold text-slate-900 leading-tight truncate mt-0.5">
+                          {primary.subjectCode ? `${primary.subjectCode} · ` : ''}
+                          {primary.subjectName}
                         </p>
                       )}
+                    </div>
+                    {categoryOnly ? (
+                      <div className="pt-0.5 flex items-center justify-between gap-1 min-w-0">
+                        {primary.isLocked && (
+                          <span className="text-[8px] font-bold uppercase tracking-wider text-teal-800/80">
+                            MASTER
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-0.5 border-t border-slate-200/60 pt-0.5 min-w-0">
+                        {showTeacher && primary.teacherName && (
+                          <p className="text-[9.5px] font-semibold text-slate-700 leading-tight truncate">
+                            {primary.teacherName}
+                          </p>
+                        )}
                       {showClassLabel && primary.className ? (
                         <p className="text-[9.5px] text-slate-500 leading-tight truncate">
                           {primary.className}
@@ -505,7 +568,8 @@ export default function SquareTimetableGrid({
                           {primary.classroom}
                         </p>
                       ) : null}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}

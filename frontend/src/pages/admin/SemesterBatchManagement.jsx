@@ -42,7 +42,7 @@ export default function SemesterBatchManagement() {
     start_date: '',
     end_date: '',
     initial_semester: 1,
-    roles: ['HOD', 'CLASS_TEACHER', 'SUBJECT_TEACHER'],
+    roles: [...ALL_ROLE_IDS],
   });
 
   // Delete Confirmation Modal State
@@ -178,7 +178,7 @@ const fetchBatches = useCallback(async () => {
     const defaultRoles =
       semItem.roles && semItem.roles.length > 0
         ? semItem.roles
-        : ['HOD', 'CLASS_TEACHER', 'SUBJECT_TEACHER'];
+        : [...ALL_ROLE_IDS];
 
     setBatches((prev) =>
       prev.map((b) =>

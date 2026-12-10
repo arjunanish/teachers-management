@@ -24,6 +24,7 @@ from .serializers import (
     CustomTokenObtainPairSerializer,
     PrincipalRegistrationSerializer,
     PendingPrincipalApprovalSerializer,
+    AdminCreatePrincipalSerializer,
     HODRegistrationSerializer,
     PendingHODApprovalSerializer,
     HODAssignAndApproveSerializer,
@@ -169,10 +170,10 @@ def _execute_hod_assignment_atomic(department, candidate_user, actor_user):
             department.is_language_department = True
             department.save(update_fields=['is_language_department', 'updated_at'])
 
+        from academics.views.utils import ensure_language_department_courses, sync_departments_with_admin_semesters
         if dept_info['is_language_department'] or any(getattr(d, 'is_language_department', False) for d in target_departments):
-            from academics.views.utils import ensure_language_department_courses, sync_language_departments_with_admin_semesters
             ensure_language_department_courses(departments=target_departments)
-            sync_language_departments_with_admin_semesters(departments=target_departments)
+        sync_departments_with_admin_semesters(departments=target_departments, ensure_baskets=True)
 
         # Ensure candidate HOD has an active TeacherProfile (direct HOD + Subject Teacher link)
         ensure_hod_teacher_profile(candidate_user, department)
@@ -932,10 +933,10 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
         if cls_info['is_english_department'] or dept_type == 'ENGLISH':
             ensure_english_department_streams(dept)
 
+        from academics.views.utils import ensure_language_department_courses, sync_departments_with_admin_semesters
         if dept.is_language_department or cls_info['is_language_department']:
-            from academics.views.utils import ensure_language_department_courses, sync_language_departments_with_admin_semesters
             ensure_language_department_courses(departments=[dept])
-            sync_language_departments_with_admin_semesters(departments=[dept])
+        sync_departments_with_admin_semesters(departments=[dept], ensure_baskets=True)
 
         AuditLog.objects.create(
             user=request.user,
@@ -977,6 +978,8 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 ).select_related('hod').first()
 
                 hod_user = assignment.hod if assignment else getattr(d, 'hod', None)
+                if hod_user and (not getattr(hod_user, 'is_active', True) or getattr(hod_user, 'account_status', '') in ('SUSPENDED', 'REJECTED')):
+                    hod_user = None
                 assigned_date = str(assignment.start_date) if (assignment and assignment.start_date) else None
 
                 hod_data = None
@@ -1020,15 +1023,23 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             ).select_related('requested_department').order_by('-created_at')
             pending_serializer = PendingHODApprovalSerializer(pending_hods, many=True)
 
-            # Active faculty + pending/unassigned HOD users available for direct Principal appointment
+            # Approved HOD and active Faculty candidates available for Principal department assignment
+            active_hod_dept_by_uid = {}
+            for ha in DepartmentHODAssignment.objects.filter(
+                is_active=True,
+                department__is_active=True,
+            ).select_related('department'):
+                active_hod_dept_by_uid[ha.hod_id] = ha.department
+
             candidates_qs = CustomUser.objects.filter(
                 role__in=[CustomUser.Role.HOD, CustomUser.Role.TEACHER],
-                account_status__in=[CustomUser.AccountStatus.PENDING, CustomUser.AccountStatus.ACTIVE],
+                account_status=CustomUser.AccountStatus.ACTIVE,
             ).select_related('requested_department', 'teacher_profile__department').order_by('first_name', 'last_name', 'username')
             assignable_candidates = []
             for cu in candidates_qs:
                 tp = getattr(cu, 'teacher_profile', None)
-                curr_dept = getattr(tp, 'department', None) or cu.requested_department
+                active_hod_dept = active_hod_dept_by_uid.get(cu.id)
+                curr_dept = active_hod_dept or (tp.department if tp else None)
                 assignable_candidates.append({
                     "id": str(cu.id),
                     "username": cu.username,
@@ -1036,12 +1047,72 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                     "email": cu.email,
                     "role": cu.role,
                     "account_status": cu.account_status,
+                    "is_approved_hod": cu.role == CustomUser.Role.HOD,
+                    "is_assigned_hod": active_hod_dept is not None,
                     "department_id": curr_dept.id if curr_dept else None,
                     "department_name": curr_dept.name if curr_dept else "",
+                    "department_code": curr_dept.code if curr_dept else "",
+                })
+            # Prioritize unassigned approved HODs first, then assigned approved HODs, then active faculty
+            assignable_candidates.sort(
+                key=lambda item: (
+                    0 if (item["is_approved_hod"] and not item["is_assigned_hod"]) else (1 if item["is_approved_hod"] else 2),
+                    (item["full_name"] or item["username"]).lower(),
+                )
+            )
+
+            # Complete directory of active approved HODs for Principal Faculty Management -> HODs Management
+            hod_users_qs = (
+                CustomUser.objects.filter(
+                    role=CustomUser.Role.HOD,
+                    account_status=CustomUser.AccountStatus.ACTIVE,
+                    is_active=True,
+                )
+                .select_related('requested_department', 'teacher_profile__department')
+                .order_by('first_name', 'last_name', 'username')
+            )
+            active_assignments_by_uid = {}
+            for ha in DepartmentHODAssignment.objects.filter(
+                is_active=True,
+                department__is_active=True,
+            ).select_related('department').order_by('-start_date', '-id'):
+                active_assignments_by_uid.setdefault(ha.hod_id, []).append(ha)
+
+            hod_directory = []
+            for hu in hod_users_qs:
+                hu_assigns = active_assignments_by_uid.get(hu.id, [])
+                primary_ha = hu_assigns[0] if hu_assigns else None
+                primary_dept = primary_ha.department if primary_ha else Department.objects.filter(hod=hu, is_active=True).first()
+                tp = getattr(hu, 'teacher_profile', None)
+                hod_directory.append({
+                    "id": str(hu.id),
+                    "username": hu.username,
+                    "full_name": (hu.get_full_name() or "").strip() or hu.username,
+                    "email": hu.email,
+                    "phone_number": getattr(hu, 'phone_number', '') or '',
+                    "account_status": hu.account_status,
+                    "is_active": bool(hu.is_active),
+                    "designation": (getattr(tp, 'designation', '') if tp else '') or 'Head of Department',
+                    "qualification": (getattr(tp, 'qualification', '') if tp else '') or '',
+                    "department_id": primary_dept.id if primary_dept else None,
+                    "department_name": primary_dept.name if primary_dept else '',
+                    "department_code": primary_dept.code if primary_dept else '',
+                    "assigned_departments": [
+                        {
+                            "department_id": ha.department.id,
+                            "department_name": ha.department.name,
+                            "department_code": ha.department.code,
+                            "assigned_date": str(ha.start_date) if ha.start_date else None,
+                        }
+                        for ha in hu_assigns
+                    ],
+                    "assigned_date": str(primary_ha.start_date) if (primary_ha and primary_ha.start_date) else None,
+                    "assignment_id": primary_ha.id if primary_ha else None,
                 })
 
             return Response({
                 "departments": data,
+                "hod_directory": hod_directory,
                 "pending_hod_applications": pending_serializer.data,
                 "assignable_candidates": assignable_candidates,
             }, status=status.HTTP_200_OK)
@@ -1097,7 +1168,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=['post'], url_path='hods/approve-and-assign')
     def approve_and_assign_hod(self, request):
-        """Appoints and approves a pending HOD or active Faculty member to a department."""
+        """Assigns an approved HOD or active Faculty member to a department."""
         user_id = request.data.get('user_id')
         dept_id = request.data.get('department_id')
 
@@ -1112,6 +1183,12 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             department = Department.objects.get(id=dept_id, is_active=True)
         except (CustomUser.DoesNotExist, Department.DoesNotExist):
             return Response({"detail": "HOD/Faculty candidate or active Department not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if candidate.account_status != CustomUser.AccountStatus.ACTIVE:
+            return Response(
+                {"detail": "Candidate must be approved in Pending Approvals before department assignment."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         _execute_hod_assignment_atomic(department, candidate, request.user)
         from common.utils import classify_language_department
@@ -1153,10 +1230,9 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 has_other_tenures = DepartmentHODAssignment.objects.filter(
                     hod=hod_user, is_active=True
                 ).exists()
-                if not has_other_tenures:
-                    hod_user.account_status = CustomUser.AccountStatus.SUSPENDED
-                    hod_user.is_active = False
-                    hod_user.save(update_fields=['account_status', 'is_active', 'updated_at'])
+                if not has_other_tenures and hod_user.requested_department_id == department.id:
+                    hod_user.requested_department = None
+                    hod_user.save(update_fields=['requested_department', 'updated_at'])
 
             if hasattr(department, 'hod'):
                 department.hod = None
@@ -1172,6 +1248,118 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             )
 
         return Response({"message": f"HOD appointment for {department.name} has been removed."}, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post', 'delete'], url_path=r'hods/delete(?:/(?P<hod_id>[^/.]+))?')
+    def delete_hod(self, request, hod_id=None):
+        """
+        POST /api/v1/principal/hods/delete/ or DELETE /api/v1/principal/hods/delete/<user_id>/
+        Unassigns and deletes (or safely archives when protected historical academic records exist)
+        an HOD user account in PostgreSQL without breaking department integrity.
+        """
+        from django.db import IntegrityError
+        from django.db.models.deletion import ProtectedError
+        from attendance.models import AttendanceSession
+        from faculty.models import ClassTeacherAssignment, FacultyLeaveRequest, TeacherAssignment
+        from grading.models import FYUGPMarkRecord
+        from students.models import HistoricalSemesterMark
+
+        target_id = hod_id or request.data.get('user_id') or request.data.get('hod_id') or request.query_params.get('user_id')
+        dept_id = request.data.get('department_id')
+        if not target_id and dept_id:
+            dept_obj = Department.objects.filter(id=dept_id).first()
+            if dept_obj:
+                active_a = DepartmentHODAssignment.objects.filter(department=dept_obj, is_active=True).first()
+                target_id = str(active_a.hod_id) if active_a else (str(dept_obj.hod_id) if dept_obj.hod_id else None)
+
+        if not target_id:
+            return Response({"detail": "HOD user_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        hod_user = CustomUser.objects.filter(id=target_id, role=CustomUser.Role.HOD).first()
+        if not hod_user:
+            return Response({"detail": "HOD account not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        today = timezone.now().date()
+        hod_name = (hod_user.get_full_name() or "").strip() or hod_user.username
+        hod_username = hod_user.username
+        hod_uid_str = str(hod_user.id)
+
+        with transaction.atomic():
+            cleared_dept_ids = list(
+                Department.objects.filter(
+                    Q(hod=hod_user) | Q(hod_assignments__hod=hod_user, hod_assignments__is_active=True)
+                ).values_list('id', flat=True).distinct()
+            )
+            DepartmentHODAssignment.objects.filter(hod=hod_user, is_active=True).update(
+                is_active=False,
+                end_date=today,
+            )
+            Department.objects.filter(hod=hod_user).update(hod=None)
+
+            tp = TeacherProfile.objects.filter(user=hod_user).first()
+            has_protected_history = False
+            if tp:
+                if (
+                    TeacherAssignment.objects.filter(teacher=tp).exists()
+                    or AttendanceSession.objects.filter(marked_by=hod_user).exists()
+                    or ClassTeacherAssignment.objects.filter(faculty=hod_user).exists()
+                    or FacultyLeaveRequest.objects.filter(requester=tp).exists()
+                    or AcademicClass.objects.filter(class_teacher=tp).exists()
+                ):
+                    has_protected_history = True
+            if (
+                FYUGPMarkRecord.objects.filter(Q(entered_by=hod_user) | Q(verified_by=hod_user)).exists()
+                if hasattr(FYUGPMarkRecord, 'entered_by')
+                else False
+            ) or HistoricalSemesterMark.objects.filter(entered_by=hod_user).exists():
+                has_protected_history = True
+
+            deletion_mode = "archived"
+            if not has_protected_history:
+                try:
+                    with transaction.atomic():
+                        DepartmentHODAssignment.objects.filter(hod=hod_user).delete()
+                        if tp:
+                            tp.delete()
+                        hod_user.delete()
+                        deletion_mode = "deleted"
+                except (ProtectedError, IntegrityError):
+                    deletion_mode = "archived"
+
+            if deletion_mode == "archived":
+                if tp and tp.is_active:
+                    tp.is_active = False
+                    tp.save(update_fields=['is_active', 'updated_at'])
+                hod_user.account_status = CustomUser.AccountStatus.SUSPENDED
+                hod_user.is_active = False
+                hod_user.requested_department = None
+                hod_user.save(update_fields=['account_status', 'is_active', 'requested_department', 'updated_at'])
+
+            AuditLog.objects.create(
+                user=request.user,
+                action="HOD_DELETED",
+                module="ACADEMICS",
+                object_type="CustomUser",
+                object_id=hod_uid_str,
+                metadata={
+                    "hod_username": hod_username,
+                    "deletion_mode": deletion_mode,
+                    "cleared_department_ids": cleared_dept_ids,
+                },
+            )
+
+        msg = (
+            f"HOD '{hod_name}' was deleted and unassigned from department records."
+            if deletion_mode == "deleted"
+            else f"HOD '{hod_name}' was unassigned and deactivated cleanly while preserving historical academic records."
+        )
+        return Response(
+            {
+                "message": msg,
+                "deletion_mode": deletion_mode,
+                "cleared_department_ids": cleared_dept_ids,
+            },
+            status=status.HTTP_200_OK,
+        )
 
     @action(detail=True, methods=['post'], url_path='reject-hod')
     def reject_hod(self, request, pk=None):
@@ -1366,10 +1554,10 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 if cls_info['is_english_department'] or dept_type == 'ENGLISH':
                     ensure_english_department_streams(dept)
 
+                from academics.views.utils import ensure_language_department_courses, sync_departments_with_admin_semesters
                 if dept.is_language_department or cls_info['is_language_department']:
-                    from academics.views.utils import ensure_language_department_courses, sync_language_departments_with_admin_semesters
                     ensure_language_department_courses(departments=[dept])
-                    sync_language_departments_with_admin_semesters(departments=[dept])
+                sync_departments_with_admin_semesters(departments=[dept], ensure_baskets=True)
 
                 # Optional HOD assignment / revocation from the Edit Department modal
                 if 'hod_user_id' in request.data:
@@ -1386,7 +1574,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                         candidate = CustomUser.objects.filter(
                             id=raw_hod_id,
                             role__in=[CustomUser.Role.HOD, CustomUser.Role.TEACHER],
-                            account_status__in=[CustomUser.AccountStatus.PENDING, CustomUser.AccountStatus.ACTIVE],
+                            account_status=CustomUser.AccountStatus.ACTIVE,
                         ).first()
                         if not candidate:
                             return Response(
@@ -1416,17 +1604,41 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 },
             }, status=status.HTTP_200_OK)
 
-        # DELETE handling with explicit linked-record & ProtectedError protection
-        linked_parts = []
-        courses_cnt = Course.objects.filter(department=dept).count()
+        # DELETE handling with explicit linked-record protection while allowing removal of empty auto-initialized shells
+        from academics.models import CourseBasket, CourseBasketItem
+        from attendance.models import AttendanceSession
+        from faculty.models import ClassTeacherAssignment, TeacherAssignment
+        from students.models import StudentAcademicEnrollment
+        from timetable.models import TimetableSlot
+
+        dept_courses = Course.objects.filter(department=dept)
+        dept_classes = AcademicClass.objects.filter(course__department=dept)
+        dept_baskets = CourseBasket.objects.filter(academic_class__in=dept_classes)
+
+        subjects_cnt = Subject.objects.filter(course__department=dept).count()
+        basket_items_cnt = CourseBasketItem.objects.filter(course_basket__in=dept_baskets).count()
         faculty_cnt = TeacherProfile.objects.filter(department=dept).count()
         students_cnt = StudentMaster.objects.filter(department=dept).count()
-        if courses_cnt:
-            linked_parts.append(f"{courses_cnt} course(s)")
+        enrollments_cnt = StudentAcademicEnrollment.objects.filter(academic_class__in=dept_classes).count()
+        assignments_cnt = TeacherAssignment.objects.filter(academic_class__in=dept_classes).count()
+        sessions_cnt = AttendanceSession.objects.filter(academic_class__in=dept_classes).count()
+        slots_cnt = TimetableSlot.objects.filter(academic_class__in=dept_classes).count()
+
+        linked_parts = []
+        if subjects_cnt:
+            linked_parts.append(f"{subjects_cnt} subject(s)")
+        if basket_items_cnt:
+            linked_parts.append(f"{basket_items_cnt} basket subject(s)")
         if faculty_cnt:
             linked_parts.append(f"{faculty_cnt} faculty profile(s)")
-        if students_cnt:
-            linked_parts.append(f"{students_cnt} student record(s)")
+        if students_cnt or enrollments_cnt:
+            linked_parts.append(f"{max(students_cnt, enrollments_cnt)} student record(s)")
+        if assignments_cnt:
+            linked_parts.append(f"{assignments_cnt} teacher assignment(s)")
+        if sessions_cnt:
+            linked_parts.append(f"{sessions_cnt} attendance session(s)")
+        if slots_cnt:
+            linked_parts.append(f"{slots_cnt} timetable slot(s)")
 
         if linked_parts:
             return Response(
@@ -1441,6 +1653,10 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
         dept_id_snapshot = dept.id
         try:
             with transaction.atomic():
+                ClassTeacherAssignment.objects.filter(academic_class__in=dept_classes).delete()
+                dept_baskets.delete()
+                dept_classes.delete()
+                dept_courses.delete()
                 DepartmentHODAssignment.objects.filter(department=dept).delete()
                 dept.delete()
                 AuditLog.objects.create(
@@ -1544,6 +1760,79 @@ class PrincipalApprovalViewSet(viewsets.ReadOnlyModelViewSet):
         candidate.rejection_reason = serializer.validated_data['rejection_reason']
         candidate.save(update_fields=['account_status', 'approved_by', 'approval_date', 'rejection_reason', 'updated_at'])
         return Response({"message": f"Principal account '{candidate.username}' rejected."}, status=status.HTTP_200_OK)
+
+
+class AdminPrincipalManagementViewSet(viewsets.ViewSet):
+    """
+    Admin-only viewset:
+    GET  /api/v1/auth/admin/principals/ -> list registered Principal accounts
+    POST /api/v1/auth/admin/principals/ -> register/create an active Principal account
+    """
+    permission_classes = [IsAuthenticated, IsInstitutionalAdmin]
+
+    def _serialize_principal(self, user):
+        profile = getattr(user, 'principal_profile', None)
+        return {
+            "id": str(user.id),
+            "username": user.username,
+            "email": user.email,
+            "first_name": user.first_name or "",
+            "last_name": user.last_name or "",
+            "full_name": (user.get_full_name() or "").strip() or user.username,
+            "phone_number": user.phone_number or "",
+            "role": user.role,
+            "account_status": user.account_status,
+            "is_active": bool(user.is_active),
+            "employee_id": (profile.employee_id if profile else "") or "",
+            "designation": (profile.designation if profile else "Principal") or "Principal",
+            "qualification": (profile.qualification if profile else "") or "",
+            "office_location": (profile.office_location if profile else "") or "",
+            "created_at": user.created_at.isoformat() if user.created_at else None,
+        }
+
+    def list(self, request):
+        principals = (
+            CustomUser.objects.filter(role=CustomUser.Role.PRINCIPAL)
+            .select_related('principal_profile')
+            .order_by('-created_at')
+        )
+        return Response([self._serialize_principal(p) for p in principals], status=status.HTTP_200_OK)
+
+    def create(self, request):
+        serializer = AdminCreatePrincipalSerializer(data=request.data, context={'actor': request.user})
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            principal_user = serializer.save()
+            AuditLog.objects.create(
+                user=request.user,
+                action="ADMIN_CREATED_PRINCIPAL",
+                module="ACCOUNTS",
+                object_type="CustomUser",
+                object_id=str(principal_user.id),
+                metadata={
+                    "principal_username": principal_user.username,
+                    "principal_email": principal_user.email,
+                    "created_by": request.user.username,
+                },
+            )
+            Notification.objects.create(
+                recipient=principal_user,
+                sender=request.user,
+                title="Principal Account Provisioned",
+                message=(
+                    "Your Principal account has been created by the System Administrator. "
+                    "You can sign in immediately and change your password from My Profile."
+                ),
+                notification_type=Notification.NotificationType.SYSTEM,
+                status="PUBLISHED",
+            )
+        return Response(
+            {
+                "message": f"Principal account '{principal_user.get_full_name() or principal_user.username}' registered and activated.",
+                "principal": self._serialize_principal(principal_user),
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class HODRegistrationView(generics.CreateAPIView):
@@ -1896,7 +2185,7 @@ class ChangePasswordView(APIView):
 
     def post(self, request):
         user = request.user
-        old_pwd = request.data.get("old_password", "")
+        old_pwd = request.data.get("old_password") or request.data.get("current_password") or ""
         new_pwd = request.data.get("new_password", "")
         confirm_pwd = request.data.get("confirm_password")
 

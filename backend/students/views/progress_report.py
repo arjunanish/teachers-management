@@ -967,7 +967,11 @@ class StudentProgressReportCohortsView(APIView):
             )
         )
 
-        role_filter = "CLASS_TEACHER" if role == CustomUser.Role.TEACHER else ("HOD" if role == CustomUser.Role.HOD else None)
+        role_filter = (
+            "CLASS_TEACHER"
+            if role == CustomUser.Role.TEACHER
+            else ("HOD" if role == CustomUser.Role.HOD else ("PRINCIPAL" if role == CustomUser.Role.PRINCIPAL else None))
+        )
         batches_out = []
         valid_class_ids = set()
         ay_options_set = set()

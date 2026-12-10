@@ -2,8 +2,18 @@ import apiClient from './client';
 
 export const adminService = {
   // =========================================================================
-  // PRINCIPAL APPROVALS
+  // PRINCIPAL ACCOUNTS & APPROVALS
   // =========================================================================
+  getPrincipals: async () => {
+    const res = await apiClient.get('/auth/admin/principals/');
+    return Array.isArray(res.data) ? res.data : res.data?.results || [];
+  },
+
+  createPrincipal: async (payload) => {
+    const res = await apiClient.post('/auth/admin/principals/', payload);
+    return res.data;
+  },
+
   getPendingPrincipals: async () => {
     const res = await apiClient.get('/auth/admin/approvals/principals/');
     return Array.isArray(res.data) ? res.data : res.data.results || [];

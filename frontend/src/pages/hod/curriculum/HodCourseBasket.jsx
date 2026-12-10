@@ -329,6 +329,7 @@ export default function HodCourseBasket({
               code: s.code,
               name: s.name,
               credits: s.credits,
+              is_common: Boolean(s.is_common),
             };
             if (s.is_common) {
               initialCommonIds.push(String(s.basket_item_id));
@@ -439,6 +440,7 @@ export default function HodCourseBasket({
           code: course.code,
           name: course.name,
           credits: course.credits,
+          is_common: Boolean(course.is_common),
         };
       }
       return next;
@@ -1081,7 +1083,14 @@ export default function HodCourseBasket({
                           <Check className="w-3.5 h-3.5 stroke-[3]" />
                         </div>
                         <div className="min-w-0">
-                          <h5 className="text-xs font-bold text-slate-900 truncate">{course.name}</h5>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h5 className="text-xs font-bold text-slate-900 truncate">{course.name}</h5>
+                            {course.is_common && (
+                              <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9px] font-extrabold uppercase shrink-0">
+                                Sharing
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-slate-500 font-mono mt-0.5 truncate">
                             {course.code} · {course.credits} Credits
                           </p>
@@ -1176,7 +1185,14 @@ export default function HodCourseBasket({
                           {idx + 1}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <h4 className="text-xs font-bold text-slate-900 truncate">{meta.name}</h4>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <h4 className="text-xs font-bold text-slate-900 truncate">{meta.name}</h4>
+                            {(meta.is_common || savedCommonSubjectIds.includes(String(basketItemId))) && (
+                              <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9px] font-extrabold uppercase shrink-0">
+                                Sharing
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-slate-500 font-mono mt-0.5 truncate">
                             {meta.code} · {meta.credits} Credits
                           </p>

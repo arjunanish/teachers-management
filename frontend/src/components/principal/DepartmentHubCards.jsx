@@ -10,12 +10,16 @@ import {
   CalendarOff,
   ArrowLeft,
   ArrowUpRight,
+  UserCheck,
+  Trash2,
 } from 'lucide-react';
 
 export default function DepartmentHubCards({
   department,
   onBackToDepartments,
   onSelectSection,
+  onAssignHod,
+  onDeleteHod,
   activeSection,
 }) {
   if (!department) return null;
@@ -109,16 +113,60 @@ export default function DepartmentHubCards({
           </div>
         </div>
 
-        {department.hod && (
-          <div className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-xs shrink-0">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-[#0d7363] block">
-              HOD
-            </span>
-            <span className="font-bold text-slate-900">
-              {department.hod.full_name || department.hod.username}
-            </span>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {department.hod ? (
+            <div className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-xs flex flex-wrap items-center gap-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#0d7363] block">
+                  Assigned HOD
+                </span>
+                <span className="font-bold text-slate-900">
+                  {department.hod.full_name || department.hod.username}
+                </span>
+                {(department.hod.email || department.hod.phone_number) && (
+                  <span className="block text-[10.5px] text-slate-500">
+                    {[department.hod.email, department.hod.phone_number].filter(Boolean).join(' · ')}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                {onAssignHod && (
+                  <button
+                    type="button"
+                    onClick={() => onAssignHod(department)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer"
+                  >
+                    Reassign HOD
+                  </button>
+                )}
+                {onDeleteHod && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteHod(department)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-[11px] font-bold text-rose-700 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Delete HOD</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="px-3.5 py-2 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs flex items-center gap-3">
+              <span className="font-bold text-amber-800">HOD Not Assigned</span>
+              {onAssignHod && (
+                <button
+                  type="button"
+                  onClick={() => onAssignHod(department)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold transition cursor-pointer"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>Assign HOD</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 8 Department Cards */}

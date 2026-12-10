@@ -28,10 +28,10 @@ from ..models import (
 from .utils import get_grading_mark_model
 
 
-def _resolve_student_batch_context(student, requested_sem=None):
+def _resolve_student_batch_context(student, requested_sem=None, role_key='STUDENT'):
     """
     Resolves the student's active enrollment, batch AcademicClass rows,
-    and Admin-enabled semesters open for the STUDENT role.
+    and Admin-enabled semesters open for the requested portal role ('STUDENT' or 'PARENT').
     """
     active_enrs = list(
         StudentAcademicEnrollment.objects.filter(
@@ -65,6 +65,22 @@ def _resolve_student_batch_context(student, requested_sem=None):
     course_id = base_ac.course_id if base_ac else getattr(student, 'course_id', None)
     ay_id = base_ac.academic_year_id if base_ac else None
 
+    if course_id and not ay_id:
+        fallback_ac = (
+            AcademicClass.objects.filter(
+                course_id=course_id,
+                is_active=True,
+                academic_year__is_archived=False,
+            )
+            .select_related('academic_year')
+            .order_by('-academic_year__is_current', '-academic_year__start_date', 'year_number', 'id')
+            .first()
+        )
+        if fallback_ac:
+            ay_id = fallback_ac.academic_year_id
+            if not base_ac:
+                base_ac = fallback_ac
+
     if course_id and ay_id:
         batch_classes = list(
             AcademicClass.objects.filter(
@@ -84,7 +100,7 @@ def _resolve_student_batch_context(student, requested_sem=None):
                 or isinstance((getattr(cls, 'portal_sync_config', None) or {}).get('semester_roles'), dict)
             ):
                 has_explicit_governance = True
-            for s in get_admin_enabled_semesters_for_class(cls, role_key='STUDENT'):
+            for s in get_admin_enabled_semesters_for_class(cls, role_key=role_key):
                 s_int = int(s)
                 sems_set.add(s_int)
                 sem_class_map[s_int] = cls

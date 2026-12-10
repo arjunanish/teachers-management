@@ -7,6 +7,7 @@ from .views import (
     LogoutView,
     PrincipalRegistrationView,
     PrincipalApprovalViewSet,
+    AdminPrincipalManagementViewSet,
     HODRegistrationView,
     TeacherRegistrationView,
     StudentRegistrationView,
@@ -16,6 +17,7 @@ from .views import (
 
 router = NoSuffixRouter()
 router.register(r'admin/approvals/principals', PrincipalApprovalViewSet, basename='admin-principal-approvals')
+router.register(r'admin/principals', AdminPrincipalManagementViewSet, basename='admin-principals')
 
 urlpatterns = [
     path('change-password/', ChangePasswordView.as_view(), name='change-password'),

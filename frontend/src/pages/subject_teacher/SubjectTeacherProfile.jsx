@@ -28,10 +28,27 @@ import {
   X,
 } from 'lucide-react';
 import subjectTeacherService from '../../api/subjectTeacher';
+import { useAuth } from '../../context/AuthContext';
 
 const BLOOD_GROUP_OPTIONS = ['', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 
+const extractProfileErrorMessage = (err, fallback) => {
+  const data = err?.response?.data;
+  if (!data) return fallback;
+  if (typeof data === 'string') return data;
+  const prioritized = data.detail || data.error || data.phone_number || data.employee_id || data.date_of_birth;
+  if (prioritized) {
+    return Array.isArray(prioritized) ? prioritized.join(' ') : String(prioritized);
+  }
+  const firstVal = Object.values(data).find((v) => v !== null && v !== undefined && String(v).trim() !== '');
+  if (firstVal) {
+    return Array.isArray(firstVal) ? firstVal.join(' ') : String(firstVal);
+  }
+  return fallback;
+};
+
 export default function SubjectTeacherProfile() {
+  const { updateUser } = useAuth() || {};
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -110,27 +127,38 @@ export default function SubjectTeacherProfile() {
     loadProfile();
   }, [loadProfile]);
 
+  const syncSessionProfile = useCallback((updated) => {
+    if (!updated) return;
+    updateUser?.({
+      first_name: updated.first_name ?? '',
+      last_name: updated.last_name ?? '',
+      full_name: updated.full_name || `${updated.first_name || ''} ${updated.last_name || ''}`.trim(),
+      phone_number: updated.phone_number ?? '',
+      profile_picture: updated.profile_picture ?? null,
+    });
+    window.dispatchEvent(new CustomEvent('faculty-profile-updated', { detail: updated }));
+  }, [updateUser]);
+
   const handleSaveProfile = async (e) => {
     e.preventDefault();
     try {
       setSaving(true);
       setFeedback({ type: '', text: '' });
-      const updated = await subjectTeacherService.updateMyProfile(form);
+      const payload = {
+        ...form,
+        first_name: String(form.first_name || '').trim(),
+        last_name: String(form.last_name || '').trim(),
+      };
+      const updated = await subjectTeacherService.updateMyProfile(payload);
       setProfile(updated);
       populateForm(updated);
+      syncSessionProfile(updated);
       setEditing(false);
       setFeedback({ type: 'success', text: 'Profile updated successfully.' });
     } catch (err) {
-      const data = err?.response?.data;
-      const msg =
-        data?.detail ||
-        data?.phone_number ||
-        data?.employee_id ||
-        data?.date_of_birth ||
-        'Failed to save profile changes.';
       setFeedback({
         type: 'error',
-        text: Array.isArray(msg) ? msg.join(' ') : String(msg),
+        text: extractProfileErrorMessage(err, 'Failed to save profile changes.'),
       });
     } finally {
       setSaving(false);
@@ -181,6 +209,7 @@ export default function SubjectTeacherProfile() {
       fd.append('profile_picture', file);
       const updated = await subjectTeacherService.updateMyProfile(fd);
       setProfile(updated);
+      syncSessionProfile(updated);
       setFeedback({ type: 'success', text: 'Profile photo updated.' });
     } catch (err) {
       setFeedback({
@@ -199,6 +228,7 @@ export default function SubjectTeacherProfile() {
       setFeedback({ type: '', text: '' });
       const updated = await subjectTeacherService.updateMyProfile({ profile_picture: null });
       setProfile(updated);
+      syncSessionProfile(updated);
       setFeedback({ type: 'success', text: 'Profile photo removed.' });
     } catch (err) {
       setFeedback({

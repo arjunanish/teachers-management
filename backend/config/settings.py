@@ -209,10 +209,12 @@ CORS_ALLOW_METHODS = [
 ]
 
 # Extend standard headers to support all standard browser headers plus custom portal headers
+# Extend standard headers to support all standard browser headers plus custom portal headers
 CORS_ALLOW_HEADERS = list(default_headers) + [
     "x-department-id",
     "x-active-department-id",
     "x-hod-stream",
+    "x-portal-mode",
 ]
 
 # ==============================================================================

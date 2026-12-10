@@ -19,13 +19,13 @@ import {
   Building2,
 } from 'lucide-react';
 import { authService } from '../api/authService';
+import chmmCampusBg from '../img/chmm.png';
+import chmmLogo from '../img/logos.png';
 
 export default function Register() {
   const navigate = useNavigate();
 
   const [activeRole, setActiveRole] = useState('STUDENT');
-  const [departments, setDepartments] = useState([]);
-  const [loadingDepts, setLoadingDepts] = useState(false);
 
   const [formData, setFormData] = useState({
     full_name: '',
@@ -34,7 +34,6 @@ export default function Register() {
     date_of_birth: '',
     class_join_code: '',
     department_code: '',
-    selected_dept_id: '',
     password: '',
     confirm_password: '',
   });
@@ -51,27 +50,6 @@ export default function Register() {
       if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    if (activeRole === 'HOD') {
-      loadDepartments();
-    }
-  }, [activeRole]);
-
-  const loadDepartments = async () => {
-    try {
-      setLoadingDepts(true);
-      const data = await authService.getDepartments();
-      const list = Array.isArray(data) ? data : data?.results || [];
-      setDepartments(list);
-    } catch (err) {
-      console.error('Failed to load departments', err);
-      setDepartments([]);
-      setErrorMessage('Could not load departments list. Please try again.');
-    } finally {
-      setLoadingDepts(false);
-    }
-  };
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -143,11 +121,6 @@ export default function Register() {
         });
         setSuccessMessage('Faculty registration submitted! Awaiting HOD approval. Redirecting…');
       } else if (activeRole === 'HOD') {
-        if (!formData.selected_dept_id) {
-          setErrorMessage('Please select your Department.');
-          setLoading(false);
-          return;
-        }
         const [firstName, ...rest] = formData.full_name.trim().split(/\s+/);
         await authService.registerHOD({
           username: formData.email.trim().toLowerCase(),
@@ -155,12 +128,11 @@ export default function Register() {
           first_name: firstName || 'HOD',
           last_name: rest.join(' '),
           phone_number: formData.phone.trim(),
-          department_id: Number(formData.selected_dept_id),
           password: formData.password,
           confirm_password: formData.confirm_password,
         });
         setSuccessMessage(
-          'HOD registration submitted! Awaiting Principal verification. Redirecting…'
+          'HOD registration submitted! After Principal approval, your department will be assigned in Principal Departments. Redirecting…'
         );
       }
 
@@ -194,10 +166,10 @@ export default function Register() {
 
   return (
     <div className="flex flex-col lg:flex-row lg:h-screen lg:overflow-hidden min-h-screen bg-[#F8FAF9] selection:bg-[#0D5C46] selection:text-white">
-      {/* Left Panel: Campus photo */}
+      {/* Left Panel: CHMM College photo & logo */}
       <div className="relative lg:w-[42%] xl:w-[46%] lg:h-full overflow-hidden flex-shrink-0 h-36 sm:h-44 lg:h-auto">
         <img
-          src="/chmm_campus.jpg"
+          src={chmmCampusBg}
           alt="CHMM College Campus"
           className="absolute inset-0 w-full h-full object-cover object-center"
         />
@@ -205,8 +177,12 @@ export default function Register() {
 
         <div className="hidden lg:flex relative z-10 h-full flex-col justify-between p-10 xl:p-14 text-white">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-white/20 backdrop-blur-md border border-white/25 flex items-center justify-center shadow-lg">
-              <GraduationCap className="w-5 h-5 stroke-[2.2]" />
+            <div className="w-10 h-10 rounded-full bg-white/95 backdrop-blur-md border border-white/25 p-1 flex items-center justify-center shadow-lg overflow-hidden shrink-0">
+              <img
+                src={chmmLogo}
+                alt="CHMM College Logo"
+                className="w-full h-full object-contain"
+              />
             </div>
             <div>
               <h2 className="text-lg font-bold tracking-tight leading-none">CHMM College</h2>
@@ -238,8 +214,12 @@ export default function Register() {
         </div>
 
         <div className="lg:hidden absolute bottom-3 left-4 flex items-center gap-2 z-10">
-          <div className="w-7 h-7 rounded-xl bg-white/20 backdrop-blur border border-white/25 flex items-center justify-center">
-            <GraduationCap className="w-4 h-4 text-white stroke-[2.2]" />
+          <div className="w-7 h-7 rounded-full bg-white/95 backdrop-blur border border-white/25 p-0.5 flex items-center justify-center overflow-hidden shadow">
+            <img
+              src={chmmLogo}
+              alt="CHMM College Logo"
+              className="w-full h-full object-contain"
+            />
           </div>
           <span className="text-sm font-bold text-white drop-shadow">CHMM College</span>
         </div>
@@ -439,31 +419,11 @@ export default function Register() {
               )}
 
               {activeRole === 'HOD' && (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Department
-                  </label>
-                  <select
-                    name="selected_dept_id"
-                    required
-                    value={formData.selected_dept_id}
-                    onChange={handleChange}
-                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-[#0D5C46] transition shadow-sm"
-                  >
-                    <option value="">-- Select Your Department --</option>
-                    {departments.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name} ({d.code})
-                      </option>
-                    ))}
-                  </select>
-                  {loadingDepts ? (
-                    <p className="text-[11px] text-slate-400">Loading departments…</p>
-                  ) : (
-                    <p className="text-[10.5px] text-slate-500">
-                      Your registration routes directly to the Principal&apos;s Pending Approvals queue.
-                    </p>
-                  )}
+                <div className="p-2.5 bg-emerald-50/70 border border-emerald-100 rounded-xl text-[11px] text-emerald-900 flex items-start gap-2">
+                  <Building2 className="w-3.5 h-3.5 text-[#0D5C46] shrink-0 mt-0.5" />
+                  <span>
+                    Your HOD registration will appear in the <strong>Principal&apos;s Pending Approvals</strong> queue. Once approved, the Principal will assign your department directly from Principal Departments.
+                  </span>
                 </div>
               )}
 

@@ -40,6 +40,8 @@ export default function HodLayout() {
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [hasTeachingSubjects, setHasTeachingSubjects] = useState(false);
+  const [summaryLoaded, setSummaryLoaded] = useState(false);
+  const [hasUnassignedDept, setHasUnassignedDept] = useState(false);
 
   const [activeStream, setActiveStreamState] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -112,11 +114,12 @@ export default function HodLayout() {
         }
 
         if (summary) {
+          setHasUnassignedDept(false);
           const resolvedName =
             summary.department?.name ||
             summary.department_name ||
             user?.department_name ||
-            'Department';
+            '';
           const resolvedCode =
             summary.department?.code || summary.department_code || user?.department_code || '';
           const isEng = Boolean(summary.department?.is_english_department);
@@ -134,9 +137,13 @@ export default function HodLayout() {
             isSecondLanguageDept: Boolean(summary.department?.is_second_language_department),
             classTeacherDisabled: Boolean(summary.department?.class_teacher_disabled),
           });
+        } else if (!user?.department_id) {
+          setHasUnassignedDept(true);
         }
       } catch (err) {
         console.error('Layout initialization error:', err);
+      } finally {
+        setSummaryLoaded(true);
       }
     };
 
@@ -502,6 +509,11 @@ export default function HodLayout() {
         </header>
 
         <main className="flex-1 min-h-0 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 pb-16">
+          {summaryLoaded && hasUnassignedDept && !deptInfo.code && (
+            <div className="mb-4 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+              Your HOD account has been approved by the Principal. Waiting for your Department assignment inside Principal Departments to unlock full HOD portal &amp; College Basket access.
+            </div>
+          )}
           <HodStreamContext.Provider value={hodStreamValue}>
             <Outlet key={deptInfo.isEnglishDept ? activeStream : 'default'} />
           </HodStreamContext.Provider>

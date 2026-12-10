@@ -50,7 +50,9 @@ class DepartmentViewSet(viewsets.ModelViewSet):
         return DepartmentSerializer
 
     def perform_create(self, serializer):
-        serializer.save(is_active=True)
+        from .utils import sync_departments_with_admin_semesters
+        dept = serializer.save(is_active=True)
+        sync_departments_with_admin_semesters(departments=[dept], ensure_baskets=True)
 
     def destroy(self, request, *args, **kwargs):
         try:
@@ -68,6 +70,12 @@ class CourseViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAdminOrPrincipalReadOnly]
     filterset_fields = ['department', 'is_active']
     search_fields = ['name', 'code']
+
+    def perform_create(self, serializer):
+        from .utils import sync_departments_with_admin_semesters
+        course = serializer.save(is_active=True)
+        if course.department_id:
+            sync_departments_with_admin_semesters(departments=[course.department], ensure_baskets=True)
 
 
 class AcademicYearViewSet(viewsets.ModelViewSet):

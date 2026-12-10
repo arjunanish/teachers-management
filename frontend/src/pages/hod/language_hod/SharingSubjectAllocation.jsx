@@ -31,6 +31,9 @@ export default function SharingSubjectAllocation({
   streamCode = '',
   streamLabel = '',
   courseId = null,
+  initialBatch = '',
+  initialSemester = '',
+  initialScheme = '',
   isPrincipalReadOnly = false,
   readOnly = false,
   canEdit = true,
@@ -43,9 +46,13 @@ export default function SharingSubjectAllocation({
   const resolvedCourseId = courseId || activeCourse?.id || null;
   const resolvedStreamLabel = streamLabel || ctxStreamLabel || '';
 
-  const initialBatchParam = searchParams.get('batch') || '';
-  const initialSemParam = searchParams.get('semester') ? Number(searchParams.get('semester')) : '';
-  const initialSchemeParam = searchParams.get('scheme') || '';
+  const initialBatchParam = initialBatch || searchParams.get('batch') || '';
+  const initialSemParam = initialSemester
+    ? Number(initialSemester)
+    : searchParams.get('semester')
+    ? Number(searchParams.get('semester'))
+    : '';
+  const initialSchemeParam = initialScheme || searchParams.get('scheme') || '';
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -1253,7 +1260,7 @@ export default function SharingSubjectAllocation({
                             <p className="font-bold text-slate-900">{sub.name}</p>
                             {(sub.is_common || state.isSharing) && (
                               <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9px] font-extrabold uppercase">
-                                COMMON / SHARED
+                                COMMON · SHARING
                               </span>
                             )}
                             {state.isMix && !state.isSharing && (
@@ -1638,7 +1645,17 @@ export default function SharingSubjectAllocation({
                     <tr key={a.id || idx}>
                       <td className="py-2 px-3 font-mono font-bold">{a.academic_year}</td>
                       <td className="py-2 px-3 font-bold">Semester {a.semester_number}</td>
-                      <td className="py-2 px-3 font-bold">{a.subject_name}</td>
+                      <td className="py-2 px-3 font-bold">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span>{a.subject_name}</span>
+                          {(a.is_sharing || a.is_common || a.target_department_name) && (
+                            <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9px] font-extrabold uppercase">
+                              Sharing
+                              {a.target_department_name ? ` → ${a.target_department_name}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      </td>
                       <td className="py-2 px-3 font-bold text-teal-800">{a.teacher_name}</td>
                     </tr>
                   ))}

@@ -33,12 +33,7 @@ import HodStudentDisciplinary from '../hod/students/HodStudentDisciplinary';
 import ProgressReportExplorer from '../../components/progress/ProgressReportExplorer';
 
 const STUDENT_MODULE_CARDS = [
-  {
-    key: 'progress-report',
-    title: 'Progress Report',
-    description: 'View semester-wise timetable-style square boxes of internal marks per student.',
-    icon: TrendingUp,
-  },
+  
   {
     key: 'attendance',
     title: 'Attendance',
@@ -68,6 +63,12 @@ const STUDENT_MODULE_CARDS = [
     title: 'Internal',
     description: 'Inspect CCA component marks and internal assessment publication status.',
     icon: FileSpreadsheet,
+  },
+  {
+    key: 'progress-report',
+    title: 'Progress Report',
+    description: 'View semester-wise timetable-style square boxes of internal marks per student.',
+    icon: TrendingUp,
   },
   {
     key: 'notes',

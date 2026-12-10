@@ -411,6 +411,7 @@ export default function HodSubjectAllocation({
             credits: parseInt(it.credits, 10) || 4,
             hours_per_week: it.hours_per_week || it.credits || 4,
             is_common: Boolean(it.is_common || it.is_common_subject),
+            is_sharing: Boolean(it.is_sharing || it.is_common || it.is_common_subject),
             is_allocated: Boolean(it.is_allocated),
             is_mix: Boolean(it.is_mix || assignedTeachers.length > 1),
             primary_teacher_id: it.primary_teacher_id || it.assigned_teacher_id || null,
@@ -821,12 +822,21 @@ export default function HodSubjectAllocation({
       }
     : null;
 
-  if (departmentInfo?.is_language_department || isLanguageDept || isSecondLanguageDept) {
+  if (
+    departmentInfo?.is_language_department ||
+    isLanguageDept ||
+    isSecondLanguageDept ||
+    Boolean(activeBasket?.has_common_subjects) ||
+    activeCourses.some((c) => Boolean(c.is_common || c.is_sharing))
+  ) {
     return (
       <SharingSubjectAllocation
         streamCode={isEnglishDept ? activeStream : ''}
         streamLabel={isEnglishDept ? streamLabel : departmentInfo.name}
         courseId={activeCourse?.id || null}
+        initialBatch={selectedBatch}
+        initialSemester={selectedSemester}
+        initialScheme={selectedScheme}
         isPrincipalReadOnly={isReadOnlyMode}
         readOnly={isReadOnlyMode}
         canEdit={!isReadOnlyMode}
@@ -1458,9 +1468,9 @@ export default function HodSubjectAllocation({
                         <td className="py-2.5 px-3">
                           <div className="flex items-center gap-2 flex-wrap">
                             <p className="font-bold text-slate-900 text-xs">{sub.name}</p>
-                            {sub.is_common && (
+                            {(sub.is_common || sub.is_sharing) && (
                               <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9px] font-extrabold uppercase">
-                                COMMON / SHARED
+                                COMMON · SHARING
                               </span>
                             )}
                           </div>
@@ -1745,7 +1755,17 @@ export default function HodSubjectAllocation({
                         <td className="py-2.5 px-3 font-bold text-slate-900">
                           Semester {a.semester_number}
                         </td>
-                        <td className="py-2.5 px-3 font-bold text-slate-900">{a.subject_name}</td>
+                        <td className="py-2.5 px-3 font-bold text-slate-900">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span>{a.subject_name}</span>
+                            {(a.is_sharing || a.is_common || a.target_department_name) && (
+                              <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9px] font-extrabold uppercase">
+                                Sharing
+                                {a.target_department_name ? ` → ${a.target_department_name}` : ''}
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="py-2.5 px-3 font-mono text-slate-500">{a.subject_code}</td>
                         <td className="py-2.5 px-3 font-bold text-slate-700">{a.credits}</td>
                         <td className="py-2.5 px-3">

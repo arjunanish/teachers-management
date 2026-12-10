@@ -13,6 +13,7 @@ from ..models import (
     Course,
     AcademicYear,
     AcademicClass,
+    Semester,
     CourseBasket,
     CourseBasketItem,
 )
@@ -101,7 +102,7 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
         initial_sem = int(request.data.get('initial_semester') or 1)
         roles = request.data.get('roles')
         if not isinstance(roles, list) or not roles:
-            roles = ['HOD', 'CLASS_TEACHER', 'SUBJECT_TEACHER']
+            roles = list(ALL_PORTAL_ROLES)
 
         if not batch_name:
             return Response({"detail": "Batch name (e.g., 2024-2027) is required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -137,8 +138,9 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                 'semester_roles': {str(initial_sem): roles},
             }
 
-            from .utils import ensure_language_department_courses
-            ensure_language_department_courses(min_semesters=max(6, int(initial_sem)))
+            from .utils import ensure_department_courses, ensure_default_periods_for_academic_year
+            ensure_department_courses(min_semesters=max(8, int(initial_sem)))
+            ensure_default_periods_for_academic_year(ay)
 
             for course in Course.objects.filter(is_active=True):
                 ac, created = AcademicClass.objects.get_or_create(
@@ -155,6 +157,12 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                 )
                 if created:
                     created_classes += 1
+
+                Semester.objects.update_or_create(
+                    course=course,
+                    semester_number=initial_sem,
+                    defaults={'is_active': True},
+                )
 
                 CourseBasket.objects.get_or_create(
                     academic_class=ac,
@@ -226,8 +234,8 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
 
         enabled = bool(request.data.get('enabled'))
         roles = request.data.get('roles')
-        if not isinstance(roles, list):
-            roles = ALL_PORTAL_ROLES if enabled else []
+        if not isinstance(roles, list) or (enabled and len(roles) == 0):
+            roles = list(ALL_PORTAL_ROLES) if enabled else []
 
         start_date_str = request.data.get('start_date')
         try:
@@ -254,13 +262,20 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
                         is_active=True
                     ).exists()
 
-                    from .utils import ensure_language_department_courses
-                    ensure_language_department_courses(min_semesters=max(6, int(sem_num)))
+                    from .utils import ensure_department_courses, ensure_default_periods_for_academic_year
+                    ensure_department_courses(min_semesters=max(8, int(sem_num)))
+                    ensure_default_periods_for_academic_year(ay)
 
                     for course in Course.objects.filter(is_active=True):
                         if hasattr(course, 'total_semesters') and (course.total_semesters or 8) < sem_num:
                             course.total_semesters = max(sem_num, 8)
                             course.save(update_fields=['total_semesters'])
+
+                        Semester.objects.update_or_create(
+                            course=course,
+                            semester_number=sem_num,
+                            defaults={'is_active': True},
+                        )
 
                         # Match exact study year so CourseBasket.clean() passes
                         ac = AcademicClass.objects.filter(
@@ -428,6 +443,20 @@ class AdminBatchSemesterControlViewSet(viewsets.ViewSet):
 
                         if update_kwargs:
                             AcademicClass.objects.filter(pk=ac.pk).update(**update_kwargs)
+
+                    # Deactivate Semester rows only if no other active batch enables sem_num for that course
+                    for sem_row in Semester.objects.filter(semester_number=sem_num, is_active=True):
+                        still_enabled = any(
+                            sem_num in (getattr(c, 'active_semesters', None) or [])
+                            for c in AcademicClass.objects.filter(
+                                course_id=sem_row.course_id,
+                                is_active=True,
+                                academic_year__is_archived=False,
+                            )
+                        )
+                        if not still_enabled:
+                            sem_row.is_active = False
+                            sem_row.save(update_fields=['is_active', 'updated_at'])
 
                 from .utils import sync_language_departments_with_admin_semesters
                 sync_language_departments_with_admin_semesters(academic_year=ay)

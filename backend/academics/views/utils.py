@@ -10,7 +10,7 @@ from common.utils import (
     get_active_hod_department,
     get_hod_managed_departments,
 )
-from ..models import AcademicClass, AcademicYear, Course, CourseBasket, Department
+from ..models import AcademicClass, AcademicYear, Course, CourseBasket, Department, Semester
 
 
 def get_hod_department_scope(user):
@@ -27,12 +27,11 @@ def get_hod_department_scope(user):
     return dept, ([dept] if dept else [])
 
 
-def _generate_unique_language_course_code(dept):
-    base_code = re.sub(r'[^A-Z0-9_]', '', (getattr(dept, 'code', None) or 'LANG').upper()) or 'LANG'
+def _generate_unique_department_course_code(dept, fallback_prefix='DEPT'):
+    base_code = re.sub(r'[^A-Z0-9_]', '', (getattr(dept, 'code', None) or fallback_prefix).upper()) or fallback_prefix
     candidates = [
         base_code[:10],
-        f"{base_code[:6]}_LG"[:10],
-        f"{base_code[:5]}_LNG"[:10],
+        f"{base_code[:6]}_PG"[:10] if len(base_code) > 6 else f"{base_code}_CR"[:10],
     ]
     for cand in candidates:
         if not Course.objects.filter(code__iexact=cand).exists():
@@ -46,7 +45,7 @@ def _generate_unique_language_course_code(dept):
         if not Course.objects.filter(code__iexact=cand).exists():
             return cand
         idx += 1
-    return f"LG{dept.id}"[:10]
+    return f"DP{dept.id}"[:10]
 
 
 def ensure_language_department_courses(departments=None, min_semesters=6):
@@ -83,7 +82,7 @@ def ensure_language_department_courses(departments=None, min_semesters=6):
             if not active_courses:
                 course = Course.objects.create(
                     department=dept,
-                    code=_generate_unique_language_course_code(dept),
+                    code=_generate_unique_department_course_code(dept, fallback_prefix='LANG'),
                     name=f"{dept.name} Language"[:100],
                     total_semesters=min_sems,
                     is_active=True,
@@ -100,68 +99,153 @@ def ensure_language_department_courses(departments=None, min_semesters=6):
     return results
 
 
-def sync_language_departments_with_admin_semesters(academic_year=None, departments=None, ensure_baskets=False):
+def ensure_default_periods_for_academic_year(academic_year):
     """
-    Mirror System Admin's active batch & semester governance onto all active Language
-    Departments (English, Malayalam, Hindi, Arabic, and any is_language_department=True dept).
-    No-ops quickly when already synchronized.
+    Seed standard daily periods (MON-FRI, Periods 1-5) for an AcademicYear only when
+    no PeriodDefinition rows exist for that batch yet (fresh PostgreSQL database safety).
+    Never overwrites customized college period schedules.
     """
-    if academic_year is not None:
-        years = [academic_year] if not getattr(academic_year, 'is_archived', False) else []
-    else:
-        years = list(AcademicYear.objects.filter(is_archived=False).order_by('-start_date', '-id'))
+    if not academic_year:
+        return 0
+    from timetable.models import PeriodDefinition
+    if PeriodDefinition.objects.filter(academic_year=academic_year).exists():
+        return 0
 
-    if not years:
-        return []
+    default_schedule = [
+        (1, dt_mod.time(9, 30), dt_mod.time(10, 25), 'Period 1', False),
+        (2, dt_mod.time(10, 25), dt_mod.time(11, 20), 'Period 2', False),
+        (3, dt_mod.time(11, 35), dt_mod.time(12, 30), 'Period 3', False),
+        (4, dt_mod.time(13, 30), dt_mod.time(14, 25), 'Period 4', False),
+        (5, dt_mod.time(14, 25), dt_mod.time(15, 20), 'Period 5', False),
+    ]
+    created_count = 0
+    for day_code in ['MON', 'TUE', 'WED', 'THU', 'FRI']:
+        for p_num, s_time, e_time, p_name, is_brk in default_schedule:
+            _, created = PeriodDefinition.objects.get_or_create(
+                academic_year=academic_year,
+                day_of_week=day_code,
+                period_number=p_num,
+                defaults={
+                    'start_time': s_time,
+                    'end_time': e_time,
+                    'name': p_name,
+                    'is_break': is_brk,
+                },
+            )
+            if created:
+                created_count += 1
+    return created_count
 
+
+def ensure_department_courses(departments=None, min_semesters=8):
+    """
+    Ensure every targeted active Department (Standard or Language) has at least one active Course
+    so Admin-enabled batches, cohorts, and College/Department Baskets inherit automatically.
+    Returns list of (department, lang_meta_dict, list_of_active_courses).
+    """
+    dept_qs = Department.objects.filter(is_active=True).order_by('id')
+    if departments is not None:
+        dept_ids = [getattr(d, 'id', d) for d in departments if d]
+        dept_qs = dept_qs.filter(id__in=dept_ids) if dept_ids else Department.objects.none()
+
+    min_sems = max(6, int(min_semesters or 8))
+    results = []
+    lang_results = ensure_language_department_courses(departments=dept_qs, min_semesters=min_sems)
+    lang_by_id = {d.id: (d, info, courses) for d, info, courses in lang_results}
+
+    for dept in dept_qs:
+        if dept.id in lang_by_id:
+            results.append(lang_by_id[dept.id])
+            continue
+
+        cls_info = classify_language_department(dept)
+        active_courses = list(Course.objects.filter(department=dept, is_active=True).order_by('id'))
+        if not active_courses:
+            inactive_course = Course.objects.filter(department=dept).order_by('id').first()
+            if inactive_course:
+                inactive_course.is_active = True
+                inactive_course.total_semesters = max(inactive_course.total_semesters or 0, min_sems)
+                inactive_course.save(update_fields=['is_active', 'total_semesters', 'updated_at'])
+                active_courses = [inactive_course]
+            else:
+                course = Course.objects.create(
+                    department=dept,
+                    code=_generate_unique_department_course_code(dept, fallback_prefix='DEPT'),
+                    name=dept.name[:100],
+                    total_semesters=min_sems,
+                    is_active=True,
+                )
+                active_courses = [course]
+        else:
+            for course in active_courses:
+                if (course.total_semesters or 0) < min_sems:
+                    course.total_semesters = min_sems
+                    course.save(update_fields=['total_semesters', 'updated_at'])
+
+        results.append((dept, cls_info, active_courses))
+
+    return results
+
+
+def _build_institutional_year_state_map(years, target_dept_ids=None):
+    """
+    Collects college-wide Admin-enabled semester and role toggles per (academic_year_id, year_number)
+    from active institutional AcademicClass and CourseBasket records.
+    """
     all_active_depts = list(Department.objects.filter(is_active=True).order_by('id'))
     all_lang_dept_ids = {
         d.id for d in all_active_depts
         if getattr(d, 'is_language_department', False) or classify_language_department(d).get('is_language_department')
     }
 
-    if departments is not None:
-        req_ids = {getattr(d, 'id', d) for d in departments if d}
-        target_depts = [d for d in all_active_depts if d.id in req_ids and d.id in all_lang_dept_ids]
-    else:
-        target_depts = [d for d in all_active_depts if d.id in all_lang_dept_ids]
-
-    if not target_depts:
-        return []
-
-    # Build institutional governance snapshot per (academic_year_id, year_number)
     year_state_map = {}
     max_sem_seen = 6
+    target_set = set(target_dept_ids or [])
 
     for ay in years:
-        std_classes = list(
-            AcademicClass.objects.filter(academic_year=ay)
-            .exclude(course__department_id__in=all_lang_dept_ids)
-        )
-        lang_classes_all = list(
-            AcademicClass.objects.filter(academic_year=ay, course__department_id__in=all_lang_dept_ids)
-        )
+        all_ay_classes = list(AcademicClass.objects.filter(academic_year=ay).select_related('course'))
+        # Prefer standard institutional classes excluding unsynced target departments when building authority state
+        if target_set:
+            non_target_std = [
+                c for c in all_ay_classes
+                if getattr(c.course, 'department_id', None) not in all_lang_dept_ids
+                and getattr(c.course, 'department_id', None) not in target_set
+            ]
+            non_target_any = [
+                c for c in all_ay_classes
+                if getattr(c.course, 'department_id', None) not in target_set
+            ]
+        else:
+            non_target_std = [
+                c for c in all_ay_classes
+                if getattr(c.course, 'department_id', None) not in all_lang_dept_ids
+            ]
+            non_target_any = all_ay_classes
 
-        # Group classes by year_number
-        std_by_yr = {}
-        for cls in std_classes:
-            std_by_yr.setdefault(cls.year_number, []).append(cls)
+        authority_pool = non_target_std or non_target_any or all_ay_classes
 
-        lang_by_yr = {}
-        for cls in lang_classes_all:
-            lang_by_yr.setdefault(cls.year_number, []).append(cls)
+        by_yr = {}
+        for cls in authority_pool:
+            by_yr.setdefault(cls.year_number, []).append(cls)
 
-        candidate_years = sorted(set(std_by_yr.keys()) | set(lang_by_yr.keys()))
+        all_by_yr = {}
+        for cls in all_ay_classes:
+            all_by_yr.setdefault(cls.year_number, []).append(cls)
+
+        active_basket_sems_by_yr = {}
+        for sem_num in CourseBasket.objects.filter(
+            academic_class__academic_year=ay,
+            is_active=True,
+        ).values_list('semester_number', flat=True).distinct():
+            if sem_num and int(sem_num) >= 1:
+                yr_val = max(1, min(4, (int(sem_num) - 1) // 2 + 1))
+                active_basket_sems_by_yr.setdefault(yr_val, set()).add(int(sem_num))
+
+        candidate_years = sorted(set(by_yr.keys()) | set(all_by_yr.keys()) | set(active_basket_sems_by_yr.keys()))
         for yr in candidate_years:
-            yr_std = std_by_yr.get(yr, [])
-            yr_lang = lang_by_yr.get(yr, [])
-
-            if yr_std:
-                source_classes = [c for c in yr_std if c.is_active]
-                has_std_authority = True
-            else:
-                source_classes = [c for c in yr_lang if c.is_active]
-                has_std_authority = False
+            yr_auth = by_yr.get(yr, []) or all_by_yr.get(yr, [])
+            source_classes = [c for c in yr_auth if c.is_active]
+            has_authority = bool(yr_auth)
 
             enabled_sems = set()
             sem_roles = {}
@@ -177,47 +261,87 @@ def sync_language_departments_with_admin_semesters(academic_year=None, departmen
                     for k, v in raw_roles.items():
                         if str(k).isdigit() and ((int(k) - 1) // 2 + 1) == yr and isinstance(v, list):
                             existing_r = sem_roles.get(str(k), [])
-                            merged_r = list(dict.fromkeys([*existing_r, *v]))
-                            sem_roles[str(k)] = merged_r
+                            sem_roles[str(k)] = list(dict.fromkeys([*existing_r, *v]))
                 if cls.university_start_date and (u_start_date is None or cls.university_start_date > u_start_date):
                     u_start_date = cls.university_start_date
 
-            # Keep only sem_roles entries for active enabled_sems
-            sem_roles = {str(s): sem_roles.get(str(s), ['HOD', 'PRINCIPAL', 'CLASS_TEACHER', 'SUBJECT_TEACHER', 'STUDENT', 'PARENT']) for s in sorted(enabled_sems)}
+            # Union active CourseBaskets if class active_semesters was not populated
+            if not enabled_sems and yr in active_basket_sems_by_yr:
+                enabled_sems.update(active_basket_sems_by_yr[yr])
+
+            default_roles = ['HOD', 'PRINCIPAL', 'CLASS_TEACHER', 'SUBJECT_TEACHER', 'STUDENT', 'PARENT']
+            sem_roles = {str(s): sem_roles.get(str(s), default_roles) for s in sorted(enabled_sems)}
             if enabled_sems:
                 max_sem_seen = max(max_sem_seen, max(enabled_sems))
 
-            if has_std_authority or enabled_sems:
-                year_state_map[(ay.id, yr)] = (ay, enabled_sems, sem_roles, u_start_date, has_std_authority)
+            if has_authority or enabled_sems:
+                year_state_map[(ay.id, yr)] = (ay, enabled_sems, sem_roles, u_start_date, has_authority)
+
+    return year_state_map, max_sem_seen
+
+
+def sync_departments_with_admin_semesters(academic_year=None, departments=None, ensure_baskets=True):
+    """
+    Synchronize target active Departments (Standard or Language) with the current
+    college-wide Admin batch, semester, role-visibility, and College Basket toggles.
+    """
+    if academic_year is not None:
+        years = [academic_year] if not getattr(academic_year, 'is_archived', False) else []
+    else:
+        years = list(AcademicYear.objects.filter(is_archived=False).order_by('-start_date', '-id'))
+
+    if not years:
+        return []
+
+    dept_qs = Department.objects.filter(is_active=True).order_by('id')
+    if departments is not None:
+        req_ids = [getattr(d, 'id', d) for d in departments if d]
+        target_depts = list(dept_qs.filter(id__in=req_ids)) if req_ids else []
+    else:
+        target_depts = list(dept_qs)
+
+    if not target_depts:
+        return []
+
+    target_dept_ids = {d.id for d in target_depts}
+    year_state_map, max_sem_seen = _build_institutional_year_state_map(years, target_dept_ids=target_dept_ids)
 
     has_any_enabled = any(bool(entry[1]) for entry in year_state_map.values())
-    if not has_any_enabled and not ensure_baskets:
-        # Still deactivate stale language classes if standard classes turned everything off
-        stale_deactivations = False
-        for (ay_id, yr), (ay, enabled_sems, sem_roles, u_start_date, has_std_authority) in year_state_map.items():
-            if has_std_authority and not enabled_sems:
-                stale_deactivations = True
-                break
-        if not stale_deactivations:
-            return []
+    has_deactivations = any(bool(entry[4] and not entry[1]) for entry in year_state_map.values())
+    if not has_any_enabled and not has_deactivations and not ensure_baskets:
+        return []
 
-    lang_bundles = ensure_language_department_courses(departments=target_depts, min_semesters=max_sem_seen)
-    if not lang_bundles:
+    if has_any_enabled or ensure_baskets:
+        dept_bundles = ensure_department_courses(departments=target_depts, min_semesters=max(8, max_sem_seen))
+    else:
+        dept_bundles = [
+            (d, classify_language_department(d), list(Course.objects.filter(department=d, is_active=True).order_by('id')))
+            for d in target_depts
+        ]
+    if not dept_bundles:
         return []
 
     synced_classes = []
     class_fields = {f.name for f in AcademicClass._meta.get_fields()}
+    basket_fields = {f.name for f in CourseBasket._meta.get_fields()}
     now_aware = timezone.now()
 
     with transaction.atomic():
-        for (ay_id, yr), (ay, enabled_sems, sem_roles, u_start_date, has_std_authority) in year_state_map.items():
+        for (_ay_id, yr), (ay, enabled_sems, sem_roles, u_start_date, _has_auth) in year_state_map.items():
             sorted_sems = sorted(list(enabled_sems))
+            if sorted_sems:
+                ensure_default_periods_for_academic_year(ay)
             reg_start = timezone.make_aware(dt_mod.datetime.combine(ay.start_date, dt_mod.time.min)) if ay.start_date else now_aware
             reg_end = timezone.make_aware(dt_mod.datetime.combine(ay.end_date, dt_mod.time.max)) if ay.end_date else (reg_start + dt_mod.timedelta(days=180))
             if reg_end <= reg_start:
                 reg_end = reg_start + dt_mod.timedelta(days=180)
 
-            for _dept, _cls_info, courses in lang_bundles:
+            all_roles_active = set()
+            for r_list in sem_roles.values():
+                if isinstance(r_list, list):
+                    all_roles_active.update(r_list)
+
+            for _dept, _cls_info, courses in dept_bundles:
                 for course in courses:
                     existing_cls = AcademicClass.objects.filter(
                         academic_year=ay,
@@ -226,7 +350,6 @@ def sync_language_departments_with_admin_semesters(academic_year=None, departmen
                     ).first()
 
                     if not sorted_sems:
-                        # Admin disabled all semesters for this (batch, year); sync disabled state cleanly
                         if existing_cls and (existing_cls.is_active or existing_cls.active_semesters):
                             update_kwargs = {'is_active': False}
                             if 'active_semesters' in class_fields:
@@ -239,6 +362,15 @@ def sync_language_departments_with_admin_semesters(academic_year=None, departmen
                                 update_kwargs['portal_sync_config'] = cfg
                             AcademicClass.objects.filter(pk=existing_cls.pk).update(**update_kwargs)
                         continue
+
+                    target_cfg_flags = {
+                        'hod': 'HOD' in all_roles_active,
+                        'principal': 'PRINCIPAL' in all_roles_active,
+                        'faculty': ('CLASS_TEACHER' in all_roles_active or 'SUBJECT_TEACHER' in all_roles_active),
+                        'student': 'STUDENT' in all_roles_active,
+                        'parent': 'PARENT' in all_roles_active,
+                        'semester_roles': sem_roles,
+                    }
 
                     if not existing_cls:
                         create_kwargs = {
@@ -254,7 +386,7 @@ def sync_language_departments_with_admin_semesters(academic_year=None, departmen
                         if 'university_start_date' in class_fields and u_start_date:
                             create_kwargs['university_start_date'] = u_start_date
                         if 'portal_sync_config' in class_fields:
-                            create_kwargs['portal_sync_config'] = {'semester_roles': sem_roles}
+                            create_kwargs['portal_sync_config'] = target_cfg_flags
                         existing_cls = AcademicClass.objects.create(**create_kwargs)
                     else:
                         existing_cfg = dict(existing_cls.portal_sync_config or {})
@@ -267,10 +399,8 @@ def sync_language_departments_with_admin_semesters(academic_year=None, departmen
                             or (u_start_date and existing_cls.university_start_date != u_start_date)
                         )
                         if needs_update:
-                            existing_cfg['semester_roles'] = sem_roles
-                            update_kwargs = {
-                                'is_active': True,
-                            }
+                            existing_cfg.update(target_cfg_flags)
+                            update_kwargs = {'is_active': True}
                             if 'active_semesters' in class_fields:
                                 update_kwargs['active_semesters'] = sorted_sems
                             if 'active_semester' in class_fields:
@@ -283,20 +413,63 @@ def sync_language_departments_with_admin_semesters(academic_year=None, departmen
 
                     synced_classes.append(existing_cls)
 
+                    for sem_num in sorted_sems:
+                        Semester.objects.update_or_create(
+                            course=course,
+                            semester_number=sem_num,
+                            defaults={'is_active': True},
+                        )
+
                     if ensure_baskets:
                         for sem_num in sorted_sems:
-                            if not CourseBasket.objects.filter(academic_class=existing_cls, semester_number=sem_num).exists():
-                                CourseBasket.objects.create(
-                                    academic_class=existing_cls,
-                                    semester_number=sem_num,
-                                    name=f"Semester {sem_num} Basket - 2024 scheme",
-                                    registration_start=reg_start,
-                                    registration_end=reg_end,
-                                    required_courses_count=6 if sem_num >= 4 else 4,
-                                    is_active=True,
-                                )
+                            existing_basket = CourseBasket.objects.filter(
+                                academic_class=existing_cls,
+                                semester_number=sem_num,
+                            ).order_by('-is_active', 'id').first()
+                            if existing_basket:
+                                if not existing_basket.is_active:
+                                    existing_basket.is_active = True
+                                    existing_basket.save(update_fields=['is_active', 'updated_at'])
+                            else:
+                                cb_kwargs = {
+                                    'academic_class': existing_cls,
+                                    'semester_number': sem_num,
+                                    'name': f"{course.code} Semester {sem_num} Basket",
+                                    'required_courses_count': 6 if sem_num >= 4 else 4,
+                                    'is_active': True,
+                                }
+                                if 'registration_start' in basket_fields:
+                                    cb_kwargs['registration_start'] = reg_start
+                                if 'registration_end' in basket_fields:
+                                    cb_kwargs['registration_end'] = reg_end
+                                CourseBasket.objects.create(**cb_kwargs)
 
     return synced_classes
+
+
+def sync_language_departments_with_admin_semesters(academic_year=None, departments=None, ensure_baskets=False):
+    """
+    Mirror System Admin's active batch & semester governance onto all active Language
+    Departments (English, Malayalam, Hindi, Arabic, and any is_language_department=True dept).
+    """
+    all_active_depts = list(Department.objects.filter(is_active=True).order_by('id'))
+    all_lang_depts = [
+        d for d in all_active_depts
+        if getattr(d, 'is_language_department', False) or classify_language_department(d).get('is_language_department')
+    ]
+    if departments is not None:
+        req_ids = {getattr(d, 'id', d) for d in departments if d}
+        target_depts = [d for d in all_lang_depts if d.id in req_ids]
+    else:
+        target_depts = all_lang_depts
+
+    if not target_depts:
+        return []
+    return sync_departments_with_admin_semesters(
+        academic_year=academic_year,
+        departments=target_depts,
+        ensure_baskets=ensure_baskets,
+    )
 
 
 def get_safe_hod_department(user):

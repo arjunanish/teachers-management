@@ -26,6 +26,7 @@ export default function AdminLayout() {
 
   const navItems = [
     { to: '/admin/dashboard', label: 'Dashboard', icon: LayoutGrid },
+    { to: '/admin/principals', label: 'Principal Account', icon: UserCheck },
     { to: '/admin/semester-control', label: 'Add Semester', icon: PlusCircle },
     { to: '/admin/batches', label: 'Batches & Years', icon: Users },
     { to: '/admin/departments', label: 'Departments', icon: Building2 },

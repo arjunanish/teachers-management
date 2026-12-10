@@ -5,6 +5,47 @@ from academics.models import AcademicClass, CourseBasketItem
 from faculty.models import TeacherAssignment
 
 
+def resolve_subject_category_display(raw_paper_type, teacher_dept=None, class_dept=None, subject_code=''):
+    """
+    Canonical uppercase Subject Type label for Principal Master Timetable:
+    CORE, MINOR 1, MINOR 2, SECOND LANGUAGE, AEC, MDC, ELECTIVE, SEC, VAC, DSE.
+    Never exposes individual language/course titles or faculty names.
+    """
+    pt = str(raw_paper_type or '').strip().upper().replace('_', ' ')
+    pt = ' '.join(pt.split())
+
+    def _dept_flags(dept_obj):
+        if not dept_obj:
+            return False, False
+        code = str(getattr(dept_obj, 'code', '') or '').upper()
+        name = str(getattr(dept_obj, 'name', '') or '').upper()
+        is_lang = bool(getattr(dept_obj, 'is_language_department', False))
+        is_eng = ('ENG' in code or 'ENGLISH' in name)
+        return is_lang, is_eng
+
+    t_is_lang, t_is_eng = _dept_flags(teacher_dept)
+    c_is_lang, c_is_eng = _dept_flags(class_dept)
+    s_code = str(subject_code or '').strip().upper()
+    is_english_context = t_is_eng or c_is_eng or s_code.startswith('ENG')
+    is_second_lang_context = (t_is_lang and not t_is_eng) or (c_is_lang and not c_is_eng)
+
+    if pt in ('LANGUAGE', 'SECOND LANG', 'SECOND LANGUAGE', 'SECOND LANGUAGE AEC'):
+        if is_english_context and not is_second_lang_context:
+            return 'AEC'
+        return 'SECOND LANGUAGE'
+    if pt in ('AEC', 'ENGLISH', 'ENGLISH AEC'):
+        if is_second_lang_context:
+            return 'SECOND LANGUAGE'
+        return 'AEC'
+    if pt in ('MULTI', 'MULTIDISCIPLINARY', 'MULTI-DISCIPLINARY'):
+        return 'MDC'
+    if pt in ('MINOR1', 'MINOR 1'):
+        return 'MINOR 1'
+    if pt in ('MINOR2', 'MINOR 2'):
+        return 'MINOR 2'
+    return pt or 'CORE'
+
+
 class ClassroomSerializer(serializers.ModelSerializer):
     department_code = serializers.CharField(source='department.code', read_only=True)
     department_name = serializers.CharField(source='department.name', read_only=True)
@@ -83,8 +124,10 @@ class TimetableSlotReadSerializer(serializers.ModelSerializer):
     substitute_teacher_name = serializers.SerializerMethodField()
     basket_name = serializers.CharField(source='course_basket_item.course_basket.name', read_only=True, default=None)
     paper_type = serializers.SerializerMethodField()
+    subject_category_display = serializers.SerializerMethodField()
     target_department_id = serializers.IntegerField(source='teacher_assignment.target_department_id', read_only=True, default=None)
     target_department_name = serializers.CharField(source='teacher_assignment.target_department.name', read_only=True, default=None)
+    target_department_code = serializers.CharField(source='teacher_assignment.target_department.code', read_only=True, default=None)
 
     class Meta:
         model = TimetableSlot
@@ -113,6 +156,7 @@ class TimetableSlotReadSerializer(serializers.ModelSerializer):
             'teacher_department_code',
             'target_department_id',
             'target_department_name',
+            'target_department_code',
             'is_cross_department',
             'approval_status',
             'is_pending_approval',
@@ -125,6 +169,7 @@ class TimetableSlotReadSerializer(serializers.ModelSerializer):
             'course_basket_item',
             'basket_name',
             'paper_type',
+            'subject_category_display',
             'classroom',
             'classroom_number',
             'classroom_building',
@@ -236,6 +281,24 @@ class TimetableSlotReadSerializer(serializers.ModelSerializer):
                     return matched_type
         return obj.course_category or 'CORE'
 
+    def get_subject_category_display(self, obj):
+        raw_pt = self.get_paper_type(obj)
+        ta = getattr(obj, 'teacher_assignment', None)
+        t_dept = getattr(getattr(ta, 'teacher', None), 'department', None) if ta else None
+        c_dept = getattr(getattr(obj.academic_class, 'course', None), 'department', None) if obj.academic_class else None
+        ta_cls_dept = (
+            getattr(getattr(getattr(ta, 'academic_class', None), 'course', None), 'department', None)
+            if ta
+            else None
+        )
+        s_code = getattr(getattr(ta, 'subject', None), 'code', '') if ta else ''
+        return resolve_subject_category_display(
+            raw_pt,
+            teacher_dept=t_dept or ta_cls_dept,
+            class_dept=c_dept or ta_cls_dept,
+            subject_code=s_code,
+        )
+
 
 class TimetableSlotWriteSerializer(serializers.ModelSerializer):
     classroom = serializers.PrimaryKeyRelatedField(
@@ -315,10 +378,26 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
                     if (academic_class and hasattr(academic_class, 'course') and academic_class.course)
                     else None
                 )
+                is_approved_status = getattr(teacher_assignment, 'approval_status', None) in ('APPROVED', 'ACTIVE', '', None)
+                ta_t_dept = getattr(getattr(teacher_assignment, 'teacher', None), 'department', None)
+                ta_cls_dept = (
+                    getattr(getattr(getattr(teacher_assignment, 'academic_class', None), 'course', None), 'department', None)
+                )
+                is_language_common = bool(
+                    getattr(teacher_assignment, 'target_department_id', None) is None
+                    and (
+                        getattr(ta_t_dept, 'is_language_department', False)
+                        or getattr(ta_cls_dept, 'is_language_department', False)
+                        or getattr(getattr(teacher_assignment, 'course_basket_item', None), 'is_common_subject', False)
+                    )
+                )
                 is_valid_shared_target = (
-                    getattr(teacher_assignment, 'target_department_id', None) == class_dept_id
-                    and teacher_assignment.approval_status == 'APPROVED'
+                    is_approved_status
                     and getattr(teacher_assignment.academic_class, 'academic_year_id', None) == getattr(academic_class, 'academic_year_id', None)
+                    and (
+                        getattr(teacher_assignment, 'target_department_id', None) == class_dept_id
+                        or is_language_common
+                    )
                 )
                 if not is_valid_shared_target:
                     raise serializers.ValidationError({
@@ -333,6 +412,12 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
                 is_locked=True,
                 teacher_assignment__subject_id=teacher_assignment.subject_id,
             ).exclude(teacher_assignment__teacher_id=teacher_assignment.teacher_id)
+            if getattr(teacher_assignment, 'target_department_id', None):
+                locked_q = locked_q.filter(
+                    teacher_assignment__target_department_id=teacher_assignment.target_department_id
+                )
+            elif getattr(teacher_assignment, 'is_sharing', False):
+                locked_q = locked_q.none()
             if self.instance:
                 locked_q = locked_q.exclude(pk=self.instance.pk)
             locked_conflict = locked_q.select_related('teacher_assignment__teacher__user').first()

@@ -134,7 +134,7 @@ def build_principal_dashboard_summary(dept_count_fn, academic_year_param=None):
     )
     if academic_year_param and AcademicYear.objects.filter(name__iexact=academic_year_param).exists():
         active_classes_qs = active_classes_qs.filter(academic_year__name__iexact=academic_year_param)
-    active_batches_count = sum(1 for ac in active_classes_qs if get_admin_enabled_semesters_for_class(ac))
+    active_batches_count = sum(1 for ac in active_classes_qs if get_admin_enabled_semesters_for_class(ac, role_key="PRINCIPAL"))
 
     pending_hod_count = CustomUser.objects.filter(
         role=CustomUser.Role.HOD,
@@ -295,14 +295,19 @@ def build_principal_pending_approvals():
     for u in CustomUser.objects.filter(
         role=CustomUser.Role.HOD, account_status=CustomUser.AccountStatus.PENDING
     ).select_related("requested_department").order_by("-created_at"):
-        dept_name = u.requested_department.name if u.requested_department else "Department Unassigned"
+        dept_name = u.requested_department.name if u.requested_department else "Unassigned"
+        subtitle = (
+            f"Requested Dept: {dept_name}"
+            if u.requested_department
+            else f"{u.email} · Approve account first, then assign department"
+        )
         items.append({
             "id": f"hod_{u.id}",
             "item_type": "HOD_APPLICATION",
             "principal_actionable": True,
             "requester_name": u.get_full_name() or u.username,
             "title": f"HOD Application · {u.get_full_name() or u.username}",
-            "subtitle": f"Requested Dept: {dept_name}",
+            "subtitle": subtitle,
             "category": "HOD Registration",
             "department_id": u.requested_department_id,
             "department_name": dept_name,
@@ -404,11 +409,45 @@ def execute_principal_approval_decision(item_id, decision, actor_user, reason=""
             return None, "HOD applicant not found."
         if is_approve:
             dept = candidate.requested_department
-            if not dept:
-                return False, "No target department requested; assign via HOD Directory."
-            if assign_fn:
-                assign_fn(dept, candidate, actor_user)
-            return True, f"HOD '{candidate.username}' approved for {dept.name}."
+            if dept:
+                if assign_fn:
+                    assign_fn(dept, candidate, actor_user)
+                return True, f"HOD '{candidate.username}' approved for {dept.name}."
+
+            with transaction.atomic():
+                candidate.account_status = CustomUser.AccountStatus.ACTIVE
+                candidate.is_active = True
+                candidate.approved_by = actor_user
+                candidate.approval_date = now
+                candidate.save(
+                    update_fields=["account_status", "is_active", "approved_by", "approval_date", "updated_at"]
+                )
+                AuditLog.objects.create(
+                    user=actor_user,
+                    action="HOD_ACCOUNT_APPROVED",
+                    module="ACADEMICS",
+                    object_type="CustomUser",
+                    object_id=str(candidate.id),
+                    metadata={
+                        "hod_username": candidate.username,
+                        "hod_email": candidate.email,
+                        "approved_by": getattr(actor_user, "username", ""),
+                    },
+                )
+                Notification.objects.create(
+                    recipient=candidate,
+                    sender=actor_user,
+                    title="HOD Account Approved",
+                    message=(
+                        "Your HOD registration has been approved by the Principal. "
+                        "Your department will be assigned shortly from Principal Departments."
+                    ),
+                    notification_type=Notification.NotificationType.SYSTEM,
+                    status="PUBLISHED",
+                )
+            display_name = candidate.get_full_name() or candidate.username
+            return True, f"HOD '{display_name}' approved. Assign their department inside Principal Departments."
+
         candidate.account_status = CustomUser.AccountStatus.REJECTED
         candidate.is_active = False
         candidate.rejection_reason = reason or "Rejected by Principal."
@@ -675,7 +714,7 @@ def build_dept_students_overview_payload(dept, year_param=None, sem_param=None):
     running_classes = []
 
     for ac in dept_classes:
-        sems = get_admin_enabled_semesters_for_class(ac)
+        sems = get_admin_enabled_semesters_for_class(ac, role_key="PRINCIPAL")
         if not sems:
             continue
         running_classes.append((ac, sems))
@@ -872,18 +911,26 @@ def build_dept_students_overview_payload(dept, year_param=None, sem_param=None):
 def build_dept_timetable_payload(dept, year_param=None, sem_param=None):
     qs = TimetableSlot.objects.filter(
         Q(academic_class__course__department=dept)
-        | Q(teacher_assignment__subject__course__department=dept),
+        | Q(teacher_assignment__subject__course__department=dept)
+        | Q(teacher_assignment__target_department=dept),
         is_active=True,
+        academic_class__is_active=True,
         academic_class__academic_year__is_archived=False,
+    ).filter(
+        Q(teacher_assignment__approval_status__in=["APPROVED", "ACTIVE"])
+        | Q(teacher_assignment__approval_status__isnull=True)
+        | Q(teacher_assignment__approval_status="")
+        | Q(substitute_teacher__isnull=False)
     ).select_related(
         "period",
         "academic_class__course",
         "academic_class__academic_year",
         "teacher_assignment__subject",
         "teacher_assignment__teacher__user",
+        "teacher_assignment__target_department",
         "course_basket_item__subject",
         "course_basket_item__course_basket",
-    )
+    ).distinct()
 
     if year_param and str(year_param).isdigit():
         qs = qs.filter(academic_class__year_number=int(year_param))
@@ -898,10 +945,29 @@ def build_dept_timetable_payload(dept, year_param=None, sem_param=None):
                 if (s.teacher_assignment and s.teacher_assignment.subject)
                 else (s.course_basket_item.subject if s.course_basket_item else None)
             )
-            slot_sem = getattr(sub, "semester_number", None) or (s.academic_class.active_semester if s.academic_class else None)
+            slot_sem = (
+                s.course_basket_item.course_basket.semester_number
+                if (s.course_basket_item and s.course_basket_item.course_basket_id)
+                else getattr(sub, "semester_number", None)
+                or (s.academic_class.active_semester if s.academic_class else None)
+            )
             if slot_sem == s_target:
                 filtered.append(s)
         slots = filtered
+
+    # Deduplicate by (academic_class_id, day_of_week, period_number) preferring Master-locked and latest slot
+    deduped = {}
+    for s in slots:
+        day_code = s.period.day_of_week if s.period else ""
+        p_num = s.period.period_number if s.period else None
+        key = (s.academic_class_id, day_code, p_num)
+        prev = deduped.get(key)
+        if prev is None or (1 if getattr(s, "is_locked", False) else 0, s.id) > (
+            1 if getattr(prev, "is_locked", False) else 0,
+            prev.id,
+        ):
+            deduped[key] = s
+    slots = list(deduped.values())
 
     slots.sort(
         key=lambda s: (
@@ -955,7 +1021,7 @@ def build_dept_reports_payload(dept, dept_count_fn, year_param=None, sem_param=N
 
     items = []
     for ac in classes:
-        sems = get_admin_enabled_semesters_for_class(ac)
+        sems = get_admin_enabled_semesters_for_class(ac, role_key="PRINCIPAL")
         if not sems:
             continue
         if year_param and str(year_param).isdigit() and ac.year_number != int(year_param):
@@ -1304,7 +1370,7 @@ def build_principal_faculty_filter_options(department_id=None):
 
     grouped = {}
     for ac in dept_classes:
-        sems = get_admin_enabled_semesters_for_class(ac)
+        sems = get_admin_enabled_semesters_for_class(ac, role_key="PRINCIPAL")
         if not sems or not ac.academic_year:
             continue
         yr_num = int(ac.year_number or ((min(sems) - 1) // 2 + 1))
@@ -1322,7 +1388,7 @@ def build_principal_faculty_filter_options(department_id=None):
     # Fallback for departments (such as Second Language) with no direct AcademicClass rows
     if not grouped and department_id:
         for ac in base_classes:
-            sems = get_admin_enabled_semesters_for_class(ac)
+            sems = get_admin_enabled_semesters_for_class(ac, role_key="PRINCIPAL")
             if not sems or not ac.academic_year:
                 continue
             yr_num = int(ac.year_number or ((min(sems) - 1) // 2 + 1))

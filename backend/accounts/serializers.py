@@ -219,6 +219,8 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
         full_name = self.user.get_full_name() or self.user.username
 
+        fallback_dept_name = "" if self.user.role == CustomUser.Role.HOD else "Department of Academics"
+        fallback_dept_code = "" if self.user.role == CustomUser.Role.HOD else "ACAD"
         data['user'] = {
             'id': str(self.user.id),
             'username': self.user.username,
@@ -230,8 +232,8 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             'role': self.user.role,
             'account_status': self.user.account_status,
             'department_id': dept_id,
-            'department_name': dept_name or "Department of Academics",
-            'department_code': dept_code or "ACAD",
+            'department_name': dept_name or fallback_dept_name,
+            'department_code': dept_code or fallback_dept_code,
             'is_language_department': lang_meta['is_language_department'],
             'is_english_department': lang_meta['is_english_department'],
             'is_second_language_department': lang_meta['is_second_language_department'],
@@ -326,11 +328,91 @@ class PendingPrincipalApprovalSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class AdminCreatePrincipalSerializer(serializers.Serializer):
+    """
+    Serializer for authenticated Institutional Admin creation of an active Principal account.
+    """
+    email = serializers.EmailField(required=True)
+    username = serializers.CharField(required=False, allow_blank=True, max_length=150)
+    first_name = serializers.CharField(required=True, max_length=150)
+    last_name = serializers.CharField(required=False, allow_blank=True, default='', max_length=150)
+    phone_number = serializers.CharField(required=False, allow_blank=True, default='', max_length=15)
+    employee_id = serializers.CharField(required=False, allow_blank=True, default='', max_length=50)
+    designation = serializers.CharField(required=False, allow_blank=True, default='Principal', max_length=120)
+    qualification = serializers.CharField(required=False, allow_blank=True, default='', max_length=255)
+    office_location = serializers.CharField(required=False, allow_blank=True, default='', max_length=150)
+    password = serializers.CharField(write_only=True, min_length=8)
+    confirm_password = serializers.CharField(write_only=True, min_length=8)
+
+    def validate_email(self, value):
+        clean_email = (value or '').strip().lower()
+        if CustomUser.objects.filter(email__iexact=clean_email).exists():
+            raise serializers.ValidationError("An account with this email address already exists.")
+        return clean_email
+
+    def validate(self, attrs):
+        if attrs['password'] != attrs['confirm_password']:
+            raise serializers.ValidationError({"confirm_password": "Passwords do not match."})
+
+        raw_username = (attrs.get('username') or '').strip()
+        resolved_username = raw_username or attrs['email']
+        if CustomUser.objects.filter(username__iexact=resolved_username).exists():
+            raise serializers.ValidationError({"username": f"Username '{resolved_username}' is already taken."})
+        attrs['resolved_username'] = resolved_username
+
+        try:
+            validate_password(attrs['password'])
+        except DjangoValidationError as e:
+            raise serializers.ValidationError({"password": list(e.messages)})
+
+        return attrs
+
+    def create(self, validated_data):
+        from .models import PrincipalProfile
+        actor = self.context.get('actor')
+        password = validated_data.pop('password')
+        validated_data.pop('confirm_password', None)
+        resolved_username = validated_data.pop('resolved_username')
+        validated_data.pop('username', None)
+
+        employee_id = (validated_data.pop('employee_id', '') or '').strip()
+        designation = (validated_data.pop('designation', '') or 'Principal').strip()
+        qualification = (validated_data.pop('qualification', '') or '').strip()
+        office_location = (validated_data.pop('office_location', '') or '').strip()
+
+        user = CustomUser.objects.create_user(
+            username=resolved_username,
+            email=validated_data['email'],
+            first_name=validated_data['first_name'].strip(),
+            last_name=(validated_data.get('last_name') or '').strip(),
+            phone_number=(validated_data.get('phone_number') or '').strip(),
+            role=CustomUser.Role.PRINCIPAL,
+            account_status=CustomUser.AccountStatus.ACTIVE,
+            is_active=True,
+            approved_by=actor,
+            approval_date=timezone.now(),
+            password=password,
+        )
+        PrincipalProfile.objects.update_or_create(
+            user=user,
+            defaults={
+                'employee_id': employee_id,
+                'designation': designation,
+                'qualification': qualification,
+                'office_location': office_location,
+            },
+        )
+        return user
+
+
 # ==================== HOD SERIALIZERS ====================
 
 class HODRegistrationSerializer(serializers.ModelSerializer):
-    department_id = serializers.IntegerField(write_only=True, required=False, allow_null=True)
-    department_code = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    """
+    Public registration serializer for HOD applicants.
+    HOD applicants register without selecting a department upfront; the Principal
+    approves the account in Pending Approvals and assigns a department later.
+    """
     password = serializers.CharField(write_only=True, min_length=8)
     confirm_password = serializers.CharField(write_only=True, min_length=8)
 
@@ -338,8 +420,7 @@ class HODRegistrationSerializer(serializers.ModelSerializer):
         model = CustomUser
         fields = [
             'username', 'email', 'first_name', 'last_name',
-            'phone_number', 'department_id', 'department_code',
-            'password', 'confirm_password',
+            'phone_number', 'password', 'confirm_password',
         ]
 
     def validate(self, attrs):
@@ -351,34 +432,17 @@ class HODRegistrationSerializer(serializers.ModelSerializer):
         except DjangoValidationError as e:
             raise serializers.ValidationError({"password": list(e.messages)})
 
-        dept_id = attrs.get('department_id')
-        dept_code = attrs.get('department_code')
-        from academics.models import Department
-        resolved_dept = None
-        if dept_id:
-            resolved_dept = Department.objects.filter(id=dept_id, is_active=True).first()
-            if not resolved_dept:
-                raise serializers.ValidationError({"department_id": f"Active department with ID '{dept_id}' does not exist."})
-        elif dept_code:
-            code = dept_code.strip().upper()
-            resolved_dept = Department.objects.filter(code__iexact=code, is_active=True).first()
-            if not resolved_dept:
-                raise serializers.ValidationError({"department_code": f"Active department with code '{code}' does not exist."})
-        attrs['_resolved_department'] = resolved_dept
         return attrs
 
     def create(self, validated_data):
         validated_data.pop('confirm_password')
         password = validated_data.pop('password')
-        validated_data.pop('department_id', None)
-        validated_data.pop('department_code', None)
-        resolved_dept = validated_data.pop('_resolved_department', None)
 
         user = CustomUser.objects.create_user(
             role=CustomUser.Role.HOD,
             account_status=CustomUser.AccountStatus.PENDING,
             password=password,
-            requested_department=resolved_dept,
+            requested_department=None,
             **validated_data
         )
         return user

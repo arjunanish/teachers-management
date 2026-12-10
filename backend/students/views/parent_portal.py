@@ -92,7 +92,7 @@ def _resolve_student_year_context(student, requested_ay=None, requested_sem=None
     Resolves student batch context, honoring an optional academic_year name filter
     while preserving the target AcademicClass mapped to requested_sem (e.g. Sem 6 -> Year 3).
     """
-    ctx = _resolve_student_batch_context(student, requested_sem=requested_sem)
+    ctx = _resolve_student_batch_context(student, requested_sem=requested_sem, role_key='PARENT')
     if requested_ay:
         matching_enrs = list(
             StudentAcademicEnrollment.objects.filter(
@@ -117,6 +117,7 @@ def _resolve_student_year_context(student, requested_ay=None, requested_sem=None
                         course_id=base_ac.course_id,
                         academic_year_id=base_ac.academic_year_id,
                         is_active=True,
+                        academic_year__is_archived=False,
                     )
                     .select_related('academic_year', 'course__department', 'class_teacher__user')
                     .order_by('year_number', 'id')
@@ -124,7 +125,7 @@ def _resolve_student_year_context(student, requested_ay=None, requested_sem=None
                 sems_set = set()
                 sem_class_map = {}
                 for cls in batch_classes:
-                    for s in get_admin_enabled_semesters_for_class(cls, role_key='STUDENT'):
+                    for s in get_admin_enabled_semesters_for_class(cls, role_key='PARENT'):
                         s_int = int(s)
                         sems_set.add(s_int)
                         sem_class_map[s_int] = cls
@@ -280,7 +281,7 @@ class ParentLinkedChildrenView(APIView):
         for lk in links:
             st = lk.student
             su = getattr(st, 'user', None)
-            ctx = _resolve_student_batch_context(st)
+            ctx = _resolve_student_batch_context(st, role_key='PARENT')
             ac = ctx.get('academic_class')
             sem = ctx.get('current_sem') or 1
             course_code = (

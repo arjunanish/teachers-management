@@ -98,8 +98,29 @@ export const hodService = {
     return res.data;
   },
 
-  updateFacultyProfile: async (id, payload) => {
-    const res = await apiClient.patch(`/faculty/teachers/${id}/`, payload);
+  updateFacultyProfile: async (id, payload = {}) => {
+    const { id: _id, ...rest } = payload || {};
+    const cleanPayload = Object.fromEntries(
+      Object.entries(rest)
+        .filter(([, value]) => value !== undefined)
+        .map(([key, value]) => {
+          if (key === 'user' && value && typeof value === 'object') {
+            return [
+              key,
+              Object.fromEntries(
+                Object.entries(value).filter(([, nestedVal]) => nestedVal !== undefined)
+              ),
+            ];
+          }
+          return [key, value];
+        })
+    );
+    const res = await apiClient.patch(`/faculty/teachers/${id}/`, cleanPayload);
+    return res.data;
+  },
+
+  deleteFacultyProfile: async (id) => {
+    const res = await apiClient.delete(`/faculty/teachers/${id}/`);
     return res.data;
   },
 
@@ -650,6 +671,7 @@ export const hodService = {
     const res = await apiClient.patch(`/attendance/sessions/${sessionId}/`, payload);
     return res.data;
   },
+  
 };
 
 export default hodService;

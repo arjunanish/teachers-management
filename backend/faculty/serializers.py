@@ -346,6 +346,45 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
     def get_documents(self, obj):
         return []
 
+    def to_internal_value(self, data):
+        """Normalize empty strings, null text fields, unchanged locked fields, and full_name input."""
+        if hasattr(data, 'dict'):
+            mutable = data.dict()
+        elif isinstance(data, dict):
+            mutable = dict(data)
+        else:
+            mutable = data
+
+        if isinstance(mutable, dict):
+            for field in ('date_of_birth', 'joining_date', 'employee_id'):
+                if field in mutable and mutable[field] in ('', 'null', None):
+                    mutable[field] = None
+
+            for field in (
+                'first_name', 'last_name', 'designation', 'qualification',
+                'specialization', 'blood_group', 'office_location', 'certificates', 'bio',
+            ):
+                if field in mutable and mutable[field] is None:
+                    mutable[field] = ''
+
+            # Support full_name updates cleanly when explicit first_name/last_name are omitted
+            nested_user = mutable.get('user') if isinstance(mutable.get('user'), dict) else None
+            if 'full_name' in mutable and 'first_name' not in mutable and (not nested_user or 'first_name' not in nested_user):
+                raw_full = str(mutable.get('full_name') or '').strip()
+                if raw_full:
+                    parts = raw_full.split(None, 1)
+                    mutable['first_name'] = parts[0]
+                    if 'last_name' not in mutable and (not nested_user or 'last_name' not in nested_user):
+                        mutable['last_name'] = parts[1] if len(parts) > 1 else ''
+
+            if self.instance is not None and 'email' in mutable:
+                existing_email = (getattr(self.instance.user, 'email', '') or '').strip().lower()
+                submitted_email = str(mutable.get('email') or '').strip().lower()
+                if not submitted_email or submitted_email == existing_email:
+                    mutable.pop('email', None)
+
+        return super().to_internal_value(mutable)
+
     def validate_employee_id(self, value):
         clean = value.upper().strip() if value else None
         if clean:
@@ -369,9 +408,9 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         if isinstance(raw_user_data, dict):
             user_data.update(raw_user_data)
 
-        # Support top-level name / phone_number or nested user dict cleanly
+        # Support top-level name / full_name / phone_number or nested user dict cleanly
         if hasattr(self, 'initial_data'):
-            for top_key in ['first_name', 'last_name', 'phone_number', 'email', 'username']:
+            for top_key in ['first_name', 'last_name', 'full_name', 'phone_number', 'email', 'username']:
                 if top_key in self.initial_data and top_key not in user_data:
                     user_data[top_key] = self.initial_data.get(top_key)
 
@@ -380,25 +419,44 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
             new_email = user_data.get('email')
             if new_email is not None:
                 clean_email = str(new_email).strip()
-                if clean_email and clean_email.lower() != (user.email or '').lower():
+                if clean_email and clean_email.lower() != (user.email or '').strip().lower():
                     raise serializers.ValidationError({"email": "Email address is locked and cannot be changed."})
 
             new_username = user_data.get('username')
             if new_username is not None:
                 clean_username = str(new_username).strip()
-                if clean_username and clean_username.lower() != (user.username or '').lower():
+                if clean_username and clean_username.lower() != (user.username or '').strip().lower():
                     raise serializers.ValidationError({"username": "Username is locked and cannot be changed."})
 
             if 'phone_number' in user_data:
                 clean_phone = str(user_data.get('phone_number') or '').strip()
+                existing_phone = str(getattr(user, 'phone_number', '') or '').strip()
+                existing_digits = normalize_phone_digits(existing_phone)
+                new_digits = normalize_phone_digits(clean_phone)
+                phone_changed = (
+                    clean_phone.lower() != existing_phone.lower()
+                    and not (existing_digits and new_digits and existing_digits == new_digits)
+                )
                 if clean_phone:
-                    digits = normalize_phone_digits(clean_phone)
-                    if len(digits) < 7:
+                    if len(new_digits) < 7:
                         raise serializers.ValidationError({"phone_number": "Enter a valid phone number."})
-                    collisions = [u for u in find_users_by_phone(clean_phone) if u.pk != user.pk]
-                    if collisions:
-                        raise serializers.ValidationError({"phone_number": "A user with this phone number already exists."})
+                    if phone_changed:
+                        collisions = [
+                            u for u in find_users_by_phone(clean_phone)
+                            if u.pk != user.pk and getattr(u, 'is_active', True)
+                        ]
+                        if collisions:
+                            raise serializers.ValidationError({"phone_number": "A user with this phone number already exists."})
                 user.phone_number = clean_phone
+
+            # Preserve exact casing on name edits; split full_name only when first_name is absent
+            if 'full_name' in user_data and 'first_name' not in user_data:
+                raw_full = str(user_data.get('full_name') or '').strip()
+                if raw_full:
+                    parts = raw_full.split(None, 1)
+                    user.first_name = parts[0]
+                    if 'last_name' not in user_data:
+                        user.last_name = parts[1] if len(parts) > 1 else ''
 
             for field in ['first_name', 'last_name']:
                 if field in user_data:

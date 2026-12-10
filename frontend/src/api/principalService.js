@@ -55,6 +55,14 @@ const principalService = {
     });
     return res.data;
   },
+
+  deleteHOD: async (userId, departmentId = null) => {
+    const res = await apiClient.post('/principal/hods/delete/', {
+      user_id: userId,
+      ...(departmentId ? { department_id: Number(departmentId) } : {}),
+    });
+    return res.data;
+  },
   // Reject HOD
   rejectHOD: async (id, reason) => {
     try {
@@ -151,6 +159,20 @@ const principalService = {
   getPeriods: async () => {
     const res = await apiClient.get('/timetable/periods/');
     return Array.isArray(res.data) ? res.data : res.data.results || [];
+  },
+
+  bulkUpdatePeriodTimings: async (timings, academicYearId = null) => {
+    const payload = { timings };
+    if (academicYearId) {
+      payload.academic_year_id = academicYearId;
+    }
+    const res = await apiClient.post('/timetable/periods/bulk-update-timings/', payload);
+    return res.data;
+  },
+
+  bulkMasterAssignSlots: async (payload) => {
+    const res = await apiClient.post('/timetable/slots/master-bulk-assign/', payload);
+    return res.data;
   },
 
   getTimetableSlots: async (params = {}) => {

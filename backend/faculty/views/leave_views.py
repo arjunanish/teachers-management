@@ -1,5 +1,6 @@
 import calendar
-from datetime import date as dt_date, timedelta
+from datetime import date as dt_date, time as dt_time, timedelta
+from decimal import Decimal, InvalidOperation
 from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
@@ -20,6 +21,8 @@ from ..models import (
     ClassTeacherAssignment,
     FacultyLeaveRequest,
     FacultyLeaveSubstitution,
+    HalfDaySessionChoices,
+    LeaveDurationChoices,
     LeaveQuotaPolicy,
     LeaveTypeChoices,
     TeacherAssignment,
@@ -215,6 +218,65 @@ def _compute_period_duration_hours(period_obj):
     end_mins = period_obj.end_time.hour * 60 + period_obj.end_time.minute
     diff = end_mins - start_mins
     return round(diff / 60.0, 2) if diff > 0 else 1.0
+
+
+def _parse_hhmm_time(raw_val):
+    if raw_val in (None, "", "null"):
+        return None
+    clean = str(raw_val).strip()
+    if len(clean) >= 5 and clean[2] == ":":
+        try:
+            parts = clean.split(":")
+            return dt_time(int(parts[0]), int(parts[1]))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _resolve_leave_time_window(duration_type_raw, half_day_session_raw="", start_time_raw=None, end_time_raw=None):
+    dur = str(duration_type_raw or LeaveDurationChoices.FULL_DAY).strip().upper()
+    if dur not in LeaveDurationChoices.values:
+        return None, None, None, None, "Invalid duration_type. Expected FULL_DAY or HALF_DAY."
+
+    if dur == LeaveDurationChoices.FULL_DAY:
+        return LeaveDurationChoices.FULL_DAY, "", None, None, None
+
+    sess = str(half_day_session_raw or "").strip().upper()
+    if sess not in ("", HalfDaySessionChoices.MORNING, HalfDaySessionChoices.AFTERNOON, HalfDaySessionChoices.CUSTOM):
+        return None, None, None, None, "Invalid half_day_session. Expected MORNING, AFTERNOON, or CUSTOM."
+
+    parsed_start = _parse_hhmm_time(start_time_raw)
+    parsed_end = _parse_hhmm_time(end_time_raw)
+    if (start_time_raw not in (None, "", "null") and not parsed_start) or (
+        end_time_raw not in (None, "", "null") and not parsed_end
+    ):
+        return None, None, None, None, "Invalid start_time or end_time format. Use HH:MM."
+
+    if parsed_start and parsed_end:
+        if parsed_end <= parsed_start:
+            return None, None, None, None, "Half-day end time must be after start time."
+        return LeaveDurationChoices.HALF_DAY, sess or HalfDaySessionChoices.CUSTOM, parsed_start, parsed_end, None
+
+    if sess == HalfDaySessionChoices.AFTERNOON:
+        return LeaveDurationChoices.HALF_DAY, HalfDaySessionChoices.AFTERNOON, dt_time(13, 0), dt_time(15, 30), None
+
+    return LeaveDurationChoices.HALF_DAY, sess or HalfDaySessionChoices.MORNING, dt_time(9, 0), dt_time(12, 45), None
+
+
+def _period_overlaps_window(period_obj, window_start, window_end):
+    if window_start is None or window_end is None:
+        return True
+    if not period_obj:
+        return True
+    p_start = getattr(period_obj, "start_time", None)
+    p_end = getattr(period_obj, "end_time", None)
+    if p_start and p_end:
+        return p_start < window_end and p_end > window_start
+    p_num = getattr(period_obj, "period_number", None)
+    if p_num is not None:
+        mid_hour = (window_start.hour + window_end.hour) / 2.0
+        return int(p_num) <= 3 if mid_hour < 12.5 else int(p_num) >= 4
+    return True
 
 
 def _extract_academic_context_params(request):
@@ -859,9 +921,15 @@ def compute_teacher_leave_summary(teacher_profile, month_start=None, month_end=N
     ]
 
     def _overlap_days(leave_obj):
+        if (
+            getattr(leave_obj, "duration_type", LeaveDurationChoices.FULL_DAY) == LeaveDurationChoices.HALF_DAY
+            and leave_obj.from_date == leave_obj.to_date
+            and month_start <= leave_obj.from_date <= month_end
+        ):
+            return float(leave_obj.days or Decimal("0.5"))
         ov_start = max(leave_obj.from_date, month_start)
         ov_end = min(leave_obj.to_date, month_end)
-        return (ov_end - ov_start).days + 1 if ov_end >= ov_start else 0
+        return float((ov_end - ov_start).days + 1) if ov_end >= ov_start else 0.0
 
     by_type = {}
     annual_quotas = []
@@ -871,8 +939,8 @@ def compute_teacher_leave_summary(teacher_profile, month_start=None, month_end=N
         type_non_rejected = [r for r in non_rejected if r.leave_type == code]
         type_monthly = [r for r in monthly_leaves if r.leave_type == code]
 
-        used = sum(r.days for r in type_non_rejected)
-        monthly_used = sum(_overlap_days(r) for r in type_monthly)
+        used = round(sum(float(r.days or 0) for r in type_non_rejected), 1)
+        monthly_used = round(sum(_overlap_days(r) for r in type_monthly), 1)
         m_quota = pol.monthly_quota if pol else None
         a_quota = pol.annual_quota if pol else None
         if a_quota is not None:
@@ -882,18 +950,18 @@ def compute_teacher_leave_summary(teacher_profile, month_start=None, month_end=N
             "label": label,
             "monthly_quota": m_quota,
             "monthly_used": monthly_used,
-            "monthly_remaining": max(0, m_quota - monthly_used) if m_quota is not None else None,
+            "monthly_remaining": round(max(0.0, float(m_quota) - monthly_used), 1) if m_quota is not None else None,
             "total_quota": a_quota,
             "used": used,
-            "remaining": max(0, a_quota - used) if a_quota is not None else None,
+            "remaining": round(max(0.0, float(a_quota) - used), 1) if a_quota is not None else None,
         }
 
-    total_taken = sum(r.days for r in non_rejected)
-    approved_days = sum(r.days for r in approved_leaves)
-    pending_days = sum(r.days for r in pending_leaves)
-    monthly_leave_days = sum(_overlap_days(r) for r in monthly_leaves)
+    total_taken = round(sum(float(r.days or 0) for r in non_rejected), 1)
+    approved_days = round(sum(float(r.days or 0) for r in approved_leaves), 1)
+    pending_days = round(sum(float(r.days or 0) for r in pending_leaves), 1)
+    monthly_leave_days = round(sum(_overlap_days(r) for r in monthly_leaves), 1)
     total_quota = sum(annual_quotas) if annual_quotas else None
-    remaining_leave = max(0, total_quota - total_taken) if total_quota is not None else None
+    remaining_leave = round(max(0.0, float(total_quota) - total_taken), 1) if total_quota is not None else None
 
     return {
         "total_requests": len(all_leaves),
@@ -1063,12 +1131,20 @@ def _get_free_teachers_for_slot(
     elif not include_all_departments and req_dept_id:
         candidates = candidates.filter(department_id=req_dept_id)
 
-    on_leave_ids = (
+    slot_period = PeriodDefinition.objects.filter(day_of_week=day_code, period_number=period_num).first()
+    active_leaves_on_date = (
         FacultyLeaveRequest.objects.filter(from_date__lte=target_date, to_date__gte=target_date)
         .exclude(hod_status=ApprovalStatusChoices.REJECTED)
         .exclude(principal_status=ApprovalStatusChoices.REJECTED)
-        .values_list("requester_id", flat=True)
+        .only("requester_id", "duration_type", "start_time", "end_time")
     )
+    on_leave_ids = set()
+    for lr_row in active_leaves_on_date:
+        if getattr(lr_row, "duration_type", LeaveDurationChoices.FULL_DAY) == LeaveDurationChoices.HALF_DAY:
+            if _period_overlaps_window(slot_period, lr_row.start_time, lr_row.end_time):
+                on_leave_ids.add(lr_row.requester_id)
+        else:
+            on_leave_ids.add(lr_row.requester_id)
 
     busy_sub_qs = (
         FacultyLeaveSubstitution.objects.filter(date=target_date, period=period_num)
@@ -1403,7 +1479,18 @@ def _serialize_leave_request(lr, include_free_teachers=False):
         "department_name": dept.name if dept else "",
         "from_date": lr.from_date.isoformat(),
         "to_date": lr.to_date.isoformat(),
-        "days": lr.days,
+        "days": float(lr.days),
+        "duration_type": getattr(lr, "duration_type", LeaveDurationChoices.FULL_DAY),
+        "duration_type_label": lr.get_duration_type_display() if hasattr(lr, "get_duration_type_display") else "Full Day",
+        "half_day_session": getattr(lr, "half_day_session", "") or "",
+        "half_day_session_label": lr.get_half_day_session_display() if hasattr(lr, "get_half_day_session_display") else "",
+        "start_time": lr.start_time.strftime("%H:%M") if getattr(lr, "start_time", None) else None,
+        "end_time": lr.end_time.strftime("%H:%M") if getattr(lr, "end_time", None) else None,
+        "time_window_label": (
+            f"{lr.start_time.strftime('%H:%M')}–{lr.end_time.strftime('%H:%M')}"
+            if getattr(lr, "start_time", None) and getattr(lr, "end_time", None)
+            else ("Full Day" if getattr(lr, "duration_type", LeaveDurationChoices.FULL_DAY) == LeaveDurationChoices.FULL_DAY else "")
+        ),
         "leave_type": lr.leave_type,
         "leave_type_label": lr.get_leave_type_display(),
         "reason": lr.reason,
@@ -1564,7 +1651,13 @@ class FacultyLeaveBalanceView(APIView):
             return Response({"detail": "Active faculty profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
         summary = compute_teacher_leave_summary(profile)
-        return Response(summary["by_type"], status=status.HTTP_200_OK)
+        workload = compute_teacher_working_hours(profile)
+        payload = dict(summary.get("by_type", {}))
+        payload["summary"] = {
+            k: v for k, v in summary.items() if k != "by_type"
+        }
+        payload["workload"] = workload
+        return Response(payload, status=status.HTTP_200_OK)
 
 
 class FacultyLeaveAffectedPeriodsView(APIView):
@@ -1598,6 +1691,18 @@ class FacultyLeaveAffectedPeriodsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        duration_type, half_session, w_start, w_end, timing_err = _resolve_leave_time_window(
+            request.query_params.get("duration_type"),
+            request.query_params.get("half_day_session"),
+            request.query_params.get("start_time"),
+            request.query_params.get("end_time"),
+        )
+        if timing_err:
+            return Response({"detail": timing_err}, status=status.HTTP_400_BAD_REQUEST)
+
+        if duration_type == LeaveDurationChoices.HALF_DAY:
+            end_d = start_d
+
         slots_by_day = {}
         user_slots = (
             TimetableSlot.objects.filter(is_active=True)
@@ -1617,6 +1722,8 @@ class FacultyLeaveAffectedPeriodsView(APIView):
         )
         for slot in user_slots:
             if slot.period:
+                if duration_type == LeaveDurationChoices.HALF_DAY and not _period_overlaps_window(slot.period, w_start, w_end):
+                    continue
                 slots_by_day.setdefault(slot.period.day_of_week, []).append(slot)
 
         periods = []
@@ -1686,7 +1793,17 @@ class FacultyLeaveAffectedPeriodsView(APIView):
             {"id": d.id, "name": d.name, "code": d.code}
             for d in Department.objects.filter(is_active=True).exclude(pk=profile.department_id).order_by("name")
         ] if profile.department_id else []
-        return Response({"periods": periods, "other_departments": other_depts}, status=status.HTTP_200_OK)
+        return Response(
+            {
+                "periods": periods,
+                "other_departments": other_depts,
+                "duration_type": duration_type,
+                "half_day_session": half_session,
+                "start_time": w_start.strftime("%H:%M") if w_start else None,
+                "end_time": w_end.strftime("%H:%M") if w_end else None,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class FacultyLeaveCrossDeptTeachersView(APIView):
@@ -1761,6 +1878,15 @@ class FacultyLeaveRequestsView(APIView):
         reason = str(request.data.get("reason") or "").strip()
         substitutions_in = request.data.get("substitutions") or []
 
+        duration_type, half_session, w_start, w_end, timing_err = _resolve_leave_time_window(
+            request.data.get("duration_type"),
+            request.data.get("half_day_session"),
+            request.data.get("start_time"),
+            request.data.get("end_time"),
+        )
+        if timing_err:
+            return Response({"detail": timing_err}, status=status.HTTP_400_BAD_REQUEST)
+
         try:
             start_d = dt_date.fromisoformat(str(from_str))
             end_d = dt_date.fromisoformat(str(to_str))
@@ -1776,6 +1902,12 @@ class FacultyLeaveRequestsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        if duration_type == LeaveDurationChoices.HALF_DAY and start_d != end_d:
+            return Response(
+                {"detail": "Half-day leave must apply to a single date (From Date and To Date must match)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         if leave_type not in LeaveTypeChoices.values:
             return Response(
                 {"detail": "Invalid leave_type."},
@@ -1788,15 +1920,16 @@ class FacultyLeaveRequestsView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        computed_days = (end_d - start_d).days + 1
+        computed_days = Decimal("0.5") if duration_type == LeaveDurationChoices.HALF_DAY else Decimal(str((end_d - start_d).days + 1))
         if "days" in request.data and request.data["days"] is not None:
             try:
-                if int(request.data["days"]) != computed_days:
+                submitted_days = Decimal(str(request.data["days"]))
+                if submitted_days != computed_days:
                     return Response(
                         {"detail": f"Days mismatch: expected {computed_days}."},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
-            except (TypeError, ValueError):
+            except (InvalidOperation, TypeError, ValueError):
                 return Response({"detail": "Invalid days value."}, status=status.HTTP_400_BAD_REQUEST)
 
         with transaction.atomic():
@@ -1805,6 +1938,10 @@ class FacultyLeaveRequestsView(APIView):
                 from_date=start_d,
                 to_date=end_d,
                 days=computed_days,
+                duration_type=duration_type,
+                half_day_session=half_session,
+                start_time=w_start,
+                end_time=w_end,
                 leave_type=leave_type,
                 reason=reason,
                 hod_status=ApprovalStatusChoices.PENDING,
@@ -1826,6 +1963,9 @@ class FacultyLeaveRequestsView(APIView):
                     )
 
                 base_slot = _find_matching_base_slot(profile, sub_date, period_num, item.get("class_name") or "")
+                if duration_type == LeaveDurationChoices.HALF_DAY and base_slot and base_slot.period:
+                    if not _period_overlaps_window(base_slot.period, w_start, w_end):
+                        continue
                 resolved_sub_name = item.get("subject_name") or (
                     base_slot.teacher_assignment.subject.name
                     if base_slot and base_slot.teacher_assignment and base_slot.teacher_assignment.subject
@@ -1852,6 +1992,11 @@ class FacultyLeaveRequestsView(APIView):
 
             if profile.department_id:
                 requester_name = request.user.get_full_name() or request.user.username
+                window_note = (
+                    f", Half Day ({w_start.strftime('%H:%M')}–{w_end.strftime('%H:%M')})"
+                    if duration_type == LeaveDurationChoices.HALF_DAY and w_start and w_end
+                    else ""
+                )
                 for hu in _resolve_department_hod_users(profile.department_id):
                     _send_notification(
                         recipient=hu,
@@ -1859,7 +2004,7 @@ class FacultyLeaveRequestsView(APIView):
                         title="New Faculty Leave Request",
                         message=(
                             f"{requester_name} requested {lr.get_leave_type_display()} "
-                            f"({lr.days} day(s), {lr.from_date} to {lr.to_date})."
+                            f"({float(lr.days):g} day(s){window_note}, {lr.from_date} to {lr.to_date})."
                         ),
                         due_date=lr.to_date,
                     )

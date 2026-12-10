@@ -12,6 +12,7 @@ import Unauthorized from './pages/Unauthorized';
 
 // Admin Layout & Pages
 import AdminLayout from './layouts/AdminLayout';
+import AdminDashboard from './pages/admin/AdminDashboard';
 import SemesterBatchManagement from './pages/admin/SemesterBatchManagement';
 
 // Student Portal Layout & Modular Pages
@@ -192,7 +193,8 @@ export default function App() {
             <Route path="/admin/portal" element={<Navigate to="/admin/semester-control" replace />} />
             <Route path="/admin" element={<AdminLayout />}>
               <Route index element={<Navigate to="/admin/semester-control" replace />} />
-              <Route path="dashboard" element={<Navigate to="/admin/semester-control" replace />} />
+              <Route path="dashboard" element={<AdminDashboard />} />
+              <Route path="principals" element={<AdminDashboard />} />
               <Route path="semester-control" element={<SemesterBatchManagement />} />
             </Route>
           </Route>

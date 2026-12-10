@@ -12,13 +12,14 @@ import HodStudentDisciplinary from '../../../pages/hod/students/HodStudentDiscip
 import HodStudentProgressReport from '../../../pages/hod/students/HodStudentProgressReport';
 
 const MODULE_TABS = [
-  { id: 'progress-report', label: 'Progress Report' },
+ 
   { id: 'attendance', label: 'Attendance' },
   { id: 'profile', label: 'Profile' },
   { id: 'course-registration', label: 'Course Registration' },
   { id: 'notes', label: 'Notes & Materials' },
   { id: 'internals', label: 'Internals' },
   { id: 'results', label: 'Results' },
+   { id: 'progress-report', label: 'Progress Report' },
   { id: 'disciplinary', label: 'Disciplinary' },
 ];
 

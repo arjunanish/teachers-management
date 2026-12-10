@@ -1,3 +1,4 @@
+from decimal import Decimal
 from django.conf import settings
 from django.db import models
 from django.core.exceptions import ValidationError
@@ -9,6 +10,18 @@ class LeaveTypeChoices(models.TextChoices):
     CASUAL = "CASUAL", "Casual Leave"
     MEDICAL = "MEDICAL", "Medical Leave"
     DUTY = "DUTY", "Duty Leave"
+
+
+class LeaveDurationChoices(models.TextChoices):
+    FULL_DAY = "FULL_DAY", "Full Day"
+    HALF_DAY = "HALF_DAY", "Half Day"
+
+
+class HalfDaySessionChoices(models.TextChoices):
+    NONE = "", "Not Applicable"
+    MORNING = "MORNING", "Morning (09:00-12:45)"
+    AFTERNOON = "AFTERNOON", "Afternoon (13:00-15:30)"
+    CUSTOM = "CUSTOM", "Custom Time Window"
 
 
 class ApprovalStatusChoices(models.TextChoices):
@@ -272,7 +285,20 @@ class FacultyLeaveRequest(models.Model):
     )
     from_date = models.DateField()
     to_date = models.DateField()
-    days = models.PositiveIntegerField()
+    days = models.DecimalField(max_digits=5, decimal_places=1, default=Decimal("1.0"))
+    duration_type = models.CharField(
+        max_length=15,
+        choices=LeaveDurationChoices.choices,
+        default=LeaveDurationChoices.FULL_DAY,
+    )
+    half_day_session = models.CharField(
+        max_length=20,
+        choices=HalfDaySessionChoices.choices,
+        blank=True,
+        default="",
+    )
+    start_time = models.TimeField(null=True, blank=True)
+    end_time = models.TimeField(null=True, blank=True)
     leave_type = models.CharField(max_length=20, choices=LeaveTypeChoices.choices)
     reason = models.TextField()
 
@@ -317,8 +343,13 @@ class FacultyLeaveRequest(models.Model):
         super().clean()
         if self.from_date and self.to_date and self.to_date < self.from_date:
             raise ValidationError({'to_date': 'To date cannot be earlier than From date.'})
-        if self.days is not None and self.days < 1:
-            raise ValidationError({'days': 'Leave duration must be at least 1 day.'})
+        if self.days is not None and Decimal(str(self.days)) < Decimal('0.5'):
+            raise ValidationError({'days': 'Leave duration must be at least 0.5 day.'})
+        if self.duration_type == LeaveDurationChoices.HALF_DAY:
+            if self.from_date and self.to_date and self.from_date != self.to_date:
+                raise ValidationError({'to_date': 'Half-day leave must be on a single date.'})
+            if self.start_time and self.end_time and self.end_time <= self.start_time:
+                raise ValidationError({'end_time': 'End time must be after start time.'})
 
     def save(self, *args, **kwargs):
         self.full_clean()

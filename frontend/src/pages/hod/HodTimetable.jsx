@@ -368,7 +368,7 @@ export default function HodTimetable({
     return Array.from(map.values()).sort((a, b) => a.period_number - b.period_number);
   }, [periods]);
 
-  // 8. Class Slot Matrix
+  // 8. Class Slot Matrix (deduplicated per day/period preferring locked/latest slot)
   const slotMatrix = useMemo(() => {
     const matrix = {};
     slots.forEach(s => {
@@ -376,7 +376,11 @@ export default function HodTimetable({
       const dayCode = pDetail?.day_of_week || s.day_of_week;
       const periodNum = pDetail?.period_number || s.period_number;
       if (dayCode && periodNum) {
-        matrix[`${dayCode}_${periodNum}`] = s;
+        const key = `${dayCode}_${periodNum}`;
+        const prev = matrix[key];
+        if (!prev || ((s?.is_locked ? 1 : 0) > (prev?.is_locked ? 1 : 0)) || Number(s?.id || 0) > Number(prev?.id || 0)) {
+          matrix[key] = s;
+        }
       }
     });
     return matrix;
@@ -405,7 +409,16 @@ export default function HodTimetable({
     if (Number(selectedSemester) > 0 && Number(selectedSemester) <= 3) return;
     setEditingSlot(null);
     setTargetDay(dayCode);
-    const matched = periods.find(p => p.day_of_week === dayCode && p.period_number === periodObj.period_number);
+    const classAyId = activeClass?.academic_year_id ? Number(activeClass.academic_year_id) : null;
+    const matched =
+      (classAyId &&
+        periods.find(
+          (p) =>
+            Number(p.academic_year) === classAyId &&
+            p.day_of_week === dayCode &&
+            Number(p.period_number) === Number(periodObj.period_number)
+        )) ||
+      periods.find(p => p.day_of_week === dayCode && Number(p.period_number) === Number(periodObj.period_number));
     setTargetPeriod(matched || periodObj);
     setSelectedAssignmentId('');
     setSelectedClassroomId('');
@@ -807,20 +820,70 @@ export default function HodTimetable({
         </div>
       )}
 
-      {/* 3. Class Timetable Square-Box Grid View */}
+      {/* 3. Subject-Wise & Assigned Teacher Summary + Class Timetable Square-Box Grid View */}
       {viewMode === 'class' && (
-        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-[0_1px_8px_rgba(0,0,0,0.02)] space-y-4">
-          <SquareTimetableGrid
-            slots={slots}
-            periods={periods}
-            editable={!isReadOnlyMode && Boolean(isSemesterEnabled && availableSemesters.length > 0 && Number(selectedSemester) >= 4)}
-            onCreateSlot={handleOpenCreateSlot}
-            onEditSlot={handleOpenEditSlot}
-            onDeleteSlot={handleDeleteSlot}
-            showTeacher={true}
-            showClassLabel={false}
-            emptyLabel="Free"
-          />
+        <div className="space-y-4">
+          {allocatedSubjects.length > 0 && (
+            <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-[0_1px_8px_rgba(0,0,0,0.02)] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5 text-[#085447]" />
+                  <span>Subject-Wise &amp; Assigned Faculty ({selectedSemester ? `Semester ${selectedSemester}` : 'Cohort'})</span>
+                </h3>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  {allocatedSubjects.length} paper{allocatedSubjects.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {allocatedSubjects.map((subj) => {
+                  const scheduledCount = slots.filter(
+                    (sl) => Number(sl.teacher_assignment) === Number(subj.assignment_id) ||
+                      (sl.subject_id && Number(sl.subject_id) === Number(subj.subject_id) && Number(sl.teacher_id) === Number(subj.teacher_id))
+                  ).length;
+                  return (
+                    <div
+                      key={`hod-subj-map-${subj.assignment_id}`}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200/80 bg-slate-50/60"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="px-1.5 py-0.5 rounded bg-[#085447]/10 text-[#085447] text-[9.5px] font-extrabold uppercase">
+                            {formatSubjectTypeLabel(subj.paper_type)}
+                          </span>
+                          <span className="text-[10.5px] font-mono font-bold text-slate-500 truncate">
+                            {subj.subject_code}
+                          </span>
+                        </div>
+                        <p className="text-xs font-bold text-slate-900 truncate mt-0.5">
+                          {subj.subject_name}
+                        </p>
+                        <p className="text-[11px] font-semibold text-teal-800 truncate">
+                          Faculty: {subj.teacher_name}
+                        </p>
+                      </div>
+                      <span className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[10.5px] font-bold text-slate-700 shrink-0">
+                        {scheduledCount} {scheduledCount === 1 ? 'hr' : 'hrs'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-100 shadow-[0_1px_8px_rgba(0,0,0,0.02)] space-y-4">
+            <SquareTimetableGrid
+              slots={slots}
+              periods={periods}
+              editable={!isReadOnlyMode && Boolean(isSemesterEnabled && availableSemesters.length > 0 && Number(selectedSemester) >= 4)}
+              onCreateSlot={handleOpenCreateSlot}
+              onEditSlot={handleOpenEditSlot}
+              onDeleteSlot={handleDeleteSlot}
+              showTeacher={true}
+              showClassLabel={false}
+              emptyLabel="Free"
+            />
+          </div>
         </div>
       )}
 

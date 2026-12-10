@@ -412,6 +412,35 @@ export default function PrincipalDepartments() {
     }
   };
 
+  const handleDeleteHOD = async (card) => {
+    const hodObj = card?.hod;
+    if (!hodObj?.id) return;
+    const hodLabel = hodObj.full_name || hodObj.username || 'this HOD';
+    if (
+      !window.confirm(
+        `Delete HOD '${hodLabel}' from ${card.department_name}? They will be cleanly unassigned without affecting department courses or students.`
+      )
+    ) {
+      return;
+    }
+    try {
+      setActionId(`delete-hod-${card.department_id}`);
+      const res = await principalService.deleteHOD(hodObj.id, card.department_id);
+      setFeedback({
+        type: 'success',
+        message: res?.message || `HOD '${hodLabel}' removed cleanly.`,
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err?.response?.data?.detail || 'Failed to delete HOD.',
+      });
+    } finally {
+      setActionId(null);
+    }
+  };
+
   const getKindBadge = (kind) => {
     if (kind === 'ENGLISH') {
       return {
@@ -440,51 +469,237 @@ export default function PrincipalDepartments() {
 
   const formatCandidateOptionLabel = (cand) => {
     const name = cand.full_name || cand.username || 'Candidate';
+    if (cand.role === 'HOD') {
+      const deptLabel = cand.department_name
+        ? `${cand.department_name}${cand.department_code ? ` (${cand.department_code})` : ''}`
+        : 'Unassigned';
+      return `${name} — Approved HOD (${deptLabel})`;
+    }
     const deptLabel = cand.department_name
       ? `${cand.department_name}${cand.department_code ? ` (${cand.department_code})` : ''}`
       : 'Department Unassigned';
-    const roleLabel = cand.role || 'FACULTY';
-    return `${name} — ${deptLabel} · ${roleLabel}`;
+    return `${name} — ${deptLabel} · Faculty`;
   };
+
+  useEffect(() => {
+    if (!activeDepartment) return;
+    const updatedCard = departmentCards.find(
+      (c) => String(c.department_id) === String(activeDepartment.department_id)
+    );
+    if (updatedCard && updatedCard !== activeDepartment) {
+      setActiveDepartment(updatedCard);
+    }
+  }, [departmentCards, activeDepartment]);
 
   const handleOpenDepartmentHub = (card) => {
     setActiveDepartment(card);
     setActiveDeptSection(null);
   };
 
+  const assignHodModalNode = showAssignModal && (
+    <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-xl border border-slate-200 animate-scaleUp">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <UserCheck className="w-4 h-4 text-[#085447]" />
+            <h3 className="text-base font-black text-slate-900">Assign HOD</h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAssignModal(false)}
+            className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {assignError && (
+          <p className="text-xs text-rose-700 font-semibold bg-rose-50 p-2.5 rounded-xl border border-rose-200">
+            {assignError}
+          </p>
+        )}
+
+        <form onSubmit={handleSubmitAssignModal} className="space-y-3.5 text-xs">
+          <div>
+            <label className="block text-slate-700 font-bold mb-1">Department Type</label>
+            <select
+              value={assignForm.category}
+              onChange={(e) => {
+                const nextCat = e.target.value;
+                const nextPool =
+                  nextCat === 'OTHER_LANGUAGE'
+                    ? otherLanguageDepts
+                    : standardAndEngDepts.length > 0
+                    ? standardAndEngDepts
+                    : departmentCards;
+                setAssignForm((prev) => ({
+                  ...prev,
+                  category: nextCat,
+                  department_id: nextPool[0]?.department_id
+                    ? String(nextPool[0].department_id)
+                    : '',
+                }));
+              }}
+              className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+            >
+              <option value="STANDARD">Standard / English Department</option>
+              <option value="OTHER_LANGUAGE">Other Language Department</option>
+            </select>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-slate-700 font-bold">Target Department *</label>
+              {assignForm.category === 'OTHER_LANGUAGE' && (
+                <button
+                  type="button"
+                  onClick={() => setAssignNewLangOpen((prev) => !prev)}
+                  className="text-[11px] font-bold text-[#085447] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add Language</span>
+                </button>
+              )}
+            </div>
+
+            <select
+              value={assignForm.department_id}
+              onChange={(e) =>
+                setAssignForm((prev) => ({ ...prev, department_id: e.target.value }))
+              }
+              className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+            >
+              <option value="">— Select Department —</option>
+              {assignModalDeptPool.map((d) => (
+                <option key={d.department_id} value={String(d.department_id)}>
+                  {d.department_name} ({d.department_code})
+                </option>
+              ))}
+            </select>
+
+            {assignForm.category === 'OTHER_LANGUAGE' && assignNewLangOpen && (
+              <div className="mt-2 p-3 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2">
+                <p className="text-[11px] font-bold text-[#085447]">New Language Department</p>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="Language (e.g. Urdu)"
+                    value={assignNewLang.name}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      const autoCode = v.replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase();
+                      setAssignNewLang((prev) => ({
+                        name: v,
+                        code: prev.code && prev.name ? prev.code : autoCode,
+                      }));
+                    }}
+                    className="flex-1 p-2 bg-white border border-slate-200 rounded-lg text-xs font-semibold outline-none focus:border-[#085447]"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Code"
+                    value={assignNewLang.code}
+                    onChange={(e) =>
+                      setAssignNewLang((prev) => ({
+                        ...prev,
+                        code: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    className="w-20 p-2 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold uppercase outline-none focus:border-[#085447]"
+                  />
+                  <button
+                    type="button"
+                    disabled={assignLoading}
+                    onClick={handleCreateLanguageInAssignModal}
+                    className="px-3 py-2 rounded-lg bg-[#085447] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-slate-700 font-bold mb-1">
+              Select Approved HOD or Faculty Candidate *
+            </label>
+            <select
+              value={assignForm.user_id}
+              onChange={(e) =>
+                setAssignForm((prev) => ({ ...prev, user_id: e.target.value }))
+              }
+              className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+            >
+              <option value="">— Select Approved HOD / Faculty —</option>
+              {assignableCandidates.map((cand) => (
+                <option key={cand.id} value={cand.id}>
+                  {formatCandidateOptionLabel(cand)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setShowAssignModal(false)}
+              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={assignLoading}
+              className="px-4 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {assignLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Assign HOD</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+
   if (activeDepartment) {
     return (
-      <PrincipalHodScopeProvider department={activeDepartment}>
-        {activeDeptSection === 'FACULTY' ? (
-          <DeptFacultySection
-            department={activeDepartment}
-            onBackToHub={() => setActiveDeptSection(null)}
-          />
-        ) : activeDeptSection === 'STUDENTS' ? (
-          <DeptStudentsSection
-            department={activeDepartment}
-            onBackToHub={() => setActiveDeptSection(null)}
-          />
-        ) : activeDeptSection ? (
-          <DeptHubSectionView
-            key={`${activeDepartment.department_id}-${activeDeptSection}`}
-            sectionKey={activeDeptSection}
-            department={activeDepartment}
-            onBackToHub={() => setActiveDeptSection(null)}
-            onNavigateSection={(sectionKey) => setActiveDeptSection(sectionKey)}
-          />
-        ) : (
-          <DepartmentHubCards
-            department={activeDepartment}
-            activeSection={activeDeptSection}
-            onSelectSection={(sectionKey) => setActiveDeptSection(sectionKey)}
-            onBackToDepartments={() => {
-              setActiveDepartment(null);
-              setActiveDeptSection(null);
-            }}
-          />
-        )}
-      </PrincipalHodScopeProvider>
+      <>
+        <PrincipalHodScopeProvider department={activeDepartment}>
+          {activeDeptSection === 'FACULTY' ? (
+            <DeptFacultySection
+              department={activeDepartment}
+              onBackToHub={() => setActiveDeptSection(null)}
+            />
+          ) : activeDeptSection === 'STUDENTS' ? (
+            <DeptStudentsSection
+              department={activeDepartment}
+              onBackToHub={() => setActiveDeptSection(null)}
+            />
+          ) : activeDeptSection ? (
+            <DeptHubSectionView
+              key={`${activeDepartment.department_id}-${activeDeptSection}`}
+              sectionKey={activeDeptSection}
+              department={activeDepartment}
+              onBackToHub={() => setActiveDeptSection(null)}
+              onNavigateSection={(sectionKey) => setActiveDeptSection(sectionKey)}
+            />
+          ) : (
+            <DepartmentHubCards
+              department={activeDepartment}
+              activeSection={activeDeptSection}
+              onAssignHod={(dept) => handleOpenAssignModal(dept)}
+              onDeleteHod={(dept) => handleDeleteHOD(dept)}
+              onSelectSection={(sectionKey) => setActiveDeptSection(sectionKey)}
+              onBackToDepartments={() => {
+                setActiveDepartment(null);
+                setActiveDeptSection(null);
+              }}
+            />
+          )}
+        </PrincipalHodScopeProvider>
+        {assignHodModalNode}
+      </>
     );
   }
 
@@ -737,16 +952,17 @@ export default function PrincipalDepartments() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleRemoveHOD(card.department_id, card.department_name)}
-                            disabled={actionId === `remove-${card.department_id}`}
-                            title="Revoke HOD"
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                            onClick={() => handleDeleteHOD(card)}
+                            disabled={actionId === `delete-hod-${card.department_id}`}
+                            title="Delete HOD"
+                            className="px-2 py-1 text-rose-600 hover:bg-rose-50 border border-rose-200 rounded-lg text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1"
                           >
-                            {actionId === `remove-${card.department_id}` ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            {actionId === `delete-hod-${card.department_id}` ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
                             ) : (
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-3 h-3" />
                             )}
+                            <span>Delete HOD</span>
                           </button>
                         </div>
                       </div>
@@ -932,172 +1148,7 @@ export default function PrincipalDepartments() {
         </div>
       )}
 
-      {/* Assign HOD Modal with Department Shown Clearly in Candidate Dropdown */}
-      {showAssignModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-xl border border-slate-200 animate-scaleUp">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-[#085447]" />
-                <h3 className="text-base font-black text-slate-900">Assign &amp; Approve HOD</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAssignModal(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {assignError && (
-              <p className="text-xs text-rose-700 font-semibold bg-rose-50 p-2.5 rounded-xl border border-rose-200">
-                {assignError}
-              </p>
-            )}
-
-            <form onSubmit={handleSubmitAssignModal} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">Department Type</label>
-                <select
-                  value={assignForm.category}
-                  onChange={(e) => {
-                    const nextCat = e.target.value;
-                    const nextPool =
-                      nextCat === 'OTHER_LANGUAGE'
-                        ? otherLanguageDepts
-                        : standardAndEngDepts.length > 0
-                        ? standardAndEngDepts
-                        : departmentCards;
-                    setAssignForm((prev) => ({
-                      ...prev,
-                      category: nextCat,
-                      department_id: nextPool[0]?.department_id
-                        ? String(nextPool[0].department_id)
-                        : '',
-                    }));
-                  }}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
-                >
-                  <option value="STANDARD">Standard / English Department</option>
-                  <option value="OTHER_LANGUAGE">Other Language Department</option>
-                </select>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-slate-700 font-bold">Target Department *</label>
-                  {assignForm.category === 'OTHER_LANGUAGE' && (
-                    <button
-                      type="button"
-                      onClick={() => setAssignNewLangOpen((prev) => !prev)}
-                      className="text-[11px] font-bold text-[#085447] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Add Language</span>
-                    </button>
-                  )}
-                </div>
-
-                <select
-                  value={assignForm.department_id}
-                  onChange={(e) =>
-                    setAssignForm((prev) => ({ ...prev, department_id: e.target.value }))
-                  }
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
-                >
-                  <option value="">— Select Department —</option>
-                  {assignModalDeptPool.map((d) => (
-                    <option key={d.department_id} value={String(d.department_id)}>
-                      {d.department_name} ({d.department_code})
-                    </option>
-                  ))}
-                </select>
-
-                {assignForm.category === 'OTHER_LANGUAGE' && assignNewLangOpen && (
-                  <div className="mt-2 p-3 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2">
-                    <p className="text-[11px] font-bold text-[#085447]">New Language Department</p>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        placeholder="Language (e.g. Urdu)"
-                        value={assignNewLang.name}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          const autoCode = v.replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase();
-                          setAssignNewLang((prev) => ({
-                            name: v,
-                            code: prev.code && prev.name ? prev.code : autoCode,
-                          }));
-                        }}
-                        className="flex-1 p-2 bg-white border border-slate-200 rounded-lg text-xs font-semibold outline-none focus:border-[#085447]"
-                      />
-                      <input
-                        type="text"
-                        placeholder="Code"
-                        value={assignNewLang.code}
-                        onChange={(e) =>
-                          setAssignNewLang((prev) => ({
-                            ...prev,
-                            code: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="w-20 p-2 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold uppercase outline-none focus:border-[#085447]"
-                      />
-                      <button
-                        type="button"
-                        disabled={assignLoading}
-                        onClick={handleCreateLanguageInAssignModal}
-                        className="px-3 py-2 rounded-lg bg-[#085447] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        Add
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">
-                  Select Faculty or HOD Candidate (Department Shown) *
-                </label>
-                <select
-                  value={assignForm.user_id}
-                  onChange={(e) =>
-                    setAssignForm((prev) => ({ ...prev, user_id: e.target.value }))
-                  }
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
-                >
-                  <option value="">— Select Candidate &amp; Department —</option>
-                  {assignableCandidates.map((cand) => (
-                    <option key={cand.id} value={cand.id}>
-                      {formatCandidateOptionLabel(cand)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowAssignModal(false)}
-                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 font-bold text-slate-700 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={assignLoading}
-                  className="px-4 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {assignLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Approve &amp; Assign</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {assignHodModalNode}
 
       {/* Edit Department Modal */}
       {showEditModal && (

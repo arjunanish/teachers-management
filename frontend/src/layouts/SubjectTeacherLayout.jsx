@@ -51,14 +51,28 @@ export default function SubjectTeacherLayout({ children }) {
 
   useEffect(() => {
     let active = true;
-    subjectTeacherService
-      .getMyProfile()
-      .then((data) => {
-        if (active) setProfile(data);
-      })
-      .catch(() => {});
+    const loadProfile = () => {
+      subjectTeacherService
+        .getMyProfile()
+        .then((data) => {
+          if (active) setProfile(data);
+        })
+        .catch(() => {});
+    };
+    loadProfile();
+
+    const handleProfileUpdated = (event) => {
+      if (!active) return;
+      if (event?.detail) {
+        setProfile((prev) => ({ ...(prev || {}), ...event.detail }));
+      } else {
+        loadProfile();
+      }
+    };
+    window.addEventListener('faculty-profile-updated', handleProfileUpdated);
     return () => {
       active = false;
+      window.removeEventListener('faculty-profile-updated', handleProfileUpdated);
     };
   }, []);
 

@@ -50,7 +50,7 @@ from .utils import (
     get_safe_hod_department,
     get_teacher_display_name,
     IsHODOrAdminUser,
-    sync_language_departments_with_admin_semesters,
+    sync_departments_with_admin_semesters,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,12 +90,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD' or scoped_p_dept:
             _, target_depts = get_hod_department_scope(user)
             if target_depts:
-                if any(
-                    getattr(d, 'is_language_department', False)
-                    or classify_language_department(d).get('is_language_department')
-                    for d in target_depts
-                ):
-                    sync_language_departments_with_admin_semesters(departments=target_depts)
+                sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
                 qs = qs.filter(
                     Q(academic_class__course__department__in=target_depts) | Q(academic_class__isnull=True)
                 )
@@ -444,12 +439,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         try:
             user = getattr(request, 'user', None)
             _, target_depts = get_hod_department_scope(user)
-            if target_depts and any(
-                getattr(d, 'is_language_department', False)
-                or classify_language_department(d).get('is_language_department')
-                for d in target_depts
-            ):
-                sync_language_departments_with_admin_semesters(departments=target_depts)
+            if target_depts:
+                sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
 
             from common.utils import is_semester_enabled_by_admin
 
@@ -506,6 +497,9 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                             "name": getattr(sub, 'name', 'Untitled') or 'Untitled',
                             "credits": getattr(sub, 'credits', 4) or 4,
                             "paper_type": getattr(item, 'paper_type', 'CORE') or 'CORE',
+                            "is_common": bool(getattr(item, 'is_common_subject', False)),
+                            "is_common_subject": bool(getattr(item, 'is_common_subject', False)),
+                            "is_sharing": bool(getattr(item, 'is_common_subject', False)),
                             "is_active": bool(item.is_active),
                             "is_selected_in_dept_basket": bool(item.is_active),
                         })
@@ -709,12 +703,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         target_depts = []
         if user_role == 'HOD' or scoped_p_dept:
             _, target_depts = get_hod_department_scope(user)
-            if target_depts and any(
-                getattr(d, 'is_language_department', False)
-                or classify_language_department(d).get('is_language_department')
-                for d in target_depts
-            ):
-                sync_language_departments_with_admin_semesters(departments=target_depts)
+            if target_depts:
+                sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
 
         years_qs = AcademicYear.objects.filter(is_archived=False).order_by('-start_date', '-id')
         enabled_batches = []
@@ -767,12 +757,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         user = request.user
         dept, target_depts = get_hod_department_scope(user)
 
-        if target_depts and any(
-            getattr(d, 'is_language_department', False)
-            or classify_language_department(d).get('is_language_department')
-            for d in target_depts
-        ):
-            sync_language_departments_with_admin_semesters(departments=target_depts)
+        if target_depts:
+            sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
 
         qs = CourseBasket.objects.filter(
             is_active=True,
@@ -858,12 +844,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                     dept = user.teacher_profile.department
                     target_depts = [dept]
 
-            if target_depts and any(
-                getattr(d, 'is_language_department', False)
-                or classify_language_department(d).get('is_language_department')
-                for d in target_depts
-            ):
-                sync_language_departments_with_admin_semesters(departments=target_depts)
+            if target_depts:
+                sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
 
             class_id = request.query_params.get('academic_class') or request.query_params.get('academic_class_id')
             course_id_param = request.query_params.get('course_id')
@@ -1221,7 +1203,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                     "is_common_subject": is_common_flag,
                     "is_allocated": len(item_tas) > 0,
                     "is_mix": len(item_tas) > 1,
-                    "is_sharing": is_sharing_item,
+                    "is_sharing": is_sharing_item or is_common_flag,
                     "is_shared": len(item_tas) > 1 or is_cross or is_sharing_item or is_common_flag,
                     "assignment_id": primary_ta.id if primary_ta else None,
                     "primary_teacher_id": primary_ta.teacher_id if primary_ta else None,
@@ -1761,7 +1743,13 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                 "teacher_id": a.teacher_id,
                 "teacher_name": get_teacher_display_name(a.teacher),
                 "is_primary": bool(getattr(a, 'is_primary', True)),
-                "is_sharing": bool(getattr(a, 'is_sharing', False)),
+                "is_common": bool(getattr(item, 'is_common_subject', False)),
+                "is_common_subject": bool(getattr(item, 'is_common_subject', False)),
+                "is_sharing": bool(
+                    getattr(a, 'is_sharing', False)
+                    or getattr(item, 'is_common_subject', False)
+                    or tgt_dept_id is not None
+                ),
                 "is_mix": item_counts.get(mix_key, 1) > 1,
                 "target_department_id": tgt_dept_id,
                 "target_department_name": tgt_dept.name if tgt_dept else None,

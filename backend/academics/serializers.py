@@ -639,7 +639,7 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
         from common.utils import classify_language_department
         from academics.views.utils import (
             get_hod_department_scope,
-            sync_language_departments_with_admin_semesters,
+            sync_departments_with_admin_semesters,
         )
 
         request = self.context['request']
@@ -699,11 +699,12 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
                 is_current=True
             )
 
-        if any(
-            getattr(d, 'is_language_department', False) or classify_language_department(d).get('is_language_department')
-            for d in target_depts
-        ):
-            sync_language_departments_with_admin_semesters(academic_year=batch_obj, departments=target_depts)
+        if target_depts:
+            sync_departments_with_admin_semesters(
+                academic_year=batch_obj,
+                departments=target_depts,
+                ensure_baskets=True,
+            )
 
         courses = Course.objects.filter(department__in=target_depts, is_active=True).order_by('id')
         requested_course_id = self.validated_data.get('course_id')
