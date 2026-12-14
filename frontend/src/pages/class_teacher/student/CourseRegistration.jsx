@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   ArrowLeft,
   Search,
@@ -92,6 +92,7 @@ export default function CourseRegistration({
   // Senior Direct Selection State (Sem 4+)
   const [seniorSelectedIds, setSeniorSelectedIds] = useState(new Set());
   const [isSaving, setIsSaving] = useState(false);
+  const assignModalReqRef = useRef(0);
 
   // 1. Fetch initial audit & class data
   const loadInitialData = useCallback(async (targetSem, targetClassId) => {
@@ -253,13 +254,26 @@ export default function CourseRegistration({
     loadStudentDossier(filteredStudents[nextIdx]);
   };
 
-  // Complete List of Departments (Unrestricted)
+  // Stream-specific Department lists with eligible fallback
   const allAvailableDepartments = useMemo(() => {
-    return modalConfig?.minor_1_departments || 
-           modalConfig?.minor_2_departments || 
-           modalConfig?.mdc_departments || 
-           modalConfig?.eligible_departments || [];
+    return modalConfig?.eligible_departments ||
+           modalConfig?.minor_1_departments ||
+           modalConfig?.minor_2_departments ||
+           modalConfig?.mdc_departments ||
+           [];
   }, [modalConfig]);
+  const minor1Depts = useMemo(
+    () => modalConfig?.minor_1_departments || allAvailableDepartments,
+    [modalConfig, allAvailableDepartments]
+  );
+  const minor2Depts = useMemo(
+    () => modalConfig?.minor_2_departments || allAvailableDepartments,
+    [modalConfig, allAvailableDepartments]
+  );
+  const mdcDepts = useMemo(
+    () => modalConfig?.mdc_departments || allAvailableDepartments,
+    [modalConfig, allAvailableDepartments]
+  );
 
   // Semester determination
   const currentModalSem = Number(modalConfig?.semester || selectedSemester || 1);
@@ -271,22 +285,28 @@ export default function CourseRegistration({
   const pureCorePapers = useMemo(() => {
     return (modalConfig?.core_papers || []).filter(p => {
       const type = String(p.paper_type || '').toUpperCase();
-      const code = String(p.code || '').toUpperCase();
-      return type !== 'AEC' && !code.startsWith('ENG');
+      return type !== 'AEC' && type !== 'SECOND_LANG' && type !== 'LANGUAGE';
     });
   }, [modalConfig]);
 
-  // English Paper Selection Options (Sem 1 & 2)
+  // English Paper Selection Options (Sem 1 & 2) - combine explicit english_papers and core AEC items
   const englishPapersList = useMemo(() => {
-    const list = (modalConfig?.core_papers || []).filter(p => {
+    const seen = new Set();
+    const merged = [];
+    const pushUnique = (p) => {
+      const idKey = String(p?.item_id || p?.id || '');
+      if (!idKey || seen.has(idKey)) return;
+      seen.add(idKey);
+      merged.push(p);
+    };
+    (modalConfig?.english_papers || []).forEach(pushUnique);
+    (modalConfig?.core_papers || []).forEach((p) => {
       const type = String(p.paper_type || '').toUpperCase();
-      const code = String(p.code || '').toUpperCase();
-      return type === 'AEC' || code.startsWith('ENG');
+      if (type === 'AEC') {
+        pushUnique(p);
+      }
     });
-    if (list.length === 0 && modalConfig?.english_papers) {
-      return modalConfig.english_papers;
-    }
-    return list;
+    return merged;
   }, [modalConfig]);
 
   // Second Language Options (Sem 1 & 2, dynamic across active language departments)
@@ -308,8 +328,7 @@ export default function CourseRegistration({
       return cfg.sem3_language_mdc_streams;
     }
     const mdcList = cfg?.mdc_papers || [];
-    const secLangs = cfg?.second_language_papers || [];
-    const combined = [...mdcList, ...secLangs];
+    const combined = [...mdcList];
     const matchStream = (p, streamKey) => {
       if (p.stream_id && p.stream_id === streamKey) return true;
       const code = (p.code || '').toUpperCase();
@@ -353,7 +372,7 @@ export default function CourseRegistration({
         department_code: 'ARB',
         papers: combined.filter(p => matchStream(p, 'ARB_MDC'))
       }
-    ];
+    ].filter(s => (s.papers || []).length > 0);
   };
 
   // Semester 3 Language MDC Streams (Communicative English, Literature, Malayalam, Hindi, Arabic)
@@ -364,8 +383,24 @@ export default function CourseRegistration({
 
   // Open Allocation Modal
   const handleOpenAssignModal = async (student) => {
+    const reqId = ++assignModalReqRef.current;
     try {
       setModalStudent(student);
+      // Reset modal state synchronously so stale Second Language / paper selections never persist across opens
+      setModalConfig(null);
+      setSelectedEnglishId('');
+      setSelectedLanguageDept('');
+      setSelectedSecondLangId('');
+      setSelectedMinor1DeptId('');
+      setSelectedMinor1Id('');
+      setMinor1Papers([]);
+      setSelectedMinor2DeptId('');
+      setSelectedMinor2Id('');
+      setMinor2Papers([]);
+      setSelectedMdcDeptId('');
+      setSelectedMdcId('');
+      setMdcPapers([]);
+      setSeniorSelectedIds(new Set());
       setIsModalOpen(true);
       setModalLoading(true);
 
@@ -378,6 +413,7 @@ export default function CourseRegistration({
         selectedSemester,
         auditData?.academic_class_id || classId
       );
+      if (assignModalReqRef.current !== reqId) return;
       setModalConfig(cfg);
 
       const registeredIds = (cfg?.already_registered_ids || []).map(String);
@@ -385,18 +421,28 @@ export default function CourseRegistration({
       const sem = Number(cfg?.semester || selectedSemester);
 
       if (isJunior) {
-        // Resolve English paper for Sem 1 & 2
+        // Resolve English paper for Sem 1 & 2 from english_papers + core AEC papers
         if (sem <= 2) {
-          const engList = (cfg?.core_papers || []).filter(p => {
+          const engSeen = new Set();
+          const engList = [];
+          const addEng = (p) => {
+            const k = String(p?.item_id || p?.id || '');
+            if (!k || engSeen.has(k)) return;
+            engSeen.add(k);
+            engList.push(p);
+          };
+          (cfg?.english_papers || []).forEach(addEng);
+          (cfg?.core_papers || []).forEach((p) => {
             const type = String(p.paper_type || '').toUpperCase();
-            const code = String(p.code || '').toUpperCase();
-            return type === 'AEC' || code.startsWith('ENG');
+            if (type === 'AEC') {
+              addEng(p);
+            }
           });
-          const hitEng = engList.find(p => registeredIds.includes(String(p.item_id)));
+          const hitEng = engList.find(p => registeredIds.includes(String(p.item_id || p.id)));
           if (hitEng) {
-            setSelectedEnglishId(String(hitEng.item_id));
-          } else if (engList.length > 0) {
-            setSelectedEnglishId(String(engList[0].item_id));
+            setSelectedEnglishId(String(hitEng.item_id || hitEng.id));
+          } else if (engList.length === 1) {
+            setSelectedEnglishId(String(engList[0].item_id || engList[0].id));
           } else {
             setSelectedEnglishId('');
           }
@@ -406,21 +452,24 @@ export default function CourseRegistration({
             cfg?.second_language_groups,
             cfg?.second_language_papers || []
           );
-          const secLangs = cfg?.second_language_papers || [];
-          const existingLang = secLangs.find(l => registeredIds.includes(String(l.item_id)));
+          const secLangs = [
+            ...(cfg?.second_language_papers || []),
+            ...dynLangGroups.flatMap(g => g.papers || []),
+          ];
+          const existingLang = secLangs.find(l => registeredIds.includes(String(l.item_id || l.id)));
           if (existingLang) {
             const matchedDept = resolveLanguageGroupForPaper(dynLangGroups, existingLang);
             setSelectedLanguageDept(matchedDept);
-            setSelectedSecondLangId(String(existingLang.item_id));
+            setSelectedSecondLangId(String(existingLang.item_id || existingLang.id));
           } else {
-            const firstWithPaper = dynLangGroups.find(g => (g.papers || []).length > 0);
-            if (firstWithPaper) {
-              setSelectedLanguageDept(firstWithPaper.id);
-              setSelectedSecondLangId(String(firstWithPaper.papers[0].item_id || firstWithPaper.papers[0].id));
-            } else if (secLangs.length > 0) {
-              const first = secLangs[0];
-              setSelectedLanguageDept(resolveLanguageGroupForPaper(dynLangGroups, first));
-              setSelectedSecondLangId(String(first.item_id));
+            const groupsWithPapers = dynLangGroups.filter(g => (g.papers || []).length > 0);
+            if (groupsWithPapers.length === 1) {
+              setSelectedLanguageDept(groupsWithPapers[0].id);
+              if (groupsWithPapers[0].papers.length === 1) {
+                setSelectedSecondLangId(String(groupsWithPapers[0].papers[0].item_id || groupsWithPapers[0].papers[0].id));
+              } else {
+                setSelectedSecondLangId('');
+              }
             } else {
               setSelectedLanguageDept('');
               setSelectedSecondLangId('');
@@ -437,24 +486,26 @@ export default function CourseRegistration({
         const m2Depts = cfg?.minor_2_departments || cfg?.eligible_departments || [];
         const mdcDepts = cfg?.mdc_departments || cfg?.eligible_departments || [];
 
-        let m1Dept = '', m1Val = '';
-        let m2Dept = '', m2Val = '';
-        let mdcDept = '', mdcVal = '';
+        let m1Dept = '', m1Val = '', m1InitialPapers = [];
+        let m2Dept = '', m2Val = '', m2InitialPapers = [];
+        let mdcDept = '', mdcVal = '', mdcInitialPapers = [];
 
         if (registeredIds.length > 0) {
           for (const d of m1Depts) {
-            const hit = (d.papers || []).find(p => registeredIds.includes(String(p.item_id)));
+            const hit = (d.papers || []).find(p => registeredIds.includes(String(p.item_id || p.id)));
             if (hit) {
               m1Dept = String(d.department_id);
-              m1Val = String(hit.item_id);
+              m1Val = String(hit.item_id || hit.id);
+              m1InitialPapers = d.papers || [];
               break;
             }
           }
           for (const d of m2Depts) {
-            const hit = (d.papers || []).find(p => registeredIds.includes(String(p.item_id)) && String(p.item_id) !== m1Val);
+            const hit = (d.papers || []).find(p => registeredIds.includes(String(p.item_id || p.id)) && String(p.item_id || p.id) !== m1Val);
             if (hit) {
               m2Dept = String(d.department_id);
-              m2Val = String(hit.item_id);
+              m2Val = String(hit.item_id || hit.id);
+              m2InitialPapers = d.papers || [];
               break;
             }
           }
@@ -463,19 +514,21 @@ export default function CourseRegistration({
           const freshSem3Streams = sem === 3 ? deriveSem3Streams(cfg) : [];
           if (sem === 3) {
             const matchedStream = freshSem3Streams.find(st =>
-              (st.papers || []).some(p => registeredIds.includes(String(p.item_id)))
+              (st.papers || []).some(p => registeredIds.includes(String(p.item_id || p.id)))
             );
             if (matchedStream) {
-              const hitPaper = (matchedStream.papers || []).find(p => registeredIds.includes(String(p.item_id)));
+              const hitPaper = (matchedStream.papers || []).find(p => registeredIds.includes(String(p.item_id || p.id)));
               mdcDept = matchedStream.id;
-              mdcVal = hitPaper ? String(hitPaper.item_id) : '';
+              mdcVal = hitPaper ? String(hitPaper.item_id || hitPaper.id) : '';
+              mdcInitialPapers = matchedStream.papers || [];
             }
           } else {
             for (const d of mdcDepts) {
-              const hit = (d.papers || []).find(p => registeredIds.includes(String(p.item_id)));
+              const hit = (d.papers || []).find(p => registeredIds.includes(String(p.item_id || p.id)));
               if (hit) {
                 mdcDept = String(d.department_id);
-                mdcVal = String(hit.item_id);
+                mdcVal = String(hit.item_id || hit.id);
+                mdcInitialPapers = d.papers || [];
                 break;
               }
             }
@@ -484,46 +537,50 @@ export default function CourseRegistration({
 
         setSelectedMinor1DeptId(m1Dept);
         setSelectedMinor1Id(m1Val);
+        setMinor1Papers(m1InitialPapers);
+
         setSelectedMinor2DeptId(m2Dept);
         setSelectedMinor2Id(m2Val);
+        setMinor2Papers(m2InitialPapers);
+
         setSelectedMdcDeptId(mdcDept);
         setSelectedMdcId(mdcVal);
+        setMdcPapers(sem === 3 ? mdcInitialPapers : (mdcInitialPapers.length > 0 ? mdcInitialPapers : (cfg?.mdc_papers || [])));
+
+        const mergeSavedPaper = (freshList, initialList, savedVal) => {
+          const seen = new Set(freshList.map(p => String(p.item_id || p.id)));
+          const savedHit = (initialList || []).find(p => String(p.item_id || p.id) === String(savedVal));
+          if (savedHit && !seen.has(String(savedVal))) {
+            return [savedHit, ...freshList];
+          }
+          return freshList;
+        };
 
         if (m1Dept) {
-          teacherService.getDepartmentPapers({ department_id: m1Dept, semester: selectedSemester, stream: 'MINOR_1' })
-            .then(res => setMinor1Papers(res || []))
-            .catch(() => {
-              const d = m1Depts.find(x => String(x.department_id) === m1Dept);
-              setMinor1Papers(d?.papers || []);
-            });
-        } else {
-          setMinor1Papers([]);
+          teacherService.getDepartmentPapers({ department_id: m1Dept, semester: sem, stream: 'MINOR_1' })
+            .then(res => {
+              const list = Array.isArray(res) ? res : res?.papers || [];
+              if (list.length > 0) setMinor1Papers(mergeSavedPaper(list, m1InitialPapers, m1Val));
+            })
+            .catch(() => {});
         }
 
         if (m2Dept) {
-          teacherService.getDepartmentPapers({ department_id: m2Dept, semester: selectedSemester, stream: 'MINOR_2' })
-            .then(res => setMinor2Papers(res || []))
-            .catch(() => {
-              const d = m2Depts.find(x => String(x.department_id) === m2Dept);
-              setMinor2Papers(d?.papers || []);
-            });
-        } else {
-          setMinor2Papers([]);
+          teacherService.getDepartmentPapers({ department_id: m2Dept, semester: sem, stream: 'MINOR_2' })
+            .then(res => {
+              const list = Array.isArray(res) ? res : res?.papers || [];
+              if (list.length > 0) setMinor2Papers(mergeSavedPaper(list, m2InitialPapers, m2Val));
+            })
+            .catch(() => {});
         }
 
-        if (sem === 3 && mdcDept) {
-          const freshSem3Streams = deriveSem3Streams(cfg);
-          const st = freshSem3Streams.find(s => s.id === mdcDept);
-          setMdcPapers(st?.papers || []);
-        } else if (mdcDept) {
-          teacherService.getDepartmentPapers({ department_id: mdcDept, semester: selectedSemester, stream: 'MDC' })
-            .then(res => setMdcPapers(res || []))
-            .catch(() => {
-              const d = mdcDepts.find(x => String(x.department_id) === mdcDept);
-              setMdcPapers(d?.papers || cfg?.mdc_papers || []);
-            });
-        } else {
-          setMdcPapers(cfg?.mdc_papers || []);
+        if (sem !== 3 && mdcDept) {
+          teacherService.getDepartmentPapers({ department_id: mdcDept, semester: sem, stream: 'MDC' })
+            .then(res => {
+              const list = Array.isArray(res) ? res : res?.papers || [];
+              if (list.length > 0) setMdcPapers(mergeSavedPaper(list, mdcInitialPapers, mdcVal));
+            })
+            .catch(() => {});
         }
       } else {
         if (registeredIds.length > 0) {
@@ -535,9 +592,12 @@ export default function CourseRegistration({
       }
 
     } catch (err) {
+      if (assignModalReqRef.current !== reqId) return;
       console.error('Failed to fetch registration config:', err);
     } finally {
-      setModalLoading(false);
+      if (assignModalReqRef.current === reqId) {
+        setModalLoading(false);
+      }
     }
   };
 
@@ -560,16 +620,30 @@ export default function CourseRegistration({
     }
     try {
       setLoadingM1Papers(true);
-      const papers = await teacherService.getDepartmentPapers({
+      const res = await teacherService.getDepartmentPapers({
         department_id: deptId,
-        semester: selectedSemester,
+        semester: currentModalSem,
         stream: 'MINOR_1'
       });
-      setMinor1Papers(papers || []);
+      const list = Array.isArray(res) ? res : res?.papers || [];
+      setMinor1Papers(list);
+      if (list.length === 1) {
+        const onlyId = String(list[0].item_id || list[0].id);
+        if (onlyId !== selectedMinor2Id && onlyId !== selectedMdcId) {
+          setSelectedMinor1Id(onlyId);
+        }
+      }
     } catch (err) {
       console.error('Failed to fetch Minor 1 papers:', err);
-      const dept = allAvailableDepartments.find(d => String(d.department_id) === String(deptId));
-      setMinor1Papers(dept?.papers || []);
+      const dept = minor1Depts.find(d => String(d.department_id) === String(deptId));
+      const fallback = dept?.papers || [];
+      setMinor1Papers(fallback);
+      if (fallback.length === 1) {
+        const onlyId = String(fallback[0].item_id || fallback[0].id);
+        if (onlyId !== selectedMinor2Id && onlyId !== selectedMdcId) {
+          setSelectedMinor1Id(onlyId);
+        }
+      }
     } finally {
       setLoadingM1Papers(false);
     }
@@ -584,16 +658,30 @@ export default function CourseRegistration({
     }
     try {
       setLoadingM2Papers(true);
-      const papers = await teacherService.getDepartmentPapers({
+      const res = await teacherService.getDepartmentPapers({
         department_id: deptId,
-        semester: selectedSemester,
+        semester: currentModalSem,
         stream: 'MINOR_2'
       });
-      setMinor2Papers(papers || []);
+      const list = Array.isArray(res) ? res : res?.papers || [];
+      setMinor2Papers(list);
+      if (list.length === 1) {
+        const onlyId = String(list[0].item_id || list[0].id);
+        if (onlyId !== selectedMinor1Id && onlyId !== selectedMdcId) {
+          setSelectedMinor2Id(onlyId);
+        }
+      }
     } catch (err) {
       console.error('Failed to fetch Minor 2 papers:', err);
-      const dept = allAvailableDepartments.find(d => String(d.department_id) === String(deptId));
-      setMinor2Papers(dept?.papers || []);
+      const dept = minor2Depts.find(d => String(d.department_id) === String(deptId));
+      const fallback = dept?.papers || [];
+      setMinor2Papers(fallback);
+      if (fallback.length === 1) {
+        const onlyId = String(fallback[0].item_id || fallback[0].id);
+        if (onlyId !== selectedMinor1Id && onlyId !== selectedMdcId) {
+          setSelectedMinor2Id(onlyId);
+        }
+      }
     } finally {
       setLoadingM2Papers(false);
     }
@@ -613,23 +701,37 @@ export default function CourseRegistration({
       const papers = stream?.papers || [];
       setMdcPapers(papers);
       if (papers.length === 1) {
-        setSelectedMdcId(String(papers[0].item_id));
+        setSelectedMdcId(String(papers[0].item_id || papers[0].id));
       }
       return;
     }
 
     try {
       setLoadingMdcPapers(true);
-      const papers = await teacherService.getDepartmentPapers({
+      const res = await teacherService.getDepartmentPapers({
         department_id: deptId,
-        semester: selectedSemester,
+        semester: currentModalSem,
         stream: 'MDC'
       });
-      setMdcPapers(papers || []);
+      const list = Array.isArray(res) ? res : res?.papers || [];
+      setMdcPapers(list);
+      if (list.length === 1) {
+        const onlyId = String(list[0].item_id || list[0].id);
+        if (onlyId !== selectedMinor1Id && onlyId !== selectedMinor2Id) {
+          setSelectedMdcId(onlyId);
+        }
+      }
     } catch (err) {
       console.error('Failed to fetch MDC papers:', err);
-      const dept = allAvailableDepartments.find(d => String(d.department_id) === String(deptId));
-      setMdcPapers(dept?.papers || modalConfig?.mdc_papers || []);
+      const dept = mdcDepts.find(d => String(d.department_id) === String(deptId));
+      const fallback = dept?.papers || modalConfig?.mdc_papers || [];
+      setMdcPapers(fallback);
+      if (fallback.length === 1) {
+        const onlyId = String(fallback[0].item_id || fallback[0].id);
+        if (onlyId !== selectedMinor1Id && onlyId !== selectedMinor2Id) {
+          setSelectedMdcId(onlyId);
+        }
+      }
     } finally {
       setLoadingMdcPapers(false);
     }
@@ -646,18 +748,19 @@ export default function CourseRegistration({
       pureCorePapers.forEach(p => finalIds.push(String(p.item_id)));
 
       if (isSem1or2) {
-        // 2. English AEC Subject (Sem 1 & 2)
+        // 2. English AEC Subject (Sem 1 & 2, required when offerings exist)
         if (selectedEnglishId) {
           finalIds.push(selectedEnglishId);
-        } else {
+        } else if (englishPapersList.length > 0) {
           alert("Please select the General English (AEC) course.");
           return;
         }
 
-        // 3. Second Language Subject (Sem 1 & 2)
+        // 3. Second Language Subject (Sem 1 & 2, required when offerings exist)
+        const hasAnyLangPapers = languageOptions.some((opt) => (opt.papers || []).length > 0);
         if (selectedSecondLangId) {
           finalIds.push(selectedSecondLangId);
-        } else {
+        } else if (hasAnyLangPapers) {
           alert("Please select a Second Language paper.");
           return;
         }
@@ -704,6 +807,7 @@ export default function CourseRegistration({
       await teacherService.saveCompleteRegistration({
         enrollment_id: modalStudent.enrollment_id,
         student_id: modalStudent.student_id || modalStudent.id,
+        semester: currentModalSem,
         selected_item_ids: finalIds.map(id => parseInt(id, 10))
       });
 
@@ -1401,18 +1505,24 @@ export default function CourseRegistration({
                         <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
                           Choose English Subject
                         </label>
-                        <select
-                          className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
-                          value={selectedEnglishId}
-                          onChange={(e) => setSelectedEnglishId(e.target.value)}
-                        >
-                          <option value="">-- Select English Subject --</option>
-                          {englishPapersList.map((p) => (
-                            <option key={`eng-${p.item_id}`} value={p.item_id}>
-                              {p.code} - {p.name} ({p.credits || 3} Credits)
-                            </option>
-                          ))}
-                        </select>
+                        {englishPapersList.length === 0 ? (
+                          <p className="text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                            No shared English / AEC subjects available for this department in this semester yet.
+                          </p>
+                        ) : (
+                          <select
+                            className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
+                            value={selectedEnglishId}
+                            onChange={(e) => setSelectedEnglishId(e.target.value)}
+                          >
+                            <option value="">-- Select English Subject --</option>
+                            {englishPapersList.map((p) => (
+                              <option key={`eng-${p.item_id || p.id}`} value={p.item_id || p.id}>
+                                {p.code} - {p.name} ({p.credits || 3} Cr{p.faculty_name ? ` · ${p.faculty_name}` : ''})
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
                     </div>
 
@@ -1463,7 +1573,7 @@ export default function CourseRegistration({
                           onChange={(e) => handleMinor1DeptChange(e.target.value)}
                         >
                           <option value="">-- Select Department --</option>
-                          {allAvailableDepartments.map((dept) => (
+                          {minor1Depts.map((dept) => (
                             <option key={`m1-dept-${dept.department_id}`} value={dept.department_id}>
                               {dept.department_name} ({dept.department_code})
                             </option>
@@ -1524,7 +1634,7 @@ export default function CourseRegistration({
                           onChange={(e) => handleMinor2DeptChange(e.target.value)}
                         >
                           <option value="">-- Select Department --</option>
-                          {allAvailableDepartments.map((dept) => (
+                          {minor2Depts.map((dept) => (
                             <option key={`m2-dept-${dept.department_id}`} value={dept.department_id}>
                               {dept.department_name} ({dept.department_code})
                             </option>
@@ -1600,7 +1710,7 @@ export default function CourseRegistration({
                                   {st.name} ({st.papers.length} Papers)
                                 </option>
                               ))
-                            : allAvailableDepartments.map((dept) => (
+                            : mdcDepts.map((dept) => (
                                 <option key={`mdc-dept-${dept.department_id}`} value={dept.department_id}>
                                   {dept.department_name} ({dept.department_code})
                                 </option>

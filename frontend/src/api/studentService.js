@@ -16,8 +16,11 @@ export const studentService = {
     return res.data;
   },
 
-  getCourseRegistration: async () => {
-    const res = await apiClient.get('/students/me/course-registration/');
+  getCourseRegistration: async (semester = null) => {
+    const res = await apiClient.get(
+      '/students/me/course-registration/',
+      semester ? { params: { semester } } : {}
+    );
     return res.data;
   },
 

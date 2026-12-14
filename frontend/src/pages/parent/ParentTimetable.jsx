@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
 import {
   Download,
@@ -6,14 +6,58 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
-  Calendar,
-  Clock,
-  FileText,
   ArrowRight,
 } from 'lucide-react';
 import { parentService } from '../../api/parentService';
 
 const DAYS_OF_WEEK = ['MON', 'TUE', 'WED', 'THU', 'FRI'];
+
+const DAY_ALIASES = {
+  MON: ['MON', 'MONDAY', 'M'],
+  TUE: ['TUE', 'TUES', 'TUESDAY', 'TU'],
+  WED: ['WED', 'WEDNESDAY', 'W'],
+  THU: ['THU', 'THUR', 'THURS', 'THURSDAY', 'TH'],
+  FRI: ['FRI', 'FRIDAY', 'F'],
+};
+
+function normalizeDayCode(raw) {
+  if (!raw) return '';
+  const upper = String(raw).trim().toUpperCase();
+  if (DAYS_OF_WEEK.includes(upper)) return upper;
+  for (const [code, aliases] of Object.entries(DAY_ALIASES)) {
+    if (aliases.includes(upper)) return code;
+  }
+  return upper.slice(0, 3);
+}
+
+function findSlot(period, dayCode, dayObj) {
+  const normDay = normalizeDayCode(dayCode);
+  const candidates = DAY_ALIASES[normDay] || [normDay];
+
+  // 1. Check period.slots object
+  if (period?.slots && typeof period.slots === 'object' && !Array.isArray(period.slots)) {
+    for (const [k, v] of Object.entries(period.slots)) {
+      const kUpper = String(k).trim().toUpperCase();
+      if (candidates.includes(kUpper) || normalizeDayCode(k) === normDay) {
+        if (v) return v;
+      }
+    }
+  }
+
+  // 2. Check dayObj.periods / dayObj.slots if backend groups by day
+  const dayPeriods = dayObj?.periods || dayObj?.slots;
+  if (Array.isArray(dayPeriods) && period) {
+    const pNum = period.period_number ?? period.number;
+    const matched = dayPeriods.find(
+      (dp) =>
+        (period.id && dp.period_id === period.id) ||
+        (pNum !== undefined && (dp.period_number === pNum || dp.period === pNum))
+    );
+    if (matched) return matched;
+  }
+
+  return null;
+}
 
 export default function ParentTimetable() {
   const navigate = useNavigate();
@@ -28,6 +72,7 @@ export default function ParentTimetable() {
   const [weekOffset, setWeekOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const prevChildIdRef = useRef(activeChildId);
 
   useEffect(() => {
     setSelectedSemester('');
@@ -41,13 +86,15 @@ export default function ParentTimetable() {
       setTimetableData(null);
       return;
     }
+    const isChildSwitch = prevChildIdRef.current !== activeChildId;
+    prevChildIdRef.current = activeChildId;
     try {
       setLoading(true);
       setError('');
 
       const params = { student_id: activeChildId };
       if (academicYear) params.academic_year = academicYear;
-      if (selectedSemester) params.semester = selectedSemester;
+      if (selectedSemester && !isChildSwitch) params.semester = selectedSemester;
       if (weekOffset !== 0) params.week_offset = weekOffset;
 
       const data = await parentService.getTimetable(params);
@@ -62,11 +109,7 @@ export default function ParentTimetable() {
         (availableSems.length > 0 ? availableSems[availableSems.length - 1] : '');
 
       if (resolvedSem !== '' && resolvedSem !== null && resolvedSem !== undefined) {
-        setSelectedSemester(String(resolvedSem));
-      }
-
-      if (data?.today_day_code && DAYS_OF_WEEK.includes(String(data.today_day_code).toUpperCase())) {
-        setSelectedDay(String(data.today_day_code).toUpperCase());
+        setSelectedSemester((prev) => (prev === String(resolvedSem) ? prev : String(resolvedSem)));
       }
     } catch (err) {
       setError(
@@ -98,11 +141,18 @@ export default function ParentTimetable() {
     return Array.isArray(timetableData?.periods) ? timetableData.periods : [];
   }, [timetableData]);
 
-  const dayColumns = useMemo(() => {
+  const dayRows = useMemo(() => {
     if (Array.isArray(timetableData?.days) && timetableData.days.length > 0) {
-      return timetableData.days;
+      return timetableData.days.map((d) => {
+        if (typeof d === 'string') {
+          const code = normalizeDayCode(d);
+          return { code, label: code, header_label: code };
+        }
+        const code = normalizeDayCode(d.code || d.day || d.label);
+        return { ...d, code };
+      });
     }
-    return DAYS_OF_WEEK.map((code) => ({ code, label: code }));
+    return DAYS_OF_WEEK.map((code) => ({ code, label: code, header_label: code }));
   }, [timetableData]);
 
   const pendingAssignments = useMemo(() => {
@@ -170,6 +220,9 @@ export default function ParentTimetable() {
 
   const studentFirstName =
     timetableData?.student_first_name || timetableData?.student_name || '';
+
+  const activeDayObj =
+    dayRows.find((d) => d.code === selectedDay) || dayRows[0] || { code: 'MON', label: 'MON' };
 
   return (
     <div className="space-y-5 pb-10">
@@ -277,21 +330,20 @@ export default function ParentTimetable() {
       {/* Day Selector Pills when Day view is active */}
       {viewMode === 'DAY' && (
         <div className="flex flex-wrap items-center gap-2">
-          {dayColumns.map((d) => {
-            const code = d.code || d;
-            const active = selectedDay === code;
+          {dayRows.map((d) => {
+            const active = selectedDay === d.code;
             return (
               <button
-                key={code}
+                key={d.code}
                 type="button"
-                onClick={() => setSelectedDay(code)}
+                onClick={() => setSelectedDay(d.code)}
                 className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
                   active
                     ? 'bg-[#085447] text-white border-[#085447]'
                     : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                {d.label || code}
+                {d.label || d.code}
                 {d.date_label ? ` · ${d.date_label}` : ''}
               </button>
             );
@@ -299,54 +351,66 @@ export default function ParentTimetable() {
         </div>
       )}
 
-      {/* Timetable Grid (Week or Day) */}
+      {/* Timetable Grid: Days as ROWS, Periods as COLUMNS */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-6 overflow-x-auto">
         {periods.length === 0 ? (
           <div className="py-10 text-center text-xs text-slate-400">
             No timetable periods scheduled for the selected semester.
           </div>
         ) : viewMode === 'WEEK' ? (
-          <table className="w-full min-w-[760px] border-collapse">
+          <table className="w-full min-w-[780px] border-collapse">
             <thead>
               <tr className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
-                <th className="py-2 pr-3 text-left w-28">Time</th>
-                {dayColumns.map((d) => {
-                  const code = d.code || d;
-                  const isToday = Boolean(d.is_today);
-                  return (
-                    <th key={code} className="py-2 px-1.5 text-center">
-                      <div
-                        className={`py-2 px-2 rounded-xl text-xs font-extrabold ${
-                          isToday
-                            ? 'bg-[#085447] text-white'
-                            : 'bg-[#F4F7F6] text-slate-600'
-                        }`}
-                      >
-                        {d.header_label || `${code}${d.date_label ? ` · ${d.date_label}` : ''}`}
-                      </div>
-                    </th>
-                  );
-                })}
+                <th className="py-2 pr-3 text-left w-32">Day</th>
+                {periods.map((period, pIdx) => (
+                  <th key={period.id || period.period_number || pIdx} className="py-2 px-1.5 text-center">
+                    <div className="py-2 px-2.5 rounded-xl bg-[#F4F7F6] text-slate-600 text-xs font-extrabold">
+                      <div>{period.label || `Period ${period.period_number || pIdx + 1}`}</div>
+                      {(period.time_label || period.time) && (
+                        <div className="text-[10px] font-medium text-slate-400 mt-0.5">
+                          {period.time_label || period.time}
+                        </div>
+                      )}
+                    </div>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {periods.map((period, pIdx) => {
-                const slots = period.slots || {};
+              {dayRows.map((dayObj) => {
+                const isToday = Boolean(dayObj.is_today);
                 return (
-                  <tr key={period.id || period.period_number || pIdx}>
-                    <td className="py-3 pr-3 text-xs font-medium text-slate-400 align-middle whitespace-nowrap">
-                      {period.time_label || period.time || `Period ${period.period_number || pIdx + 1}`}
+                  <tr key={dayObj.code}>
+                    <td className="py-2.5 pr-3 align-middle whitespace-nowrap">
+                      <div
+                        className={`py-2.5 px-3 rounded-xl text-xs font-extrabold ${
+                          isToday
+                            ? 'bg-[#085447] text-white'
+                            : 'bg-[#F4F7F6] text-slate-700'
+                        }`}
+                      >
+                        {dayObj.header_label ||
+                          `${dayObj.label || dayObj.code}${dayObj.date_label ? ` · ${dayObj.date_label}` : ''}`}
+                      </div>
                     </td>
-                    {dayColumns.map((d) => {
-                      const code = d.code || d;
-                      const slot = slots[code];
+                    {periods.map((period, pIdx) => {
+                      const slot = findSlot(period, dayObj.code, dayObj);
+                      const subjectText = slot?.subject_name || slot?.subject || slot?.title;
                       return (
-                        <td key={code} className="py-2 px-1.5 align-top">
-                          {slot && (slot.subject_name || slot.subject) ? (
+                        <td
+                          key={period.id || period.period_number || pIdx}
+                          className="py-2 px-1.5 align-top"
+                        >
+                          {slot && subjectText ? (
                             <div className="rounded-xl bg-[#F4F8F6] border border-emerald-200/50 p-3 min-h-[82px] flex flex-col justify-between">
                               <div>
+                                {slot.subject_code && (
+                                  <span className="inline-block text-[9.5px] font-bold font-mono text-[#085447] bg-white px-1.5 py-0.5 rounded border border-emerald-200/60 mb-1">
+                                    {slot.subject_code}
+                                  </span>
+                                )}
                                 <p className="text-xs font-extrabold text-slate-900 leading-snug">
-                                  {slot.subject_name || slot.subject}
+                                  {subjectText}
                                 </p>
                                 {(slot.faculty_name || slot.faculty) && (
                                   <p className="text-[11px] text-slate-500 mt-0.5 truncate">
@@ -377,7 +441,7 @@ export default function ParentTimetable() {
           <div className="space-y-3">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
               <h2 className="text-sm font-bold text-slate-900">
-                Schedule for {selectedDay}
+                Schedule for {activeDayObj.label || activeDayObj.code}
               </h2>
               <span className="text-xs text-slate-400">
                 {selectedSemester ? `Semester ${selectedSemester}` : ''}
@@ -386,19 +450,19 @@ export default function ParentTimetable() {
 
             <div className="divide-y divide-slate-100">
               {periods.map((period, idx) => {
-                const slot = (period.slots || {})[selectedDay];
+                const slot = findSlot(period, activeDayObj.code, activeDayObj);
                 return (
                   <div
                     key={period.id || idx}
                     className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
                   >
                     <div className="flex items-center gap-4">
-                      <span className="font-mono font-semibold text-slate-500 w-28 shrink-0">
-                        {period.time_label || period.time || `Period ${idx + 1}`}
+                      <span className="font-mono font-semibold text-slate-500 w-32 shrink-0">
+                        {period.time_label || period.time || `Period ${period.period_number || idx + 1}`}
                       </span>
                       <div>
                         <p className="font-extrabold text-slate-900">
-                          {slot?.subject_name || slot?.subject || 'Free / No Class'}
+                          {slot?.subject_name || slot?.subject || slot?.title || 'Free / No Class'}
                         </p>
                         {(slot?.faculty_name || slot?.faculty) && (
                           <p className="text-[11px] text-slate-500">

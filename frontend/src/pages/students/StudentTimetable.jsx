@@ -13,6 +13,7 @@ import SquareTimetableGrid, {
   WEEK_DAYS,
   normalizeSlotFields,
   getSlotTone,
+  matchesSemesterFilter,
 } from '../../components/timetable/SquareTimetableGrid';
 
 const getTodayDayCode = () => {
@@ -72,7 +73,7 @@ export default function StudentTimetable() {
   const filteredSlots = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return slots.filter((s) => {
-      if (selectedSemester !== 'ALL' && s.semester_number && String(s.semester_number) !== selectedSemester) {
+      if (!matchesSemesterFilter(s, selectedSemester)) {
         return false;
       }
       if (q) {

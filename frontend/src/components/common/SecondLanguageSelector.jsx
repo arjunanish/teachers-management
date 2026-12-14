@@ -84,15 +84,19 @@ export default function SecondLanguageSelector({
   onSelectLanguage,
   onSelectPaper,
 }) {
-  const activeGroup = languageOptions.find((o) => o.id === selectedLanguageDept);
-  const activePapers = activeGroup?.papers || [];
-  const availableLabels = languageOptions.map((o) => o.label).filter(Boolean);
-  const subtitle =
-    availableLabels.length > 0 ? `(${availableLabels.join(' / ')})` : '(Configured Languages)';
   const totalPapersCount = languageOptions.reduce(
     (sum, opt) => sum + (opt.papers?.length || 0),
     0
   );
+  const selectableLanguages =
+    totalPapersCount > 0
+      ? languageOptions.filter((opt) => (opt.papers?.length || 0) > 0)
+      : languageOptions;
+  const activeGroup = selectableLanguages.find((o) => o.id === selectedLanguageDept);
+  const activePapers = activeGroup?.papers || [];
+  const availableLabels = selectableLanguages.map((o) => o.label).filter(Boolean);
+  const subtitle =
+    availableLabels.length > 0 ? `(${availableLabels.join(' / ')})` : '(Configured Languages)';
 
   return (
     <div className="p-4 bg-slate-50/90 rounded-2xl border border-slate-200 space-y-3">
@@ -108,9 +112,9 @@ export default function SecondLanguageSelector({
         )}
       </div>
 
-      {languageOptions.length > 0 && (
+      {selectableLanguages.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {languageOptions.map((lang) => {
+          {selectableLanguages.map((lang) => {
             const count = lang.papers?.length || 0;
             const isSelected = lang.id === selectedLanguageDept;
             return (
@@ -160,7 +164,7 @@ export default function SecondLanguageSelector({
               onChange={(e) => onSelectLanguage(e.target.value)}
             >
               <option value="">-- Select Language --</option>
-              {languageOptions.map((lang) => (
+              {selectableLanguages.map((lang) => (
                 <option key={`lang-opt-${lang.id}`} value={lang.id}>
                   {lang.label} ({lang.papers?.length || 0}{' '}
                   {(lang.papers?.length || 0) === 1 ? 'Paper' : 'Papers'})

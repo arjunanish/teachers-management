@@ -101,9 +101,9 @@ export default function HodTimetable({
           ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
           ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
         }),
-        hodService.getCourseBaskets(),
-        hodService.getPeriods(),
-        hodService.getFacultyProfiles ? hodService.getFacultyProfiles() : Promise.resolve([]),
+        hodService.getCourseBaskets().catch(() => []),
+        hodService.getPeriods().catch(() => []),
+        hodService.getFacultyProfiles ? hodService.getFacultyProfiles().catch(() => []) : Promise.resolve([]),
         hodService.getClassrooms ? hodService.getClassrooms().catch(() => []) : Promise.resolve([])
       ]);
 
@@ -231,8 +231,10 @@ export default function HodTimetable({
 
   // 4. Fetch Mapped Teacher Assignments (Strict Admin-enabled semester & TeacherAssignment lookup)
   useEffect(() => {
+    let active = true;
     const fetchAllocatedSubjects = async () => {
       if (!selectedClassId || availableSemesters.length === 0 || !selectedSemester) {
+        if (!active) return;
         setAllocatedSubjects([]);
         setIsSemesterEnabled(false);
         setDisabledReason(
@@ -240,6 +242,10 @@ export default function HodTimetable({
             ? 'No semester is currently enabled by System Admin for this cohort. Timetable editing is closed.'
             : ''
         );
+        return;
+      }
+      // Wait for selectedSemester to settle within availableSemesters after cohort change
+      if (!availableSemesters.includes(Number(selectedSemester))) {
         return;
       }
       try {
@@ -253,6 +259,7 @@ export default function HodTimetable({
           ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
           ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
         });
+        if (!active) return;
         const semEnabled = Boolean(configRes?.is_semester_enabled);
         setIsSemesterEnabled(semEnabled);
         setDisabledReason(configRes?.disabled_reason || '');
@@ -279,16 +286,19 @@ export default function HodTimetable({
           );
         }
 
-        setAllocatedSubjects(allocList);
+        if (active) setAllocatedSubjects(allocList);
       } catch (err) {
         console.warn('Timetable allocation lookup error:', err);
-        setAllocatedSubjects([]);
+        if (active) setAllocatedSubjects([]);
       } finally {
-        setSubjectsLoading(false);
+        if (active) setSubjectsLoading(false);
       }
     };
 
     fetchAllocatedSubjects();
+    return () => {
+      active = false;
+    };
   }, [selectedClassId, selectedSemester, availableSemesters]);
 
   // 5. Fetch Class Timetable Slots
@@ -445,7 +455,20 @@ export default function HodTimetable({
   };
 
   const submitSlot = async ({ replaceExisting = false } = {}) => {
-    if (!targetPeriod?.id || !selectedAssignmentId || !selectedClassId) return;
+    if (!selectedClassId) {
+      setConflictErrors(['Please select an academic class before assigning a slot.']);
+      return;
+    }
+    if (!selectedAssignmentId) {
+      setConflictErrors(['Please select a subject and teacher before confirming assignment.']);
+      return;
+    }
+    if (!targetPeriod?.id) {
+      setConflictErrors([
+        'Period definition is missing for this day and period. Click Refresh to reload timetable periods.'
+      ]);
+      return;
+    }
 
     try {
       setFormSubmitting(true);
@@ -465,7 +488,8 @@ export default function HodTimetable({
       }
 
       const pType = String(matchedAssigned?.paper_type || '').toUpperCase();
-      const hasBasketItem = Boolean(matchedAssigned?.course_basket_item_id || matchedAssigned?.basket_item_id);
+      const basketItemId = matchedAssigned?.course_basket_item_id || matchedAssigned?.basket_item_id || null;
+      const hasBasketItem = Boolean(basketItemId);
       const isBasketElectiveSlot = Boolean(
         hasBasketItem &&
           (matchedAssigned?.is_sharing ||
@@ -474,15 +498,16 @@ export default function HodTimetable({
             pType.includes('SECOND_LANG') ||
             pType.includes('LANGUAGE') ||
             pType.includes('ELECTIVE') ||
+            pType.includes('DSE') ||
             pType.includes('MULTI'))
       );
 
       const payload = {
         period: Number(targetPeriod.id),
         slot_type: isBasketElectiveSlot ? 'BASKET_ELECTIVE' : 'CORE',
-        academic_class: Number(matchedAssigned?.assignment_class_id || selectedClassId),
+        academic_class: Number(selectedClassId),
         teacher_assignment: Number(selectedAssignmentId),
-        course_basket_item: matchedAssigned?.course_basket_item_id || matchedAssigned?.basket_item_id || null,
+        course_basket_item: isBasketElectiveSlot ? basketItemId : null,
         course_category: matchedAssigned?.paper_type || 'CORE',
         classroom: selectedClassroomId ? Number(selectedClassroomId) : null,
         is_active: true,
@@ -814,6 +839,15 @@ export default function HodTimetable({
               <Lock className="w-4 h-4 text-[#085447] shrink-0" />
               <span>
                 Master Timetable Governance: Semesters 1–3 are scheduled and locked by the Principal Master Timetable (read-only here). Switch to Semester 4+ to manage department timetables.
+              </span>
+            </div>
+          )}
+
+          {isSemesterEnabled && Number(selectedSemester) >= 4 && !subjectsLoading && allocatedSubjects.length === 0 && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-950 text-xs flex items-center gap-2 font-semibold">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                Semester {selectedSemester} is enabled, but no subject-teacher allocations were found for this cohort yet. Add subjects to the Course Basket and assign faculty under Faculty &rarr; Subject Allocation to schedule periods.
               </span>
             </div>
           )}

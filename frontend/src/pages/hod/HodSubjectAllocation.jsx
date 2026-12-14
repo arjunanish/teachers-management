@@ -25,6 +25,7 @@ import {
 import { hodService } from '../../api/hodService';
 import { useHodStream } from '../../context/HodStreamContext';
 import SharingSubjectAllocation from './language_hod/SharingSubjectAllocation';
+import DepartmentPendingNotice from '../../components/hod/DepartmentPendingNotice';
 
 export default function HodSubjectAllocation({
   isPrincipalReadOnly = false,
@@ -34,7 +35,17 @@ export default function HodSubjectAllocation({
   const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { isLanguageDept, isEnglishDept, isSecondLanguageDept, activeCourse, activeStream, streamLabel } = useHodStream();
+  const {
+    isLanguageDept,
+    isEnglishDept,
+    isSecondLanguageDept,
+    activeCourse,
+    activeStream,
+    streamLabel,
+    hasAssignedDepartment,
+    deptAssignmentChecked,
+    isPrincipalScope,
+  } = useHodStream();
 
   const initialBatchParam = searchParams.get('batch') || '';
   const initialSemParam = searchParams.get('semester') ? Number(searchParams.get('semester')) : '';
@@ -95,6 +106,9 @@ export default function HodSubjectAllocation({
   const [successModalData, setSuccessModalData] = useState(null);
   const [allAllocationsList, setAllAllocationsList] = useState([]);
   const [allocationFilterSem, setAllocationFilterSem] = useState('ALL');
+  const [isCommonMode, setIsCommonMode] = useState(false);
+  const [selectedCommonIds, setSelectedCommonIds] = useState([]);
+  const [savingCommon, setSavingCommon] = useState(false);
 
   const closeFacultyDropdown = useCallback(() => {
     setOpenDropdownId(null);
@@ -499,6 +513,63 @@ export default function HodSubjectAllocation({
 
   const isSaveDisabled = saving || !isAllAssigned || !isEditing || !hasUnsavedChanges;
 
+  useEffect(() => {
+    setIsCommonMode(false);
+    setSelectedCommonIds(
+      activeCourses
+        .filter((c) => Boolean(c.is_common || c.is_common_subject))
+        .map((c) => String(c.basket_item_id))
+    );
+  }, [activeBasket?.id, activeCourses]);
+
+  const toggleCommonItem = (basketItemId) => {
+    const idStr = String(basketItemId);
+    setSelectedCommonIds((prev) =>
+      prev.includes(idStr) ? prev.filter((x) => x !== idStr) : [...prev, idStr]
+    );
+  };
+
+  const handleOpenCommonMode = () => {
+    setSelectedCommonIds(
+      activeCourses
+        .filter((c) => Boolean(c.is_common || c.is_common_subject))
+        .map((c) => String(c.basket_item_id))
+    );
+    setIsCommonMode(true);
+  };
+
+  const handleSaveCommonSubjects = async () => {
+    if (!activeBasket?.id || savingCommon) return;
+    try {
+      setSavingCommon(true);
+      const hasAny = selectedCommonIds.length > 0;
+      await hodService.saveCommonSubjects({
+        course_basket_id: activeBasket.id,
+        has_common_subjects: hasAny,
+        common_subject_ids: selectedCommonIds,
+        ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
+        ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
+      });
+      setIsCommonMode(false);
+      showToast(
+        'success',
+        'Common Subjects Updated',
+        hasAny
+          ? `Sharing enabled for ${selectedCommonIds.length} selected subject(s).`
+          : 'Common sharing disabled for all subjects in this semester.'
+      );
+      await fetchActiveCohortCourses();
+    } catch (err) {
+      showToast(
+        'error',
+        'Update Failed',
+        err?.response?.data?.detail || 'Could not update Common subjects setting.'
+      );
+    } finally {
+      setSavingCommon(false);
+    }
+  };
+
   const handleEnableEditMode = () => {
     setIsEditing(true);
     closeFacultyDropdown();
@@ -597,6 +668,30 @@ export default function HodSubjectAllocation({
       },
     }));
     closeFacultyDropdown();
+  };
+
+  const handleClearSingleTeacher = async (basketItemId) => {
+    if (!isEditing) return;
+    const wasSaved = Boolean(savedSnapshot[basketItemId]?.teacherIds?.length);
+    setFacultyAssignments((prev) => {
+      const next = { ...prev };
+      delete next[basketItemId];
+      return next;
+    });
+    closeFacultyDropdown();
+    if (wasSaved) {
+      try {
+        await hodService.removeSubjectAssignment({ course_basket_item_id: basketItemId });
+        showToast('success', 'Teacher Removed', 'Previous faculty assignment removed cleanly.');
+        await fetchActiveCohortCourses();
+      } catch (err) {
+        showToast(
+          'error',
+          'Remove Failed',
+          err?.response?.data?.detail || 'Could not remove saved teacher assignment.'
+        );
+      }
+    }
   };
 
   const handleSaveAllocations = async () => {
@@ -822,6 +917,10 @@ export default function HodSubjectAllocation({
       }
     : null;
 
+  if (!isReadOnlyMode && deptAssignmentChecked && !hasAssignedDepartment && !isPrincipalScope) {
+    return <DepartmentPendingNotice moduleName="Subject Allocation" />;
+  }
+
   if (
     departmentInfo?.is_language_department ||
     isLanguageDept ||
@@ -840,6 +939,7 @@ export default function HodSubjectAllocation({
         isPrincipalReadOnly={isReadOnlyMode}
         readOnly={isReadOnlyMode}
         canEdit={!isReadOnlyMode}
+        onCommonSubjectsUpdated={fetchActiveCohortCourses}
       />
     );
   }
@@ -1346,7 +1446,46 @@ export default function HodSubjectAllocation({
                 {assignedCount}/{assignableCourses.length} Assigned
               </span>
 
-              {!isReadOnlyMode && !isEditing && assignableCourses.length > 0 && (
+              {!isReadOnlyMode && hasBatchAndSem && !loading && activeBasket?.id && activeCourses.length > 0 && !isCommonMode && (
+                <button
+                  type="button"
+                  onClick={handleOpenCommonMode}
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-teal-50 text-teal-800 border border-teal-200 rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer"
+                >
+                  <Globe className="w-3.5 h-3.5 text-teal-700" />
+                  <span>
+                    Common{selectedCommonIds.length > 0 ? ` (${selectedCommonIds.length})` : ''}
+                  </span>
+                </button>
+              )}
+
+              {!isReadOnlyMode && isCommonMode && (
+                <>
+                  <button
+                    type="button"
+                    disabled={savingCommon}
+                    onClick={() => setIsCommonMode(false)}
+                    className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingCommon}
+                    onClick={handleSaveCommonSubjects}
+                    className="flex items-center gap-1.5 px-3.5 py-2 bg-[#085447] hover:bg-[#063f35] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-60"
+                  >
+                    {savingCommon ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    <span>Save Common ({selectedCommonIds.length})</span>
+                  </button>
+                </>
+              )}
+
+              {!isReadOnlyMode && !isCommonMode && !isEditing && assignableCourses.length > 0 && (
                 <button
                   type="button"
                   onClick={handleEnableEditMode}
@@ -1357,7 +1496,7 @@ export default function HodSubjectAllocation({
                 </button>
               )}
 
-              {!isReadOnlyMode && (
+              {!isReadOnlyMode && !isCommonMode && (
               <button
                 type="button"
                 onClick={handleSaveAllocations}
@@ -1384,6 +1523,34 @@ export default function HodSubjectAllocation({
               )}
             </div>
           </div>
+
+          {!isReadOnlyMode && isCommonMode && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-[#085447] shrink-0" />
+                <span className="font-semibold">
+                  Tick the subject checkbox(es) below to enable Common / Sharing for those subjects only, then click <strong>Save Common</strong>.
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCommonIds(activeCourses.map((c) => String(c.basket_item_id)))}
+                  className="text-[#085447] hover:underline cursor-pointer"
+                >
+                  Select All
+                </button>
+                <span className="text-slate-300">|</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCommonIds([])}
+                  className="text-slate-600 hover:underline cursor-pointer"
+                >
+                  Clear All
+                </button>
+              </div>
+            </div>
+          )}
 
           {!hasBatchAndSem ? (
             <div className="py-10 text-center text-slate-400 space-y-2 border border-dashed border-slate-200 rounded-2xl px-4">
@@ -1467,7 +1634,22 @@ export default function HodSubjectAllocation({
                         <td className="py-2.5 px-2.5 font-bold text-slate-400">{idx + 1}</td>
                         <td className="py-2.5 px-3">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <p className="font-bold text-slate-900 text-xs">{sub.name}</p>
+                            {isCommonMode && (
+                              <input
+                                type="checkbox"
+                                checked={selectedCommonIds.includes(String(sub.basket_item_id))}
+                                onChange={() => toggleCommonItem(sub.basket_item_id)}
+                                className="w-4 h-4 rounded border-teal-400 text-[#085447] focus:ring-[#085447] cursor-pointer"
+                              />
+                            )}
+                            <p
+                              onClick={() => {
+                                if (isCommonMode) toggleCommonItem(sub.basket_item_id);
+                              }}
+                              className={`font-bold text-slate-900 text-xs ${isCommonMode ? 'cursor-pointer select-none' : ''}`}
+                            >
+                              {sub.name}
+                            </p>
                             {(sub.is_common || sub.is_sharing) && (
                               <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9px] font-extrabold uppercase">
                                 COMMON · SHARING
@@ -1551,6 +1733,19 @@ export default function HodSubjectAllocation({
                                   </span>
                                 )}
                               </div>
+                              {!isLocked && !allocEntry.isMix && assignedTeacher && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleClearSingleTeacher(sub.basket_item_id);
+                                  }}
+                                  title="Remove assigned teacher"
+                                  className="p-0.5 mr-1 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               {isLocked ? (
                                 <Lock className="w-3 h-3 text-slate-400 shrink-0" />
                               ) : (

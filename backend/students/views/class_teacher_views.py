@@ -1000,7 +1000,7 @@ class StudentHistoricalDossierView(APIView):
         else:
             g_name = getattr(student, 'father_name', '') or getattr(student, 'mother_name', '') or ''
             g_phone = getattr(student, 'guardian_phone', '') or getattr(student.user, 'phone_number', '') or student.emergency_contact or ''
-            g_email = getattr(student, 'guardian_email', '') or student.user.email
+            g_email = getattr(student, 'guardian_email', '') or ''
             g_rel = 'Father' if getattr(student, 'father_name', '') else ('Mother' if getattr(student, 'mother_name', '') else 'Guardian')
             if g_name or g_phone:
                 guardian_info = {

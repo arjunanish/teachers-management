@@ -63,6 +63,7 @@ from .parent_portal import (
     _get_student_scoped_notifications,
     _resolve_class_teacher_details,
     _resolve_parent_links_and_target,
+    _resolve_student_timetable_slots,
     _resolve_student_year_context,
 )
 from .utils import get_grading_mark_model
@@ -554,50 +555,20 @@ class ParentTimetableView(APIView):
 
         enrolled_items = _get_enrolled_subjects_for_semester(student, enrollment, academic_class, selected_sem)
         enrolled_sub_ids = {item['subject'].id for item in enrolled_items if item.get('subject')}
-        enrolled_cbi_ids = {
-            item['basket_item'].id for item in enrolled_items if item.get('basket_item')
-        }
+
+        target_ac, resolved_slots, period_meta_by_num = _resolve_student_timetable_slots(
+            student, enrollment, academic_class, selected_sem, enrolled_items=enrolled_items
+        )
+        if target_ac:
+            academic_class = target_ac
 
         periods_out = []
-        if academic_class and academic_class.academic_year_id:
-            ay = academic_class.academic_year
-            period_defs = list(
-                PeriodDefinition.objects.filter(
-                    academic_year=ay,
-                    day_of_week__in=[c for c, _ in WEEKDAY_COLUMNS],
-                    is_break=False,
-                ).order_by('period_number', 'day_of_week')
-            )
-
-            slot_filter = Q(academic_class=academic_class)
-            if enrolled_cbi_ids:
-                slot_filter |= Q(course_basket_item_id__in=enrolled_cbi_ids)
-
-            slots_qs = (
-                TimetableSlot.objects.filter(
-                    slot_filter,
-                    period__academic_year=ay,
-                    is_active=True,
-                )
-                .filter(
-                    Q(teacher_assignment__subject__semester_number=selected_sem)
-                    | Q(course_basket_item__course_basket__semester_number=selected_sem)
-                    | Q(teacher_assignment__subject_id__in=enrolled_sub_ids)
-                )
-                .select_related(
-                    'period',
-                    'classroom',
-                    'teacher_assignment__subject',
-                    'teacher_assignment__teacher__user',
-                    'course_basket_item',
-                )
-            )
-
+        if period_meta_by_num:
             # Active leave substitutions during this week
             subs_map = {}
             t_user_ids = [
                 sl.teacher_assignment.teacher.user_id
-                for sl in slots_qs
+                for sl in resolved_slots
                 if sl.teacher_assignment and sl.teacher_assignment.teacher
             ]
             if t_user_ids:
@@ -609,26 +580,13 @@ class ParentTimetableView(APIView):
                 ).select_related('substitute_teacher__user', 'leave_request'):
                     subs_map[(sub_rec.leave_request.requester_id, sub_rec.date, sub_rec.period)] = sub_rec
 
-            # Group periods by period_number across MON-FRI
-            period_meta_by_num = {}
-            for pd in period_defs:
-                period_meta_by_num.setdefault(pd.period_number, pd)
-
             slots_by_num_day = {}
-            for sl in slots_qs:
+            for sl in resolved_slots:
                 if not sl.period_id:
                     continue
                 sub_obj = sl.teacher_assignment.subject if sl.teacher_assignment else None
-                # For basket slots, honor student's registered elective subjects when registrations exist
-                if (
-                    sl.slot_type == TimetableSlot.SlotType.BASKET_ELECTIVE
-                    and enrolled_sub_ids
-                    and sub_obj
-                    and sub_obj.id not in enrolled_sub_ids
-                ):
-                    continue
                 p_num = sl.period.period_number
-                d_code = sl.period.day_of_week
+                d_code = str(sl.period.day_of_week or '').strip().upper()[:3]
                 t_date = day_dates.get(d_code)
                 orig_t_uid = (
                     sl.teacher_assignment.teacher.user_id
@@ -636,13 +594,18 @@ class ParentTimetableView(APIView):
                     else None
                 )
                 sub_rec = subs_map.get((orig_t_uid, t_date, p_num)) if (orig_t_uid and t_date) else None
+                direct_sub = sl.substitute_teacher if getattr(sl, 'substitute_teacher_id', None) else None
                 t_user = (
                     sub_rec.substitute_teacher.user
                     if (sub_rec and sub_rec.substitute_teacher and sub_rec.substitute_teacher.user)
-                    else (sl.teacher_assignment.teacher.user if (sl.teacher_assignment and sl.teacher_assignment.teacher) else None)
+                    else (
+                        direct_sub.user
+                        if (direct_sub and getattr(direct_sub, 'user', None))
+                        else (sl.teacher_assignment.teacher.user if (sl.teacher_assignment and sl.teacher_assignment.teacher) else None)
+                    )
                 )
                 faculty_lbl = (t_user.get_full_name() or t_user.username) if t_user else 'Faculty'
-                if sub_rec:
+                if sub_rec or direct_sub:
                     faculty_lbl = f"{faculty_lbl} (Sub)"
 
                 slots_by_num_day[(p_num, d_code)] = {
@@ -666,6 +629,7 @@ class ParentTimetableView(APIView):
                 periods_out.append({
                     'id': p_num,
                     'period_number': p_num,
+                    'label': pd.name or f"Period {p_num}",
                     'time_label': time_lbl,
                     'slots': day_slots,
                 })

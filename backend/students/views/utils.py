@@ -1,3 +1,5 @@
+import re
+import uuid
 from django.apps import apps
 from django.db.models import Q
 
@@ -187,7 +189,7 @@ def build_second_language_groups(second_language_papers):
 
         groups_by_key[target_key]["papers"].append(p)
 
-    return [groups_by_key[k] for k in ordered_keys]
+    return [groups_by_key[k] for k in ordered_keys if groups_by_key[k]["papers"]]
 
 
 def collect_sem12_language_papers(
@@ -198,6 +200,7 @@ def collect_sem12_language_papers(
     available_papers,
     english_papers,
     second_language_papers,
+    student_course=None,
 ):
     """
     Collects Sem 1-2 Common English and active Second Language offerings across
@@ -257,24 +260,31 @@ def collect_sem12_language_papers(
             "is_mandatory": False,
         }
 
-    # 1) Shared TeacherAssignments explicitly mapped to this student's department
+    # 1) Shared TeacherAssignments explicitly mapped to this student's department (and stream when set)
+    approved_q = Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
     if student_dept:
         mapped_tas = TeacherAssignment.objects.filter(
+            approved_q,
             target_department=student_dept,
             is_active=True,
-            approval_status='APPROVED',
             course_basket_item__isnull=False,
             course_basket_item__is_active=True,
             course_basket_item__course_basket__semester_number=semester_int,
         )
+        if student_course:
+            mapped_tas = mapped_tas.filter(
+                Q(target_course=student_course) | Q(target_course__isnull=True)
+            )
         if batch_year:
-            mapped_tas = mapped_tas.filter(academic_class__academic_year=batch_year)
+            ay_mapped_tas = mapped_tas.filter(academic_class__academic_year=batch_year)
+            if ay_mapped_tas.exists():
+                mapped_tas = ay_mapped_tas
 
         for m_ta in mapped_tas.select_related(
             'course_basket_item__subject__course__department',
             'course_basket_item__course_basket__academic_class__course__department',
             'teacher__user',
-        ).order_by('id'):
+        ).order_by('-is_primary', 'id'):
             mit = m_ta.course_basket_item
             sub = mit.subject if mit else None
             if not mit or not sub or str(mit.id) in seen_item_ids:
@@ -283,8 +293,12 @@ def collect_sem12_language_papers(
                 getattr(getattr(sub, 'course', None), 'department', None)
                 or getattr(getattr(getattr(mit.course_basket, 'academic_class', None), 'course', None), 'department', None)
             )
-            canonical_type, dept_meta, is_sl, _is_eng = _classify_item(mit, off_dept)
+            canonical_type, dept_meta, is_sl, is_eng = _classify_item(mit, off_dept)
+            if canonical_type in ('MINOR', 'MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MULTIDISCIPLINARY') or 'MINOR' in canonical_type or 'MDC' in canonical_type:
+                continue
             if is_sl and is_generic_second_language_placeholder(mit, off_dept):
+                continue
+            if not is_sl and not is_eng:
                 continue
             t_u = m_ta.teacher.user if (m_ta.teacher and getattr(m_ta.teacher, 'user', None)) else None
             t_n = (f"{t_u.first_name} {t_u.last_name}".strip() or t_u.username) if t_u else None
@@ -294,7 +308,7 @@ def collect_sem12_language_papers(
                 available_papers.append(m_dict)
                 seen_sl_subs.add(str(sub.id))
                 seen_item_ids.add(str(mit.id))
-            elif not is_sl and str(sub.id) not in seen_eng_subs:
+            elif is_eng and not is_sl and str(sub.id) not in seen_eng_subs:
                 english_papers.append(m_dict)
                 available_papers.append(m_dict)
                 seen_eng_subs.add(str(sub.id))
@@ -315,7 +329,11 @@ def collect_sem12_language_papers(
         'subject__course__department',
         'course_basket__academic_class__academic_year',
         'course_basket__academic_class__course__department',
-    ).order_by('id')
+    ).order_by(
+        '-course_basket__academic_class__academic_year__is_current',
+        '-course_basket__academic_class__academic_year__start_date',
+        'id',
+    )
 
     if batch_year:
         cohort_qs = lang_items_qs.filter(course_basket__academic_class__academic_year=batch_year)
@@ -339,6 +357,29 @@ def collect_sem12_language_papers(
     else:
         lang_items = list(lang_items_qs)
 
+    # Respect explicit target-department-only scoping ONLY for English/AEC common subjects.
+    # Second Language offerings (Malayalam, Hindi, Arabic, etc.) in Sem 1-2 must stay visible across all departments.
+    lang_item_ids = [lit.id for lit in lang_items]
+    targeted_only_item_ids = set()
+    if lang_item_ids:
+        target_mapped_ids = set(
+            TeacherAssignment.objects.filter(
+                approved_q,
+                course_basket_item_id__in=lang_item_ids,
+                target_department__isnull=False,
+                is_active=True,
+            ).values_list('course_basket_item_id', flat=True)
+        )
+        global_mapped_ids = set(
+            TeacherAssignment.objects.filter(
+                approved_q,
+                course_basket_item_id__in=lang_item_ids,
+                target_department__isnull=True,
+                is_active=True,
+            ).values_list('course_basket_item_id', flat=True)
+        )
+        targeted_only_item_ids = target_mapped_ids - global_mapped_ids
+
     for lit in lang_items:
         sub = lit.subject
         if not sub or str(lit.id) in seen_item_ids:
@@ -352,6 +393,8 @@ def collect_sem12_language_papers(
             continue
         if is_sl and is_generic_second_language_placeholder(lit, off_dept):
             continue
+        if lit.id in targeted_only_item_ids and not is_sl:
+            continue
         # Only include English papers that are explicitly common/AEC; include all non-elective Second Language offerings
         if is_eng and not (lit.is_common_subject or canonical_type == 'AEC'):
             continue
@@ -359,7 +402,7 @@ def collect_sem12_language_papers(
             continue
 
         l_dict = _build_dict(lit, off_dept, canonical_type, dept_meta)
-        if is_eng and not english_papers and str(sub.id) not in seen_eng_subs:
+        if is_eng and str(sub.id) not in seen_eng_subs:
             english_papers.append(l_dict)
             available_papers.append(l_dict)
             seen_eng_subs.add(str(sub.id))
@@ -369,6 +412,24 @@ def collect_sem12_language_papers(
             available_papers.append(l_dict)
             seen_sl_subs.add(str(sub.id))
             seen_item_ids.add(str(lit.id))
+
+    # Strip generic non-language placeholders when real Language/English department offerings exist
+    has_real_eng = any(
+        (p.get('department') or '').upper().find('ENGLISH') >= 0
+        or (p.get('code') or '').upper().startswith('UK')
+        or (p.get('code') or '').upper().startswith('ENG')
+        for p in english_papers
+    )
+    if has_real_eng and len(english_papers) > 1:
+        filtered_eng = [
+            p for p in english_papers
+            if not (
+                str(p.get('name') or '').strip().upper() in ('ENGLISH', 'AEC ENGLISH', 'GENERAL ENGLISH', 'ENGLISH AEC')
+                and str(p.get('faculty_name') or '') in ('', 'Faculty Assigned', 'Not Assigned')
+            )
+        ]
+        if filtered_eng:
+            english_papers[:] = filtered_eng
 
     # Strip any legacy non-language generic placeholders if real Second Language offerings exist
     has_real_sl = any(
@@ -537,12 +598,18 @@ def build_sem3_mdc_data(acad_class, student_dept, excluded_dept_terms, get_teach
             mdc_departments_map[off_dept.id]["papers"].append(p_dict)
 
     ordered_streams = [
-        stream_buckets['COMM_ENG'],
-        stream_buckets['LIT_ENG'],
-        stream_buckets['MAL_MDC'],
-        stream_buckets['HIN_MDC'],
-        stream_buckets['ARB_MDC'],
-    ] + list(extra_streams.values())
+        st for st in (
+            [
+                stream_buckets['COMM_ENG'],
+                stream_buckets['LIT_ENG'],
+                stream_buckets['MAL_MDC'],
+                stream_buckets['HIN_MDC'],
+                stream_buckets['ARB_MDC'],
+            ]
+            + list(extra_streams.values())
+        )
+        if st.get("papers")
+    ]
 
     return mdc_language_pool, ordered_streams, list(mdc_departments_map.values())
 
@@ -637,9 +704,14 @@ def sync_student_parent_account(student_master, data):
     parts = name_source.split(' ', 1)
     g_first = parts[0]
     g_last = parts[1] if len(parts) > 1 else ''
-    adm_slug = str(getattr(student_master, 'admission_number', '') or student_master.id).lower()
+    raw_adm = str(getattr(student_master, 'admission_number', '') or student_master.id).strip().lower()
+    adm_slug = re.sub(r'[^a-z0-9_.-]+', '_', raw_adm).strip('_') or str(student_master.id)[:8]
     fallback_email = f"parent_{adm_slug}@chmm.edu"
-    resolved_email = guardian_email or fallback_email
+    while CustomUser.objects.filter(email__iexact=fallback_email).exists():
+        fallback_email = f"parent_{adm_slug}_{uuid.uuid4().hex[:5]}@chmm.edu"
+    student_user_email = (getattr(getattr(student_master, 'user', None), 'email', '') or '').strip().lower()
+    safe_guardian_email = '' if (guardian_email and guardian_email == student_user_email) else guardian_email
+    resolved_email = safe_guardian_email or fallback_email
 
     if existing_link and existing_link.parent and existing_link.parent.user:
         p_user = existing_link.parent.user
@@ -652,9 +724,9 @@ def sync_student_parent_account(student_master, data):
             p_user.username = parent_username
             update_fields.append('username')
 
-        if guardian_email and guardian_email.lower() != (p_user.email or '').lower():
-            if not CustomUser.objects.filter(email__iexact=guardian_email).exclude(pk=p_user.pk).exists():
-                p_user.email = guardian_email
+        if safe_guardian_email and safe_guardian_email.lower() != (p_user.email or '').lower():
+            if not CustomUser.objects.filter(email__iexact=safe_guardian_email).exclude(pk=p_user.pk).exists():
+                p_user.email = safe_guardian_email
                 update_fields.append('email')
 
         if guardian_name:
@@ -695,7 +767,7 @@ def sync_student_parent_account(student_master, data):
         return existing_link
 
     # Create or link an existing PARENT account cleanly
-    candidate_username = parent_username or guardian_email or guardian_phone or f"parent_{adm_slug}"
+    candidate_username = parent_username or safe_guardian_email or guardian_phone or f"parent_{adm_slug}"
     p_user = None
     if parent_username:
         by_uname = CustomUser.objects.filter(username__iexact=parent_username).first()
@@ -706,12 +778,12 @@ def sync_student_parent_account(student_master, data):
                 })
             p_user = by_uname
 
-    if not p_user and guardian_email:
-        by_email = CustomUser.objects.filter(email__iexact=guardian_email).first()
+    if not p_user and safe_guardian_email:
+        by_email = CustomUser.objects.filter(email__iexact=safe_guardian_email).first()
         if by_email:
             if by_email.role != CustomUser.Role.PARENT:
                 raise ValidationError({
-                    'guardian_email': [f"Email '{guardian_email}' is already linked to a non-parent account."]
+                    'guardian_email': [f"Email '{safe_guardian_email}' is already linked to a non-parent account."]
                 })
             p_user = by_email
 
@@ -720,13 +792,16 @@ def sync_student_parent_account(student_master, data):
             p_user.set_password(parent_password)
         if guardian_phone and not p_user.phone_number:
             p_user.phone_number = guardian_phone
+        if guardian_name and not (p_user.first_name or '').strip():
+            p_user.first_name = g_first
+            p_user.last_name = g_last
         p_user.is_active = True
         p_user.account_status = CustomUser.AccountStatus.ACTIVE
         p_user.save()
     else:
         final_username = candidate_username
-        if CustomUser.objects.filter(username__iexact=final_username).exists():
-            final_username = f"parent_{adm_slug}_{str(student_master.id)[:4]}"
+        while CustomUser.objects.filter(username__iexact=final_username).exists():
+            final_username = f"parent_{adm_slug}_{uuid.uuid4().hex[:5]}"
         final_email = resolved_email
         if CustomUser.objects.filter(email__iexact=final_email).exists():
             final_email = fallback_email

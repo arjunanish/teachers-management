@@ -638,27 +638,24 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
     def save(self, **kwargs):
         from common.utils import classify_language_department
         from academics.views.utils import (
-            get_hod_department_scope,
+            resolve_college_basket_scope,
             sync_departments_with_admin_semesters,
         )
 
         request = self.context['request']
         user = request.user
 
-        dept, target_depts = get_hod_department_scope(user)
+        is_privileged, dept, target_depts, deny_reason = resolve_college_basket_scope(user, request=request)
 
-        if not dept and user and user.is_authenticated:
-            if hasattr(user, 'headed_departments') and user.headed_departments.exists():
-                dept = user.headed_departments.first()
-            elif hasattr(user, 'department') and user.department:
-                dept = user.department
-            elif getattr(user, 'role', '') != CustomUser.Role.HOD:
-                dept = Department.objects.filter(is_active=True).first()
+        if not dept and is_privileged:
+            dept = Department.objects.filter(is_active=True).first()
             if dept and not target_depts:
                 target_depts = [dept]
 
         if not dept or not target_depts:
-            raise serializers.ValidationError({"department": "Could not identify an authorized department for this user."})
+            raise serializers.ValidationError({
+                "department": deny_reason or "No department has been assigned to your account yet."
+            })
 
         sem_int = parse_semester_number(self.validated_data['semester'])
         # Always derive canonical year_number from semester so Sem 1-2 -> Year 1, Sem 3-4 -> Year 2, Sem 5-6 -> Year 3
@@ -986,7 +983,9 @@ class SubjectAllocationItemSerializer(serializers.Serializer):
             entries = []
             seen_pairs = set()
             if raw_mappings:
+                from academics.models import Course
                 target_dept_ids = set()
+                target_course_pairs = set()
                 for row in raw_mappings:
                     if not isinstance(row, dict):
                         continue
@@ -1005,15 +1004,26 @@ class SubjectAllocationItemSerializer(serializers.Serializer):
                         except (TypeError, ValueError):
                             raise serializers.ValidationError("Invalid target_department_id in department_mappings.")
                         target_dept_ids.add(dept_int)
-                    pair_key = (tid_int, dept_int)
+                    course_raw = row.get('target_course_id')
+                    course_int = None
+                    if course_raw is not None and str(course_raw).strip() != '':
+                        try:
+                            course_int = int(course_raw)
+                        except (TypeError, ValueError):
+                            raise serializers.ValidationError("Invalid target_course_id in department_mappings.")
+                        if not dept_int:
+                            raise serializers.ValidationError("target_department_id is required when specifying target_course_id.")
+                        target_course_pairs.add((course_int, dept_int))
+                    pair_key = (tid_int, dept_int, course_int)
                     if pair_key in seen_pairs:
                         raise serializers.ValidationError(
-                            "Duplicate faculty and target department mapping detected in Sharing allocation."
+                            "Duplicate faculty and target department/stream mapping detected in Sharing allocation."
                         )
                     seen_pairs.add(pair_key)
                     entries.append({
                         "teacher_id": tid_int,
                         "target_department_id": dept_int,
+                        "target_course_id": course_int,
                         "is_primary": True,
                         "source_stream": str(row.get('source_stream') or attrs.get('source_stream') or '').strip().upper(),
                         "route_for_approval": bool(row.get('route_for_approval', attrs.get('route_for_approval', False))),
@@ -1022,6 +1032,10 @@ class SubjectAllocationItemSerializer(serializers.Serializer):
                     valid_dept_count = Department.objects.filter(id__in=target_dept_ids, is_active=True).count()
                     if valid_dept_count != len(target_dept_ids):
                         raise serializers.ValidationError("One or more selected target departments are invalid or inactive.")
+                if target_course_pairs:
+                    for cid, did in target_course_pairs:
+                        if not Course.objects.filter(id=cid, department_id=did, is_active=True).exists():
+                            raise serializers.ValidationError("Selected target stream/course does not belong to the chosen department.")
             else:
                 fallback_ids = raw_teacher_ids or ([single_tid] if single_tid else [])
                 for tid in fallback_ids:
@@ -1138,22 +1152,19 @@ class BulkSubjectAllocationSerializer(serializers.Serializer):
 
         request = self.context.get('request')
         if request and request.user and request.user.is_authenticated:
-            try:
-                from common.utils import get_hod_managed_department_ids
-                allowed_ids = get_hod_managed_department_ids(request.user, raise_exception=False)
+            from academics.views.utils import resolve_college_basket_scope
+            is_privileged, _, target_depts, deny_reason = resolve_college_basket_scope(request.user, request=request)
+            allowed_ids = {d.id for d in target_depts}
+            class_dept_id = getattr(academic_class.course, 'department_id', None) if academic_class.course else None
+            if not is_privileged:
                 if not allowed_ids:
-                    dept = get_active_hod_department(request.user, raise_exception=False)
-                    if dept:
-                        allowed_ids = {dept.id}
-                class_dept_id = getattr(academic_class.course, 'department_id', None) if academic_class.course else None
-                if allowed_ids and class_dept_id and class_dept_id not in allowed_ids:
+                    raise serializers.ValidationError({
+                        "department": deny_reason or "No department has been assigned to your account yet."
+                    })
+                if not class_dept_id or class_dept_id not in allowed_ids:
                     raise serializers.ValidationError({
                         "academic_class_id": "You cannot allocate faculty to a class outside your authorized department."
                     })
-            except serializers.ValidationError:
-                raise
-            except Exception:
-                pass
 
         semester_number = data.get('semester_number')
         if semester_number is not None:

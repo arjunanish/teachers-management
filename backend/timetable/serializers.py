@@ -1,4 +1,12 @@
+from django.db.models import Q
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
+from accounts.models import CustomUser
+from common.utils import (
+    get_admin_enabled_semesters_for_class,
+    get_hod_managed_department_ids,
+    is_semester_enabled_by_admin,
+)
 from timetable.models import Classroom, PeriodDefinition, TimetableSlot
 from timetable.services import TimetableConflictService
 from academics.models import AcademicClass, CourseBasketItem
@@ -347,8 +355,81 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
         period = attrs.get('period') or (self.instance.period if self.instance else None)
         classroom = attrs.get('classroom') if 'classroom' in attrs else (self.instance.classroom if self.instance else None)
 
-        # Link course_basket_item automatically from the selected teacher assignment when omitted
-        if teacher_assignment and not course_basket_item:
+        # Resolve slot semester early so strict role & semester ownership runs before conflict checks
+        eff_sem = None
+        if course_basket_item and getattr(course_basket_item, 'course_basket_id', None):
+            eff_sem = getattr(course_basket_item.course_basket, 'semester_number', None)
+        elif teacher_assignment:
+            if getattr(teacher_assignment, 'course_basket_item', None) and getattr(teacher_assignment.course_basket_item, 'course_basket_id', None):
+                eff_sem = getattr(teacher_assignment.course_basket_item.course_basket, 'semester_number', None)
+            elif getattr(teacher_assignment, 'subject', None) and getattr(teacher_assignment.subject, 'semester_number', None):
+                eff_sem = teacher_assignment.subject.semester_number
+        if eff_sem is None and academic_class:
+            eff_sem = getattr(academic_class, 'active_semester', None)
+
+        request = self.context.get('request') if hasattr(self, 'context') else None
+        user = getattr(request, 'user', None) if request else None
+        if user and getattr(user, 'is_authenticated', False):
+            user_role = getattr(user, 'role', None)
+            if user_role != CustomUser.Role.ADMIN and not getattr(user, 'is_superuser', False):
+                if user_role == CustomUser.Role.HOD and academic_class:
+                    managed_ids = get_hod_managed_department_ids(user, raise_exception=False)
+                    class_dept_id = (
+                        academic_class.course.department_id
+                        if getattr(academic_class, 'course', None)
+                        else None
+                    )
+                    if managed_ids and class_dept_id not in managed_ids:
+                        raise PermissionDenied("Cannot modify timetable slots outside your department.")
+                if self.instance and getattr(self.instance, 'is_locked', False) and user_role == CustomUser.Role.HOD:
+                    raise PermissionDenied("This slot is locked by the Principal Master Timetable.")
+                if eff_sem is not None:
+                    sem_int = int(eff_sem)
+                    if user_role == CustomUser.Role.HOD and sem_int <= 3:
+                        raise PermissionDenied(
+                            "Semesters 1 to 3 are governed by the Principal Master Timetable and are read-only for HODs."
+                        )
+                    if user_role == CustomUser.Role.PRINCIPAL and sem_int > 3:
+                        raise PermissionDenied(
+                            "Principal Master Timetable covers Semesters 1 to 3. Semester 4+ timetables are managed by the Department HOD."
+                        )
+                if user_role == CustomUser.Role.HOD and academic_class:
+                    enabled_sems = get_admin_enabled_semesters_for_class(academic_class, role_key='HOD')
+                    if not enabled_sems:
+                        raise PermissionDenied(
+                            "No active semester is currently enabled by System Admin for this cohort. Timetable editing is closed."
+                        )
+                    if eff_sem is not None and not is_semester_enabled_by_admin(academic_class, eff_sem, role_key='HOD'):
+                        raise PermissionDenied(
+                            f"Semester {eff_sem} is currently disabled by System Admin. Timetable editing is closed."
+                        )
+
+        # Align PeriodDefinition to the target AcademicClass AcademicYear if a period from another batch was sent
+        if period and academic_class and getattr(academic_class, 'academic_year_id', None):
+            if period.academic_year_id != academic_class.academic_year_id:
+                matched_period = PeriodDefinition.objects.filter(
+                    academic_year_id=academic_class.academic_year_id,
+                    day_of_week=period.day_of_week,
+                    period_number=period.period_number,
+                ).first()
+                if not matched_period:
+                    matched_period = PeriodDefinition.objects.create(
+                        academic_year_id=academic_class.academic_year_id,
+                        day_of_week=period.day_of_week,
+                        period_number=period.period_number,
+                        start_time=period.start_time,
+                        end_time=period.end_time,
+                        is_break=period.is_break,
+                        name=period.name,
+                    )
+                period = matched_period
+                attrs['period'] = period
+
+        # Link course_basket_item automatically for BASKET_ELECTIVE; keep NULL on CORE slots for clean model validation
+        if slot_type == TimetableSlot.SlotType.CORE:
+            course_basket_item = None
+            attrs['course_basket_item'] = None
+        elif teacher_assignment and not course_basket_item:
             if getattr(teacher_assignment, 'course_basket_item', None):
                 course_basket_item = teacher_assignment.course_basket_item
                 attrs['course_basket_item'] = course_basket_item
@@ -356,8 +437,9 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
         # Persist resolved subject paper type into course_category when not explicitly overridden
         resolved_category = attrs.get('course_category')
         if not resolved_category or str(resolved_category).upper() == 'CORE':
-            if course_basket_item and getattr(course_basket_item, 'paper_type', None):
-                attrs['course_category'] = course_basket_item.paper_type
+            ref_cbi = course_basket_item or getattr(teacher_assignment, 'course_basket_item', None)
+            if ref_cbi and getattr(ref_cbi, 'paper_type', None):
+                attrs['course_category'] = ref_cbi.paper_type
             elif teacher_assignment and teacher_assignment.subject_id and academic_class:
                 cbi_type = (
                     CourseBasketItem.objects.filter(
@@ -372,7 +454,13 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
                     attrs['course_category'] = cbi_type
 
         if teacher_assignment and academic_class and teacher_assignment.academic_class_id != academic_class.id:
-            if slot_type == TimetableSlot.SlotType.CORE:
+            ta_ac = getattr(teacher_assignment, 'academic_class', None)
+            is_same_batch_programme = bool(
+                ta_ac
+                and getattr(ta_ac, 'course_id', None) == getattr(academic_class, 'course_id', None)
+                and getattr(ta_ac, 'academic_year_id', None) == getattr(academic_class, 'academic_year_id', None)
+            )
+            if slot_type == TimetableSlot.SlotType.CORE and not is_same_batch_programme:
                 class_dept_id = (
                     academic_class.course.department_id
                     if (academic_class and hasattr(academic_class, 'course') and academic_class.course)
@@ -381,19 +469,37 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
                 is_approved_status = getattr(teacher_assignment, 'approval_status', None) in ('APPROVED', 'ACTIVE', '', None)
                 ta_t_dept = getattr(getattr(teacher_assignment, 'teacher', None), 'department', None)
                 ta_cls_dept = (
-                    getattr(getattr(getattr(teacher_assignment, 'academic_class', None), 'course', None), 'department', None)
+                    getattr(getattr(ta_ac, 'course', None), 'department', None)
+                )
+                ta_cbi = getattr(teacher_assignment, 'course_basket_item', None) or course_basket_item
+                ta_pt_up = str(getattr(ta_cbi, 'paper_type', '') or '').upper()
+                is_second_language_item = bool(
+                    ta_pt_up in ('LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE')
+                    or (
+                        getattr(ta_t_dept, 'is_language_department', False)
+                        and 'ENG' not in str(getattr(ta_t_dept, 'code', '') or '').upper()
+                        and 'ENGLISH' not in str(getattr(ta_t_dept, 'name', '') or '').upper()
+                    )
+                    or (
+                        getattr(ta_cls_dept, 'is_language_department', False)
+                        and 'ENG' not in str(getattr(ta_cls_dept, 'code', '') or '').upper()
+                        and 'ENGLISH' not in str(getattr(ta_cls_dept, 'name', '') or '').upper()
+                    )
                 )
                 is_language_common = bool(
-                    getattr(teacher_assignment, 'target_department_id', None) is None
-                    and (
-                        getattr(ta_t_dept, 'is_language_department', False)
-                        or getattr(ta_cls_dept, 'is_language_department', False)
-                        or getattr(getattr(teacher_assignment, 'course_basket_item', None), 'is_common_subject', False)
+                    is_second_language_item
+                    or (
+                        getattr(teacher_assignment, 'target_department_id', None) is None
+                        and (
+                            getattr(ta_t_dept, 'is_language_department', False)
+                            or getattr(ta_cls_dept, 'is_language_department', False)
+                            or getattr(ta_cbi, 'is_common_subject', False)
+                        )
                     )
                 )
                 is_valid_shared_target = (
                     is_approved_status
-                    and getattr(teacher_assignment.academic_class, 'academic_year_id', None) == getattr(academic_class, 'academic_year_id', None)
+                    and getattr(ta_ac, 'academic_year_id', None) == getattr(academic_class, 'academic_year_id', None)
                     and (
                         getattr(teacher_assignment, 'target_department_id', None) == class_dept_id
                         or is_language_common
@@ -404,14 +510,36 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
                         'teacher_assignment': 'Selected teacher assignment does not belong to the chosen academic class.'
                     })
 
-        # Weekly faculty lock validation for Master Timetable (locked Sem 1-3 slots)
+        # Reject slots referencing deactivated or rejected assignments cleanly
+        if teacher_assignment and (not getattr(teacher_assignment, 'is_active', True) or getattr(teacher_assignment, 'approval_status', '') == 'REJECTED'):
+            raise serializers.ValidationError({
+                'teacher_assignment': 'Selected faculty allocation is inactive or superseded. Refresh and pick the active faculty.'
+            })
+
+        # Weekly faculty lock validation for active approved Master Timetable slots (Sem 1-3)
         if teacher_assignment and academic_class and teacher_assignment.subject_id:
-            locked_q = TimetableSlot.objects.filter(
-                academic_class=academic_class,
-                is_active=True,
-                is_locked=True,
-                teacher_assignment__subject_id=teacher_assignment.subject_id,
-            ).exclude(teacher_assignment__teacher_id=teacher_assignment.teacher_id)
+            locked_q = (
+                TimetableSlot.objects.filter(
+                    academic_class=academic_class,
+                    is_active=True,
+                    is_locked=True,
+                    teacher_assignment__is_active=True,
+                    teacher_assignment__subject_id=teacher_assignment.subject_id,
+                )
+                .filter(
+                    Q(teacher_assignment__approval_status__in=['APPROVED', 'ACTIVE'])
+                    | Q(teacher_assignment__approval_status__isnull=True)
+                    | Q(teacher_assignment__approval_status='')
+                )
+                .exclude(teacher_assignment__teacher_id=teacher_assignment.teacher_id)
+            )
+            if eff_sem is not None:
+                sem_int = int(eff_sem)
+                locked_q = locked_q.filter(
+                    Q(course_basket_item__course_basket__semester_number=sem_int)
+                    | Q(teacher_assignment__course_basket_item__course_basket__semester_number=sem_int)
+                    | Q(teacher_assignment__subject__semester_number=sem_int)
+                )
             if getattr(teacher_assignment, 'target_department_id', None):
                 locked_q = locked_q.filter(
                     teacher_assignment__target_department_id=teacher_assignment.target_department_id
@@ -420,6 +548,12 @@ class TimetableSlotWriteSerializer(serializers.ModelSerializer):
                 locked_q = locked_q.none()
             if self.instance:
                 locked_q = locked_q.exclude(pk=self.instance.pk)
+            if replace_existing and period and academic_class:
+                locked_q = locked_q.exclude(
+                    academic_class=academic_class,
+                    period__day_of_week=period.day_of_week,
+                    period__period_number=period.period_number,
+                )
             locked_conflict = locked_q.select_related('teacher_assignment__teacher__user').first()
             if locked_conflict:
                 locked_user = locked_conflict.teacher_assignment.teacher.user

@@ -18,7 +18,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied, ValidationError, NotFound
 
 from accounts.models import CustomUser
-from academics.models import AcademicClass, AcademicYear, CourseBasketItem
+from academics.models import AcademicClass, AcademicYear, Course, CourseBasketItem
 from attendance.models import AttendanceRecord, AttendanceSession
 from common.utils import get_admin_enabled_semesters_for_class
 from faculty.models import (
@@ -31,7 +31,7 @@ from grading.fyugp import compute_semester_summary, compute_subject_result_row
 from grading.internals import compute_subject_internal_breakdown
 from grading.models import Assessment, FYUGPMarkRecord
 from notifications.models import Notification
-from timetable.models import TimetableSlot
+from timetable.models import PeriodDefinition, TimetableSlot
 
 from ..models import (
     HistoricalSemesterMark,
@@ -256,6 +256,204 @@ def _get_enrolled_subjects_for_semester(student, enrollment, academic_class, sem
             "paper_type": cbi.paper_type if cbi else "CORE",
         })
     return items
+
+
+def _resolve_student_timetable_slots(student, enrollment, academic_class, semester_num, enrolled_items=None):
+    """
+    Resolves active approved TimetableSlot records and PeriodDefinition metadata for a
+    student and semester, supporting direct class slots, cross-AY period definitions,
+    shared/language slots, and student-registered electives without omitting HOD slots.
+    """
+    if enrolled_items is None:
+        enrolled_items = _get_enrolled_subjects_for_semester(student, enrollment, academic_class, semester_num)
+
+    enrolled_sub_ids = {item['subject'].id for item in enrolled_items if item.get('subject')}
+    enrolled_cbi_ids = {item['basket_item'].id for item in enrolled_items if item.get('basket_item')}
+
+    target_ac = academic_class
+    target_yr = (
+        max(1, min(4, (int(semester_num) - 1) // 2 + 1))
+        if (semester_num and str(semester_num).isdigit())
+        else None
+    )
+
+    if not target_ac:
+        course_obj = getattr(student, 'course', None)
+        if not course_obj and getattr(student, 'department_id', None):
+            course_obj = Course.objects.filter(department_id=student.department_id, is_active=True).order_by('id').first()
+        if course_obj:
+            cls_qs = AcademicClass.objects.filter(
+                course=course_obj,
+                is_active=True,
+                academic_year__is_archived=False,
+            ).select_related('academic_year', 'course__department')
+            if target_yr:
+                target_ac = cls_qs.filter(year_number=target_yr).order_by('-academic_year__is_current', '-academic_year__start_date', 'id').first()
+            if not target_ac:
+                target_ac = cls_qs.order_by('-academic_year__is_current', '-academic_year__start_date', 'id').first()
+    elif target_yr and target_ac.year_number != target_yr and target_ac.course_id and target_ac.academic_year_id:
+        sem_ac = (
+            AcademicClass.objects.filter(
+                course_id=target_ac.course_id,
+                academic_year_id=target_ac.academic_year_id,
+                year_number=target_yr,
+                is_active=True,
+            )
+            .select_related('academic_year', 'course__department')
+            .first()
+        )
+        if sem_ac:
+            target_ac = sem_ac
+
+    if not target_ac:
+        return None, [], {}
+
+    slot_filter = Q(academic_class=target_ac) | Q(teacher_assignment__academic_class=target_ac)
+    if enrolled_cbi_ids:
+        slot_filter |= Q(course_basket_item_id__in=enrolled_cbi_ids) | Q(
+            teacher_assignment__course_basket_item_id__in=enrolled_cbi_ids
+        )
+    if enrolled_sub_ids and target_ac.academic_year_id:
+        slot_filter |= Q(
+            teacher_assignment__subject_id__in=enrolled_sub_ids,
+            academic_class__academic_year_id=target_ac.academic_year_id,
+        )
+
+    class_dept_id = getattr(target_ac.course, 'department_id', None) if getattr(target_ac, 'course', None) else None
+    if class_dept_id and target_ac.academic_year_id:
+        slot_filter |= Q(
+            teacher_assignment__is_active=True,
+            teacher_assignment__target_department_id=class_dept_id,
+            teacher_assignment__academic_class__academic_year_id=target_ac.academic_year_id,
+            teacher_assignment__academic_class__year_number=target_ac.year_number,
+        )
+        slot_filter |= Q(
+            teacher_assignment__is_active=True,
+            teacher_assignment__target_department__isnull=True,
+            teacher_assignment__is_sharing=True,
+            teacher_assignment__course_basket_item__is_common_subject=True,
+            teacher_assignment__academic_class__academic_year_id=target_ac.academic_year_id,
+            teacher_assignment__academic_class__year_number=target_ac.year_number,
+        )
+
+    slots_qs = (
+        TimetableSlot.objects.filter(
+            slot_filter,
+            is_active=True,
+            period__isnull=False,
+            period__is_break=False,
+        )
+        .filter(
+            Q(teacher_assignment__approval_status__in=['APPROVED', 'ACTIVE'])
+            | Q(teacher_assignment__approval_status__isnull=True)
+            | Q(teacher_assignment__approval_status='')
+            | Q(teacher_assignment__isnull=True)
+        )
+    )
+
+    if semester_num is not None and str(semester_num).isdigit():
+        sem_int = int(semester_num)
+        sem_filter = (
+            Q(course_basket_item__course_basket__semester_number=sem_int)
+            | Q(teacher_assignment__course_basket_item__course_basket__semester_number=sem_int)
+            | Q(teacher_assignment__subject__semester_number=sem_int)
+            | Q(
+                course_basket_item__isnull=True,
+                teacher_assignment__course_basket_item__isnull=True,
+                teacher_assignment__subject__semester_number__isnull=True,
+            )
+        )
+        if sem_int in (1, 2) and getattr(target_ac, 'year_number', None) == 1:
+            sem_filter |= (
+                Q(academic_class__year_number=1)
+                & (
+                    Q(course_category__in=['LANGUAGE', 'SECOND LANGUAGE', 'SECOND_LANG'])
+                    | Q(course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE'])
+                    | Q(teacher_assignment__course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE'])
+                )
+            )
+        if enrolled_sub_ids:
+            sem_filter |= Q(teacher_assignment__subject_id__in=enrolled_sub_ids)
+        slots_qs = slots_qs.filter(sem_filter)
+
+    slots_qs = slots_qs.select_related(
+        'period',
+        'classroom',
+        'teacher_assignment__subject',
+        'teacher_assignment__teacher__user',
+        'teacher_assignment__course_basket_item__course_basket',
+        'substitute_teacher__user',
+        'course_basket_item__course_basket',
+    ).distinct()
+
+    # Keep highest-priority slot per (period_number, day_of_week)
+    best_by_key = {}
+    target_course_id = getattr(target_ac, 'course_id', None)
+    sem_int_cmp = int(semester_num) if (semester_num is not None and str(semester_num).isdigit()) else None
+    for sl in slots_qs:
+        ta = sl.teacher_assignment
+        sub_obj = ta.subject if ta else None
+        sl_cbi = sl.course_basket_item or (ta.course_basket_item if ta else None)
+        sl_pt_up = str(getattr(sl, 'course_category', '') or getattr(sl_cbi, 'paper_type', '') or '').upper()
+        is_second_lang_slot = sl_pt_up in ('LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE')
+        ta_tgt_dept_id = getattr(ta, 'target_department_id', None) if ta else None
+        ta_tgt_course_id = getattr(ta, 'target_course_id', None) if ta else None
+        if sl.academic_class_id != target_ac.id or not is_second_lang_slot:
+            if ta_tgt_dept_id and class_dept_id and ta_tgt_dept_id != class_dept_id:
+                continue
+            if ta_tgt_course_id and target_course_id and ta_tgt_course_id != target_course_id:
+                continue
+        if (
+            sl.slot_type == TimetableSlot.SlotType.BASKET_ELECTIVE
+            and enrolled_sub_ids
+            and sub_obj
+            and sub_obj.id not in enrolled_sub_ids
+        ):
+            continue
+
+        d_code = str(sl.period.day_of_week or '').strip().upper()[:3]
+        p_num = sl.period.period_number
+        sl_sem = (
+            (sl.course_basket_item.course_basket.semester_number if sl.course_basket_item and sl.course_basket_item.course_basket_id else None)
+            or (ta.course_basket_item.course_basket.semester_number if ta and ta.course_basket_item and ta.course_basket_item.course_basket_id else None)
+            or (getattr(sub_obj, 'semester_number', None) if sub_obj else None)
+        )
+        is_registered = bool(
+            (sub_obj and sub_obj.id in enrolled_sub_ids)
+            or (sl.course_basket_item_id and sl.course_basket_item_id in enrolled_cbi_ids)
+        )
+        rank = (
+            1 if (sem_int_cmp is not None and sl_sem == sem_int_cmp) else 0,
+            1 if is_registered else 0,
+            1 if sl.academic_class_id == target_ac.id else 0,
+            1 if sl.period.academic_year_id == target_ac.academic_year_id else 0,
+            sl.id,
+        )
+        key = (p_num, d_code)
+        prev = best_by_key.get(key)
+        if prev is None or rank > prev[0]:
+            best_by_key[key] = (rank, sl)
+
+    selected_slots = [pair[1] for pair in best_by_key.values()]
+
+    period_defs = []
+    if target_ac.academic_year_id:
+        period_defs = list(
+            PeriodDefinition.objects.filter(
+                academic_year_id=target_ac.academic_year_id,
+                day_of_week__in=['MON', 'TUE', 'WED', 'THU', 'FRI'],
+                is_break=False,
+            ).order_by('period_number', 'day_of_week')
+        )
+
+    period_meta_by_num = {}
+    for pd in period_defs:
+        period_meta_by_num.setdefault(pd.period_number, pd)
+    for sl in selected_slots:
+        if sl.period and sl.period.period_number not in period_meta_by_num:
+            period_meta_by_num[sl.period.period_number] = sl.period
+
+    return target_ac, selected_slots, period_meta_by_num
 
 
 class ParentLinkedChildrenView(APIView):
@@ -500,50 +698,34 @@ class ParentDashboardView(APIView):
         # Today's timetable slots for student's class & semester
         today_day_code = DAY_CODES[today.weekday()]
         today_timetable = []
-        if academic_class:
-            slots_qs = (
-                TimetableSlot.objects.filter(
-                    academic_class=academic_class,
-                    is_active=True,
-                    period__day_of_week=today_day_code,
-                    period__is_break=False,
-                )
-                .filter(
-                    Q(course_basket_item__course_basket__semester_number=current_sem)
-                    | Q(teacher_assignment__course_basket_item__course_basket__semester_number=current_sem)
-                    | Q(teacher_assignment__subject__semester_number=current_sem)
-                )
-                .select_related(
-                    'period',
-                    'classroom',
-                    'teacher_assignment__subject',
-                    'teacher_assignment__teacher__user',
-                    'substitute_teacher__user',
-                )
-                .order_by('period__period_number')
+        _, resolved_slots, _ = _resolve_student_timetable_slots(
+            student, enrollment, academic_class, current_sem, enrolled_items=enrolled_items
+        )
+        today_slots = [
+            sl for sl in resolved_slots
+            if sl.period and str(sl.period.day_of_week or '').strip().upper()[:3] == today_day_code
+        ]
+        today_slots.sort(key=lambda s: s.period.period_number)
+        for sl in today_slots:
+            ta = sl.teacher_assignment
+            sub = ta.subject if ta else None
+            t_user = (
+                sl.substitute_teacher.user
+                if (sl.substitute_teacher and sl.substitute_teacher.user)
+                else (ta.teacher.user if (ta and ta.teacher and ta.teacher.user) else None)
             )
-            for sl in slots_qs:
-                ta = sl.teacher_assignment
-                sub = ta.subject if ta else None
-                if sl.slot_type == TimetableSlot.SlotType.BASKET_ELECTIVE and enrolled_sub_ids and sub and sub.id not in enrolled_sub_ids:
-                    continue
-                t_user = (
-                    sl.substitute_teacher.user
-                    if (sl.substitute_teacher and sl.substitute_teacher.user)
-                    else (ta.teacher.user if (ta and ta.teacher and ta.teacher.user) else None)
-                )
-                faculty_name = (t_user.get_full_name() or t_user.username) if t_user else "Faculty Assigned"
-                st_str = sl.period.start_time.strftime('%H:%M') if sl.period.start_time else ''
-                en_str = sl.period.end_time.strftime('%H:%M') if sl.period.end_time else ''
-                time_range = f"{st_str}–{en_str}" if (st_str and en_str) else f"Period {sl.period.period_number}"
-                today_timetable.append({
-                    "slot_id": sl.id,
-                    "time": time_range,
-                    "subject": sub.name if sub else "Subject",
-                    "subject_code": sub.code if sub else "",
-                    "faculty": faculty_name,
-                    "room": sl.classroom.room_number if sl.classroom else "—",
-                })
+            faculty_name = (t_user.get_full_name() or t_user.username) if t_user else "Faculty Assigned"
+            st_str = sl.period.start_time.strftime('%H:%M') if sl.period.start_time else ''
+            en_str = sl.period.end_time.strftime('%H:%M') if sl.period.end_time else ''
+            time_range = f"{st_str}–{en_str}" if (st_str and en_str) else f"Period {sl.period.period_number}"
+            today_timetable.append({
+                "slot_id": sl.id,
+                "time": time_range,
+                "subject": sub.name if sub else "Subject",
+                "subject_code": sub.code if sub else "",
+                "faculty": faculty_name,
+                "room": sl.classroom.room_number if sl.classroom else "—",
+            })
 
         full_name = (s_user.get_full_name() or s_user.username) if s_user else student.admission_number
         first_name = (s_user.first_name if s_user and s_user.first_name else full_name.split(' ')[0])

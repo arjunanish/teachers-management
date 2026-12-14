@@ -30,7 +30,19 @@ const DAYS_OF_WEEK = [
   { code: 'FRI', label: 'Friday' },
 ];
 
+const MASTER_TT_SELECTION_KEY = 'principal_master_tt_selection';
+
+const readSavedSelection = () => {
+  try {
+    const raw = localStorage.getItem(MASTER_TT_SELECTION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+};
+
 export default function PrincipalTimetable() {
+  const initialSaved = readSavedSelection();
   const [departments, setDepartments] = useState([]);
   const [academicYears, setAcademicYears] = useState([]);
   const [cohorts, setCohorts] = useState([]);
@@ -40,10 +52,10 @@ export default function PrincipalTimetable() {
   const [lockedSubjectTeachers, setLockedSubjectTeachers] = useState({});
   const [slots, setSlots] = useState([]);
 
-  const [selectedDeptId, setSelectedDeptId] = useState('ALL');
-  const [selectedBatchId, setSelectedBatchId] = useState('ALL');
-  const [selectedClassId, setSelectedClassId] = useState('');
-  const [selectedSemester, setSelectedSemester] = useState('');
+  const [selectedDeptId, setSelectedDeptId] = useState(initialSaved?.deptId || 'ALL');
+  const [selectedBatchId, setSelectedBatchId] = useState(initialSaved?.batchId || 'ALL');
+  const [selectedClassId, setSelectedClassId] = useState(initialSaved?.classId || '');
+  const [selectedSemester, setSelectedSemester] = useState(initialSaved?.semester || '');
 
   const [loading, setLoading] = useState(true);
   const [slotsLoading, setSlotsLoading] = useState(false);
@@ -108,16 +120,45 @@ export default function PrincipalTimetable() {
       setAllocatedSubjects(configData?.allocated_subjects || []);
       setLockedSubjectTeachers(configData?.locked_subject_teachers || {});
 
-      if (!classId && cohortList.length > 0) {
-        const defaultCohort = configData?.selected_class?.id
-          ? cohortList.find((c) => String(c.id) === String(configData.selected_class.id)) || cohortList[0]
-          : cohortList[0];
-        setSelectedClassId(String(defaultCohort.id));
-        const defaultSem =
-          configData?.selected_semester ||
-          (Array.isArray(defaultCohort.semesters) && defaultCohort.semesters[0]) ||
-          '';
-        setSelectedSemester(defaultSem ? String(defaultSem) : '');
+      if (cohortList.length > 0) {
+        const saved = readSavedSelection();
+        const validDept =
+          saved?.deptId && (saved.deptId === 'ALL' || deptList.some((d) => String(d.id) === String(saved.deptId)))
+            ? String(saved.deptId)
+            : selectedDeptId;
+        const validBatch =
+          saved?.batchId && (saved.batchId === 'ALL' || batchList.some((b) => String(b.id) === String(saved.batchId)))
+            ? String(saved.batchId)
+            : selectedBatchId;
+
+        if (validDept !== selectedDeptId) setSelectedDeptId(validDept);
+        if (validBatch !== selectedBatchId) setSelectedBatchId(validBatch);
+
+        const targetClassId = classId || saved?.classId || selectedClassId;
+        const matchedCohort = targetClassId
+          ? cohortList.find((c) => String(c.id) === String(targetClassId))
+          : null;
+        const fallbackCohort =
+          cohortList.find(
+            (c) =>
+              (validDept === 'ALL' || String(c.department_id) === String(validDept)) &&
+              (validBatch === 'ALL' || String(c.academic_year_id) === String(validBatch))
+          ) ||
+          (configData?.selected_class?.id
+            ? cohortList.find((c) => String(c.id) === String(configData.selected_class.id))
+            : null) ||
+          cohortList[0];
+
+        const activeCls = matchedCohort || fallbackCohort;
+        if (activeCls) {
+          setSelectedClassId(String(activeCls.id));
+          const semPool = Array.isArray(activeCls.semesters) ? activeCls.semesters.map(String) : [];
+          const candidateSem = semester || saved?.semester || selectedSemester || configData?.selected_semester || '';
+          const resolvedSem = semPool.includes(String(candidateSem))
+            ? String(candidateSem)
+            : (semPool[0] || '');
+          setSelectedSemester(resolvedSem);
+        }
       }
     } catch (err) {
       setError(err?.response?.data?.detail || 'Failed to load Master Timetable configuration.');
@@ -263,9 +304,22 @@ export default function PrincipalTimetable() {
 
   useEffect(() => {
     if (selectedClassId && selectedSemester) {
+      try {
+        localStorage.setItem(
+          MASTER_TT_SELECTION_KEY,
+          JSON.stringify({
+            deptId: selectedDeptId,
+            batchId: selectedBatchId,
+            classId: selectedClassId,
+            semester: selectedSemester,
+          })
+        );
+      } catch {
+        // Ignore storage errors cleanly
+      }
       loadSlotsAndConfig(selectedClassId, selectedSemester);
     }
-  }, [selectedClassId, selectedSemester]);
+  }, [selectedDeptId, selectedBatchId, selectedClassId, selectedSemester]);
 
   const handleOpenCreateSlot = (dayCode, periodObj) => {
     setEditingSlot(null);
@@ -384,27 +438,40 @@ export default function PrincipalTimetable() {
       let allowReplace = Boolean(resData?.can_replace);
       if (Array.isArray(resData?.conflicts) && resData.conflicts.length > 0) {
         resData.conflicts.forEach((c) => {
-          if (c?.message) parsed.push(c.message);
+          if (typeof c === 'string') {
+            parsed.push({ message: c });
+          } else if (c && typeof c === 'object') {
+            parsed.push({
+              type: c.type ? String(c.type) : '',
+              message: c.message ? String(c.message) : 'Schedule conflict detected.',
+              allocation: c.allocation && typeof c.allocation === 'object' ? c.allocation : null,
+              affected_students_count:
+                c.affected_students_count !== undefined ? Number(c.affected_students_count) : null,
+              affected_students: Array.isArray(c.affected_students) ? c.affected_students : [],
+            });
+          }
           if (c?.can_replace) allowReplace = true;
         });
       } else if (resData?.detail) {
-        parsed.push(resData.detail);
+        parsed.push({ message: String(resData.detail) });
       } else if (resData?.teacher_assignment) {
-        parsed.push(
-          Array.isArray(resData.teacher_assignment)
+        parsed.push({
+          message: Array.isArray(resData.teacher_assignment)
             ? resData.teacher_assignment.join(', ')
-            : String(resData.teacher_assignment)
-        );
+            : String(resData.teacher_assignment),
+        });
       } else if (resData?.non_field_errors) {
-        parsed.push(...resData.non_field_errors);
+        resData.non_field_errors.forEach((m) => parsed.push({ message: String(m) }));
       } else if (resData && typeof resData === 'object') {
         Object.entries(resData).forEach(([k, v]) => {
           if (k === 'conflicts' || k === 'can_replace') return;
-          parsed.push(`${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}`);
+          parsed.push({ message: `${k}: ${Array.isArray(v) ? v.join(', ') : String(v)}` });
         });
       }
       setCanReplaceConflict(allowReplace);
-      setConflictErrors(parsed.length > 0 ? parsed : ['Unable to save Master Timetable slot.']);
+      setConflictErrors(
+        parsed.length > 0 ? parsed : [{ message: 'Unable to save Master Timetable slot.' }]
+      );
     } finally {
       setFormSubmitting(false);
     }
@@ -910,13 +977,103 @@ export default function PrincipalTimetable() {
 
             <div className="p-5 space-y-4">
               {conflictErrors.length > 0 && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs space-y-1">
-                  {conflictErrors.map((msg, idx) => (
-                    <div key={idx} className="flex items-start gap-2">
-                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                      <span>{msg}</span>
-                    </div>
-                  ))}
+                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs space-y-2.5 max-h-60 overflow-y-auto">
+                  {conflictErrors.map((errItem, idx) => {
+                    const msgText = typeof errItem === 'string' ? errItem : errItem?.message;
+                    const alloc = typeof errItem === 'object' ? errItem?.allocation : null;
+                    const affectedStudents =
+                      typeof errItem === 'object' && Array.isArray(errItem?.affected_students)
+                        ? errItem.affected_students
+                        : [];
+                    const affectedCount =
+                      typeof errItem === 'object' && errItem?.affected_students_count != null
+                        ? Number(errItem.affected_students_count)
+                        : affectedStudents.length;
+                    const hasAllocDetails = Boolean(
+                      alloc &&
+                        (alloc.class_name ||
+                          alloc.department_name ||
+                          alloc.day_label ||
+                          alloc.subject_code ||
+                          alloc.classroom)
+                    );
+
+                    return (
+                      <div
+                        key={idx}
+                        className={idx > 0 ? 'pt-2 border-t border-rose-200/80 space-y-1.5' : 'space-y-1.5'}
+                      >
+                        <div className="flex items-start gap-2 font-semibold text-rose-800">
+                          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                          <span>{msgText}</span>
+                        </div>
+
+                        {hasAllocDetails && (
+                          <div className="ml-6 p-2.5 rounded-lg bg-white/85 border border-rose-200/80 space-y-1 text-[11px] text-slate-700">
+                            <p className="font-bold text-rose-900 uppercase tracking-wide text-[10px]">
+                              Where Conflicting Slot Is Allocated
+                            </p>
+                            {(alloc.day_label || alloc.period_number || alloc.time_range) && (
+                              <p>
+                                <span className="font-semibold text-slate-600">Schedule:</span>{' '}
+                                <span className="font-semibold text-slate-900">
+                                  {alloc.day_label || alloc.day_code || ''}
+                                  {alloc.period_number ? ` · Period ${alloc.period_number}` : ''}
+                                  {alloc.time_range ? ` (${alloc.time_range})` : ''}
+                                </span>
+                              </p>
+                            )}
+                            {(alloc.class_name || alloc.department_name || alloc.batch_name) && (
+                              <p>
+                                <span className="font-semibold text-slate-600">Allocated Class / Dept:</span>{' '}
+                                <span className="font-semibold text-slate-900">
+                                  {alloc.class_name || 'N/A'}
+                                  {alloc.department_name ? ` · ${alloc.department_name}` : ''}
+                                  {alloc.semester ? ` · Sem ${alloc.semester}` : ''}
+                                </span>
+                              </p>
+                            )}
+                            {(alloc.subject_code || alloc.subject_name) && (
+                              <p>
+                                <span className="font-semibold text-slate-600">Conflicting Course:</span>{' '}
+                                <span className="font-mono font-bold text-rose-800">
+                                  {alloc.subject_code}
+                                </span>
+                                {alloc.subject_name ? ` — ${alloc.subject_name}` : ''}
+                                {alloc.subject_category ? ` (${alloc.subject_category})` : ''}
+                              </p>
+                            )}
+                            {alloc.classroom && (
+                              <p>
+                                <span className="font-semibold text-slate-600">Classroom:</span>{' '}
+                                <span className="font-semibold text-slate-900">{alloc.classroom}</span>
+                              </p>
+                            )}
+                            {affectedStudents.length > 0 && (
+                              <p className="pt-0.5">
+                                <span className="font-semibold text-slate-600">
+                                  Affected Student{affectedCount === 1 ? '' : 's'} ({affectedCount}):
+                                </span>{' '}
+                                <span className="font-semibold text-slate-900">
+                                  {affectedStudents
+                                    .slice(0, 5)
+                                    .map((st) =>
+                                      st.name
+                                        ? `${st.name}${st.admission_number ? ` (${st.admission_number})` : ''}`
+                                        : st.admission_number
+                                    )
+                                    .join(', ')}
+                                  {affectedStudents.length > 5
+                                    ? ` +${affectedStudents.length - 5} more`
+                                    : ''}
+                                </span>
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 

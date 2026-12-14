@@ -286,18 +286,22 @@ export default function TeacherLayout() {
   const navItems = [
     { name: 'Dashboard', path: '/teacher/dashboard', icon: LayoutDashboard },
     { name: 'Attendance', path: '/teacher/attendance', icon: CheckSquare },
-    { name: 'Late & Movement', path: '/teacher/late-movement', icon: Clock },
-    { name: 'Class Log Book', path: '/teacher/log-book', icon: FileText },
     {
       name: 'Students',
       path: '/teacher/students',
       icon: Users,
       badge: meta.isClassTeacher && meta.totalStudents > 0 ? meta.totalStudents : null,
     },
-    { name: 'Progress Report', path: '/teacher/progress-report', icon: TrendingUp },
-  
     { name: 'Timetable', path: '/teacher/timetable', icon: Calendar },
-    { name: 'Substitutions', path: '/teacher/substitutions', icon: Repeat },
+     { name: 'Substitutions', path: '/teacher/substitutions', icon: Repeat },
+    { name: 'Progress Report', path: '/teacher/progress-report', icon: TrendingUp },
+    { name: 'Late & Movement', path: '/teacher/late-movement', icon: Clock },
+    { name: 'Class Log Book', path: '/teacher/log-book', icon: FileText },
+    
+    
+  
+   
+   
     {
       name: 'Pending Approvals',
       path: '/teacher/approvals',
@@ -308,8 +312,9 @@ export default function TeacherLayout() {
     { name: 'Notices', path: '/teacher/notices', icon: Megaphone },
     { name: 'Messages', path: '/teacher/parent-messages', icon: MessageSquare },
     { name: 'Profile', path: '/teacher/profile', icon: User },
-    { name: 'Settings', path: '/teacher/settings', icon: Settings },
     { name: 'Fine', path: '/teacher/fine', icon: Receipt },
+    { name: 'Settings', path: '/teacher/settings', icon: Settings },
+  
   ];
 
   const avatarUrl = user?.avatar || user?.avatar_url || user?.profile_picture || null;

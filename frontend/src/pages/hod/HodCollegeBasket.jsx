@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   ShoppingBag,
   Plus,
+  Pencil,
   Trash2,
   CheckCircle2,
   AlertCircle,
@@ -15,10 +16,19 @@ import {
 } from 'lucide-react';
 import { hodService, manualCreateSubject } from '../../api/hodService';
 import { useHodStream } from '../../context/HodStreamContext';
+import DepartmentPendingNotice from '../../components/hod/DepartmentPendingNotice';
 
 export default function HodCollegeBasket() {
   const navigate = useNavigate();
-  const { isEnglishDept, activeCourse, activeStream, streamLabel } = useHodStream();
+  const {
+    isEnglishDept,
+    activeCourse,
+    activeStream,
+    streamLabel,
+    hasAssignedDepartment,
+    deptAssignmentChecked,
+    isPrincipalScope,
+  } = useHodStream();
 
   const [baskets, setBaskets] = useState([]);
   const [adminEnabledBatches, setAdminEnabledBatches] = useState([]);
@@ -26,6 +36,7 @@ export default function HodCollegeBasket() {
   const [actionLoading, setActionLoading] = useState(false);
   const [deletingItemId, setDeletingItemId] = useState(null);
   const [feedback, setFeedback] = useState(null);
+  const [deptPendingReason, setDeptPendingReason] = useState('');
 
   // Synchronous double-submit lock & subject row input refs
   const submitLockRef = useRef(false);
@@ -42,6 +53,14 @@ export default function HodCollegeBasket() {
 
   // Modal State
   const [showBasketModal, setShowBasketModal] = useState(false);
+  const [editingSubject, setEditingSubject] = useState(null);
+  const [editFormData, setEditFormData] = useState({
+    item_id: null,
+    code: '',
+    name: '',
+    credits: 4,
+  });
+  const [editError, setEditError] = useState('');
 
   // Master Form State
   const [basketFormData, setBasketFormData] = useState({
@@ -60,6 +79,17 @@ export default function HodCollegeBasket() {
 
   // Load Master Catalog + Admin-Enabled Batches/Semesters
   const loadMasterCatalog = async () => {
+    if (deptAssignmentChecked && !hasAssignedDepartment && !isPrincipalScope) {
+      setBaskets([]);
+      setAdminEnabledBatches([]);
+      setActiveBasketId(null);
+      setDeptPendingReason(
+        'Your HOD account has been approved by the Principal, but no department has been assigned yet. Wait for the Principal to assign your department.'
+      );
+      setLoading(false);
+      return;
+    }
+
     if (!navigator.onLine) {
       showToast('error', 'No internet connection. Please check your network and retry.');
       setLoading(false);
@@ -68,6 +98,7 @@ export default function HodCollegeBasket() {
 
     try {
       setLoading(true);
+      setDeptPendingReason('');
       setBaskets([]);
       setActiveBasketId(null);
       const streamParams = {
@@ -91,10 +122,19 @@ export default function HodCollegeBasket() {
         setActiveBasketId(basketList[0].id);
       }
     } catch (err) {
-      showToast(
-        'error',
-        err.response?.data?.detail || 'Failed to load college basket catalogue.'
-      );
+      if (err.response?.status === 403) {
+        setDeptPendingReason(
+          err.response?.data?.detail ||
+            'No department has been assigned to your account yet. Wait for the Principal to assign your department.'
+        );
+        setBaskets([]);
+        setAdminEnabledBatches([]);
+      } else {
+        showToast(
+          'error',
+          err.response?.data?.detail || 'Failed to load college basket catalogue.'
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -102,7 +142,7 @@ export default function HodCollegeBasket() {
 
   useEffect(() => {
     loadMasterCatalog();
-  }, [activeStream, activeCourse?.id]);
+  }, [activeStream, activeCourse?.id, hasAssignedDepartment, deptAssignmentChecked]);
 
   // Batches strictly allowed by System Admin (no hardcoded or stale fallback)
   const availableBatches = useMemo(() => {
@@ -406,6 +446,87 @@ export default function HodCollegeBasket() {
     );
   };
 
+  // Open Edit Subject Modal
+  const handleOpenEditModal = (sub) => {
+    if (!sub?.item_id) return;
+    setEditingSubject(sub);
+    setEditFormData({
+      item_id: sub.item_id,
+      code: String(sub.code || '').toUpperCase(),
+      name: String(sub.name || ''),
+      credits: Number(sub.credits) || 4,
+    });
+    setEditError('');
+  };
+
+  // Save Edited Subject
+  const handleSaveEditedSubject = async (e) => {
+    e.preventDefault();
+    if (!editingSubject?.item_id || submitLockRef.current || actionLoading) return;
+
+    const cleanCode = String(editFormData.code || '').trim().toUpperCase();
+    const cleanName = String(editFormData.name || '').trim();
+    const numericCredits = Number(editFormData.credits);
+
+    if (!cleanCode) {
+      setEditError('Subject Code is required.');
+      return;
+    }
+    if (cleanCode.length > 20) {
+      setEditError('Subject Code cannot exceed 20 characters.');
+      return;
+    }
+    if (!cleanName) {
+      setEditError('Subject Title is required.');
+      return;
+    }
+    if (!Number.isInteger(numericCredits) || numericCredits < 1 || numericCredits > 8) {
+      setEditError('Credits must be a whole number between 1 and 8.');
+      return;
+    }
+
+    const poolSubjects = Array.isArray(currentBasket?.subjects) ? currentBasket.subjects : [];
+    const duplicateInPool = poolSubjects.some(
+      (s) =>
+        String(s.item_id) !== String(editingSubject.item_id) &&
+        String(s.code || '').trim().toUpperCase() === cleanCode
+    );
+    if (duplicateInPool) {
+      setEditError(`Subject code ${cleanCode} already exists in this semester pool.`);
+      return;
+    }
+
+    submitLockRef.current = true;
+    setActionLoading(true);
+    setEditError('');
+    try {
+      const res = await hodService.updateCollegeCatalogueItem(editingSubject.item_id, {
+        code: cleanCode,
+        name: cleanName,
+        credits: numericCredits,
+      });
+      setEditingSubject(null);
+      showToast('success', res?.detail || `Subject ${cleanCode} updated across College & Department baskets.`);
+      window.dispatchEvent(new CustomEvent('basket-catalogue-changed'));
+      await loadMasterCatalog();
+    } catch (err) {
+      const resData = err?.response?.data;
+      const errMsg =
+        resData?.code ||
+        resData?.name ||
+        resData?.credits ||
+        resData?.detail ||
+        resData?.error ||
+        err?.message ||
+        'Failed to update subject.';
+      setEditError(Array.isArray(errMsg) ? String(errMsg[0]) : String(errMsg));
+      showToast('error', Array.isArray(errMsg) ? String(errMsg[0]) : String(errMsg));
+    } finally {
+      submitLockRef.current = false;
+      setActionLoading(false);
+    }
+  };
+
   // Delete Individual Subject
   const handleDeleteSubject = async (itemId, code) => {
     if (!itemId || submitLockRef.current || actionLoading || deletingItemId === itemId) return;
@@ -459,6 +580,15 @@ export default function HodCollegeBasket() {
   };
 
   const modalAllowedSemesters = getAllowedSemestersForBatch(basketFormData.admission_batch);
+
+  if (deptPendingReason || (deptAssignmentChecked && !hasAssignedDepartment && !isPrincipalScope)) {
+    return (
+      <DepartmentPendingNotice
+        moduleName="College Course Basket"
+        message={deptPendingReason || undefined}
+      />
+    );
+  }
 
   return (
     <div className="w-full max-w-[1600px] mx-auto space-y-4 sm:space-y-6 pb-16 sm:pb-20 px-3 sm:px-0 font-sans text-slate-800 overflow-x-hidden">
@@ -709,15 +839,26 @@ export default function HodCollegeBasket() {
                       {sub.name}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={actionLoading || deletingItemId === sub.item_id}
-                    onClick={() => handleDeleteSubject(sub.item_id, sub.code)}
-                    className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
-                    title="Remove Subject"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={actionLoading}
+                      onClick={() => handleOpenEditModal(sub)}
+                      className="p-2 text-slate-400 hover:text-teal-700 hover:bg-teal-50 rounded-lg transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      title="Edit Subject"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionLoading || deletingItemId === sub.item_id}
+                      onClick={() => handleDeleteSubject(sub.item_id, sub.code)}
+                      className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      title="Remove Subject"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ))
             )}
@@ -758,15 +899,26 @@ export default function HodCollegeBasket() {
                         {sub.credits} Credits
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          disabled={actionLoading || deletingItemId === sub.item_id}
-                          onClick={() => handleDeleteSubject(sub.item_id, sub.code)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                          title="Remove Subject"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            disabled={actionLoading}
+                            onClick={() => handleOpenEditModal(sub)}
+                            className="p-1.5 text-slate-400 hover:text-teal-700 hover:bg-teal-50 rounded-lg transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            title="Edit Subject"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionLoading || deletingItemId === sub.item_id}
+                            onClick={() => handleDeleteSubject(sub.item_id, sub.code)}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            title="Remove Subject"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -986,6 +1138,108 @@ export default function HodCollegeBasket() {
                     <Plus className="w-3.5 h-3.5" />
                   )}
                   <span>Save Semester Pool</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 7. Edit Subject Modal */}
+      {editingSubject && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-black text-slate-900">Edit Listed Subject</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                  {currentBasket?.academic_year} · Semester {currentBasket?.semester_number}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingSubject(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditedSubject} className="p-4 sm:p-5 space-y-4 text-xs">
+              {editError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Subject Code</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={20}
+                  value={editFormData.code}
+                  onChange={(e) =>
+                    setEditFormData((prev) => ({
+                      ...prev,
+                      code: e.target.value.toUpperCase(),
+                    }))
+                  }
+                  placeholder="e.g. UK2DSCCAP101"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold uppercase text-slate-900 outline-none focus:border-teal-700 focus:bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Subject Title</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={150}
+                  value={editFormData.name}
+                  onChange={(e) =>
+                    setEditFormData((prev) => ({ ...prev, name: e.target.value }))
+                  }
+                  placeholder="e.g. Ecommerce"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-900 outline-none focus:border-teal-700 focus:bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Credits</label>
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  max="8"
+                  value={editFormData.credits}
+                  onChange={(e) =>
+                    setEditFormData((prev) => ({ ...prev, credits: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 outline-none focus:border-teal-700 focus:bg-white"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingSubject(null)}
+                  className="px-4 py-2 border border-slate-200 rounded-xl text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer text-center"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={actionLoading}
+                  className="px-5 py-2 bg-teal-800 hover:bg-teal-900 text-white font-bold rounded-xl flex items-center justify-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
+                >
+                  {actionLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>Save Changes</span>
                 </button>
               </div>
             </form>

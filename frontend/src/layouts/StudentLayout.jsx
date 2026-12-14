@@ -14,12 +14,12 @@ import {
   LogOut,
   Menu,
   X,
-  GraduationCap,
   Clock,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import studentService from '../api/studentService';
 import AdminSemesterPopup from '../components/AdminSemesterPopup';
+import chmmLogo from '../img/logos.png';
 
 const NAV_ITEMS = [
   { label: 'Dashboard', to: '/student/dashboard', icon: LayoutDashboard },
@@ -53,7 +53,8 @@ export default function StudentLayout() {
       if (!active) return;
       if (profData) setProfile(profData);
       if (Array.isArray(noticesData)) {
-        const unread = noticesData.filter((n) => n && n.is_read === false).length || noticesData.length;
+        const unread =
+          noticesData.filter((n) => n && n.is_read === false).length || noticesData.length;
         setUnreadNoticesCount(unread);
       }
     });
@@ -116,8 +117,12 @@ export default function StudentLayout() {
         <div className="p-4 flex-1 min-h-0 flex flex-col justify-between overflow-hidden">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/10 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/15 flex items-center justify-center shrink-0">
-                <GraduationCap className="w-5 h-5 text-emerald-200" />
+              <div className="w-8 h-8 rounded-lg bg-white/95 p-1 flex items-center justify-center shrink-0">
+                <img
+                  src={chmmLogo}
+                  alt="CHMM College Logo"
+                  className="w-full h-full object-contain"
+                />
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-black tracking-tight text-white truncate">CHMM College</p>

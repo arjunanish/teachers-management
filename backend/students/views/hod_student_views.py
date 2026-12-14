@@ -280,24 +280,33 @@ class HODInterDepartmentalStudentsView(APIView):
         if user.role not in allowed_roles and not user.is_staff:
             raise PermissionDenied("Access restricted to Head of Department (HOD) and Academic Administrators.")
 
+        from common.utils import get_hod_managed_departments, resolve_hod_stream_context
         dept = None
+        managed_depts = []
         if user.role == CustomUser.Role.HOD:
-            dept = get_active_hod_department(user, raise_exception=False)
+            managed_depts = get_hod_managed_departments(request.user, raise_exception=False)
+            dept = managed_depts[0] if managed_depts else get_active_hod_department(user, raise_exception=False)
             if not dept:
                 profile = getattr(user, 'teacher_profile', None)
                 if profile:
                     dept = getattr(profile, 'department', None)
+                    if dept:
+                        managed_depts = [dept]
             if not dept:
                 return Response(
                     {"detail": "No active department assigned to this HOD account."},
                     status=status.HTTP_403_FORBIDDEN
                 )
+            req_dept_id = request.query_params.get('department_id') or request.query_params.get('dept_id')
+            allowed_ids = {d.id for d in (managed_depts or [dept])}
+            if req_dept_id and str(req_dept_id).isdigit() and int(req_dept_id) not in allowed_ids:
+                raise PermissionDenied("You are not authorized to access another department's inter-departmental students.")
         else:
             from common.utils import resolve_principal_scoped_department
             scoped_p = resolve_principal_scoped_department(user, request=request)
             req_dept_id = request.query_params.get('department_id') or request.query_params.get('dept_id') or (str(scoped_p.id) if scoped_p else None)
-            if req_dept_id:
-                dept = Department.objects.filter(id=req_dept_id).first()
+            if req_dept_id and str(req_dept_id).isdigit():
+                dept = Department.objects.filter(id=int(req_dept_id)).first()
             if not dept:
                 dept = Department.objects.filter(is_active=True).first()
 
@@ -307,12 +316,15 @@ class HODInterDepartmentalStudentsView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        from common.utils import get_hod_managed_departments, resolve_hod_stream_context
-        managed_depts = get_hod_managed_departments(request.user, raise_exception=False) if getattr(request.user, 'role', '') == 'HOD' else []
         target_depts = managed_depts if managed_depts else [dept]
         _, _, scoped_course = resolve_hod_stream_context(request.user, request=request) if getattr(request.user, 'role', '') == 'HOD' else (target_depts, '', None)
 
         from common.utils import get_admin_enabled_semesters_for_class
+        role_scope_key = (
+            'HOD'
+            if user.role == CustomUser.Role.HOD
+            else ('PRINCIPAL' if user.role == CustomUser.Role.PRINCIPAL else None)
+        )
         raw_dept_baskets = list(
             CourseBasket.objects.filter(
                 Q(academic_class__course__department__in=target_depts)
@@ -336,7 +348,7 @@ class HODInterDepartmentalStudentsView(APIView):
             b
             for b in raw_dept_baskets
             if b.academic_class
-            and int(b.semester_number) in get_admin_enabled_semesters_for_class(b.academic_class, role_key='HOD')
+            and int(b.semester_number) in get_admin_enabled_semesters_for_class(b.academic_class, role_key=role_scope_key)
         ]
         if enabled_baskets:
             raw_dept_baskets = enabled_baskets
@@ -374,7 +386,7 @@ class HODInterDepartmentalStudentsView(APIView):
             if b_sems:
                 available_semesters = b_sems
 
-        if sem_param and str(sem_param).isdigit() and (not available_semesters or int(sem_param) in available_semesters):
+        if sem_param and str(sem_param).isdigit():
             selected_semester = int(sem_param)
         elif sem_param and str(sem_param).upper() == 'ALL':
             selected_semester = 'ALL'

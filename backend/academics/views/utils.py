@@ -18,13 +18,78 @@ def get_hod_department_scope(user):
     Returns (primary_dept, target_depts_list) for an HOD/Admin/Principal user.
     Preserves strict single-department scoping for standard HODs while supporting
     multi-stream/counterpart departments (e.g., English BA_CE & BA_LIT) under one HOD.
+    Returns (None, []) when an HOD has not yet been assigned any department.
     """
     if user and getattr(user, 'role', '') == 'HOD':
         managed = get_hod_managed_departments(user, raise_exception=False)
         if managed:
             return managed[0], managed
+        return None, []
     dept = get_safe_hod_department(user)
     return dept, ([dept] if dept else [])
+
+
+def resolve_college_basket_scope(user, request=None):
+    """
+    Strictly resolves College Basket / Subject Allocation department scope for the logged-in user.
+    Returns (is_privileged_oversight, primary_dept, target_depts_list, deny_reason).
+    Non-admin/non-principal users without an assigned department always receive target_depts_list=[]
+    with a non-empty deny_reason and must never fall back to other departments' data.
+    """
+    if not user or not getattr(user, 'is_authenticated', False):
+        return False, None, [], "Authentication credentials were not provided."
+
+    user_role = str(getattr(user, 'role', '') or '').upper()
+    if getattr(user, 'is_superuser', False) or getattr(user, 'is_staff', False) or user_role in ('ADMIN', 'PRINCIPAL'):
+        from common.utils import resolve_principal_scoped_department
+        scoped = resolve_principal_scoped_department(user, request=request)
+        if scoped:
+            return True, scoped, [scoped], None
+        return True, None, [], None
+
+    if user_role == 'HOD':
+        if getattr(user, 'account_status', None) != 'ACTIVE':
+            return False, None, [], "Your HOD account is not active yet."
+        managed = get_hod_managed_departments(user, raise_exception=False, request=request)
+        if managed:
+            return False, managed[0], managed, None
+        return (
+            False,
+            None,
+            [],
+            "No department has been assigned to your HOD account yet. Wait for the Principal to assign your department.",
+        )
+
+    if 'TEACHER' in user_role:
+        profile = getattr(user, 'teacher_profile', None)
+        dept = getattr(profile, 'department', None) if profile else None
+        if dept and getattr(dept, 'is_active', True):
+            return False, dept, [dept], None
+
+        # Fallback only to active classes explicitly assigned to this authenticated faculty user
+        ct_class = AcademicClass.objects.filter(
+            class_teacher_mapping__faculty=user,
+            is_active=True,
+            course__department__is_active=True,
+        ).select_related('course__department').first()
+        if not ct_class and profile:
+            ct_class = AcademicClass.objects.filter(
+                class_teacher=profile,
+                is_active=True,
+                course__department__is_active=True,
+            ).select_related('course__department').first()
+        if ct_class and getattr(ct_class.course, 'department', None):
+            resolved_dept = ct_class.course.department
+            return False, resolved_dept, [resolved_dept], None
+
+        return (
+            False,
+            None,
+            [],
+            "No department has been assigned to your faculty account yet. Wait for department assignment.",
+        )
+
+    return False, None, [], "You do not have permission to access College Basket records."
 
 
 def _generate_unique_department_course_code(dept, fallback_prefix='DEPT'):
@@ -485,14 +550,15 @@ def get_safe_hod_department(user):
         dept = None
 
     if not dept and user and user.is_authenticated:
+        user_role = getattr(user, 'role', '')
         if hasattr(user, 'headed_departments') and user.headed_departments.exists():
-            dept = user.headed_departments.first()
-        elif hasattr(user, 'department') and user.department:
+            dept = user.headed_departments.filter(is_active=True).first()
+        elif user_role != 'HOD' and hasattr(user, 'department') and user.department:
             dept = user.department
-        elif hasattr(user, 'teacher_profile') and getattr(user.teacher_profile, 'department', None):
+        elif user_role != 'HOD' and hasattr(user, 'teacher_profile') and getattr(user.teacher_profile, 'department', None):
             dept = user.teacher_profile.department
         elif (
-            getattr(user, 'role', '') in [
+            user_role in [
                 getattr(getattr(CustomUser, 'Role', None), 'ADMIN', 'ADMIN'),
                 getattr(getattr(CustomUser, 'Role', None), 'PRINCIPAL', 'PRINCIPAL'),
                 'ADMIN',
@@ -556,3 +622,120 @@ class IsAdminOrHODOrReadOnly(permissions.BasePermission):
             return False
         user_role = getattr(request.user, 'role', '')
         return user_role in ['ADMIN', 'HOD'] or request.user.is_superuser
+
+
+def cleanup_superseded_assignments(old_assignments, replacement_by_target=None):
+    """
+    Cleans up TimetableSlot and TeacherAssignment rows when existing faculty allocations
+    are replaced or removed in Faculty Allocation:
+    - Active slots whose replacement assignment is active/approved and clash-free are rebound
+      smoothly to the new TeacherAssignment; clashing/unreplaced slots without attendance history
+      are deleted (or archived if attendance sessions exist).
+    - Superseded TeacherAssignment rows with no historical attendance/grading/logbook/slot
+      references are deleted from PostgreSQL; referenced historical rows are deactivated.
+    """
+    from django.apps import apps
+    from django.db.models import Q
+
+    old_list = list(old_assignments) if old_assignments else []
+    if not old_list:
+        return 0
+
+    replacement_by_target = replacement_by_target or {}
+    TimetableSlot = apps.get_model('timetable', 'TimetableSlot')
+    AttendanceSession = None
+    Assessment = None
+    FYUGPMarkRecord = None
+    DigitalLogBookEntry = None
+    for app_label, model_name in [
+        ('attendance', 'AttendanceSession'),
+        ('grading', 'Assessment'),
+        ('grading', 'FYUGPMarkRecord'),
+        ('attendance', 'DigitalLogBookEntry'),
+    ]:
+        try:
+            m = apps.get_model(app_label, model_name)
+            if model_name == 'AttendanceSession':
+                AttendanceSession = m
+            elif model_name == 'Assessment':
+                Assessment = m
+            elif model_name == 'FYUGPMarkRecord':
+                FYUGPMarkRecord = m
+            elif model_name == 'DigitalLogBookEntry':
+                DigitalLogBookEntry = m
+        except LookupError:
+            pass
+
+    cleaned_count = 0
+    for old_ta in old_list:
+        old_target_key = (getattr(old_ta, 'target_department_id', None), getattr(old_ta, 'target_course_id', None))
+        repl = (
+            replacement_by_target.get(old_target_key)
+            or replacement_by_target.get(getattr(old_ta, 'target_department_id', None))
+        )
+        if not repl and getattr(old_ta, 'target_department_id', None) is None and len(replacement_by_target) == 1:
+            only_repl = next(iter(replacement_by_target.values()))
+            if getattr(only_repl, 'is_active', False) and getattr(only_repl, 'approval_status', 'APPROVED') in ('APPROVED', 'ACTIVE', '', None):
+                repl = only_repl
+
+        if TimetableSlot:
+            linked_slots = list(
+                TimetableSlot.objects.filter(teacher_assignment_id=old_ta.id).select_related('period')
+            )
+            for sl in linked_slots:
+                can_rebind = bool(
+                    sl.is_active
+                    and repl
+                    and repl.id != old_ta.id
+                    and getattr(repl, 'is_active', False)
+                    and getattr(repl, 'approval_status', 'APPROVED') in ('APPROVED', 'ACTIVE', '', None)
+                    and sl.period_id
+                )
+                if can_rebind:
+                    clash_exists = TimetableSlot.objects.filter(
+                        period__day_of_week=sl.period.day_of_week,
+                        period__period_number=sl.period.period_number,
+                        teacher_assignment__teacher_id=repl.teacher_id,
+                        teacher_assignment__is_active=True,
+                        is_active=True,
+                    ).exclude(pk=sl.pk).exists()
+                    if not clash_exists:
+                        sl.teacher_assignment = repl
+                        sl.save(update_fields=['teacher_assignment', 'updated_at'])
+                        continue
+
+                has_slot_sessions = bool(
+                    AttendanceSession and AttendanceSession.objects.filter(timetable_slot_id=sl.id).exists()
+                )
+                if has_slot_sessions:
+                    if sl.is_active:
+                        sl.is_active = False
+                        sl.save(update_fields=['is_active', 'updated_at'])
+                else:
+                    sl.delete()
+
+        has_refs = False
+        if TimetableSlot and TimetableSlot.objects.filter(teacher_assignment_id=old_ta.id).exists():
+            has_refs = True
+        if not has_refs and AttendanceSession and AttendanceSession.objects.filter(assignment_id=old_ta.id).exists():
+            has_refs = True
+        if not has_refs and Assessment and Assessment.objects.filter(assignment_id=old_ta.id).exists():
+            has_refs = True
+        if not has_refs and FYUGPMarkRecord and FYUGPMarkRecord.objects.filter(assignment_id=old_ta.id).exists():
+            has_refs = True
+        if not has_refs and DigitalLogBookEntry and DigitalLogBookEntry.objects.filter(assignment_id=old_ta.id).exists():
+            has_refs = True
+
+        if not has_refs:
+            old_ta.delete()
+        else:
+            old_ta.is_active = False
+            old_ta.is_primary = False
+            if old_ta.approval_status in ('PENDING', 'DRAFT'):
+                old_ta.approval_status = 'REJECTED'
+                old_ta.save(update_fields=['is_active', 'is_primary', 'approval_status', 'updated_at'])
+            else:
+                old_ta.save(update_fields=['is_active', 'is_primary', 'updated_at'])
+        cleaned_count += 1
+
+    return cleaned_count

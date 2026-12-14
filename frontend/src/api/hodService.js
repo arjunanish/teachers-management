@@ -281,6 +281,11 @@ export const hodService = {
     return res.data;
   },
 
+  getExternalOutgoingStudents: async (params = {}) => {
+    const res = await apiClient.get('/students/external-outgoing/', { params });
+    return res.data;
+  },
+
   getStudentAttendanceDetail: async (enrollmentId, params = {}) => {
     try {
       const res = await apiClient.get(`/attendance/student/${enrollmentId}/`, { params });
@@ -567,6 +572,17 @@ export const hodService = {
 
   deleteSemesterBasket: async (basketId) => {
     const res = await apiClient.delete(`/academics/course-baskets/${basketId}/delete-semester-basket/`);
+    return res.data;
+  },
+
+  updateCollegeCatalogueItem: async (basketItemId, payload) => {
+    if (!basketItemId) {
+      throw new Error('Missing basket item ID.');
+    }
+    const res = await apiClient.patch(
+      `/academics/course-basket-items/${basketItemId}/update-subject/`,
+      payload
+    );
     return res.data;
   },
 

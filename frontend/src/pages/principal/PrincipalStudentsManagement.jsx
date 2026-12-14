@@ -17,6 +17,7 @@ import {
   Loader2,
   ArrowLeft,
   ArrowUpRight,
+  ArrowLeftRight,
   LayoutGrid,
   TrendingUp,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ import HodStudentNotes from '../hod/students/HodStudentNotes';
 import TeacherFine from '../class_teacher/TeacherFine';
 import HodStudentDisciplinary from '../hod/students/HodStudentDisciplinary';
 import ProgressReportExplorer from '../../components/progress/ProgressReportExplorer';
+import InterDepartmentStudentsExplorer from '../../components/students/InterDepartmentStudentsExplorer';
 
 const STUDENT_MODULE_CARDS = [
   
@@ -87,6 +89,12 @@ const STUDENT_MODULE_CARDS = [
     title: 'Disciplinary',
     description: 'View documented student conduct records, severity, and resolutions.',
     icon: ShieldAlert,
+  },
+  {
+    key: 'external-inter-dept',
+    title: 'External / Inter-Department',
+    description: 'Track incoming and outgoing Minor & MDC cross-department students.',
+    icon: ArrowLeftRight,
   },
 ];
 
@@ -588,6 +596,19 @@ export default function PrincipalStudentsManagement() {
               readOnly
               canEdit={false}
               filterContext={studentFilterContext}
+            />
+          ) : activeModule === 'external-inter-dept' ? (
+            <InterDepartmentStudentsExplorer
+              key={`ext-inter-${selectedDeptId}-${selectedYearObj?.academic_year_name || ''}-${selectedSemester}-${refreshTick}`}
+              role="PRINCIPAL"
+              readOnly
+              departmentId={selectedDeptId}
+              departmentName={selectedDepartmentObj?.name || ''}
+              batch={selectedYearObj?.academic_year_name || ''}
+              semester={selectedSemester}
+              filterContext={studentFilterContext}
+              showBatchSemesterFilters={false}
+              onBack={() => setActiveModule(null)}
             />
           ) : (
             <HodStudentDisciplinary

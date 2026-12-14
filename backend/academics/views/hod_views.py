@@ -46,10 +46,12 @@ from common.utils import (
     resolve_hod_stream_context,
 )
 from .utils import (
+    cleanup_superseded_assignments,
     get_hod_department_scope,
     get_safe_hod_department,
     get_teacher_display_name,
     IsHODOrAdminUser,
+    resolve_college_basket_scope,
     sync_departments_with_admin_semesters,
 )
 
@@ -85,20 +87,21 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         ).order_by('academic_class__year_number', 'semester_number', 'name')
 
         user_role = getattr(user, 'role', '')
-        from common.utils import resolve_principal_scoped_department
-        scoped_p_dept = resolve_principal_scoped_department(user, request=self.request) if user_role in ('PRINCIPAL', 'ADMIN') else None
-        if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD' or scoped_p_dept:
-            _, target_depts = get_hod_department_scope(user)
-            if target_depts:
+        is_privileged, _, target_depts, _ = resolve_college_basket_scope(user, request=self.request)
+        if not is_privileged:
+            if not target_depts:
+                return CourseBasket.objects.none()
+            if user_role == 'HOD':
                 sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
-                qs = qs.filter(
-                    Q(academic_class__course__department__in=target_depts) | Q(academic_class__isnull=True)
-                )
+            qs = qs.filter(academic_class__course__department__in=target_depts)
+        elif target_depts:
+            sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
+            qs = qs.filter(academic_class__course__department__in=target_depts)
 
         course_param = self.request.query_params.get('course_id')
         if course_param and str(course_param).isdigit():
             qs = qs.filter(academic_class__course_id=int(course_param))
-        elif user_role == 'HOD' or scoped_p_dept:
+        elif target_depts and (user_role == 'HOD' or is_privileged):
             _, _, header_course = resolve_hod_stream_context(user, request=self.request)
             if header_course:
                 qs = qs.filter(academic_class__course_id=header_course.id)
@@ -142,19 +145,23 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
     def _validate_destination_class(self, academic_class):
         user = self.request.user
-        user_role = getattr(user, 'role', '')
-        if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-            _, target_depts = get_hod_department_scope(user)
-            allowed_ids = {d.id for d in target_depts}
-            class_dept_id = (
-                getattr(academic_class.course, 'department_id', None)
-                if (academic_class and getattr(academic_class, 'course', None))
-                else None
+        is_privileged, _, target_depts, deny_reason = resolve_college_basket_scope(user, request=self.request)
+        if is_privileged:
+            return
+        allowed_ids = {d.id for d in target_depts}
+        if not allowed_ids:
+            raise PermissionDenied(
+                deny_reason or "No department has been assigned to your account yet."
             )
-            if allowed_ids and academic_class and class_dept_id and class_dept_id not in allowed_ids:
-                raise PermissionDenied(
-                    "You cannot bind or reassign a course basket to an academic class outside your authorized department."
-                )
+        class_dept_id = (
+            getattr(academic_class.course, 'department_id', None)
+            if (academic_class and getattr(academic_class, 'course', None))
+            else None
+        )
+        if not academic_class or not class_dept_id or class_dept_id not in allowed_ids:
+            raise PermissionDenied(
+                "You cannot bind or reassign a course basket to an academic class outside your authorized department."
+            )
 
     def perform_create(self, serializer):
         academic_class = serializer.validated_data.get('academic_class')
@@ -194,8 +201,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             if (ac and hasattr(ac, 'course') and ac.course)
             else None
         )
-        if class_dept_id is not None and class_dept_id not in allowed_ids:
-            raise PermissionDenied("You cannot modify course baskets belonging to another department.")
+        if not class_dept_id or class_dept_id not in allowed_ids:
+            raise PermissionDenied("You cannot modify course baskets outside your assigned department.")
 
     def get_object(self):
         if self.action in ['update', 'partial_update', 'destroy', 'delete_semester_basket', 'save_cohort_package']:
@@ -438,8 +445,13 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
     def college_catalogue(self, request):
         try:
             user = getattr(request, 'user', None)
-            _, target_depts = get_hod_department_scope(user)
-            if target_depts:
+            is_privileged, _, target_depts, deny_reason = resolve_college_basket_scope(user, request=request)
+            if not is_privileged and not target_depts:
+                return Response(
+                    {"detail": deny_reason or "No department has been assigned to your account yet."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if target_depts and (is_privileged or getattr(user, 'role', '') == 'HOD'):
                 sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
 
             from common.utils import is_semester_enabled_by_admin
@@ -666,9 +678,34 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             basket.save(update_fields=['has_common_subjects', 'updated_at'])
             CourseBasketItem.objects.filter(course_basket=basket).update(is_common_subject=False)
             if basket.has_common_subjects and clean_ids:
-                CourseBasketItem.objects.filter(course_basket=basket).filter(
-                    Q(id__in=clean_ids) | Q(subject_id__in=clean_ids)
-                ).update(is_common_subject=True)
+                # Match CourseBasketItem IDs first so an item ID never collides with an unrelated Subject ID
+                item_matched_qs = CourseBasketItem.objects.filter(
+                    course_basket=basket,
+                    id__in=clean_ids,
+                )
+                if item_matched_qs.exists():
+                    item_matched_qs.update(is_common_subject=True)
+                else:
+                    CourseBasketItem.objects.filter(
+                        course_basket=basket,
+                        subject_id__in=clean_ids,
+                    ).update(is_common_subject=True)
+
+            # Clear standalone is_sharing flag for items no longer marked common unless target_department is mapped
+            TeacherAssignment = self._get_teacher_assignment_model()
+            if TeacherAssignment:
+                non_common_item_ids = list(
+                    CourseBasketItem.objects.filter(
+                        course_basket=basket,
+                        is_common_subject=False,
+                    ).values_list('id', flat=True)
+                )
+                if non_common_item_ids:
+                    TeacherAssignment.objects.filter(
+                        course_basket_item_id__in=non_common_item_ids,
+                        target_department__isnull=True,
+                        is_sharing=True,
+                    ).update(is_sharing=False)
 
         marked_ids = list(
             CourseBasketItem.objects.filter(
@@ -698,20 +735,23 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         if user_role in ['STUDENT', 'PARENT']:
             raise PermissionDenied("Students and parents cannot access HOD governance settings.")
 
-        from common.utils import resolve_principal_scoped_department
-        scoped_p_dept = resolve_principal_scoped_department(user, request=request) if user_role in ('PRINCIPAL', 'ADMIN') else None
-        target_depts = []
-        if user_role == 'HOD' or scoped_p_dept:
-            _, target_depts = get_hod_department_scope(user)
-            if target_depts:
-                sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
+        is_privileged, _, target_depts, deny_reason = resolve_college_basket_scope(user, request=request)
+        if not is_privileged and not target_depts:
+            return Response({
+                "batches": [],
+                "department_assigned": False,
+                "detail": deny_reason or "No department has been assigned to your account yet.",
+            }, status=status.HTTP_200_OK)
+
+        if target_depts and (is_privileged or user_role == 'HOD'):
+            sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
 
         years_qs = AcademicYear.objects.filter(is_archived=False).order_by('-start_date', '-id')
         enabled_batches = []
 
         for ay in years_qs:
             classes = AcademicClass.objects.filter(academic_year=ay, is_active=True)
-            if user_role == 'HOD' or scoped_p_dept:
+            if not is_privileged or target_depts:
                 if target_depts:
                     classes = classes.filter(course__department__in=target_depts)
                 else:
@@ -755,9 +795,20 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='saved-structure')
     def saved_structure(self, request):
         user = request.user
-        dept, target_depts = get_hod_department_scope(user)
+        is_privileged, dept, target_depts, deny_reason = resolve_college_basket_scope(user, request=request)
+        if not is_privileged and not target_depts:
+            return Response({
+                "detail": deny_reason or "No department has been assigned to your account yet.",
+                "department_assigned": False,
+                "department": None,
+                "courses": [],
+                "admission_batches": [],
+                "years_of_study": [],
+                "semesters": [],
+                "curriculum_schemes": [],
+            }, status=status.HTTP_403_FORBIDDEN)
 
-        if target_depts:
+        if target_depts and (is_privileged or getattr(user, 'role', '') == 'HOD'):
             sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
 
         qs = CourseBasket.objects.filter(
@@ -838,13 +889,20 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
         try:
             user = request.user
-            dept, target_depts = get_hod_department_scope(user)
-            if not target_depts:
-                if hasattr(user, 'teacher_profile') and user.teacher_profile and user.teacher_profile.department:
-                    dept = user.teacher_profile.department
-                    target_depts = [dept]
+            is_privileged, dept, target_depts, deny_reason = resolve_college_basket_scope(user, request=request)
+            if not is_privileged and not target_depts:
+                return Response(
+                    {
+                        "detail": deny_reason or "No department has been assigned to your account yet.",
+                        "items": [],
+                        "subjects": [],
+                        "allocated_subjects": [],
+                        "has_existing_allocation": False,
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
 
-            if target_depts:
+            if target_depts and (is_privileged or getattr(user, 'role', '') == 'HOD'):
                 sync_departments_with_admin_semesters(departments=target_depts, ensure_baskets=True)
 
             class_id = request.query_params.get('academic_class') or request.query_params.get('academic_class_id')
@@ -857,10 +915,6 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 assigned_class = AcademicClass.objects.filter(class_teacher=user.teacher_profile, is_active=True).first()
                 if assigned_class:
                     class_id = assigned_class.id
-                    if not target_depts:
-                        dept = getattr(assigned_class.course, 'department', None)
-                        if dept:
-                            target_depts = [dept]
 
             batch_name = request.query_params.get('admission_batch') or request.query_params.get('academic_year')
             semester_param = request.query_params.get('semester')
@@ -886,9 +940,9 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             target_class = None
             if class_id:
                 target_class = AcademicClass.objects.filter(id=class_id).select_related('course__department', 'academic_year').first()
-                if target_class and target_depts and getattr(user, 'role', '') == 'HOD':
+                if target_class and not is_privileged:
                     allowed_dept_ids = {d.id for d in target_depts}
-                    if getattr(target_class.course, 'department_id', None) not in allowed_dept_ids:
+                    if not allowed_dept_ids or getattr(target_class.course, 'department_id', None) not in allowed_dept_ids:
                         raise PermissionDenied("You cannot access academic classes outside your department.")
                 if target_class and active_course_hint and target_class.course_id != active_course_hint.id:
                     rebound_class = AcademicClass.objects.filter(
@@ -972,8 +1026,14 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 'academic_class__academic_year'
             )
             if target_depts:
-                qs = qs.filter(Q(academic_class__course__department__in=target_depts) | Q(academic_class__isnull=True))
+                qs = qs.filter(academic_class__course__department__in=target_depts)
+            elif not is_privileged:
+                qs = CourseBasket.objects.none()
             if active_course_obj:
+                if not is_privileged:
+                    allowed_dept_ids = {d.id for d in target_depts}
+                    if active_course_obj.department_id not in allowed_dept_ids:
+                        raise PermissionDenied("You cannot access courses outside your assigned department.")
                 qs = qs.filter(academic_class__course=active_course_obj)
 
             if sem_val:
@@ -1016,9 +1076,10 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             elif target_depts:
                 master_pool_items_qs = master_pool_items_qs.filter(
                     Q(course_basket__academic_class__course__department__in=target_depts) |
-                    Q(subject__course__department__in=target_depts) |
-                    Q(course_basket__academic_class__isnull=True)
+                    Q(subject__course__department__in=target_depts)
                 )
+            elif not is_privileged:
+                master_pool_items_qs = CourseBasketItem.objects.none()
 
             # Also include active Subject records strictly belonging to this stream/course & semester
             dept_subjects_qs = Subject.objects.filter(is_active=True)
@@ -1026,6 +1087,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 dept_subjects_qs = dept_subjects_qs.filter(course=active_course_obj)
             elif target_depts:
                 dept_subjects_qs = dept_subjects_qs.filter(course__department__in=target_depts)
+            elif not is_privileged:
+                dept_subjects_qs = Subject.objects.none()
             if sem_val:
                 dept_subjects_qs = dept_subjects_qs.filter(semester_number=sem_val)
 
@@ -1062,8 +1125,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                     }
                 )
 
-            # Fallback to college-level basket only when neither stream course nor cohort class is scoped
-            if not basket and not active_course_obj and not target_class:
+            # Fallback to college-level basket only for privileged College-wide Admin/Principal views
+            if is_privileged and not target_depts and not basket and not active_course_obj and not target_class:
                 basket = qs.filter(academic_class__isnull=True).first() or qs.first()
 
             if not basket:
@@ -1119,6 +1182,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                     'teacher__user',
                     'academic_class__course__department',
                     'target_department',
+                    'target_course',
                 ).order_by('-is_primary', 'id')
                 for ea in existing_ta:
                     assignments_by_item.setdefault(ea.course_basket_item_id, []).append(ea)
@@ -1144,6 +1208,8 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                     )
                     tgt_dept = getattr(x, 'target_department', None)
                     tgt_dept_id = getattr(x, 'target_department_id', None)
+                    tgt_course = getattr(x, 'target_course', None)
+                    tgt_course_id = getattr(x, 'target_course_id', None)
                     x_cross = bool(
                         (tgt_dept_id and (
                             (hod_allowed_dept_ids and tgt_dept_id not in hod_allowed_dept_ids)
@@ -1163,6 +1229,9 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                         "target_department_id": tgt_dept_id,
                         "target_department_name": tgt_dept.name if tgt_dept else None,
                         "target_department_code": tgt_dept.code if tgt_dept else None,
+                        "target_course_id": tgt_course_id,
+                        "target_course_code": tgt_course.code if tgt_course else None,
+                        "target_course_name": tgt_course.name if tgt_course else None,
                         "approval_status": getattr(x, 'approval_status', 'APPROVED'),
                         "is_cross_department": x_cross,
                         "teacher_department": (
@@ -1215,6 +1284,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                         {
                             "teacher_id": t["teacher_id"],
                             "target_department_id": t["target_department_id"],
+                            "target_course_id": t.get("target_course_id"),
                         }
                         for t in assigned_teachers
                     ],
@@ -1279,9 +1349,11 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
 
         user_role = getattr(user, 'role', '')
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-            _, target_depts = get_hod_department_scope(user)
+            _, _, target_depts, deny_reason = resolve_college_basket_scope(user, request=request)
             allowed_ids = {d.id for d in target_depts}
-            if allowed_ids and academic_class.course.department_id not in allowed_ids:
+            if not allowed_ids:
+                raise PermissionDenied(deny_reason or "No department has been assigned to your HOD account yet.")
+            if not academic_class.course or academic_class.course.department_id not in allowed_ids:
                 raise PermissionDenied("You cannot reset faculty allocations for a class outside your department.")
         elif not (user.is_superuser or user_role in ['ADMIN']):
             raise PermissionDenied("Unauthorized to reset allocations.")
@@ -1296,8 +1368,10 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         )
         if semester_number:
             qs = qs.filter(course_basket_item__course_basket__semester_number=semester_number)
-        count = qs.count()
-        qs.update(is_active=False)
+        old_assignments = list(qs)
+        count = len(old_assignments)
+        with transaction.atomic():
+            cleanup_superseded_assignments(old_assignments)
         return Response({
             "detail": f"Successfully reset {count} assignments for this cohort.",
             "reset_count": count
@@ -1320,24 +1394,26 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             qs = qs.filter(course_basket_item_id=basket_item_id)
         else:
             return Response({"detail": "assignment_id or course_basket_item_id is required."}, status=status.HTTP_400_BAD_REQUEST)
-        assignment = qs.first()
-        if assignment:
+        targets = list(qs)
+        if targets:
             user_role = getattr(user, 'role', '')
-            if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-                _, target_depts = get_hod_department_scope(user)
-                allowed_ids = {d.id for d in target_depts}
-                if (
-                    allowed_ids and
-                    assignment.academic_class and
-                    assignment.academic_class.course and
-                    assignment.academic_class.course.department_id not in allowed_ids
-                ):
-                    raise PermissionDenied("You cannot remove faculty allocations for a class outside your department.")
-            elif not (user.is_superuser or user_role in ['ADMIN']):
-                raise PermissionDenied("Unauthorized to remove allocations.")
+            for assignment in targets:
+                if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
+                    _, _, target_depts, deny_reason = resolve_college_basket_scope(user, request=request)
+                    allowed_ids = {d.id for d in target_depts}
+                    if not allowed_ids:
+                        raise PermissionDenied(deny_reason or "No department has been assigned to your HOD account yet.")
+                    if (
+                        not assignment.academic_class or
+                        not assignment.academic_class.course or
+                        assignment.academic_class.course.department_id not in allowed_ids
+                    ):
+                        raise PermissionDenied("You cannot remove faculty allocations for a class outside your department.")
+                elif not (user.is_superuser or user_role in ['ADMIN']):
+                    raise PermissionDenied("Unauthorized to remove allocations.")
 
-            assignment.is_active = False
-            assignment.save(update_fields=['is_active'])
+            with transaction.atomic():
+                cleanup_superseded_assignments(targets)
             return Response({"detail": "Assignment successfully removed."}, status=status.HTTP_200_OK)
         return Response({"detail": "Assignment not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -1417,7 +1493,7 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
                 Q(course_basket__academic_class__course__department__in=target_depts) |
                 (
                     Q(course_basket__academic_class__isnull=True) &
-                    (Q(subject__course__department__in=target_depts) | Q(subject__course__isnull=True))
+                    Q(subject__course__department__in=target_depts)
                 )
             )
             _, _, scoped_course = resolve_hod_stream_context(user, request=self.request)
@@ -1478,8 +1554,11 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
             if class_dept_id is not None:
                 if class_dept_id not in allowed_ids:
                     raise PermissionDenied("You cannot modify courses outside your assigned department.")
-            elif subject_dept_id is not None and subject_dept_id not in allowed_ids:
-                raise PermissionDenied("You cannot modify courses outside your assigned department.")
+            elif subject_dept_id is not None:
+                if subject_dept_id not in allowed_ids:
+                    raise PermissionDenied("You cannot modify courses outside your assigned department.")
+            else:
+                raise PermissionDenied("This course basket item is not bound to your assigned department.")
 
     def perform_create(self, serializer):
         with transaction.atomic():
@@ -1638,6 +1717,103 @@ class CourseBasketItemViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_200_OK
                 )
 
+    @action(detail=True, methods=['patch', 'put'], url_path='update-subject')
+    def update_subject(self, request, pk=None):
+        """
+        Update a listed College/Department basket subject's code, title, and credits in PostgreSQL
+        with strict department RBAC and duplicate-code validation.
+        """
+        instance = self.get_object()
+        self._validate_department_access(instance)
+
+        subject = getattr(instance, 'subject', None)
+        if not subject:
+            return Response(
+                {"detail": "Linked subject record was not found for this basket item."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        raw_code = request.data.get('code')
+        raw_name = request.data.get('name')
+        raw_credits = request.data.get('credits')
+
+        new_code = str(raw_code or '').strip().upper()
+        new_name = str(raw_name or '').strip()
+
+        if not new_code:
+            return Response({"code": "Subject code is required.", "detail": "Subject code is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if len(new_code) > 20:
+            return Response(
+                {"code": "Subject code cannot exceed 20 characters.", "detail": "Subject code cannot exceed 20 characters."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not new_name:
+            return Response({"name": "Subject title is required.", "detail": "Subject title is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if len(new_name) > 150:
+            return Response(
+                {"name": "Subject title cannot exceed 150 characters.", "detail": "Subject title cannot exceed 150 characters."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            new_credits = int(raw_credits)
+        except (TypeError, ValueError):
+            return Response(
+                {"credits": "Credits must be a whole number between 1 and 8.", "detail": "Credits must be a whole number between 1 and 8."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if new_credits < 1 or new_credits > 8:
+            return Response(
+                {"credits": "Credits must be between 1 and 8.", "detail": "Credits must be between 1 and 8."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            if instance.course_basket_id:
+                duplicate_in_basket = (
+                    CourseBasketItem.objects.filter(
+                        course_basket_id=instance.course_basket_id,
+                        subject__code__iexact=new_code,
+                        is_active=True,
+                    )
+                    .exclude(id=instance.id)
+                    .exists()
+                )
+                if duplicate_in_basket:
+                    msg = f"Subject code '{new_code}' already exists in this semester pool."
+                    return Response({"code": msg, "detail": msg}, status=status.HTTP_400_BAD_REQUEST)
+
+            conflicting_subject = (
+                Subject.objects.select_related('course')
+                .filter(code__iexact=new_code)
+                .exclude(id=subject.id)
+                .first()
+            )
+            if conflicting_subject:
+                other_course = conflicting_subject.course.name if conflicting_subject.course else 'another stream'
+                msg = f"Subject code '{new_code}' is already in use by '{conflicting_subject.name}' ({other_course})."
+                return Response({"code": msg, "detail": msg}, status=status.HTTP_400_BAD_REQUEST)
+
+            update_fields = []
+            if subject.code != new_code:
+                subject.code = new_code
+                update_fields.append('code')
+            if subject.name != new_name:
+                subject.name = new_name
+                update_fields.append('name')
+            if subject.credits != new_credits:
+                subject.credits = new_credits
+                update_fields.append('credits')
+            if update_fields:
+                update_fields.append('updated_at')
+                subject.save(update_fields=update_fields)
+
+            instance.refresh_from_db()
+
+        serialized = CourseBasketItemSerializer(instance).data
+        serialized["detail"] = f"Subject {new_code} updated successfully."
+        return Response(serialized, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=['get'], url_path='registrations')
     def registrations(self, request, pk=None):
         item = self.get_object()
@@ -1675,7 +1851,12 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['get'], url_path='all-allocations')
     def all_allocations(self, request):
         user = request.user
-        _, target_depts = get_hod_department_scope(user)
+        is_privileged, _, target_depts, deny_reason = resolve_college_basket_scope(user, request=request)
+        if not is_privileged and not target_depts:
+            return Response(
+                {"detail": deny_reason or "No department has been assigned to your account yet."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         TeacherAssignment = self._get_teacher_assignment_model()
         if not TeacherAssignment:
             return Response([], status=status.HTTP_200_OK)
@@ -1689,6 +1870,7 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             'teacher__user',
             'teacher__department',
             'target_department',
+            'target_course',
         ).order_by(
             '-academic_class__academic_year__name',
             'academic_class__year_number',
@@ -1722,6 +1904,9 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             mix_key = (a.academic_class_id, a.course_basket_item_id or a.subject_id)
             tgt_dept = getattr(a, 'target_department', None)
             tgt_dept_id = getattr(a, 'target_department_id', None)
+            tgt_course = getattr(a, 'target_course', None)
+            tgt_course_id = getattr(a, 'target_course_id', None)
+            tgt_display_name = tgt_course.name if tgt_course else (tgt_dept.name if tgt_dept else None)
             t_dept_id = a.teacher.department_id if a.teacher else None
             c_dept_id = (
                 a.academic_class.course.department_id
@@ -1752,7 +1937,9 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                 ),
                 "is_mix": item_counts.get(mix_key, 1) > 1,
                 "target_department_id": tgt_dept_id,
-                "target_department_name": tgt_dept.name if tgt_dept else None,
+                "target_department_name": tgt_display_name,
+                "target_course_id": tgt_course_id,
+                "target_course_name": tgt_course.name if tgt_course else None,
                 "teacher_department": a.teacher.department.name if (a.teacher and a.teacher.department) else "—",
                 "is_cross_department": is_cross_alloc,
                 "approval_status": getattr(a, 'approval_status', 'APPROVED'),
@@ -1771,6 +1958,17 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                 {"detail": "academic_class_id parameter is required."},
                 status=status.HTTP_400_BAD_REQUEST
             )
+        is_privileged, _, target_depts, deny_reason = resolve_college_basket_scope(request.user, request=request)
+        if not is_privileged:
+            allowed_ids = {d.id for d in target_depts}
+            if not allowed_ids:
+                return Response(
+                    {"detail": deny_reason or "No department has been assigned to your account yet."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            cls_check = AcademicClass.objects.select_related('course').filter(id=academic_class_id).first()
+            if cls_check and getattr(cls_check.course, 'department_id', None) not in allowed_ids:
+                raise PermissionDenied("You cannot inspect faculty allocations outside your department.")
         TeacherAssignment = self._get_teacher_assignment_model()
         if not TeacherAssignment:
             return Response({"has_existing": False, "existing_assignments": []}, status=status.HTTP_200_OK)
@@ -1820,10 +2018,13 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             id=academic_class_id
         )
 
-        _, target_depts = get_hod_department_scope(request.user)
+        is_privileged, _, target_depts, deny_reason = resolve_college_basket_scope(request.user, request=request)
         allowed_ids = {d.id for d in target_depts}
-        if allowed_ids and hasattr(academic_class.course, 'department') and academic_class.course.department_id not in allowed_ids:
-            raise PermissionDenied("You cannot allocate faculty to a class outside your assigned department.")
+        if not is_privileged:
+            if not allowed_ids:
+                raise PermissionDenied(deny_reason or "No department has been assigned to your account yet.")
+            if not hasattr(academic_class.course, 'department') or academic_class.course.department_id not in allowed_ids:
+                raise PermissionDenied("You cannot allocate faculty to a class outside your assigned department.")
 
         submitted_basket_item_ids = [a['course_basket_item_id'] for a in allocations]
         basket_ids = list(CourseBasketItem.objects.filter(
@@ -1860,17 +2061,14 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
         TeacherProfileModel = apps.get_model('faculty', 'TeacherProfile')
         class_dept_id = getattr(academic_class.course, 'department_id', None) or getattr(academic_class, 'department_id', None)
 
-        TimetableSlotModel = apps.get_model('timetable', 'TimetableSlot')
         saved_pairs = []
         with transaction.atomic():
-            dropped_qs = cohort_assignments.exclude(
-                course_basket_item_id__in=submitted_basket_item_ids
+            dropped_qs = list(
+                cohort_assignments.exclude(
+                    course_basket_item_id__in=submitted_basket_item_ids
+                )
             )
-            dropped_pending_ids = list(dropped_qs.filter(approval_status__in=['PENDING', 'DRAFT']).values_list('id', flat=True))
-            if dropped_pending_ids:
-                TimetableSlotModel.objects.filter(teacher_assignment_id__in=dropped_pending_ids, is_active=False).delete()
-            dropped_qs.filter(approval_status__in=['PENDING', 'DRAFT']).update(is_active=False, is_primary=False, approval_status='REJECTED')
-            dropped_qs.exclude(approval_status__in=['PENDING', 'DRAFT']).update(is_active=False, is_primary=False)
+            cleanup_superseded_assignments(dropped_qs)
 
             defer_approval = bool(data.get('defer_approval', False))
 
@@ -1898,26 +2096,26 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                             f"Enable Common Subjects in Department Basket for '{basket_item.subject.code}' before using Sharing mode."
                         )
                 desired_keys = {
-                    (int(e['teacher_id']), int(e['target_department_id']) if e.get('target_department_id') else None)
+                    (
+                        int(e['teacher_id']),
+                        int(e['target_department_id']) if e.get('target_department_id') else None,
+                        int(e['target_course_id']) if e.get('target_course_id') else None,
+                    )
                     for e in teacher_entries
                 }
 
-                # Deactivate any existing assignments for this basket item whose (teacher, target_department) pair was removed
+                # Identify any existing assignments for this subject/basket item whose (teacher, target_department, target_course) tuple was replaced or removed
                 existing_for_item = TeacherAssignment.objects.filter(
                     academic_class=academic_class,
-                    course_basket_item=basket_item,
+                ).filter(
+                    Q(course_basket_item=basket_item)
+                    | Q(subject=basket_item.subject, course_basket_item__isnull=True)
                 )
-                removed_ids = [
-                    ea.id for ea in existing_for_item
-                    if (ea.teacher_id, ea.target_department_id) not in desired_keys
+                removed_tas = [
+                    ea for ea in existing_for_item
+                    if (ea.teacher_id, ea.target_department_id, getattr(ea, 'target_course_id', None)) not in desired_keys
                 ]
-                if removed_ids:
-                    removed_qs = TeacherAssignment.objects.filter(id__in=removed_ids)
-                    removed_pending_ids = list(removed_qs.filter(approval_status__in=['PENDING', 'DRAFT']).values_list('id', flat=True))
-                    if removed_pending_ids:
-                        TimetableSlotModel.objects.filter(teacher_assignment_id__in=removed_pending_ids, is_active=False).delete()
-                    removed_qs.filter(approval_status__in=['PENDING', 'DRAFT']).update(is_active=False, is_primary=False, approval_status='REJECTED')
-                    removed_qs.exclude(approval_status__in=['PENDING', 'DRAFT']).update(is_active=False, is_primary=False)
+                item_replacements = {}
 
                 sub_name = basket_item.subject.name if (basket_item and basket_item.subject) else getattr(basket_item, 'name', '')
                 sub_code = basket_item.subject.code if (basket_item and basket_item.subject) else getattr(basket_item, 'code', '')
@@ -1925,6 +2123,7 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                 for t_entry in teacher_entries:
                     tid = int(t_entry['teacher_id'])
                     target_dept_id = int(t_entry['target_department_id']) if t_entry.get('target_department_id') else None
+                    target_course_id = int(t_entry['target_course_id']) if t_entry.get('target_course_id') else None
                     is_primary_flag = bool(t_entry.get('is_primary'))
 
                     teacher_profile = TeacherProfileModel.objects.select_related('department').filter(id=tid).first()
@@ -1957,6 +2156,7 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                         academic_class=academic_class,
                         subject=basket_item.subject,
                         target_department_id=target_dept_id,
+                        target_course_id=target_course_id,
                     ).first()
 
                     is_currently_approved = bool(
@@ -1987,6 +2187,7 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                         existing_tuple.is_primary = is_primary_flag
                         existing_tuple.is_sharing = is_sharing_item
                         existing_tuple.target_department_id = target_dept_id
+                        existing_tuple.target_course_id = target_course_id
                         existing_tuple.is_active = is_active_val
                         existing_tuple.approval_status = assigned_status
                         existing_tuple.approved_by = approved_by_user
@@ -2002,6 +2203,7 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                             is_primary=is_primary_flag,
                             is_sharing=is_sharing_item,
                             target_department_id=target_dept_id,
+                            target_course_id=target_course_id,
                             is_active=is_active_val,
                             approval_status=assigned_status,
                             approved_by=approved_by_user,
@@ -2061,6 +2263,13 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                         except Exception as notif_err:
                             logger.warning(f"Could not create cross-department notification for target HOD: {notif_err}")
 
+                    if assignment.is_active:
+                        rep_key = (target_dept_id, target_course_id)
+                        if rep_key not in item_replacements or is_primary_flag:
+                            item_replacements[rep_key] = assignment
+                        if target_dept_id not in item_replacements or is_primary_flag:
+                            item_replacements[target_dept_id] = assignment
+
                     saved_pairs.append({
                         "course_basket_item_id": basket_item.id,
                         "subject_name": sub_name,
@@ -2072,10 +2281,15 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
                         "is_mix": is_mix_item,
                         "target_department_id": target_dept_id,
                         "target_department_name": assignment.target_department.name if assignment.target_department_id else None,
+                        "target_course_id": target_course_id,
+                        "target_course_name": assignment.target_course.name if getattr(assignment, 'target_course_id', None) else None,
                         "is_cross_department": is_cross_dept,
                         "approval_status": assigned_status,
                         "is_active": is_active_val,
                     })
+
+                if removed_tas:
+                    cleanup_superseded_assignments(removed_tas, replacement_by_target=item_replacements)
 
         return Response({
             "message": "Subject allocations saved successfully.",
@@ -2174,8 +2388,10 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
         if not TeacherAssignment:
             return Response({"detail": "TeacherAssignment model not found."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-        _, target_depts = get_hod_department_scope(request.user)
+        is_privileged, _, target_depts, deny_reason = resolve_college_basket_scope(request.user, request=request)
         allowed_ids = {d.id for d in target_depts}
+        if not is_privileged and not allowed_ids:
+            raise PermissionDenied(deny_reason or "No department has been assigned to your account yet.")
 
         qs = TeacherAssignment.objects.select_related(
             'teacher__department',
@@ -2191,7 +2407,7 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
             if academic_class_id:
                 qs = qs.filter(academic_class_id=academic_class_id)
 
-        if allowed_ids:
+        if not is_privileged or allowed_ids:
             qs = qs.filter(academic_class__course__department_id__in=allowed_ids)
 
         candidates = list(qs.filter(approval_status__in=['DRAFT', 'REJECTED', 'PENDING']))
@@ -2247,9 +2463,11 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
 
         user_role = getattr(user, 'role', '')
         if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
-            _, target_depts = get_hod_department_scope(user)
+            _, _, target_depts, deny_reason = resolve_college_basket_scope(user, request=request)
             allowed_ids = {d.id for d in target_depts}
-            if allowed_ids and academic_class.course.department_id not in allowed_ids:
+            if not allowed_ids:
+                raise PermissionDenied(deny_reason or "No department has been assigned to your HOD account yet.")
+            if not academic_class.course or academic_class.course.department_id not in allowed_ids:
                 raise PermissionDenied("You cannot reset faculty allocations for a class outside your department.")
         elif not (user.is_superuser or user_role in ['ADMIN']):
             raise PermissionDenied("Unauthorized to reset allocations.")
@@ -2264,8 +2482,10 @@ class SubjectAllocationViewSet(viewsets.ViewSet):
         )
         if semester_number:
             qs = qs.filter(course_basket_item__course_basket__semester_number=semester_number)
-        count = qs.count()
-        qs.update(is_active=False)
+        old_assignments = list(qs)
+        count = len(old_assignments)
+        with transaction.atomic():
+            cleanup_superseded_assignments(old_assignments)
         return Response({
             "detail": f"Successfully reset {count} assignments for this cohort.",
             "reset_count": count
@@ -2305,6 +2525,8 @@ class DepartmentPapersView(APIView):
             if ay_obj:
                 target_ay_id = ay_obj.id
 
+        student_dept_id = None
+        student_course_id = None
         if not target_ay_id and getattr(request.user, 'role', '') == CustomUser.Role.STUDENT:
             from students.models import StudentMaster
             from students.views.student_portal import _resolve_student_batch_context
@@ -2314,6 +2536,11 @@ class DepartmentPapersView(APIView):
                 s_ac = s_ctx.get("target_ac") or s_ctx.get("academic_class")
                 if s_ac and s_ac.academic_year_id:
                     target_ay_id = s_ac.academic_year_id
+                if s_ac and s_ac.course_id:
+                    student_course_id = s_ac.course_id
+                    student_dept_id = s_ac.course.department_id if s_ac.course else None
+                elif getattr(stu_obj, 'department_id', None):
+                    student_dept_id = stu_obj.department_id
 
         if stream in ['MINOR_1', 'MINOR1', 'MINOR']:
             valid_types = [CourseBasketItem.PaperType.MINOR_1, 'MINOR 1', 'MINOR_1', CourseBasketItem.PaperType.MINOR, 'MINOR']
@@ -2370,16 +2597,30 @@ class DepartmentPapersView(APIView):
 
         item_teacher_map = {}
         subject_teacher_map = {}
+        targeted_only_item_ids = set()
+        targeted_for_student_ids = set()
         if item_ids or subject_ids:
-            active_assignments = TeacherAssignment.objects.filter(
-                Q(course_basket_item_id__in=item_ids) | Q(subject_id__in=subject_ids),
-                is_active=True
-            ).filter(
-                Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
-            ).select_related('teacher__user', 'academic_class')
+            active_assignments = list(
+                TeacherAssignment.objects.filter(
+                    Q(course_basket_item_id__in=item_ids) | Q(subject_id__in=subject_ids),
+                    is_active=True
+                ).filter(
+                    Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
+                ).select_related('teacher__user', 'academic_class')
+            )
+            has_targeted_ids = {ta.course_basket_item_id for ta in active_assignments if ta.course_basket_item_id and ta.target_department_id}
+            has_global_ids = {ta.course_basket_item_id for ta in active_assignments if ta.course_basket_item_id and not ta.target_department_id}
+            targeted_only_item_ids = has_targeted_ids - has_global_ids
+            if student_dept_id:
+                for ta in active_assignments:
+                    if ta.course_basket_item_id and ta.target_department_id == student_dept_id:
+                        if not ta.target_course_id or not student_course_id or ta.target_course_id == student_course_id:
+                            targeted_for_student_ids.add(ta.course_basket_item_id)
+                            item_teacher_map[ta.course_basket_item_id] = get_teacher_display_name(ta.teacher)
             for ta in active_assignments:
                 if ta.course_basket_item_id and ta.course_basket_item_id not in item_teacher_map:
-                    item_teacher_map[ta.course_basket_item_id] = get_teacher_display_name(ta.teacher)
+                    if not ta.target_department_id or (student_dept_id and ta.target_department_id == student_dept_id):
+                        item_teacher_map[ta.course_basket_item_id] = get_teacher_display_name(ta.teacher)
                 if ta.subject_id and (ta.subject_id not in subject_teacher_map or (target_ay_id and ta.academic_class and ta.academic_class.academic_year_id == target_ay_id)):
                     subject_teacher_map[ta.subject_id] = get_teacher_display_name(ta.teacher)
 
@@ -2389,6 +2630,8 @@ class DepartmentPapersView(APIView):
         for it in items_list:
             sub = it.subject
             if not sub or sub.id in seen_subject_ids:
+                continue
+            if student_dept_id and it.id in targeted_only_item_ids and it.id not in targeted_for_student_ids:
                 continue
             faculty_name = (
                 item_teacher_map.get(it.id)

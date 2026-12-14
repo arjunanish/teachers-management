@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -19,8 +19,10 @@ import {
   User,
   TrendingUp,
   MessageSquare,
+  Bell,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { principalApi } from '../api/principalApi';
 import AdminSemesterPopup from '../components/AdminSemesterPopup';
 import chmmLogo from '../img/logos.png';
 
@@ -30,6 +32,56 @@ export default function PrincipalLayout() {
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+
+  const fetchPendingApprovalsCount = useCallback(async () => {
+    try {
+      const data = await principalApi.getPendingApprovals().catch(() => null);
+      if (!data) return;
+
+      if (typeof data.count === 'number') {
+        setPendingApprovalsCount(data.count);
+        return;
+      }
+
+      if (typeof data.total === 'number') {
+        setPendingApprovalsCount(data.total);
+        return;
+      }
+
+      if (data.counts && typeof data.counts === 'object') {
+        const sum = Object.values(data.counts).reduce(
+          (acc, val) => acc + (Number(val) || 0),
+          0
+        );
+        setPendingApprovalsCount(sum);
+        return;
+      }
+
+      const list = Array.isArray(data.results)
+        ? data.results
+        : Array.isArray(data)
+        ? data
+        : [];
+      setPendingApprovalsCount(list.length);
+    } catch (err) {
+      console.error('Failed to load principal pending approvals count:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchPendingApprovalsCount();
+  }, [fetchPendingApprovalsCount, location.pathname]);
+
+  useEffect(() => {
+    const handleUpdate = () => fetchPendingApprovalsCount();
+    window.addEventListener('approvalsUpdated', handleUpdate);
+    window.addEventListener('pending-approvals-changed', handleUpdate);
+    return () => {
+      window.removeEventListener('approvalsUpdated', handleUpdate);
+      window.removeEventListener('pending-approvals-changed', handleUpdate);
+    };
+  }, [fetchPendingApprovalsCount]);
 
   const handleLogout = () => {
     if (logout) logout();
@@ -42,14 +94,20 @@ export default function PrincipalLayout() {
     { name: 'Faculty Management', path: '/principal/faculty', icon: Users },
     { name: 'Students Management', path: '/principal/students', icon: GraduationCap },
     { name: 'Progress Report', path: '/principal/progress-report', icon: TrendingUp },
-    { name: 'Pending Approvals', path: '/principal/approvals', icon: ClipboardCheck },
-    { name: 'Announcements', path: '/principal/notices', icon: Megaphone },
-    { name: 'Messages', path: '/principal/messages', icon: MessageSquare },
-    { name: 'Master Timetable', path: '/principal/timetable', icon: Calendar },
-    { name: 'Log Book', path: '/principal/log-book', icon: BookOpen },
     { name: 'Leave Management', path: '/principal/leaves', icon: UserCheck },
     { name: 'Substitutions', path: '/principal/substitutions', icon: Repeat },
+    { name: 'Log Book', path: '/principal/log-book', icon: BookOpen },
+    { name: 'Master Timetable', path: '/principal/timetable', icon: Calendar },
     { name: 'Late & Movement', path: '/principal/late-movement', icon: Clock },
+    {
+      name: 'Pending Approvals',
+      path: '/principal/approvals',
+      icon: ClipboardCheck,
+      badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : null,
+      isNotification: pendingApprovalsCount > 0,
+    },
+    { name: 'Announcements', path: '/principal/notices', icon: Megaphone },
+    { name: 'Messages', path: '/principal/messages', icon: MessageSquare },
     { name: 'My Profile', path: '/principal/profile', icon: User },
   ];
 
@@ -129,15 +187,28 @@ export default function PrincipalLayout() {
                 to={item.path}
                 onClick={() => setSidebarOpen(false)}
                 className={({ isActive }) =>
-                  `flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${
+                  `flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold tracking-wide transition-all ${
                     isActive
                       ? 'bg-[#158074] text-white shadow-sm'
                       : 'text-emerald-100/75 hover:bg-white/5 hover:text-white'
                   }`
                 }
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.name}</span>
+                <div className="flex items-center gap-2.5 truncate">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{item.name}</span>
+                </div>
+                {item.badge !== null && item.badge !== undefined && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                      item.isNotification
+                        ? 'bg-amber-400 text-slate-950 shadow-xs animate-pulse'
+                        : 'bg-[#158074] text-white border border-white/20'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
               </NavLink>
             );
           })}
@@ -210,11 +281,30 @@ export default function PrincipalLayout() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 sm:gap-2.5">
             <div className="flex items-center gap-1.5 px-3 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-700">
               <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <span>Academic Year 2026-27</span>
             </div>
+
+            <button
+              type="button"
+              onClick={() => navigate('/principal/approvals')}
+              className="p-1.5 text-slate-600 hover:text-slate-900 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 transition relative cursor-pointer"
+              aria-label="Pending Approvals"
+              title={
+                pendingApprovalsCount > 0
+                  ? `${pendingApprovalsCount} pending approval(s)`
+                  : 'Pending Approvals'
+              }
+            >
+              <Bell className="w-4 h-4" />
+              {pendingApprovalsCount > 0 && (
+                <span className="min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center absolute -top-1.5 -right-1.5 shadow-xs">
+                  {pendingApprovalsCount}
+                </span>
+              )}
+            </button>
           </div>
         </header>
 

@@ -394,17 +394,47 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='departments-list')
     def departments_list(self, request):
+        from academics.models import Course
+
         self._enforce_staff_role(request, allow_teacher=True)
-        departments = Department.objects.filter(is_active=True).order_by('name')
-        data = [
-            {
+        departments = list(Department.objects.filter(is_active=True).order_by('name'))
+        dept_ids = [d.id for d in departments]
+        courses_by_dept = {}
+        for course in Course.objects.filter(department_id__in=dept_ids, is_active=True).order_by('id'):
+            courses_by_dept.setdefault(course.department_id, []).append(course)
+
+        faculty_counts = dict(
+            TeacherProfile.objects.filter(department_id__in=dept_ids, is_active=True)
+            .values('department_id')
+            .annotate(cnt=Count('id'))
+            .values_list('department_id', 'cnt')
+        )
+
+        data = []
+        for d in departments:
+            dept_courses = courses_by_dept.get(d.id, [])
+            streams = []
+            if len(dept_courses) > 1:
+                for c in dept_courses:
+                    c_code_up = str(c.code or '').upper().strip()
+                    short_lbl = c.name
+                    if c_code_up == 'BA_CE':
+                        short_lbl = 'BA Comm. English'
+                    elif c_code_up == 'BA_LIT':
+                        short_lbl = 'BA Literature'
+                    streams.append({
+                        "course_id": c.id,
+                        "course_code": c.code,
+                        "course_name": c.name,
+                        "label": short_lbl,
+                    })
+            data.append({
                 "id": d.id,
                 "name": d.name,
                 "code": d.code,
-                "faculty_count": TeacherProfile.objects.filter(department=d, is_active=True).count()
-            }
-            for d in departments
-        ]
+                "faculty_count": faculty_counts.get(d.id, 0),
+                "streams": streams,
+            })
         return Response(data, status=status.HTTP_200_OK)
 
     def _get_scoped_teacher_or_raise(self, request, pk, allow_teacher=True):
@@ -1397,7 +1427,20 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 or (ac.year_number * 2 - 1 if ac.year_number else 1)
             )
             from common.utils import is_semester_enabled_by_admin
-            if not is_semester_enabled_by_admin(ac, int(slot_sem), role_key='SUBJECT_TEACHER'):
+            cbi_ref = slot.course_basket_item or (slot.teacher_assignment.course_basket_item if slot.teacher_assignment else None)
+            slot_cat_up = str(getattr(slot, 'course_category', '') or getattr(cbi_ref, 'paper_type', '') or '').upper()
+            is_year1_lang_slot = (
+                getattr(ac, 'year_number', None) == 1
+                and int(slot_sem) in (1, 2)
+                and any(tok in slot_cat_up for tok in ('LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE'))
+            )
+            sem_enabled = is_semester_enabled_by_admin(ac, int(slot_sem), role_key='SUBJECT_TEACHER')
+            if not sem_enabled and is_year1_lang_slot:
+                sem_enabled = (
+                    is_semester_enabled_by_admin(ac, 1, role_key='SUBJECT_TEACHER')
+                    or is_semester_enabled_by_admin(ac, 2, role_key='SUBJECT_TEACHER')
+                )
+            if not sem_enabled:
                 continue
             dedup_key = (day_code, p_num, sub.id if sub else None, ac.id if ac else None)
             if dedup_key in seen_slot_keys:
@@ -2472,19 +2515,95 @@ class TeacherDashboardSummaryView(APIView):
             except Exception:
                 pass
 
-            class_slots = TimetableSlot.objects.filter(
-                academic_class=primary_class,
+            from common.utils import get_admin_enabled_semesters_for_class
+            from students.views.class_teacher_views import get_batch_enabled_semesters
+            primary_enabled = get_admin_enabled_semesters_for_class(primary_class, role_key='CLASS_TEACHER')
+            batch_enabled = get_batch_enabled_semesters(primary_class, role_key='CLASS_TEACHER')
+            effective_sem = (
+                primary_class.active_semester
+                if (primary_class.active_semester and primary_class.active_semester in primary_enabled)
+                else (primary_enabled[-1] if primary_enabled else (batch_enabled[-1] if batch_enabled else primary_class.current_semester))
+            )
+
+            class_dept_id = primary_class.course.department_id if primary_class.course else None
+            class_course_id = primary_class.course_id
+            slot_scope_q = Q(academic_class=primary_class) | Q(teacher_assignment__academic_class=primary_class)
+            if class_dept_id and primary_class.academic_year_id:
+                tgt_q = Q(teacher_assignment__target_department_id=class_dept_id)
+                if class_course_id:
+                    tgt_q &= (
+                        Q(teacher_assignment__target_course_id=class_course_id)
+                        | Q(teacher_assignment__target_course__isnull=True)
+                    )
+                slot_scope_q |= Q(
+                    teacher_assignment__is_active=True,
+                    teacher_assignment__academic_class__academic_year_id=primary_class.academic_year_id,
+                    teacher_assignment__academic_class__year_number=primary_class.year_number,
+                ) & tgt_q
+                slot_scope_q |= Q(
+                    teacher_assignment__is_active=True,
+                    teacher_assignment__target_department__isnull=True,
+                    teacher_assignment__academic_class__academic_year_id=primary_class.academic_year_id,
+                    teacher_assignment__academic_class__year_number=primary_class.year_number,
+                ) & (
+                    Q(teacher_assignment__is_sharing=True, teacher_assignment__course_basket_item__is_common_subject=True)
+                    | Q(
+                        teacher_assignment__teacher__department__is_language_department=True,
+                        teacher_assignment__course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE', 'AEC', 'MDC'],
+                    )
+                    | Q(
+                        teacher_assignment__academic_class__course__department__is_language_department=True,
+                        teacher_assignment__course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE', 'AEC', 'MDC'],
+                    )
+                )
+
+            class_slots_qs = TimetableSlot.objects.filter(
+                slot_scope_q,
                 period__day_of_week=current_day_code,
-                is_active=True
-            ).select_related(
+                is_active=True,
+            ).filter(
+                Q(teacher_assignment__is_active=True) & (
+                    Q(teacher_assignment__approval_status__in=['APPROVED', 'ACTIVE'])
+                    | Q(teacher_assignment__approval_status__isnull=True)
+                    | Q(teacher_assignment__approval_status='')
+                )
+            )
+            if effective_sem:
+                sem_q = (
+                    Q(course_basket_item__course_basket__semester_number=effective_sem)
+                    | Q(teacher_assignment__course_basket_item__course_basket__semester_number=effective_sem)
+                    | Q(teacher_assignment__subject__semester_number=effective_sem)
+                    | Q(
+                        course_basket_item__isnull=True,
+                        teacher_assignment__course_basket_item__isnull=True,
+                        teacher_assignment__subject__semester_number__isnull=True,
+                    )
+                )
+                if int(effective_sem) in (1, 2) and getattr(primary_class, 'year_number', None) == 1:
+                    sem_q |= (
+                        Q(academic_class__year_number=1)
+                        & (
+                            Q(course_category__in=['LANGUAGE', 'SECOND LANGUAGE', 'SECOND_LANG'])
+                            | Q(course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE'])
+                            | Q(teacher_assignment__course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE'])
+                        )
+                    )
+                class_slots_qs = class_slots_qs.filter(sem_q)
+
+            class_slots = class_slots_qs.select_related(
                 'period',
                 'teacher_assignment__subject',
                 'teacher_assignment__teacher__user',
                 'substitute_teacher__user',
                 'classroom'
-            ).order_by('period__period_number')
+            ).distinct().order_by('period__period_number', 'id')
 
+            seen_ct_slot_keys = set()
             for slot in class_slots:
+                dedup_key = (slot.period.period_number if slot.period else 0, slot.teacher_assignment.subject_id if slot.teacher_assignment else None)
+                if dedup_key in seen_ct_slot_keys:
+                    continue
+                seen_ct_slot_keys.add(dedup_key)
                 assigned_faculty = slot.substitute_teacher or (
                     slot.teacher_assignment.teacher if slot.teacher_assignment else None
                 )
@@ -2510,16 +2629,6 @@ class TeacherDashboardSummaryView(APIView):
                     "room": slot.classroom.room_number if slot.classroom else "",
                     "slot_type": slot.slot_type
                 })
-
-            from common.utils import get_admin_enabled_semesters_for_class
-            from students.views.class_teacher_views import get_batch_enabled_semesters
-            primary_enabled = get_admin_enabled_semesters_for_class(primary_class, role_key='CLASS_TEACHER')
-            batch_enabled = get_batch_enabled_semesters(primary_class, role_key='CLASS_TEACHER')
-            effective_sem = (
-                primary_class.active_semester
-                if (primary_class.active_semester and primary_class.active_semester in primary_enabled)
-                else (primary_enabled[-1] if primary_enabled else (batch_enabled[-1] if batch_enabled else primary_class.current_semester))
-            )
 
             class_summary = {
                 "class_id": primary_class.id,

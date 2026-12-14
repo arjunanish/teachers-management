@@ -13,6 +13,7 @@ import {
   Layers,
   ShieldCheck,
   TrendingUp,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
@@ -241,12 +242,19 @@ export default function HodStudents({ department = null, onSelectModule = null }
       icon: ShieldAlert,
       path: '/hod/students/disciplinary',
     },
-     {
+    {
       id: 'progress-report',
       title: 'Progress Report',
       description: 'View semester-wise timetable-style square boxes of internal marks per student.',
       icon: TrendingUp,
       path: '/hod/students/progress-report',
+    },
+    {
+      id: 'external-inter-dept',
+      title: 'External / Inter-Department',
+      description: 'Track incoming and outgoing Minor & MDC cross-department students.',
+      icon: ArrowLeftRight,
+      path: '/hod/students/external-inter-dept',
     },
   ];
 

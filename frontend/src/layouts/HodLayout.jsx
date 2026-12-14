@@ -137,8 +137,19 @@ export default function HodLayout() {
             isSecondLanguageDept: Boolean(summary.department?.is_second_language_department),
             classTeacherDisabled: Boolean(summary.department?.class_teacher_disabled),
           });
-        } else if (!user?.department_id) {
-          setHasUnassignedDept(true);
+        } else {
+          setHasUnassignedDept(!user?.department_id);
+          if (!user?.department_id) {
+            setDeptInfo({
+              name: '',
+              code: '',
+              courses: [],
+              isLanguageDept: false,
+              isEnglishDept: false,
+              isSecondLanguageDept: false,
+              classTeacherDisabled: false,
+            });
+          }
         }
       } catch (err) {
         console.error('Layout initialization error:', err);
@@ -170,6 +181,9 @@ export default function HodLayout() {
       isEnglishDept: Boolean(deptInfo.isEnglishDept),
       isSecondLanguageDept: Boolean(deptInfo.isSecondLanguageDept),
       classTeacherDisabled: Boolean(deptInfo.classTeacherDisabled),
+      hasAssignedDepartment: !hasUnassignedDept && Boolean(deptInfo.code || deptInfo.name || user?.department_id),
+      deptAssignmentChecked: summaryLoaded,
+      isPrincipalScope: false,
       courses: deptInfo.courses || [],
       activeStream,
       setActiveStream,
@@ -181,7 +195,7 @@ export default function HodLayout() {
           : 'BA Comm. English'
         : '',
     }),
-    [deptInfo, activeStream, setActiveStream, activeCourse]
+    [deptInfo, activeStream, setActiveStream, activeCourse, hasUnassignedDept, user?.department_id, summaryLoaded]
   );
 
   useEffect(() => {

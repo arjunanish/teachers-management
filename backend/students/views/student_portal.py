@@ -321,6 +321,11 @@ class StudentSelfDashboardView(APIView):
         registered_basket_ids = [
             r.course_basket_item_id for r in registered_regs if r.course_basket_item_id
         ]
+        registered_sub_ids = [
+            r.course_basket_item.subject_id
+            for r in registered_regs
+            if r.course_basket_item and r.course_basket_item.subject_id
+        ]
         student_slots_qs = TimetableSlot.objects.none()
         if academic_class or registered_basket_ids:
             slot_filter = Q()
@@ -331,9 +336,56 @@ class StudentSelfDashboardView(APIView):
                     slot_type=TimetableSlot.SlotType.BASKET_ELECTIVE,
                     course_basket_item_id__in=registered_basket_ids
                 )
+            if academic_class and registered_sub_ids:
+                slot_filter |= Q(
+                    slot_type=TimetableSlot.SlotType.BASKET_ELECTIVE,
+                    academic_class=academic_class,
+                    course_basket_item__subject_id__in=registered_sub_ids,
+                )
+            has_reg_lang = any(
+                str(getattr(r.course_basket_item, 'paper_type', '') or '').upper() in ('LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE')
+                for r in registered_regs
+                if r.course_basket_item
+            )
+            if academic_class and not has_reg_lang and current_sem in (1, 2):
+                slot_filter |= Q(
+                    academic_class=academic_class,
+                    course_category__in=['LANGUAGE', 'SECOND LANGUAGE', 'SECOND_LANG'],
+                ) | Q(
+                    academic_class=academic_class,
+                    course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE'],
+                )
             student_slots_qs = TimetableSlot.objects.filter(
                 is_active=True
-            ).filter(slot_filter).select_related(
+            ).filter(
+                Q(teacher_assignment__is_active=True) & (
+                    Q(teacher_assignment__approval_status__in=['APPROVED', 'ACTIVE'])
+                    | Q(teacher_assignment__approval_status__isnull=True)
+                    | Q(teacher_assignment__approval_status='')
+                )
+            ).filter(slot_filter)
+            if current_sem:
+                sem_q = (
+                    Q(course_basket_item__course_basket__semester_number=current_sem)
+                    | Q(teacher_assignment__course_basket_item__course_basket__semester_number=current_sem)
+                    | Q(teacher_assignment__subject__semester_number=current_sem)
+                    | Q(
+                        course_basket_item__isnull=True,
+                        teacher_assignment__course_basket_item__isnull=True,
+                        teacher_assignment__subject__semester_number__isnull=True,
+                    )
+                )
+                if current_sem in (1, 2) and getattr(academic_class, 'year_number', None) == 1:
+                    sem_q |= (
+                        Q(academic_class__year_number=1)
+                        & (
+                            Q(course_category__in=['LANGUAGE', 'SECOND LANGUAGE', 'SECOND_LANG'])
+                            | Q(course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE'])
+                            | Q(teacher_assignment__course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE'])
+                        )
+                    )
+                student_slots_qs = student_slots_qs.filter(sem_q)
+            student_slots_qs = student_slots_qs.select_related(
                 'period',
                 'academic_class__course',
                 'teacher_assignment__subject',
@@ -1395,25 +1447,47 @@ class StudentSelfCourseRegistrationView(APIView):
         def get_teacher_name_for_item(b_item):
             approved_q = Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
             if b_item and department:
-                mapped_assign = TeacherAssignment.objects.filter(
+                mapped_qs = TeacherAssignment.objects.filter(
                     approved_q,
                     target_department=department,
                     is_active=True,
                 ).filter(
                     Q(course_basket_item=b_item) | Q(subject_id=b_item.subject_id)
-                ).select_related('teacher__user').first()
+                )
+                if course:
+                    stream_assign = mapped_qs.filter(target_course=course).select_related('teacher__user').order_by('-is_primary', 'id').first()
+                    if stream_assign and stream_assign.teacher and getattr(stream_assign.teacher, 'user', None):
+                        u = stream_assign.teacher.user
+                        return f"{u.first_name} {u.last_name}".strip() or u.username
+                mapped_assign = mapped_qs.filter(
+                    Q(target_course=course) | Q(target_course__isnull=True) if course else Q()
+                ).select_related('teacher__user').order_by('-is_primary', 'id').first()
                 if mapped_assign and mapped_assign.teacher and getattr(mapped_assign.teacher, 'user', None):
                     u = mapped_assign.teacher.user
                     return f"{u.first_name} {u.last_name}".strip() or u.username
 
-            assign = TeacherAssignment.objects.filter(
-                approved_q,
-                course_basket_item=b_item, is_active=True
-            ).select_related('teacher__user').first()
-            if not assign and b_item.subject_id and academic_class:
+            if academic_class and b_item.subject_id:
                 assign = TeacherAssignment.objects.filter(
                     approved_q,
                     academic_class=academic_class, subject=b_item.subject, is_active=True
+                ).select_related('teacher__user').order_by('-is_primary', 'id').first()
+                if assign and assign.teacher and getattr(assign.teacher, 'user', None):
+                    u = assign.teacher.user
+                    return f"{u.first_name} {u.last_name}".strip() or u.username
+
+            assign = TeacherAssignment.objects.filter(
+                approved_q,
+                course_basket_item=b_item, target_department__isnull=True, is_active=True
+            ).select_related('teacher__user').order_by('-is_primary', 'id').first()
+            if not assign:
+                assign = TeacherAssignment.objects.filter(
+                    approved_q,
+                    course_basket_item=b_item, is_active=True
+                ).select_related('teacher__user').order_by('-is_primary', 'id').first()
+            if not assign and b_item.subject_id and batch_year:
+                assign = TeacherAssignment.objects.filter(
+                    approved_q,
+                    academic_class__academic_year=batch_year, subject_id=b_item.subject_id, is_active=True
                 ).select_related('teacher__user').first()
             if assign and assign.teacher and getattr(assign.teacher, 'user', None):
                 u = assign.teacher.user
@@ -1518,19 +1592,39 @@ class StudentSelfCourseRegistrationView(APIView):
             is_active=True
         ).values_list('course_basket_item_id', flat=True)) if academic_class else set()
 
+        approved_q = Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
+        shared_target_item_ids = set()
+        if department:
+            shared_tas_qs = TeacherAssignment.objects.filter(
+                approved_q,
+                target_department=department,
+                is_active=True,
+                course_basket_item__isnull=False,
+                course_basket_item__is_active=True,
+                course_basket_item__course_basket__semester_number=current_sem,
+            )
+            if course:
+                shared_tas_qs = shared_tas_qs.filter(Q(target_course=course) | Q(target_course__isnull=True))
+            if batch_year:
+                ay_shared_qs = shared_tas_qs.filter(academic_class__academic_year=batch_year)
+                if ay_shared_qs.exists():
+                    shared_tas_qs = ay_shared_qs
+            shared_target_item_ids = set(shared_tas_qs.values_list('course_basket_item_id', flat=True))
+
         cohort_basket_items = CourseBasketItem.objects.filter(
-            course_basket__in=baskets,
+            Q(course_basket__in=baskets) | Q(id__in=shared_target_item_ids),
             is_active=True
         ).filter(
             Q(subject__course__department=department) |
             Q(id__in=class_ta_item_ids) |
+            Q(id__in=shared_target_item_ids) |
             Q(paper_type__in=['AEC', 'SECOND_LANG', 'LANGUAGE'])
-        ).select_related('subject', 'subject__course__department', 'course_basket')
+        ).select_related('subject', 'subject__course__department', 'course_basket').order_by('id').distinct()
 
         if not cohort_basket_items.exists() and baskets.exists():
             cohort_basket_items = CourseBasketItem.objects.filter(
                 course_basket__in=baskets, is_active=True
-            ).select_related('subject', 'subject__course__department', 'course_basket')
+            ).select_related('subject', 'subject__course__department', 'course_basket').order_by('id')
 
         core_papers = []
         english_papers = []
@@ -1544,8 +1638,15 @@ class StudentSelfCourseRegistrationView(APIView):
             canonical_type = str(it.paper_type or getattr(sub, 'subject_type', 'CORE')).upper().strip()
             sub_name_upper = (sub.name or '').upper() if sub else ''
             sub_code_upper = (sub.code or '').upper() if sub else ''
-            is_english = 'ENGLISH' in sub_name_upper or sub_code_upper.startswith('ENG') or canonical_type == 'AEC'
-            is_second_lang = canonical_type in ('SECOND_LANG', 'LANGUAGE') or any(sub_code_upper.startswith(p) for p in ['MAL', 'HIN', 'ARB'])
+            is_second_lang = canonical_type in ('SECOND_LANG', 'LANGUAGE', 'SECOND LANGUAGE') or any(sub_code_upper.startswith(p) for p in ['MAL', 'HIN', 'ARB', 'SAN'])
+            is_english = bool(
+                not is_second_lang
+                and (
+                    canonical_type == 'AEC'
+                    or bool(getattr(it, 'is_common_subject', False) and ('ENGLISH' in sub_name_upper or sub_code_upper.startswith('ENG')))
+                    or (canonical_type not in HOME_CORE_TYPES and ('ENGLISH' in sub_name_upper or sub_code_upper.startswith('ENG')))
+                )
+            )
 
             is_outward_elective = (
                 canonical_type in ['MINOR', 'MINOR 1', 'MINOR_1', 'MINOR 2', 'MINOR_2', 'MDC', 'MULTIDISCIPLINARY'] or
@@ -1553,6 +1654,9 @@ class StudentSelfCourseRegistrationView(APIView):
             )
 
             off_dept = sub.course.department if getattr(sub, 'course', None) else None
+            # For items explicitly mapped to target_department=department via Common/Sharing, keep English/SecondLang routed via language buckets cleanly
+            if it.id in shared_target_item_ids and is_outward_elective:
+                continue
             item_dict = {
                 "id": it.id,
                 "item_id": str(it.id),
@@ -1578,6 +1682,10 @@ class StudentSelfCourseRegistrationView(APIView):
                 if is_outward_elective:
                     continue
 
+                # Avoid double-counting shared English/Language items handled by collect_sem12_language_papers
+                if it.id in shared_target_item_ids and (is_english or is_second_lang):
+                    continue
+
                 if current_sem in [1, 2]:
                     if is_second_lang:
                         second_language_papers.append(item_dict)
@@ -1599,7 +1707,7 @@ class StudentSelfCourseRegistrationView(APIView):
         # Include department-mapped Common English & active Second Language items in Sem 1-2
         # using shared language collection logic
         second_language_groups = []
-        if current_sem in [1, 2] and academic_class:
+        if current_sem in [1, 2] and (academic_class or department):
             from .utils import collect_sem12_language_papers
             second_language_groups = collect_sem12_language_papers(
                 acad_class=academic_class,
@@ -1609,6 +1717,7 @@ class StudentSelfCourseRegistrationView(APIView):
                 available_papers=available_papers,
                 english_papers=english_papers,
                 second_language_papers=second_language_papers,
+                student_course=course,
             )
 
         other_departments = Department.objects.filter(is_active=True).order_by('name')
@@ -1634,6 +1743,7 @@ class StudentSelfCourseRegistrationView(APIView):
         all_mdc_courses = []
 
         if not is_senior:
+            approved_map_q = Q(approval_status__in=['APPROVED', 'ACTIVE']) | Q(approval_status__isnull=True) | Q(approval_status='')
             for d in other_departments:
                 dept_basket_items = CourseBasketItem.objects.filter(
                     Q(course_basket__academic_class__course__department=d) | Q(subject__course__department=d),
@@ -1656,6 +1766,26 @@ class StudentSelfCourseRegistrationView(APIView):
                     batch_items = dept_basket_items.filter(course_basket__academic_class__academic_year=batch_year) if batch_year else CourseBasketItem.objects.none()
                     sem_items = batch_items if batch_items.exists() else dept_basket_items
 
+                sem_item_ids = list(sem_items.values_list('id', flat=True))
+                restricted_away_ids = set()
+                if sem_item_ids and department:
+                    sem_tas = list(
+                        TeacherAssignment.objects.filter(
+                            approved_map_q,
+                            course_basket_item_id__in=sem_item_ids,
+                            is_active=True,
+                        ).values('course_basket_item_id', 'target_department_id', 'target_course_id')
+                    )
+                    has_tgt = {t['course_basket_item_id'] for t in sem_tas if t['target_department_id']}
+                    has_glob = {t['course_basket_item_id'] for t in sem_tas if not t['target_department_id']}
+                    matched_for_stu = {
+                        t['course_basket_item_id']
+                        for t in sem_tas
+                        if t['target_department_id'] == department.id
+                        and (not t['target_course_id'] or not course or t['target_course_id'] == course.id)
+                    }
+                    restricted_away_ids = (has_tgt - has_glob) - matched_for_stu
+
                 m1_papers = []
                 m2_papers = []
                 mdc_dept_papers = []
@@ -1664,7 +1794,7 @@ class StudentSelfCourseRegistrationView(APIView):
                 seen_m1 = set()
                 for it in sem_items.filter(paper_type__in=MINOR_1_TYPES).exclude(paper_type__in=MINOR_2_TYPES + EXCLUDE_TYPES):
                     sub = it.subject
-                    if sub and sub.id not in seen_m1:
+                    if sub and sub.id not in seen_m1 and it.id not in restricted_away_ids:
                         p_dict = {
                             "id": it.id,
                             "item_id": str(it.id),
@@ -1690,7 +1820,7 @@ class StudentSelfCourseRegistrationView(APIView):
                 seen_m2 = set()
                 for it in sem_items.filter(paper_type__in=MINOR_2_TYPES).exclude(paper_type__in=['MINOR 1', 'MINOR_1'] + EXCLUDE_TYPES):
                     sub = it.subject
-                    if sub and sub.id not in seen_m2:
+                    if sub and sub.id not in seen_m2 and it.id not in restricted_away_ids:
                         p_dict = {
                             "id": it.id,
                             "item_id": str(it.id),
@@ -1717,7 +1847,7 @@ class StudentSelfCourseRegistrationView(APIView):
                     seen_mdc = set()
                     for it in sem_items.filter(paper_type__in=MDC_TYPES).exclude(paper_type__in=EXCLUDE_TYPES):
                         sub = it.subject
-                        if sub and sub.id not in seen_mdc:
+                        if sub and sub.id not in seen_mdc and it.id not in restricted_away_ids:
                             p_dict = {
                                 "id": it.id,
                                 "item_id": str(it.id),

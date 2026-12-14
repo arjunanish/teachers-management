@@ -147,6 +147,24 @@ export const normalizeSlotFields = (slot) => {
   };
 };
 
+export const matchesSemesterFilter = (slot, selectedSemester) => {
+  if (!selectedSemester || selectedSemester === 'ALL' || !slot?.semester_number) {
+    return true;
+  }
+  const targetSem = Number(selectedSemester);
+  const slotSem = Number(slot.semester_number);
+  if (slotSem === targetSem) return true;
+  if ((targetSem === 1 || targetSem === 2) && Number(slot.year_number) === 1 && slotSem <= 2) {
+    const cat = String(
+      slot?.subject_category_display || slot?.paper_type || slot?.course_category || ''
+    ).toUpperCase();
+    if (cat.includes('LANGUAGE') || cat === 'SECOND_LANG') {
+      return true;
+    }
+  }
+  return false;
+};
+
 export default function SquareTimetableGrid({
   slots = [],
   periods = [],

@@ -37,6 +37,7 @@ export default function SharingSubjectAllocation({
   isPrincipalReadOnly = false,
   readOnly = false,
   canEdit = true,
+  onCommonSubjectsUpdated = null,
 }) {
   const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
@@ -107,6 +108,9 @@ export default function SharingSubjectAllocation({
   const [viewMode, setViewMode] = useState('WORKSPACE');
   const [allAllocationsList, setAllAllocationsList] = useState([]);
   const [allocationFilterSem, setAllocationFilterSem] = useState('ALL');
+  const [isCommonMode, setIsCommonMode] = useState(false);
+  const [selectedCommonIds, setSelectedCommonIds] = useState([]);
+  const [savingCommon, setSavingCommon] = useState(false);
 
   const closePicker = useCallback(() => {
     setOpenPickerTarget(null);
@@ -309,6 +313,92 @@ export default function SharingSubjectAllocation({
     [facultyList, crossFacultyList]
   );
 
+  // Build target options splitting multi-stream departments (e.g., BA Comm. English vs BA Literature)
+  const targetOptions = useMemo(() => {
+    const opts = [];
+    (departmentsList || []).forEach((d) => {
+      const streams = Array.isArray(d.streams) ? d.streams : [];
+      if (streams.length > 1) {
+        streams.forEach((st) => {
+          opts.push({
+            key: `${d.id}:${st.course_id}`,
+            targetDeptId: String(d.id),
+            targetCourseId: String(st.course_id),
+            label: st.label || st.course_name || st.course_code || d.code || d.name,
+          });
+        });
+      } else {
+        opts.push({
+          key: `${d.id}:`,
+          targetDeptId: String(d.id),
+          targetCourseId: '',
+          label: d.code || d.name,
+        });
+      }
+    });
+    return opts;
+  }, [departmentsList]);
+
+  useEffect(() => {
+    setIsCommonMode(false);
+    setSelectedCommonIds(
+      activeCourses
+        .filter((c) => Boolean(c.is_common || c.is_common_subject))
+        .map((c) => String(c.basket_item_id))
+    );
+  }, [activeBasket?.id, activeCourses]);
+
+  const toggleCommonItem = (basketItemId) => {
+    const idStr = String(basketItemId);
+    setSelectedCommonIds((prev) =>
+      prev.includes(idStr) ? prev.filter((x) => x !== idStr) : [...prev, idStr]
+    );
+  };
+
+  const handleOpenCommonMode = () => {
+    setSelectedCommonIds(
+      activeCourses
+        .filter((c) => Boolean(c.is_common || c.is_common_subject))
+        .map((c) => String(c.basket_item_id))
+    );
+    setIsCommonMode(true);
+  };
+
+  const handleSaveCommonSubjects = async () => {
+    if (!activeBasket?.id || savingCommon) return;
+    try {
+      setSavingCommon(true);
+      const hasAny = selectedCommonIds.length > 0;
+      await hodService.saveCommonSubjects({
+        course_basket_id: activeBasket.id,
+        has_common_subjects: hasAny,
+        common_subject_ids: selectedCommonIds,
+        ...(resolvedCourseId ? { course_id: resolvedCourseId } : {}),
+        ...(resolvedStreamCode ? { stream: resolvedStreamCode } : {}),
+      });
+      setIsCommonMode(false);
+      showToast(
+        'success',
+        'Common Subjects Updated',
+        hasAny
+          ? `Sharing enabled for ${selectedCommonIds.length} selected subject(s).`
+          : 'Common sharing disabled for all subjects in this semester.'
+      );
+      await fetchCohortCourses();
+      if (typeof onCommonSubjectsUpdated === 'function') {
+        await onCommonSubjectsUpdated();
+      }
+    } catch (err) {
+      showToast(
+        'error',
+        'Update Failed',
+        err?.response?.data?.detail || 'Could not update Common subjects setting.'
+      );
+    } finally {
+      setSavingCommon(false);
+    }
+  };
+
   const fetchCohortCourses = useCallback(async () => {
     if (!selectedBatch || !selectedSemester) {
       setActiveBasket(null);
@@ -354,7 +444,8 @@ export default function SharingSubjectAllocation({
             assigned_teacher_id: it.assigned_teacher_id || null,
             assigned_teachers: assignedTeachers,
             is_sharing: Boolean(
-              it.is_sharing || it.is_mix || assignedTeachers.length > 1
+              it.is_sharing ||
+                assignedTeachers.some((t) => Boolean(t.is_sharing || t.target_department_id))
             ),
             approval_status: it.approval_status || null,
           };
@@ -379,6 +470,7 @@ export default function SharingSubjectAllocation({
                 rowKey: `${item.basket_item_id}-${tIdx}`,
                 teacherId: t.teacher_id ? String(t.teacher_id) : '',
                 targetDeptId: t.target_department_id ? String(t.target_department_id) : '',
+                targetCourseId: t.target_course_id ? String(t.target_course_id) : '',
                 approvalStatus: t.approval_status || 'APPROVED',
               })),
             };
@@ -393,6 +485,7 @@ export default function SharingSubjectAllocation({
                   rowKey: `${item.basket_item_id}-0`,
                   teacherId: String(item.assigned_teacher_id),
                   targetDeptId: '',
+                  targetCourseId: '',
                   approvalStatus: item.approval_status || 'APPROVED',
                 },
               ],
@@ -408,6 +501,7 @@ export default function SharingSubjectAllocation({
                   rowKey: `${item.basket_item_id}-init-${idx}`,
                   teacherId: '',
                   targetDeptId: '',
+                  targetCourseId: '',
                   approvalStatus: null,
                 },
               ],
@@ -442,7 +536,7 @@ export default function SharingSubjectAllocation({
     if (!stateObj) return '';
     const normEntries = (stateObj.entries || [])
       .filter((e) => e.teacherId || e.targetDeptId)
-      .map((e) => `${e.teacherId || ''}:${e.targetDeptId || ''}`)
+      .map((e) => `${e.teacherId || ''}:${e.targetDeptId || ''}:${e.targetCourseId || ''}`)
       .sort()
       .join(',');
     const modeTag = stateObj.isSharing ? 'SHARE' : stateObj.isMix ? `MIX:${stateObj.primaryTeacherId || ''}` : 'SINGLE';
@@ -522,6 +616,7 @@ export default function SharingSubjectAllocation({
           rowKey: `${basketItemId}-0`,
           teacherId: '',
           targetDeptId: '',
+          targetCourseId: '',
         };
         return {
           ...prev,
@@ -530,7 +625,7 @@ export default function SharingSubjectAllocation({
             isSharing: false,
             isMix: false,
             primaryTeacherId: first.teacherId || '',
-            entries: [{ ...first, rowKey: `${basketItemId}-0` }],
+            entries: [{ ...first, targetDeptId: '', targetCourseId: '', rowKey: `${basketItemId}-0` }],
           },
         };
       }
@@ -541,7 +636,7 @@ export default function SharingSubjectAllocation({
           isSharing: true,
           isMix: false,
           primaryTeacherId: '',
-          entries: cur.entries.length > 0 ? cur.entries : [{ rowKey: `${basketItemId}-0`, teacherId: '', targetDeptId: '' }],
+          entries: cur.entries.length > 0 ? cur.entries : [{ rowKey: `${basketItemId}-0`, teacherId: '', targetDeptId: '', targetCourseId: '' }],
         },
       };
     });
@@ -573,6 +668,7 @@ export default function SharingSubjectAllocation({
                 rowKey: `${basketItemId}-0`,
                 teacherId: chosenId,
                 targetDeptId: '',
+                targetCourseId: '',
                 approvalStatus: cur.entries[0]?.approvalStatus || null,
               },
             ],
@@ -583,12 +679,14 @@ export default function SharingSubjectAllocation({
         ...e,
         rowKey: e.rowKey || `${basketItemId}-${i}`,
         targetDeptId: '',
+        targetCourseId: '',
       }));
       while (existing.length < 2) {
         existing.push({
           rowKey: `${basketItemId}-mix-${Date.now()}-${existing.length}`,
           teacherId: '',
           targetDeptId: '',
+          targetCourseId: '',
           approvalStatus: null,
         });
       }
@@ -627,7 +725,7 @@ export default function SharingSubjectAllocation({
         ...prev,
         [basketItemId]: {
           ...cur,
-          entries: [...cur.entries, { rowKey: newKey, teacherId: '', targetDeptId: '' }],
+          entries: [...cur.entries, { rowKey: newKey, teacherId: '', targetDeptId: '', targetCourseId: '' }],
         },
       };
     });
@@ -656,7 +754,7 @@ export default function SharingSubjectAllocation({
     setSharingAssignments((prev) => {
       const cur = prev[basketItemId] || { isSharing: false, isMix: false, entries: [] };
       const nextEntries = cur.entries.map((r) =>
-        r.rowKey === rowKey ? { ...r, teacherId: String(teacherId) } : r
+        r.rowKey === rowKey ? { ...r, teacherId: String(teacherId), approvalStatus: null } : r
       );
       const nextPrimary =
         cur.isMix && (!cur.primaryTeacherId || !nextEntries.some((e) => String(e.teacherId) === String(cur.primaryTeacherId)))
@@ -670,12 +768,21 @@ export default function SharingSubjectAllocation({
     closePicker();
   };
 
-  const handleSelectDeptForRow = (basketItemId, rowKey, targetDeptId) => {
+  const handleSelectDeptForRow = (basketItemId, rowKey, targetKey) => {
     if (!isEditing) return;
+    const raw = String(targetKey || '');
+    const [deptPart, coursePart] = raw.includes(':') ? raw.split(':') : [raw, ''];
     setSharingAssignments((prev) => {
       const cur = prev[basketItemId] || { isSharing: true, entries: [] };
       const nextEntries = cur.entries.map((r) =>
-        r.rowKey === rowKey ? { ...r, targetDeptId: String(targetDeptId) } : r
+        r.rowKey === rowKey
+          ? {
+              ...r,
+              targetDeptId: deptPart || '',
+              targetCourseId: coursePart || '',
+              approvalStatus: null,
+            }
+          : r
       );
       return {
         ...prev,
@@ -692,6 +799,7 @@ export default function SharingSubjectAllocation({
       const deptMappings = validEntries.map((e) => ({
         teacher_id: Number(e.teacherId),
         target_department_id: e.targetDeptId ? Number(e.targetDeptId) : null,
+        target_course_id: e.targetCourseId ? Number(e.targetCourseId) : null,
       }));
       const isSharingMode = Boolean(state?.isSharing);
       const isMixMode = Boolean(!isSharingMode && (state?.isMix || teacherIds.length > 1));
@@ -1142,8 +1250,47 @@ export default function SharingSubjectAllocation({
             </div>
 
             {!isReadOnlyMode && (
-            <div className="flex items-center gap-2">
-              {!isEditing && activeCourses.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedBatch && selectedSemester && !loading && activeBasket?.id && activeCourses.length > 0 && !isCommonMode && (
+                <button
+                  type="button"
+                  onClick={handleOpenCommonMode}
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-teal-50 text-teal-800 border border-teal-200 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  <Globe className="w-3.5 h-3.5 text-teal-700" />
+                  <span>
+                    Common{selectedCommonIds.length > 0 ? ` (${selectedCommonIds.length})` : ''}
+                  </span>
+                </button>
+              )}
+
+              {isCommonMode && (
+                <>
+                  <button
+                    type="button"
+                    disabled={savingCommon}
+                    onClick={() => setIsCommonMode(false)}
+                    className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingCommon}
+                    onClick={handleSaveCommonSubjects}
+                    className="flex items-center gap-1.5 px-3.5 py-2 bg-[#085447] hover:bg-[#063f35] text-white rounded-xl text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {savingCommon ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Check className="w-3.5 h-3.5" />
+                    )}
+                    <span>Save Common ({selectedCommonIds.length})</span>
+                  </button>
+                </>
+              )}
+
+              {!isCommonMode && !isEditing && activeCourses.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setIsEditing(true)}
@@ -1153,26 +1300,56 @@ export default function SharingSubjectAllocation({
                   <span>Edit</span>
                 </button>
               )}
-              <button
-                type="button"
-                disabled={isSaveDisabled}
-                onClick={handleSaveSharingAllocations}
-                className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition ${
-                  isSaveDisabled
-                    ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-                    : 'bg-[#107b70] hover:bg-[#0d685f] text-white cursor-pointer'
-                }`}
-              >
-                {saving ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Save className="w-3.5 h-3.5" />
-                )}
-                <span>Save Faculty Allocation</span>
-              </button>
+              {!isCommonMode && (
+                <button
+                  type="button"
+                  disabled={isSaveDisabled}
+                  onClick={handleSaveSharingAllocations}
+                  className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                    isSaveDisabled
+                      ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                      : 'bg-[#107b70] hover:bg-[#0d685f] text-white cursor-pointer'
+                  }`}
+                >
+                  {saving ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>Save Faculty Allocation</span>
+                </button>
+              )}
             </div>
             )}
           </div>
+
+          {!isReadOnlyMode && isCommonMode && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-950 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-[#085447] shrink-0" />
+                <span className="font-semibold">
+                  Tick the subject checkbox(es) below to enable Common / Sharing for those subjects only, then click <strong>Save Common</strong>.
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCommonIds(activeCourses.map((c) => String(c.basket_item_id)))}
+                  className="text-[#085447] hover:underline cursor-pointer"
+                >
+                  Select All
+                </button>
+                <span className="text-slate-300">|</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCommonIds([])}
+                  className="text-slate-600 hover:underline cursor-pointer"
+                >
+                  Clear All
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200/80 text-[11px] text-emerald-950 flex items-center gap-2">
             <Info className="w-3.5 h-3.5 text-[#085447] shrink-0" />
@@ -1257,7 +1434,22 @@ export default function SharingSubjectAllocation({
                         <td className="py-2.5 px-2.5 font-bold text-slate-400">{idx + 1}</td>
                         <td className="py-2.5 px-3">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <p className="font-bold text-slate-900">{sub.name}</p>
+                            {isCommonMode && (
+                              <input
+                                type="checkbox"
+                                checked={selectedCommonIds.includes(String(sub.basket_item_id))}
+                                onChange={() => toggleCommonItem(sub.basket_item_id)}
+                                className="w-4 h-4 rounded border-teal-400 text-[#085447] focus:ring-[#085447] cursor-pointer"
+                              />
+                            )}
+                            <p
+                              onClick={() => {
+                                if (isCommonMode) toggleCommonItem(sub.basket_item_id);
+                              }}
+                              className={`font-bold text-slate-900 ${isCommonMode ? 'cursor-pointer select-none' : ''}`}
+                            >
+                              {sub.name}
+                            </p>
                             {(sub.is_common || state.isSharing) && (
                               <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[9px] font-extrabold uppercase">
                                 COMMON · SHARING
@@ -1341,7 +1533,7 @@ export default function SharingSubjectAllocation({
                                   : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 cursor-pointer'
                               }`}
                             >
-                              Mix
+                              SHARING
                             </button>
 
                             <button
@@ -1361,7 +1553,7 @@ export default function SharingSubjectAllocation({
                                   : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 cursor-pointer'
                               }`}
                             >
-                              Sharing
+                              COMMON
                             </button>
                           </div>
 
@@ -1454,6 +1646,23 @@ export default function SharingSubjectAllocation({
                                   (f) => String(f.id) === String(row.teacherId)
                                 );
                                 const refKey = `${sub.basket_item_id}:${row.rowKey}`;
+                                const currentTargetKey = row.targetDeptId
+                                  ? `${row.targetDeptId}:${row.targetCourseId || ''}`
+                                  : '';
+                                const usedTargetKeys = new Set(
+                                  entries
+                                    .filter((other) => other.rowKey !== row.rowKey && other.targetDeptId)
+                                    .map((other) => `${other.targetDeptId}:${other.targetCourseId || ''}`)
+                                );
+                                const availableTargetOptions = targetOptions.filter(
+                                  (opt) => opt.key === currentTargetKey || !usedTargetKeys.has(opt.key)
+                                );
+                                const hasLegacyGenericSelection =
+                                  Boolean(row.targetDeptId) &&
+                                  !targetOptions.some((opt) => opt.key === currentTargetKey);
+                                const legacyDeptObj = hasLegacyGenericSelection
+                                  ? departmentsList.find((d) => String(d.id) === String(row.targetDeptId))
+                                  : null;
                                 return (
                                   <div
                                     key={row.rowKey}
@@ -1478,7 +1687,7 @@ export default function SharingSubjectAllocation({
 
                                       <select
                                         disabled={locked}
-                                        value={row.targetDeptId}
+                                        value={currentTargetKey}
                                         onChange={(e) =>
                                           handleSelectDeptForRow(
                                             sub.basket_item_id,
@@ -1486,12 +1695,17 @@ export default function SharingSubjectAllocation({
                                             e.target.value
                                           )
                                         }
-                                        className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-slate-700 outline-none cursor-pointer disabled:opacity-60 max-w-[130px]"
+                                        className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-slate-700 outline-none cursor-pointer disabled:opacity-60 max-w-[155px]"
                                       >
                                         <option value="">Target Dept</option>
-                                        {departmentsList.map((d) => (
-                                          <option key={d.id} value={d.id}>
-                                            {d.code || d.name}
+                                        {hasLegacyGenericSelection && (
+                                          <option value={currentTargetKey}>
+                                            {legacyDeptObj?.code || legacyDeptObj?.name || 'Selected Dept'}
+                                          </option>
+                                        )}
+                                        {availableTargetOptions.map((opt) => (
+                                          <option key={opt.key} value={opt.key}>
+                                            {opt.label}
                                           </option>
                                         ))}
                                       </select>

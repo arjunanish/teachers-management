@@ -120,6 +120,14 @@ class TeacherAssignment(models.Model):
         related_name='shared_teaching_assignments',
         help_text="Target cohort department receiving this shared/common faculty allocation"
     )
+    target_course = models.ForeignKey(
+        'academics.Course',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='shared_course_teaching_assignments',
+        help_text="Optional target programme/stream (e.g. BA Comm. English vs BA Literature) for shared faculty allocation"
+    )
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -133,9 +141,14 @@ class TeacherAssignment(models.Model):
             ),
             models.UniqueConstraint(
                 fields=['teacher', 'academic_class', 'subject', 'target_department'],
-                condition=models.Q(target_department__isnull=False),
+                condition=models.Q(target_department__isnull=False, target_course__isnull=True),
                 name='unique_teacher_class_subject_target'
-            )
+            ),
+            models.UniqueConstraint(
+                fields=['teacher', 'academic_class', 'subject', 'target_department', 'target_course'],
+                condition=models.Q(target_department__isnull=False, target_course__isnull=False),
+                name='unique_teacher_class_subject_target_course'
+            ),
         ]
 
     def clean(self):

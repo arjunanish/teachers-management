@@ -51,6 +51,7 @@ import HodStudentInternals from './pages/hod/students/HodStudentInternals';
 import HodStudentResults from './pages/hod/students/HodStudentResults';
 import HodStudentDisciplinary from './pages/hod/students/HodStudentDisciplinary';
 import HodStudentProgressReport from './pages/hod/students/HodStudentProgressReport';
+import HodStudentExternalInterDept from './pages/hod/students/HodStudentExternalInterDept';
 import HodInterDeptStudents from './pages/hod/HodInterDeptStudents';
 
 // Modular HOD Faculty Pages
@@ -316,6 +317,14 @@ export default function App() {
                 element={
                   <SecondLanguageRestrictedGuard moduleName="Progress Report">
                     <HodStudentProgressReport />
+                  </SecondLanguageRestrictedGuard>
+                }
+              />
+              <Route
+                path="students/external-inter-dept"
+                element={
+                  <SecondLanguageRestrictedGuard moduleName="External / Inter-Department">
+                    <HodStudentExternalInterDept />
                   </SecondLanguageRestrictedGuard>
                 }
               />

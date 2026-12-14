@@ -25,6 +25,7 @@ import { hodService } from '../../../api/hodService';
 import apiClient from '../../../api/client';
 import CommonSubjectsModal from '../language_hod/CommonSubjectsModal';
 import { useHodStream } from '../../../context/HodStreamContext';
+import DepartmentPendingNotice from '../../../components/hod/DepartmentPendingNotice';
 
 export default function HodCourseBasket({
   isPrincipalReadOnly = false,
@@ -34,7 +35,16 @@ export default function HodCourseBasket({
   const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { isEnglishDept, activeCourse, activeStream, streamLabel } = useHodStream();
+  const {
+    isEnglishDept,
+    activeCourse,
+    activeStream,
+    streamLabel,
+    hasAssignedDepartment,
+    deptAssignmentChecked,
+    isPrincipalScope,
+  } = useHodStream();
+  const [deptPendingReason, setDeptPendingReason] = useState('');
 
   const initialBatchParam = searchParams.get('batch') || '';
   const initialSemParam = searchParams.get('semester') ? Number(searchParams.get('semester')) : '';
@@ -137,17 +147,55 @@ export default function HodCourseBasket({
   }, [selectedSemester]);
 
   const loadStructure = useCallback(async () => {
+    if (!isReadOnlyMode && deptAssignmentChecked && !hasAssignedDepartment && !isPrincipalScope) {
+      setAdminGovernanceBatches([]);
+      setAllActiveBaskets([]);
+      setSavedStructure({
+        admission_batches: [],
+        years_of_study: [],
+        semesters: [],
+        curriculum_schemes: [],
+      });
+      setDeptPendingReason(
+        'Your HOD account has been approved by the Principal, but no department has been assigned yet. Wait for the Principal to assign your department.'
+      );
+      setLoading(false);
+      return;
+    }
+
     try {
       setLoading(true);
+      setDeptPendingReason('');
       const streamParams = {
         ...(isEnglishDept && activeCourse?.id ? { course_id: activeCourse.id } : {}),
         ...(isEnglishDept && activeStream ? { stream: activeStream } : {}),
       };
+      let structForbiddenMsg = '';
       const [structRes, govBatches, basketsRes] = await Promise.all([
-        hodService.getSavedStructure(streamParams).catch(() => null),
+        hodService.getSavedStructure(streamParams).catch((err) => {
+          if (err?.response?.status === 403) {
+            structForbiddenMsg =
+              err.response?.data?.detail ||
+              'No department has been assigned to your account yet.';
+          }
+          return null;
+        }),
         hodService.getHodEnabledGovernance().catch(() => []),
         hodService.getCourseBaskets({ is_active: true, ...streamParams }).catch(() => []),
       ]);
+
+      if (structForbiddenMsg) {
+        setDeptPendingReason(structForbiddenMsg);
+        setAdminGovernanceBatches([]);
+        setAllActiveBaskets([]);
+        setSavedStructure({
+          admission_batches: [],
+          years_of_study: [],
+          semesters: [],
+          curriculum_schemes: [],
+        });
+        return;
+      }
 
       const normalizedGov = Array.isArray(govBatches) ? govBatches : [];
       const normalizedBaskets = Array.isArray(basketsRes)
@@ -200,7 +248,7 @@ export default function HodCourseBasket({
     } finally {
       setLoading(false);
     }
-  }, [isEnglishDept, activeCourse?.id, activeStream]);
+  }, [isEnglishDept, activeCourse?.id, activeStream, isReadOnlyMode, deptAssignmentChecked, hasAssignedDepartment, isPrincipalScope]);
 
   useEffect(() => {
     setPoolSubjects([]);
@@ -676,6 +724,15 @@ export default function HodCourseBasket({
     if (t.includes('MINOR')) return 'bg-blue-50 text-blue-700 border-blue-200';
     return 'bg-emerald-50 text-emerald-700 border-emerald-200';
   };
+
+  if (!isReadOnlyMode && (deptPendingReason || (deptAssignmentChecked && !hasAssignedDepartment && !isPrincipalScope))) {
+    return (
+      <DepartmentPendingNotice
+        moduleName="Department Basket"
+        message={deptPendingReason || undefined}
+      />
+    );
+  }
 
   return (
     <div className="w-full max-w-[1600px] mx-auto space-y-4 sm:space-y-6 pb-12 sm:pb-16 px-3 sm:px-0 animate-fadeIn font-sans overflow-x-hidden">

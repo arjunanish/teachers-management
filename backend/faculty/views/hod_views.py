@@ -76,16 +76,20 @@ class FacultyProfileListView(generics.ListAPIView):
         user = self.request.user
         qs = CustomUser.objects.filter(role=CustomUser.Role.TEACHER, is_active=True).order_by('first_name', 'last_name')
 
-        if user.role in [CustomUser.Role.HOD, CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN]:
+        if user.role in [CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN] or user.is_superuser:
             managed_depts = get_hod_managed_departments(user, raise_exception=False)
             if managed_depts:
                 qs = qs.filter(Q(teacher_profile__department__in=managed_depts) | Q(headed_departments__in=managed_depts)).distinct()
-            else:
-                dept = resolve_safe_hod_department(user)
-                if dept:
-                    qs = qs.filter(Q(teacher_profile__department=dept) | Q(headed_departments=dept)).distinct()
+            return qs
 
-        return qs
+        if user.role == CustomUser.Role.HOD:
+            managed_depts = get_hod_managed_departments(user, raise_exception=False)
+            if not managed_depts:
+                return CustomUser.objects.none()
+            qs = qs.filter(Q(teacher_profile__department__in=managed_depts) | Q(headed_departments__in=managed_depts)).distinct()
+            return qs
+
+        return qs.filter(id=user.id)
 
 
 class ClassTeacherAssignmentView(APIView):
@@ -666,6 +670,7 @@ class HODDashboardSummaryView(APIView):
             'teacher__user',
             'academic_class__course__department',
             'target_department',
+            'target_course',
             'subject',
             'course_basket_item'
         ).distinct().order_by('-created_at', '-id')
@@ -1845,6 +1850,7 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
             'academic_class__course__department',
             'academic_class__academic_year',
             'target_department',
+            'target_course',
             'subject',
             'course_basket_item'
         ).distinct().order_by('-id')
@@ -1879,6 +1885,8 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
                 else ""
             ).upper()
             tgt_dept_obj = getattr(ta, 'target_department', None)
+            tgt_course_obj = getattr(ta, 'target_course', None)
+            tgt_label = tgt_course_obj.name if tgt_course_obj else (tgt_dept_obj.name if tgt_dept_obj else None)
             if (
                 not tgt_dept_obj
                 and 'LIT' in course_blob
@@ -1907,7 +1915,9 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
                 "request_kind": "SHARED_TARGET_DEPT" if tgt_dept_obj else "CROSS_DEPT_FACULTY",
                 "is_sharing": bool(getattr(ta, 'is_sharing', False)),
                 "target_department_id": tgt_dept_obj.id if tgt_dept_obj else None,
-                "target_department_name": tgt_dept_obj.name if tgt_dept_obj else None,
+                "target_department_name": tgt_label,
+                "target_course_id": tgt_course_obj.id if tgt_course_obj else None,
+                "target_course_name": tgt_course_obj.name if tgt_course_obj else None,
                 "teacher_id": ta.teacher_id,
                 "teacher_name": ta.teacher.user.get_full_name() or ta.teacher.user.username,
                 "teacher_email": ta.teacher.user.email,

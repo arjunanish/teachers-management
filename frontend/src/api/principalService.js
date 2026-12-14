@@ -102,6 +102,16 @@ const principalService = {
     return res.data;
   },
 
+  getInterDepartmentalIncoming: async (params = {}) => {
+    const res = await apiClient.get('/students/inter-departmental/', { params });
+    return res.data;
+  },
+
+  getInterDepartmentalOutgoing: async (params = {}) => {
+    const res = await apiClient.get('/students/external-outgoing/', { params });
+    return res.data;
+  },
+
   getFacultyFilterOptions: async (params = {}) => {
     const res = await apiClient.get('/principal/faculty-filter-options/', { params });
     return res.data;

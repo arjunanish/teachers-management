@@ -1250,7 +1250,7 @@ class TeacherStudentOfficialDetailsView(APIView):
         enr = student.enrollments.order_by('-created_at').first()
         g_name = getattr(student, 'father_name', '') or getattr(student, 'mother_name', '') or 'Guardian'
         g_phone = getattr(student, 'guardian_phone', '') or getattr(student.user, 'phone_number', '') or getattr(student, 'emergency_contact', '') or ''
-        g_email = getattr(student, 'guardian_email', '') or student.user.email
+        g_email = getattr(student, 'guardian_email', '') or ''
         g_rel = 'Father' if getattr(student, 'father_name', '') else ('Mother' if getattr(student, 'mother_name', '') else 'Guardian')
 
         from students.models import ParentStudentLink

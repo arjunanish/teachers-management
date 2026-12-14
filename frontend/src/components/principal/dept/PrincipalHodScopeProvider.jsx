@@ -68,6 +68,8 @@ export default function PrincipalHodScopeProvider({ department, children }) {
           : 'BA Communicative English'
         : department?.department_name || '',
       scopedDepartmentId: deptId,
+      hasAssignedDepartment: Boolean(deptId),
+      deptAssignmentChecked: true,
       isPrincipalScope: true,
     }),
     [

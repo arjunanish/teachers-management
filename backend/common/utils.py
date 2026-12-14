@@ -348,7 +348,14 @@ def get_assignment_target_students_queryset(assignment):
         status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE']
     ).select_related('student__user', 'academic_class__course__department', 'academic_class__academic_year')
 
+    valid_statuses = [
+        StudentSubjectEnrollment.Status.REGISTERED,
+        'ENROLLED',
+        'APPROVED',
+    ]
+
     target_dept_id = getattr(assignment, 'target_department_id', None)
+    target_course_id = getattr(assignment, 'target_course_id', None)
     ay_id = getattr(assignment.academic_class, 'academic_year_id', None)
     yr_num = getattr(assignment.academic_class, 'year_number', None)
     item = getattr(assignment, 'course_basket_item', None)
@@ -360,6 +367,8 @@ def get_assignment_target_students_queryset(assignment):
 
     if target_dept_id:
         cohort_qs = base_enr.filter(academic_class__course__department_id=target_dept_id)
+        if target_course_id:
+            cohort_qs = cohort_qs.filter(academic_class__course_id=target_course_id)
         if ay_id:
             cohort_qs = cohort_qs.filter(academic_class__academic_year_id=ay_id)
         if yr_num:
@@ -376,15 +385,9 @@ def get_assignment_target_students_queryset(assignment):
                 reg_q |= subj_q
             return cohort_qs.filter(
                 reg_q,
-                subject_registrations__status=StudentSubjectEnrollment.Status.REGISTERED,
+                subject_registrations__status__in=valid_statuses,
             ).distinct().order_by('roll_number')
         return cohort_qs.distinct().order_by('roll_number')
-
-    valid_statuses = [
-        StudentSubjectEnrollment.Status.REGISTERED,
-        'ENROLLED',
-        'APPROVED',
-    ]
     cross_cohort_keywords = ('MINOR', 'MDC', 'MULTI', 'SECOND_LANG', 'LANGUAGE', 'AEC')
 
     if assignment.course_basket_item_id:

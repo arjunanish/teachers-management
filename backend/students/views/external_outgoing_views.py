@@ -9,7 +9,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import CustomUser
-from academics.models import AcademicClass, CourseBasketItem
+from academics.models import AcademicClass, CourseBasketItem, Department
 from common.utils import (
     get_active_hod_department,
     get_hod_managed_department_ids,
@@ -104,6 +104,9 @@ class ExternalOutgoingStudentsView(APIView):
             dept = get_active_hod_department(user, raise_exception=True)
             managed_depts = get_hod_managed_departments(user, raise_exception=False) or [dept]
             managed_dept_ids = {d.id for d in managed_depts}
+            req_dept_id = request.query_params.get('department_id') or request.query_params.get('dept_id')
+            if req_dept_id and str(req_dept_id).isdigit() and int(req_dept_id) not in managed_dept_ids:
+                raise PermissionDenied("You are not authorized to access another department's outgoing students.")
             _, _, scoped_course = resolve_hod_stream_context(user, request=request)
             dept_meta = {"id": dept.id, "code": dept.code, "name": dept.name}
         elif role == CustomUser.Role.TEACHER:
@@ -127,13 +130,25 @@ class ExternalOutgoingStudentsView(APIView):
                     raise PermissionDenied("External outgoing view for teachers is restricted to assigned Class Teachers.")
         elif role == CustomUser.Role.PRINCIPAL:
             role_key = 'PRINCIPAL'
+            req_dept_id = request.query_params.get('department_id') or request.query_params.get('dept_id')
+            if req_dept_id and str(req_dept_id).isdigit():
+                scoped_dept = Department.objects.filter(id=int(req_dept_id), is_active=True).first()
+                if scoped_dept:
+                    managed_dept_ids = {scoped_dept.id}
+                    dept_meta = {"id": scoped_dept.id, "code": scoped_dept.code, "name": scoped_dept.name}
         else:
             role_key = 'ADMIN'
+            req_dept_id = request.query_params.get('department_id') or request.query_params.get('dept_id')
+            if req_dept_id and str(req_dept_id).isdigit():
+                scoped_dept = Department.objects.filter(id=int(req_dept_id), is_active=True).first()
+                if scoped_dept:
+                    managed_dept_ids = {scoped_dept.id}
+                    dept_meta = {"id": scoped_dept.id, "code": scoped_dept.code, "name": scoped_dept.name}
 
         # Base queryset of active registered subject enrollments in non-archived cohorts
         base_qs = (
             StudentSubjectEnrollment.objects.filter(
-                status=StudentSubjectEnrollment.Status.REGISTERED,
+                status__in=[StudentSubjectEnrollment.Status.REGISTERED, 'ENROLLED', 'APPROVED'],
                 course_basket_item__is_active=True,
                 course_basket_item__course_basket__is_active=True,
                 student_academic_enrollment__status__in=[
@@ -155,8 +170,8 @@ class ExternalOutgoingStudentsView(APIView):
             )
         )
 
-        # Apply strict role scope
-        if role == CustomUser.Role.HOD:
+        # Apply strict role & selected department scope
+        if role == CustomUser.Role.HOD or (role in [CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN] and managed_dept_ids):
             base_qs = base_qs.filter(
                 Q(student_academic_enrollment__student__department_id__in=managed_dept_ids)
                 | Q(student_academic_enrollment__academic_class__course__department_id__in=managed_dept_ids)
@@ -261,7 +276,7 @@ class ExternalOutgoingStudentsView(APIView):
                     .first()
                     or stu_ac
                 )
-                eff_role = None if role_key in ('ADMIN', 'PRINCIPAL') else role_key
+                eff_role = None if role_key == 'ADMIN' else role_key
                 enabled_sems = get_admin_enabled_semesters_for_class(sem_ac, role_key=eff_role)
                 # Also allow if any active class in the batch enabled this semester for the role
                 if int(sem_num) not in enabled_sems:
@@ -382,6 +397,12 @@ class ExternalOutgoingStudentsView(APIView):
         if req_cat in {'SECOND_LANG', 'SECOND_LANGUAGE', 'AEC'}:
             req_cat = 'LANGUAGE'
         req_home_dept = (request.query_params.get('home_dept') or '').strip()
+        req_dest_dept = (
+            request.query_params.get('destination_dept')
+            or request.query_params.get('dest_dept')
+            or request.query_params.get('teaching_dept')
+            or ''
+        ).strip()
         req_sub_id = (request.query_params.get('subject_id') or '').strip()
         req_item_id = (request.query_params.get('basket_item_id') or '').strip()
         req_date_str = (request.query_params.get('date') or '').strip()
@@ -408,6 +429,19 @@ class ExternalOutgoingStudentsView(APIView):
         available_semesters = sorted(list({e['sem_num'] for e in scoped_entries}))
         if req_sem and req_sem.upper() != 'ALL' and req_sem.isdigit():
             scoped_entries = [e for e in scoped_entries if e['sem_num'] == int(req_sem)]
+
+        # Filter by destination (teaching) department if requested
+        if req_dest_dept and req_dest_dept.upper() != 'ALL':
+            if req_dest_dept.isdigit():
+                scoped_entries = [
+                    e for e in scoped_entries
+                    if e['teaching_dept'] and e['teaching_dept'].id == int(req_dest_dept)
+                ]
+            else:
+                scoped_entries = [
+                    e for e in scoped_entries
+                    if e['teaching_dept'] and e['teaching_dept'].code.upper() == req_dest_dept.upper()
+                ]
 
         # Compute dynamic category counts prior to applying category filter
         cat_counts = {c: 0 for c in EXTERNAL_CATEGORY_ORDER}
@@ -848,6 +882,9 @@ class ExternalOutgoingStudentsView(APIView):
                 "teaching_department_id": td.id if td else None,
                 "teaching_dept_code": td.code if td else "",
                 "teaching_dept_name": td.name if td else "",
+                "destination_department_id": td.id if td else None,
+                "destination_dept_code": td.code if td else "",
+                "destination_dept_name": td.name if td else "",
                 "faculty_name": fac_name,
                 "assignment_id": ta.id if ta else None,
                 "attendance_percentage": att_pct,
@@ -872,6 +909,7 @@ class ExternalOutgoingStudentsView(APIView):
                 "category": req_cat or "ALL",
                 "subject_id": int(req_sub_id) if req_sub_id.isdigit() else "ALL",
                 "home_dept": req_home_dept or "ALL",
+                "destination_dept": req_dest_dept or "ALL",
                 "date": target_date_obj.isoformat() if target_date_obj else "",
             },
             "filter_options": {

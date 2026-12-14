@@ -62,11 +62,11 @@ const StudentCourseRegistration = () => {
   // Senior State (Sem 4, 5, 6, 7, 8)
   const [seniorSelectedIds, setSeniorSelectedIds] = useState(new Set());
 
-  const fetchCourseRegistration = useCallback(async () => {
+  const fetchCourseRegistration = useCallback(async (semesterParam = null) => {
     try {
       setLoading(true);
       setError('');
-      const data = await studentService.getCourseRegistration();
+      const data = await studentService.getCourseRegistration(semesterParam);
       setRegData(data);
       if (data?.current_semester) {
         setSelectedSem(data.current_semester);
@@ -100,9 +100,8 @@ const StudentCourseRegistration = () => {
   const pureCorePapers = useMemo(() => {
     return (basketOptions.core_papers || basketOptions.core_courses || []).filter(p => {
       const type = String(p.paper_type || p.category || p.course_type || '').toUpperCase();
-      const code = String(p.code || p.course_code || '').toUpperCase();
       const isElective = type.includes('MINOR') || type.includes('MDC') || type.includes('MULTI');
-      return !isElective && type !== 'AEC' && !code.startsWith('ENG') && type !== 'SECOND_LANG';
+      return !isElective && type !== 'AEC' && type !== 'SECOND_LANG' && type !== 'LANGUAGE';
     });
   }, [basketOptions]);
 
@@ -333,11 +332,25 @@ const StudentCourseRegistration = () => {
         semester: currentSem,
         stream: 'MINOR_1'
       });
-      setMinor1Papers(papers || []);
+      const list = Array.isArray(papers) ? papers : [];
+      setMinor1Papers(list);
+      if (list.length === 1) {
+        const onlyId = String(list[0].item_id || list[0].id);
+        if (onlyId !== selectedMinor2Id && onlyId !== selectedMdcId) {
+          setSelectedMinor1Id(onlyId);
+        }
+      }
     } catch (err) {
       console.error('Failed to fetch Minor 1 papers:', err);
-      const dept = allAvailableDepartments.find(d => String(d.department_id || d.id) === String(deptId));
-      setMinor1Papers(dept?.papers || []);
+      const dept = minor1Depts.find(d => String(d.department_id || d.id) === String(deptId));
+      const fallback = dept?.papers || [];
+      setMinor1Papers(fallback);
+      if (fallback.length === 1) {
+        const onlyId = String(fallback[0].item_id || fallback[0].id);
+        if (onlyId !== selectedMinor2Id && onlyId !== selectedMdcId) {
+          setSelectedMinor1Id(onlyId);
+        }
+      }
     } finally {
       setLoadingM1Papers(false);
     }
@@ -357,11 +370,25 @@ const StudentCourseRegistration = () => {
         semester: currentSem,
         stream: 'MINOR_2'
       });
-      setMinor2Papers(papers || []);
+      const list = Array.isArray(papers) ? papers : [];
+      setMinor2Papers(list);
+      if (list.length === 1) {
+        const onlyId = String(list[0].item_id || list[0].id);
+        if (onlyId !== selectedMinor1Id && onlyId !== selectedMdcId) {
+          setSelectedMinor2Id(onlyId);
+        }
+      }
     } catch (err) {
       console.error('Failed to fetch Minor 2 papers:', err);
-      const dept = allAvailableDepartments.find(d => String(d.department_id || d.id) === String(deptId));
-      setMinor2Papers(dept?.papers || []);
+      const dept = minor2Depts.find(d => String(d.department_id || d.id) === String(deptId));
+      const fallback = dept?.papers || [];
+      setMinor2Papers(fallback);
+      if (fallback.length === 1) {
+        const onlyId = String(fallback[0].item_id || fallback[0].id);
+        if (onlyId !== selectedMinor1Id && onlyId !== selectedMdcId) {
+          setSelectedMinor2Id(onlyId);
+        }
+      }
     } finally {
       setLoadingM2Papers(false);
     }
@@ -380,7 +407,10 @@ const StudentCourseRegistration = () => {
       const papers = stream?.papers || [];
       setMdcPapers(papers);
       if (papers.length === 1) {
-        setSelectedMdcId(String(papers[0].item_id || papers[0].id));
+        const onlyId = String(papers[0].item_id || papers[0].id);
+        if (onlyId !== selectedMinor1Id && onlyId !== selectedMinor2Id) {
+          setSelectedMdcId(onlyId);
+        }
       }
       return;
     }
@@ -392,11 +422,25 @@ const StudentCourseRegistration = () => {
         semester: currentSem,
         stream: 'MDC'
       });
-      setMdcPapers(papers || []);
+      const list = Array.isArray(papers) ? papers : [];
+      setMdcPapers(list);
+      if (list.length === 1) {
+        const onlyId = String(list[0].item_id || list[0].id);
+        if (onlyId !== selectedMinor1Id && onlyId !== selectedMinor2Id) {
+          setSelectedMdcId(onlyId);
+        }
+      }
     } catch (err) {
       console.error('Failed to fetch MDC papers:', err);
-      const dept = allAvailableDepartments.find(d => String(d.department_id || d.id) === String(deptId));
-      setMdcPapers(dept?.papers || basketOptions.mdc_papers || []);
+      const dept = mdcDepts.find(d => String(d.department_id || d.id) === String(deptId));
+      const fallback = dept?.papers || basketOptions.mdc_papers || [];
+      setMdcPapers(fallback);
+      if (fallback.length === 1) {
+        const onlyId = String(fallback[0].item_id || fallback[0].id);
+        if (onlyId !== selectedMinor1Id && onlyId !== selectedMinor2Id) {
+          setSelectedMdcId(onlyId);
+        }
+      }
     } finally {
       setLoadingMdcPapers(false);
     }
@@ -413,18 +457,19 @@ const StudentCourseRegistration = () => {
       pureCorePapers.forEach(p => finalIds.push(String(p.item_id || p.id)));
 
       if (isSem1or2) {
-        // 2. English AEC Subject
+        // 2. English AEC Subject (required when offerings exist)
         if (selectedEnglishId) {
           finalIds.push(selectedEnglishId);
-        } else {
+        } else if (englishPapersList.length > 0) {
           setError('Please select the General English (AEC) course.');
           return;
         }
 
-        // 3. Second Language Subject
+        // 3. Second Language Subject (required when offerings exist)
+        const hasAnyLangPapers = languageOptions.some((opt) => (opt.papers || []).length > 0);
         if (selectedSecondLangId) {
           finalIds.push(selectedSecondLangId);
-        } else {
+        } else if (hasAnyLangPapers) {
           setError('Please select a Second Language subject.');
           return;
         }
@@ -480,7 +525,7 @@ const StudentCourseRegistration = () => {
 
       setShowSelectModal(false);
       setSuccessMsg(`Semester ${currentSem} course registration submitted successfully for Class Teacher verification.`);
-      await fetchCourseRegistration();
+      await fetchCourseRegistration(currentSem);
     } catch (err) {
       setError(err?.response?.data?.detail || 'Failed to submit course registration.');
     } finally {
@@ -700,7 +745,16 @@ const StudentCourseRegistration = () => {
             return (
               <button
                 key={semNum}
-                onClick={() => setSelectedSem(semNum)}
+                onClick={() => {
+                  const enabledSems = Array.isArray(summary.enabled_semesters)
+                    ? summary.enabled_semesters.map(Number)
+                    : [];
+                  if (enabledSems.includes(Number(semNum)) && Number(semNum) !== Number(currentSem)) {
+                    fetchCourseRegistration(Number(semNum));
+                  } else {
+                    setSelectedSem(semNum);
+                  }
+                }}
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition border cursor-pointer ${
                   isSelected
                     ? 'bg-[#0b5c4d] text-white border-[#0b5c4d]'
@@ -1005,18 +1059,24 @@ const StudentCourseRegistration = () => {
                         <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
                           Choose English Subject
                         </label>
-                        <select
-                          className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
-                          value={selectedEnglishId}
-                          onChange={(e) => setSelectedEnglishId(e.target.value)}
-                        >
-                          <option value="">-- Select English Subject --</option>
-                          {englishPapersList.map((p) => (
-                            <option key={`eng-${p.item_id || p.id}`} value={p.item_id || p.id}>
-                              {p.code || p.course_code} - {p.name || p.course_name} ({p.credits || 3} Credits)
-                            </option>
-                          ))}
-                        </select>
+                        {englishPapersList.length === 0 ? (
+                          <p className="text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                            No shared English / AEC subjects available for your department in this semester yet.
+                          </p>
+                        ) : (
+                          <select
+                            className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
+                            value={selectedEnglishId}
+                            onChange={(e) => setSelectedEnglishId(e.target.value)}
+                          >
+                            <option value="">-- Select English Subject --</option>
+                            {englishPapersList.map((p) => (
+                              <option key={`eng-${p.item_id || p.id}`} value={p.item_id || p.id}>
+                                {p.code || p.course_code} - {p.name || p.course_name} ({p.credits || 3} Cr{p.faculty_name ? ` · ${p.faculty_name}` : ''})
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
                     </div>
 
@@ -1096,7 +1156,7 @@ const StudentCourseRegistration = () => {
                           </option>
                           {minor1Papers.map((p) => (
                             <option key={`m1-sub-${p.item_id || p.id}`} value={p.item_id || p.id}>
-                              {p.code || p.course_code} - {p.name || p.course_name} ({p.credits || 3} Cr)
+                              {p.code || p.course_code} - {p.name || p.course_name} ({p.credits || 3} Cr{p.faculty_name ? ` · ${p.faculty_name}` : ''})
                             </option>
                           ))}
                         </select>
@@ -1157,7 +1217,7 @@ const StudentCourseRegistration = () => {
                           </option>
                           {minor2Papers.map((p) => (
                             <option key={`m2-sub-${p.item_id || p.id}`} value={p.item_id || p.id}>
-                              {p.code || p.course_code} - {p.name || p.course_name} ({p.credits || 3} Cr)
+                              {p.code || p.course_code} - {p.name || p.course_name} ({p.credits || 3} Cr{p.faculty_name ? ` · ${p.faculty_name}` : ''})
                             </option>
                           ))}
                         </select>
@@ -1233,7 +1293,7 @@ const StudentCourseRegistration = () => {
                           </option>
                           {mdcPapers.map((p) => (
                             <option key={`mdc-sub-${p.item_id || p.id}`} value={p.item_id || p.id}>
-                              {p.code || p.course_code} - {p.name || p.course_name} ({p.credits || 3} Cr)
+                              {p.code || p.course_code} - {p.name || p.course_name} ({p.credits || 3} Cr{p.faculty_name ? ` · ${p.faculty_name}` : ''})
                             </option>
                           ))}
                         </select>

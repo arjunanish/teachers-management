@@ -15,6 +15,7 @@ import SquareTimetableGrid, {
   WEEK_DAYS,
   normalizeSlotFields,
   getSlotTone,
+  matchesSemesterFilter,
 } from '../../components/timetable/SquareTimetableGrid';
 
 const getTodayDayCode = () => {
@@ -111,7 +112,7 @@ export default function SubjectTeacherTimetable() {
     const q = searchQuery.trim().toLowerCase();
     return slots.filter((s) => {
       if (selectedYear !== 'ALL' && String(s.year_number) !== selectedYear) return false;
-      if (selectedSemester !== 'ALL' && String(s.semester_number) !== selectedSemester) return false;
+      if (!matchesSemesterFilter(s, selectedSemester)) return false;
       if (selectedClassId !== 'ALL' && String(s.academic_class) !== selectedClassId) return false;
       if (q) {
         const subCode = (s.subject_code || '').toLowerCase();

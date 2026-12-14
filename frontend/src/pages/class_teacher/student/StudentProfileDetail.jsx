@@ -231,6 +231,7 @@ export default function StudentProfileDetail({ studentId, onBack }) {
           mother_name: editFormData.mother_name,
           guardian_email: normalizedGuardianEmail,
           guardian_phone: normalizedGuardianPhone,
+          guardian_relationship: editFormData.guardian_relationship,
           address: editFormData.address,
           date_of_birth: editFormData.date_of_birth || null,
           parent_username: resolvedParentUsername,
@@ -277,11 +278,17 @@ export default function StudentProfileDetail({ studentId, onBack }) {
       setIsEditModalOpen(false);
       await fetchDossier();
     } catch (err) {
-      alert(
-        err?.response?.data?.detail ||
-          err?.response?.data?.error ||
-          'Failed to update student profile.'
-      );
+      const errData = err?.response?.data;
+      let errMsg = errData?.detail || errData?.error || '';
+      if (!errMsg && errData && typeof errData === 'object') {
+        const firstVal = Object.values(errData.errors || errData)[0];
+        if (Array.isArray(firstVal) && firstVal.length > 0) {
+          errMsg = String(firstVal[0]);
+        } else if (typeof firstVal === 'string') {
+          errMsg = firstVal;
+        }
+      }
+      alert(errMsg || 'Failed to update student profile.');
     } finally {
       setIsSaving(false);
     }
