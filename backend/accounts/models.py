@@ -92,12 +92,15 @@ class CustomUser(AbstractUser):
 
 
 class PasswordResetOTP(models.Model):
+    MAX_FAILED_ATTEMPTS = 5
+
     user = models.ForeignKey(
         CustomUser,
         on_delete=models.CASCADE,
         related_name='password_otps'
     )
-    otp_code = models.CharField(max_length=6)
+    otp_code = models.CharField(max_length=128)
+    failed_attempts = models.PositiveSmallIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
     is_used = models.BooleanField(default=False)
@@ -105,12 +108,26 @@ class PasswordResetOTP(models.Model):
     class Meta:
         ordering = ['-created_at']
 
+    def set_otp(self, raw_otp):
+        from django.contrib.auth.hashers import make_password
+        self.otp_code = make_password(str(raw_otp).strip())
+
+    def verify_otp(self, raw_otp):
+        from django.contrib.auth.hashers import check_password
+        if not self.otp_code or not raw_otp:
+            return False
+        return check_password(str(raw_otp).strip(), self.otp_code)
+
     def is_valid(self):
         from django.utils import timezone
-        return not self.is_used and timezone.now() <= self.expires_at
+        return (
+            not self.is_used
+            and self.failed_attempts < self.MAX_FAILED_ATTEMPTS
+            and timezone.now() <= self.expires_at
+        )
 
     def __str__(self):
-        return f"OTP for {self.user.username} ({self.otp_code})"
+        return f"OTP for {self.user.username} (expires {self.expires_at})"
 
 
 class PrincipalProfile(models.Model):

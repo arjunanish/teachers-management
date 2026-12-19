@@ -37,6 +37,11 @@ export default function Login() {
       setAccountStatusError(null);
 
       sessionStorage.removeItem('role_choice_confirmed');
+      sessionStorage.removeItem('hod_active_mode');
+      sessionStorage.removeItem('teacher_active_mode');
+      sessionStorage.removeItem('hod_english_stream');
+      sessionStorage.removeItem('principal_scoped_department_id');
+      sessionStorage.removeItem('principal_hod_english_stream');
       localStorage.removeItem('teacher_active_mode');
       localStorage.removeItem('hod_active_mode');
 

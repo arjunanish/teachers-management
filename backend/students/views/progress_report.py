@@ -6,7 +6,7 @@ metrics strictly from persisted PostgreSQL records, displaying ONLY semesters th
 have actually occurred or been reached for the student and batch.
 """
 from decimal import Decimal
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.utils import timezone
 
 from rest_framework import status
@@ -977,6 +977,25 @@ class StudentProgressReportCohortsView(APIView):
         ay_options_set = set()
         sem_options_set = set()
 
+        class_ids = [ac.id for ac in classes]
+        enr_counts_map = (
+            dict(
+                StudentAcademicEnrollment.objects.filter(
+                    academic_class_id__in=class_ids,
+                    status__in=["ENROLLED", "ACTIVE"],
+                )
+                .values("academic_class_id")
+                .annotate(cnt=Count("id"))
+                .values_list("academic_class_id", "cnt")
+            )
+            if class_ids
+            else {}
+        )
+        ct_assign_map = {}
+        if class_ids:
+            for cta in ClassTeacherAssignment.objects.filter(academic_class_id__in=class_ids).select_related("faculty"):
+                ct_assign_map.setdefault(cta.academic_class_id, cta.faculty)
+
         for ac in classes:
             enabled_sems = get_admin_enabled_semesters_for_class(ac, role_key=role_filter)
             if not enabled_sems and role_filter:
@@ -995,15 +1014,11 @@ class StudentProgressReportCohortsView(APIView):
             if req_sem and req_sem.isdigit() and int(req_sem) not in [int(s) for s in enabled_sems]:
                 continue
 
-            enr_count = StudentAcademicEnrollment.objects.filter(
-                academic_class=ac,
-                status__in=["ENROLLED", "ACTIVE"],
-            ).count()
+            enr_count = enr_counts_map.get(ac.id, 0)
 
             ct_user = ac.class_teacher.user if (ac.class_teacher and ac.class_teacher.user) else None
             if not ct_user:
-                cta = ClassTeacherAssignment.objects.filter(academic_class=ac).select_related("faculty").first()
-                ct_user = cta.faculty if cta else None
+                ct_user = ct_assign_map.get(ac.id)
 
             active_sem = (
                 int(ac.active_semester)
@@ -1036,7 +1051,7 @@ class StudentProgressReportCohortsView(APIView):
 
         students_out = []
         if selected_class_id:
-            enrs = (
+            enrs = list(
                 StudentAcademicEnrollment.objects.filter(
                     academic_class_id=selected_class_id,
                     status__in=["ENROLLED", "ACTIVE"],
@@ -1044,6 +1059,19 @@ class StudentProgressReportCohortsView(APIView):
                 .select_related("student__user", "student__department", "academic_class__course")
                 .order_by("roll_number", "student__admission_number")
             )
+            enr_ids = [e.id for e in enrs]
+            att_stats_map = {}
+            if enr_ids:
+                for row in (
+                    AttendanceRecord.objects.filter(enrollment_id__in=enr_ids)
+                    .values("enrollment_id")
+                    .annotate(
+                        att_tot=Count("id"),
+                        att_pres=Count("id", filter=Q(status__in=["PRESENT", "LATE", "EXCUSED"])),
+                    )
+                ):
+                    att_stats_map[row["enrollment_id"]] = (row["att_tot"], row["att_pres"])
+
             seen_stu = set()
             for enr in enrs:
                 st = enr.student
@@ -1051,9 +1079,7 @@ class StudentProgressReportCohortsView(APIView):
                     continue
                 seen_stu.add(st.id)
                 s_user = st.user
-                att_recs = AttendanceRecord.objects.filter(enrollment=enr)
-                att_tot = att_recs.count()
-                att_pres = att_recs.filter(status__in=["PRESENT", "LATE", "EXCUSED"]).count()
+                att_tot, att_pres = att_stats_map.get(enr.id, (0, 0))
                 att_pct = round((att_pres / att_tot) * 100, 1) if att_tot > 0 else None
 
                 students_out.append({

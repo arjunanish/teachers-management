@@ -8,7 +8,7 @@ import {
   clearPrincipalScopedDepartment,
 } from '../../../api/client';
 
-export default function PrincipalHodScopeProvider({ department, children }) {
+export default function PrincipalHodScopeProvider({ department, readOnly = true, children }) {
   const deptId = department?.department_id ?? department?.id ?? null;
   const isEnglishDept = Boolean(department?.is_english_department);
   const isSecondLanguageDept = Boolean(department?.is_second_language_department);
@@ -71,6 +71,7 @@ export default function PrincipalHodScopeProvider({ department, children }) {
       hasAssignedDepartment: Boolean(deptId),
       deptAssignmentChecked: true,
       isPrincipalScope: true,
+      isReadOnly: Boolean(readOnly),
     }),
     [
       isLanguageDept,
@@ -82,6 +83,7 @@ export default function PrincipalHodScopeProvider({ department, children }) {
       activeStream,
       activeCourse,
       deptId,
+      readOnly,
     ]
   );
 

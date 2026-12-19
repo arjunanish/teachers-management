@@ -344,6 +344,10 @@ class AcademicClass(models.Model):
                 name='unique_course_year_per_academic_year'
             )
         ]
+        indexes = [
+            models.Index(fields=['is_active', 'academic_year', 'year_number'], name='ac_act_ay_yr_idx'),
+            models.Index(fields=['course', 'is_active', 'year_number'], name='ac_crs_act_yr_idx'),
+        ]
 
     @property
     def current_semester(self):
@@ -500,6 +504,9 @@ class CourseBasket(models.Model):
                 name='check_course_basket_registration_window'
             )
         ]
+        indexes = [
+            models.Index(fields=['academic_class', 'semester_number', 'is_active'], name='cb_cls_sem_act_idx'),
+        ]
 
     def clean(self):
         super().clean()
@@ -579,6 +586,10 @@ class CourseBasketItem(models.Model):
                 fields=['course_basket', 'subject'],
                 name='unique_subject_per_course_basket'
             )
+        ]
+        indexes = [
+            models.Index(fields=['course_basket', 'is_active', 'paper_type'], name='cbi_bsk_act_pt_idx'),
+            models.Index(fields=['subject', 'is_active', 'paper_type'], name='cbi_sub_act_pt_idx'),
         ]
 
     def __str__(self):

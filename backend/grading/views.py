@@ -2,6 +2,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.shortcuts import render, get_object_or_404
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 
 from django.db.models import Q
@@ -18,7 +19,11 @@ from rest_framework.permissions import IsAuthenticated
 
 from rest_framework.exceptions import PermissionDenied, ValidationError, NotFound
 
-from common.utils import get_active_hod_department
+from common.utils import (
+    get_active_hod_department,
+    get_hod_managed_department_ids,
+    get_assignment_target_students_queryset,
+)
 
 from common.permissions import IsHODUserRole
 
@@ -30,7 +35,7 @@ from faculty.views.utils import resolve_safe_hod_department, resolve_active_clas
 
 from academics.models import AcademicClass
 
-from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
+from students.models import ParentStudentLink, StudentAcademicEnrollment, StudentSubjectEnrollment
 
 from .models import Assessment, StudentMark, CourseCreditConfig, FYUGPMarkRecord
 
@@ -75,9 +80,6 @@ class AssessmentViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
 
         user = self.request.user
-
-        if user.role == CustomUser.Role.PRINCIPAL:
-            raise PermissionDenied("Principals have view-only access and cannot modify assessments.")
 
         if not user.is_authenticated:
 
@@ -205,7 +207,39 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
         serializer.save()
 
-    @action(detail=True, methods=['get'], url_path='marksheet', permission_classes=[IsAuthenticated])
+    def perform_destroy(self, instance):
+        user = self.request.user
+        role = getattr(user, 'role', None)
+        if role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot delete assessments.")
+        if role == CustomUser.Role.TEACHER:
+            if not instance.assignment or not instance.assignment.teacher or instance.assignment.teacher.user_id != user.id:
+                raise PermissionDenied("Only the allocated subject teacher can delete this assessment.")
+            _can_ta, is_primary, _shared, primary_name = _resolve_marks_context(instance.assignment)
+            if not is_primary:
+                raise PermissionDenied(
+                    f"Assessment deletion is restricted to the designated Primary faculty ({primary_name or 'Primary Faculty'})."
+                )
+        elif role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
+            dept = get_active_hod_department(user, raise_exception=True)
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
+            is_own_teaching = bool(instance.assignment and instance.assignment.teacher and instance.assignment.teacher.user_id == user.id)
+            class_dept_id = (
+                instance.assignment.academic_class.course.department_id
+                if (instance.assignment and instance.assignment.academic_class and instance.assignment.academic_class.course)
+                else None
+            )
+            if not is_own_teaching and class_dept_id not in managed_ids and getattr(instance.assignment, 'target_department_id', None) not in managed_ids:
+                raise PermissionDenied("You cannot delete assessments outside your department.")
+        elif role != CustomUser.Role.ADMIN and not getattr(user, 'is_superuser', False):
+            raise PermissionDenied("You do not have permission to delete this assessment.")
+
+        locked_status = getattr(Assessment.Status, 'LOCKED', 'LOCKED')
+        if instance.status == locked_status and role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD] and not getattr(user, 'is_superuser', False):
+            raise PermissionDenied("This assessment is locked and cannot be deleted by teachers.")
+
+        instance.delete()
 
     def marksheet(self, request, pk=None):
 
@@ -367,7 +401,10 @@ class AssessmentViewSet(viewsets.ModelViewSet):
 
         serializer.is_valid(raise_exception=True)
 
-        serializer.save()
+        try:
+            serializer.save()
+        except DjangoValidationError as exc:
+            raise _as_drf_validation_error(exc)
 
         return Response(
 
@@ -952,32 +989,58 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
             return Response({"detail": "Student enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
 
         user = request.user
-        if user.role == CustomUser.Role.STUDENT:
-            if enrollment.student.user != user:
+        role = getattr(user, 'role', None)
+        authorized_subject_ids = None
+
+        if role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] or getattr(user, 'is_superuser', False):
+            pass
+        elif role == CustomUser.Role.STUDENT:
+            if enrollment.student.user_id != user.id:
                 raise PermissionDenied("You can only view your own marksheet.")
-        elif user.role == CustomUser.Role.TEACHER:
+        elif role == CustomUser.Role.PARENT:
+            if not ParentStudentLink.objects.filter(parent__user=user, student=enrollment.student).exists():
+                raise PermissionDenied("Parents can only view marksheets for linked students.")
+        elif role == CustomUser.Role.TEACHER:
             from faculty.models import ClassTeacherAssignment, TeacherAssignment
             is_ct = (
-                (enrollment.academic_class.class_teacher and enrollment.academic_class.class_teacher.user == user) or
+                (enrollment.academic_class.class_teacher and enrollment.academic_class.class_teacher.user_id == user.id) or
                 ClassTeacherAssignment.objects.filter(academic_class=enrollment.academic_class, faculty=user).exists()
             )
-            is_st = TeacherAssignment.objects.filter(academic_class=enrollment.academic_class, teacher__user=user, is_active=True).exists()
-            if not is_ct and not is_st:
-                from common.utils import get_assignment_target_students_queryset
+            if not is_ct:
                 user_tas = TeacherAssignment.objects.filter(
                     teacher__user=user,
                     is_active=True,
                 ).select_related('academic_class', 'course_basket_item', 'subject')
-                is_st = any(
-                    get_assignment_target_students_queryset(ta).filter(id=enrollment.id).exists()
+                authorized_subject_ids = {
+                    ta.subject_id
                     for ta in user_tas
-                )
-            if not is_ct and not is_st:
-                raise PermissionDenied("You are not authorized to view this student's marksheet.")
-        elif user.role == CustomUser.Role.HOD:
-            dept = get_active_hod_department(user, raise_exception=True)
-            if enrollment.academic_class.course.department_id != dept.id:
+                    if ta.subject_id and get_assignment_target_students_queryset(ta).filter(id=enrollment.id).exists()
+                }
+                if not authorized_subject_ids:
+                    raise PermissionDenied("You are not authorized to view this student's marksheet.")
+        elif role == CustomUser.Role.HOD:
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False)
+            if not managed_ids:
+                dept = get_active_hod_department(user, raise_exception=True)
+                managed_ids = {dept.id}
+            class_dept_id = (
+                enrollment.academic_class.course.department_id
+                if (enrollment.academic_class and enrollment.academic_class.course)
+                else None
+            )
+            in_own_dept = (
+                (enrollment.student and enrollment.student.department_id in managed_ids)
+                or (class_dept_id in managed_ids)
+            )
+            in_offered_subject = StudentSubjectEnrollment.objects.filter(
+                student_academic_enrollment=enrollment,
+                status='REGISTERED',
+                course_basket_item__subject__course__department_id__in=managed_ids,
+            ).exists()
+            if not in_own_dept and not in_offered_subject:
                 raise PermissionDenied("Student does not belong to your department.")
+        else:
+            raise PermissionDenied("You are not authorized to view this marksheet.")
 
         su = enrollment.student.user if enrollment.student else None
         student_info = {
@@ -993,6 +1056,9 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
             'assessment__assignment__subject',
             'assessment__assignment__teacher__user'
         ).order_by('-assessment__created_at')
+
+        if authorized_subject_ids is not None:
+            marks_qs = marks_qs.filter(assessment__assignment__subject_id__in=authorized_subject_ids)
 
         records = []
         for m in marks_qs:
@@ -1023,6 +1089,15 @@ class StudentMarkViewSet(viewsets.ReadOnlyModelViewSet):
             "student": student_info,
             "marks": records
         }, status=status.HTTP_200_OK)
+
+
+def _as_drf_validation_error(exc):
+    """Convert a Django model ValidationError into a structured DRF HTTP 400 ValidationError."""
+    if hasattr(exc, 'message_dict'):
+        return ValidationError(exc.message_dict)
+    if hasattr(exc, 'messages'):
+        return ValidationError({"detail": exc.messages[0] if len(exc.messages) == 1 else exc.messages})
+    return ValidationError({"detail": str(exc)})
 
 
 def _resolve_marks_context(assignment):
@@ -1392,7 +1467,8 @@ class InternalMarksViewSet(viewsets.ViewSet):
                         config.ese_practical_max = Decimal(str(scheme['ese_practical_max']))
                 config.save()
 
-            saved_count = 0
+            validated_rows = []
+            parsed_eids = set()
             for row in marks_rows:
                 eid = row.get('enrollment_id')
                 try:
@@ -1422,40 +1498,89 @@ class InternalMarksViewSet(viewsets.ViewSet):
                 if row_status not in ['DRAFT', 'SUBMITTED', 'LOCKED']:
                     row_status = mode
 
+                parsed_eids.add(eid_int)
+                validated_rows.append((eid_int, l_sa, l_fa, p_sa, p_fa, row_status))
+
+            # Preload all existing records for submitted students in a single query
+            existing_map = (
+                {
+                    rec.enrollment_id: rec
+                    for rec in FYUGPMarkRecord.objects.select_for_update().filter(
+                        assignment=assignment,
+                        enrollment_id__in=parsed_eids,
+                    )
+                }
+                if parsed_eids
+                else {}
+            )
+
+            now_ts = timezone.now()
+            to_create_by_eid = {}
+            to_update_by_eid = {}
+            delete_ids = set()
+            saved_eids = set()
+
+            for eid_int, l_sa, l_fa, p_sa, p_fa, row_status in validated_rows:
                 all_blank = all(v is None for v in (l_sa, l_fa, p_sa, p_fa))
-                existing = FYUGPMarkRecord.objects.filter(
-                    assignment=assignment, enrollment_id=eid_int
-                ).first()
+                existing = existing_map.get(eid_int)
 
                 if all_blank:
+                    saved_eids.discard(eid_int)
+                    to_create_by_eid.pop(eid_int, None)
                     if existing:
                         existing.cca_theory_sa = None
                         existing.cca_theory_fa = None
                         existing.cca_practical_sa = None
                         existing.cca_practical_fa = None
                         existing.cca_status = 'DRAFT'
+                        existing.updated_at = now_ts
                         if _is_fyugp_record_empty(existing):
-                            existing.delete()
+                            to_update_by_eid.pop(eid_int, None)
+                            delete_ids.add(existing.id)
                         else:
-                            existing.save(update_fields=[
-                                'cca_theory_sa', 'cca_theory_fa',
-                                'cca_practical_sa', 'cca_practical_fa',
-                                'cca_status', 'updated_at'
-                            ])
+                            delete_ids.discard(existing.id)
+                            to_update_by_eid[eid_int] = existing
                     continue
 
-                FYUGPMarkRecord.objects.update_or_create(
-                    assignment=assignment,
-                    enrollment_id=eid_int,
-                    defaults={
-                        "cca_theory_sa": l_sa,
-                        "cca_theory_fa": l_fa,
-                        "cca_practical_sa": p_sa,
-                        "cca_practical_fa": p_fa,
-                        "cca_status": row_status,
-                    }
+                saved_eids.add(eid_int)
+                if existing:
+                    delete_ids.discard(existing.id)
+                    existing.cca_theory_sa = l_sa
+                    existing.cca_theory_fa = l_fa
+                    existing.cca_practical_sa = p_sa
+                    existing.cca_practical_fa = p_fa
+                    existing.cca_status = row_status
+                    existing.updated_at = now_ts
+                    to_update_by_eid[eid_int] = existing
+                else:
+                    to_create_by_eid[eid_int] = FYUGPMarkRecord(
+                        assignment=assignment,
+                        enrollment_id=eid_int,
+                        cca_theory_sa=l_sa,
+                        cca_theory_fa=l_fa,
+                        cca_practical_sa=p_sa,
+                        cca_practical_fa=p_fa,
+                        cca_status=row_status,
+                    )
+
+            if delete_ids:
+                FYUGPMarkRecord.objects.filter(id__in=delete_ids).delete()
+            if to_update_by_eid:
+                FYUGPMarkRecord.objects.bulk_update(
+                    list(to_update_by_eid.values()),
+                    [
+                        'cca_theory_sa',
+                        'cca_theory_fa',
+                        'cca_practical_sa',
+                        'cca_practical_fa',
+                        'cca_status',
+                        'updated_at',
+                    ],
                 )
-                saved_count += 1
+            if to_create_by_eid:
+                FYUGPMarkRecord.objects.bulk_create(list(to_create_by_eid.values()))
+
+            saved_count = len(saved_eids)
 
         return Response({
             "message": "CCA marks saved successfully.",
@@ -1474,8 +1599,12 @@ class InternalMarksViewSet(viewsets.ViewSet):
         assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
 
         with transaction.atomic():
-            records = list(FYUGPMarkRecord.objects.filter(assignment=assignment))
+            records = list(FYUGPMarkRecord.objects.select_for_update().filter(assignment=assignment))
             cleared_count = 0
+            delete_ids = []
+            to_update = []
+            now_ts = timezone.now()
+
             for rec in records:
                 had_cca = any(
                     getattr(rec, f) is not None
@@ -1488,14 +1617,26 @@ class InternalMarksViewSet(viewsets.ViewSet):
                 rec.cca_practical_fa = None
                 rec.cca_practical_sa = None
                 rec.cca_status = 'DRAFT'
+                rec.updated_at = now_ts
                 if _is_fyugp_record_empty(rec):
-                    rec.delete()
+                    delete_ids.append(rec.id)
                 else:
-                    rec.save(update_fields=[
-                        'cca_theory_fa', 'cca_theory_sa',
-                        'cca_practical_fa', 'cca_practical_sa',
-                        'cca_status', 'updated_at'
-                    ])
+                    to_update.append(rec)
+
+            if delete_ids:
+                FYUGPMarkRecord.objects.filter(id__in=delete_ids).delete()
+            if to_update:
+                FYUGPMarkRecord.objects.bulk_update(
+                    to_update,
+                    [
+                        'cca_theory_fa',
+                        'cca_theory_sa',
+                        'cca_practical_fa',
+                        'cca_practical_sa',
+                        'cca_status',
+                        'updated_at',
+                    ],
+                )
 
             CourseCreditConfig.objects.filter(assignment=assignment).update(cca_status='DRAFT')
 
@@ -1555,10 +1696,16 @@ class TermResultsViewSet(viewsets.ViewSet):
         # Also return latest MIDTERM Assessment records and metadata if used by Model Exam view
         term_records = []
         term_meta = {}
-        latest_term = Assessment.objects.filter(
+        term_qs = Assessment.objects.filter(
             assignment=canonical_ta,
-            assessment_type=Assessment.AssessmentType.MIDTERM
-        ).order_by('-updated_at').first()
+            assessment_type=Assessment.AssessmentType.MIDTERM,
+        )
+        req_term_code = str(request.query_params.get('term_code') or '').strip()
+        if req_term_code:
+            matched_term = term_qs.filter(title__startswith=f"{req_term_code} - ").order_by('-updated_at', '-id').first()
+            latest_term = matched_term or term_qs.order_by('-updated_at', '-id').first()
+        else:
+            latest_term = term_qs.order_by('-updated_at', '-id').first()
         if latest_term:
             parts = latest_term.title.split(' - ', 1)
             term_meta = {
@@ -1696,6 +1843,7 @@ class TermResultsViewSet(viewsets.ViewSet):
                     config.ese_theory_status = mode
                     config.save()
 
+                    parsed_rows = {}
                     for row in marks_rows:
                         eid = row.get('enrollment_id')
                         try:
@@ -1710,26 +1858,57 @@ class TermResultsViewSet(viewsets.ViewSet):
                         row_status = str(row.get('status') or mode).upper().strip()
                         if row_status not in ['DRAFT', 'SUBMITTED', 'LOCKED']:
                             row_status = mode
-                        existing = FYUGPMarkRecord.objects.filter(assignment=assignment, enrollment_id=eid_int).first()
-                        if val is None:
-                            if existing:
-                                existing.ese_theory = None
+                        parsed_rows[eid_int] = (val, row_status)
+
+                    if parsed_rows:
+                        now_ts = timezone.now()
+                        existing_map = {
+                            rec.enrollment_id: rec
+                            for rec in FYUGPMarkRecord.objects.select_for_update().filter(
+                                assignment=assignment,
+                                enrollment_id__in=parsed_rows.keys(),
+                            )
+                        }
+                        delete_ids = []
+                        to_update = []
+                        to_create = []
+                        for eid_int, (val, row_status) in parsed_rows.items():
+                            existing = existing_map.get(eid_int)
+                            if val is None:
+                                if existing:
+                                    existing.ese_theory = None
+                                    existing.ese_theory_absent = False
+                                    existing.ese_theory_status = 'DRAFT'
+                                    if _is_fyugp_record_empty(existing):
+                                        delete_ids.append(existing.id)
+                                    else:
+                                        existing.updated_at = now_ts
+                                        to_update.append(existing)
+                            elif existing:
+                                existing.ese_theory = val
                                 existing.ese_theory_absent = False
-                                existing.ese_theory_status = 'DRAFT'
-                                if _is_fyugp_record_empty(existing):
-                                    existing.delete()
-                                else:
-                                    existing.save(update_fields=['ese_theory', 'ese_theory_absent', 'ese_theory_status', 'updated_at'])
-                            continue
-                        FYUGPMarkRecord.objects.update_or_create(
-                            assignment=assignment,
-                            enrollment_id=eid_int,
-                            defaults={
-                                "ese_theory": val,
-                                "ese_theory_absent": False,
-                                "ese_theory_status": row_status,
-                            }
-                        )
+                                existing.ese_theory_status = row_status
+                                existing.updated_at = now_ts
+                                to_update.append(existing)
+                            else:
+                                to_create.append(
+                                    FYUGPMarkRecord(
+                                        assignment=assignment,
+                                        enrollment_id=eid_int,
+                                        ese_theory=val,
+                                        ese_theory_absent=False,
+                                        ese_theory_status=row_status,
+                                    )
+                                )
+                        if delete_ids:
+                            FYUGPMarkRecord.objects.filter(id__in=delete_ids).delete()
+                        if to_update:
+                            FYUGPMarkRecord.objects.bulk_update(
+                                to_update,
+                                ['ese_theory', 'ese_theory_absent', 'ese_theory_status', 'updated_at'],
+                            )
+                        if to_create:
+                            FYUGPMarkRecord.objects.bulk_create(to_create)
                 else:
                     raw_pmax = request.data.get('practical_max') or {}
                     p_prog_max = _to_dec(raw_pmax.get('program'), 'Program Max')
@@ -1757,6 +1936,7 @@ class TermResultsViewSet(viewsets.ViewSet):
                     config.ese_practical_status = mode
                     config.save()
 
+                    parsed_rows = {}
                     for row in marks_rows:
                         eid = row.get('enrollment_id')
                         try:
@@ -1789,41 +1969,74 @@ class TermResultsViewSet(viewsets.ViewSet):
                         row_status = str(row.get('status') or mode).upper().strip()
                         if row_status not in ['DRAFT', 'SUBMITTED', 'LOCKED']:
                             row_status = mode
+                        parsed_rows[eid_int] = (prog, outp, viva, rec_m, tot, row_status)
 
-                        existing = FYUGPMarkRecord.objects.filter(assignment=assignment, enrollment_id=eid_int).first()
-                        if tot is None:
-                            if existing:
-                                existing.ese_practical_program = None
-                                existing.ese_practical_output = None
-                                existing.ese_practical_viva = None
-                                existing.ese_practical_record = None
-                                existing.ese_practical_total = None
+                    if parsed_rows:
+                        now_ts = timezone.now()
+                        existing_map = {
+                            rec.enrollment_id: rec
+                            for rec in FYUGPMarkRecord.objects.select_for_update().filter(
+                                assignment=assignment,
+                                enrollment_id__in=parsed_rows.keys(),
+                            )
+                        }
+                        delete_ids = []
+                        to_update = []
+                        to_create = []
+                        for eid_int, (prog, outp, viva, rec_m, tot, row_status) in parsed_rows.items():
+                            existing = existing_map.get(eid_int)
+                            if tot is None:
+                                if existing:
+                                    existing.ese_practical_program = None
+                                    existing.ese_practical_output = None
+                                    existing.ese_practical_viva = None
+                                    existing.ese_practical_record = None
+                                    existing.ese_practical_total = None
+                                    existing.ese_practical_absent = False
+                                    existing.ese_practical_status = 'DRAFT'
+                                    if _is_fyugp_record_empty(existing):
+                                        delete_ids.append(existing.id)
+                                    else:
+                                        existing.updated_at = now_ts
+                                        to_update.append(existing)
+                            elif existing:
+                                existing.ese_practical_program = prog
+                                existing.ese_practical_output = outp
+                                existing.ese_practical_viva = viva
+                                existing.ese_practical_record = rec_m
+                                existing.ese_practical_total = tot
                                 existing.ese_practical_absent = False
-                                existing.ese_practical_status = 'DRAFT'
-                                if _is_fyugp_record_empty(existing):
-                                    existing.delete()
-                                else:
-                                    existing.save(update_fields=[
-                                        'ese_practical_program', 'ese_practical_output',
-                                        'ese_practical_viva', 'ese_practical_record',
-                                        'ese_practical_total', 'ese_practical_absent',
-                                        'ese_practical_status', 'updated_at'
-                                    ])
-                            continue
-
-                        FYUGPMarkRecord.objects.update_or_create(
-                            assignment=assignment,
-                            enrollment_id=eid_int,
-                            defaults={
-                                "ese_practical_program": prog,
-                                "ese_practical_output": outp,
-                                "ese_practical_viva": viva,
-                                "ese_practical_record": rec_m,
-                                "ese_practical_total": tot,
-                                "ese_practical_absent": False,
-                                "ese_practical_status": row_status,
-                            }
-                        )
+                                existing.ese_practical_status = row_status
+                                existing.updated_at = now_ts
+                                to_update.append(existing)
+                            else:
+                                to_create.append(
+                                    FYUGPMarkRecord(
+                                        assignment=assignment,
+                                        enrollment_id=eid_int,
+                                        ese_practical_program=prog,
+                                        ese_practical_output=outp,
+                                        ese_practical_viva=viva,
+                                        ese_practical_record=rec_m,
+                                        ese_practical_total=tot,
+                                        ese_practical_absent=False,
+                                        ese_practical_status=row_status,
+                                    )
+                                )
+                        if delete_ids:
+                            FYUGPMarkRecord.objects.filter(id__in=delete_ids).delete()
+                        if to_update:
+                            FYUGPMarkRecord.objects.bulk_update(
+                                to_update,
+                                [
+                                    'ese_practical_program', 'ese_practical_output',
+                                    'ese_practical_viva', 'ese_practical_record',
+                                    'ese_practical_total', 'ese_practical_absent',
+                                    'ese_practical_status', 'updated_at',
+                                ],
+                            )
+                        if to_create:
+                            FYUGPMarkRecord.objects.bulk_create(to_create)
 
             return Response({
                 "message": "ESE marks saved successfully.",
@@ -1842,32 +2055,47 @@ class TermResultsViewSet(viewsets.ViewSet):
         title = f"{term_code} - {criteria}"[:100]
 
         records = request.data.get('records') or []
+        target_ta, _is_primary, _is_shared, _primary_name = _resolve_marks_context(assignment)
+        if target_ta.id != assignment.id:
+            eligible_ids = _eligible_enrollment_ids(target_ta)
+
         with transaction.atomic():
-            assessment = Assessment.objects.filter(
-                assignment=assignment,
-                assessment_type=Assessment.AssessmentType.MIDTERM,
-            ).order_by('-updated_at').first()
-
-            pass_m = (max_m * Decimal('0.40')).quantize(Decimal('0.01'))
-            target_status = mode if mode in ['DRAFT', 'SUBMITTED', 'LOCKED'] else 'DRAFT'
-            if assessment:
-                assessment.title = title
-                assessment.max_marks = max_m
-                assessment.pass_marks = pass_m
-                assessment.assessment_date = exam_date
-                assessment.status = target_status
-                assessment.save()
-            else:
-                assessment = Assessment.objects.create(
-                    assignment=assignment,
-                    title=title,
+            try:
+                assessment = Assessment.objects.filter(
+                    assignment=target_ta,
                     assessment_type=Assessment.AssessmentType.MIDTERM,
-                    max_marks=max_m,
-                    pass_marks=pass_m,
-                    assessment_date=exam_date,
-                    status=target_status,
-                )
+                ).order_by('-updated_at', '-id').first()
 
+                if (
+                    assessment
+                    and assessment.status == Assessment.Status.LOCKED
+                    and request.user.role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD]
+                ):
+                    raise PermissionDenied("This term exam assessment is locked.")
+
+                pass_m = (max_m * Decimal('0.40')).quantize(Decimal('0.01'))
+                target_status = mode if mode in ['DRAFT', 'SUBMITTED', 'LOCKED'] else 'DRAFT'
+                if assessment:
+                    assessment.title = title
+                    assessment.max_marks = max_m
+                    assessment.pass_marks = pass_m
+                    assessment.assessment_date = exam_date
+                    assessment.status = target_status
+                    assessment.save()
+                else:
+                    assessment = Assessment.objects.create(
+                        assignment=target_ta,
+                        title=title,
+                        assessment_type=Assessment.AssessmentType.MIDTERM,
+                        max_marks=max_m,
+                        pass_marks=pass_m,
+                        assessment_date=exam_date,
+                        status=target_status,
+                    )
+            except DjangoValidationError as exc:
+                raise _as_drf_validation_error(exc)
+
+            parsed_records = {}
             for row in records:
                 eid = row.get('enrollment_id')
                 eid_int = _to_int(eid, -1, 'enrollment_id')
@@ -1876,24 +2104,68 @@ class TermResultsViewSet(viewsets.ViewSet):
                 is_abs = str(row.get('exam_status') or '').upper() == 'ABSENT'
                 obt = _to_dec(row.get('marks_obtained'), 'Marks Obtained')
                 if not is_abs and obt is None:
-                    StudentMark.objects.filter(assessment=assessment, enrollment_id=eid_int).delete()
+                    parsed_records[eid_int] = None
                     continue
                 if obt is not None and obt > max_m:
                     raise ValidationError({"detail": f"Marks ({obt}) exceed max marks ({max_m})."})
-                StudentMark.objects.update_or_create(
-                    assessment=assessment,
-                    enrollment_id=eid_int,
-                    defaults={
-                        "marks_obtained": Decimal('0.00') if is_abs else obt,
-                        "is_absent": is_abs,
-                        "remarks": str(row.get('grade') or '')[:200],
-                    }
+                parsed_records[eid_int] = (
+                    Decimal('0.00') if is_abs else obt,
+                    is_abs,
+                    str(row.get('grade') or '')[:200],
                 )
 
+            if parsed_records:
+                now_ts = timezone.now()
+                existing_marks = {
+                    m.enrollment_id: m
+                    for m in StudentMark.objects.select_for_update().filter(
+                        assessment=assessment,
+                        enrollment_id__in=parsed_records.keys(),
+                    )
+                }
+                delete_ids = []
+                to_update = []
+                to_create = []
+                for eid_int, payload in parsed_records.items():
+                    existing_mark = existing_marks.get(eid_int)
+                    if payload is None:
+                        if existing_mark:
+                            delete_ids.append(existing_mark.id)
+                    else:
+                        marks_val, is_abs, remarks = payload
+                        if existing_mark:
+                            existing_mark.marks_obtained = marks_val
+                            existing_mark.is_absent = is_abs
+                            existing_mark.remarks = remarks
+                            existing_mark.updated_at = now_ts
+                            to_update.append(existing_mark)
+                        else:
+                            to_create.append(
+                                StudentMark(
+                                    assessment=assessment,
+                                    enrollment_id=eid_int,
+                                    marks_obtained=marks_val,
+                                    is_absent=is_abs,
+                                    remarks=remarks,
+                                )
+                            )
+                if delete_ids:
+                    StudentMark.objects.filter(id__in=delete_ids).delete()
+                if to_update:
+                    StudentMark.objects.bulk_update(
+                        to_update,
+                        ['marks_obtained', 'is_absent', 'remarks', 'updated_at'],
+                    )
+                if to_create:
+                    StudentMark.objects.bulk_create(to_create)
+
+        saved_count = sum(1 for payload in parsed_records.values() if payload is not None)
         return Response({
             "message": "Term exam results saved successfully.",
-            "assignment_id": assignment.id,
+            "assignment_id": target_ta.id,
+            "assessment_id": assessment.id,
             "max_marks": float(max_m),
+            "saved_count": saved_count,
             "status": mode,
         }, status=status.HTTP_200_OK)
 
@@ -1905,12 +2177,18 @@ class TermResultsViewSet(viewsets.ViewSet):
         """
         assignment_id = request.data.get('assignment_id')
         assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
+        target_ta, _is_primary, _is_shared, _primary_name = _resolve_marks_context(assignment)
         exam_type = str(request.data.get('exam_type') or 'ALL').upper().strip()
 
         with transaction.atomic():
             cleared_count = 0
             if exam_type in ['UNIVERSITY_THEORY_ESE', 'UNIVERSITY_PRACTICAL_ESE', 'ALL']:
-                for rec in list(FYUGPMarkRecord.objects.filter(assignment=assignment)):
+                now_ts = timezone.now()
+                recs = list(FYUGPMarkRecord.objects.select_for_update().filter(assignment=target_ta))
+                delete_ids = []
+                to_update = []
+                update_fields = {'updated_at'}
+                for rec in recs:
                     changed = False
                     if exam_type in ['UNIVERSITY_THEORY_ESE', 'ALL']:
                         if rec.ese_theory is not None or rec.ese_theory_absent:
@@ -1918,6 +2196,7 @@ class TermResultsViewSet(viewsets.ViewSet):
                         rec.ese_theory = None
                         rec.ese_theory_absent = False
                         rec.ese_theory_status = 'DRAFT'
+                        update_fields.update(['ese_theory', 'ese_theory_absent', 'ese_theory_status'])
                     if exam_type in ['UNIVERSITY_PRACTICAL_ESE', 'ALL']:
                         if any(
                             getattr(rec, f) is not None
@@ -1937,14 +2216,26 @@ class TermResultsViewSet(viewsets.ViewSet):
                         rec.ese_practical_total = None
                         rec.ese_practical_absent = False
                         rec.ese_practical_status = 'DRAFT'
+                        update_fields.update([
+                            'ese_practical_program', 'ese_practical_output',
+                            'ese_practical_viva', 'ese_practical_record',
+                            'ese_practical_total', 'ese_practical_absent',
+                            'ese_practical_status',
+                        ])
                     if changed:
                         cleared_count += 1
                     if _is_fyugp_record_empty(rec):
-                        rec.delete()
-                    else:
-                        rec.save()
+                        delete_ids.append(rec.id)
+                    elif changed:
+                        rec.updated_at = now_ts
+                        to_update.append(rec)
 
-                cfg = CourseCreditConfig.objects.filter(assignment=assignment).first()
+                if delete_ids:
+                    FYUGPMarkRecord.objects.filter(id__in=delete_ids).delete()
+                if to_update:
+                    FYUGPMarkRecord.objects.bulk_update(to_update, sorted(update_fields))
+
+                cfg = CourseCreditConfig.objects.filter(assignment=target_ta).first()
                 if cfg:
                     if exam_type in ['UNIVERSITY_THEORY_ESE', 'ALL']:
                         cfg.ese_theory_status = 'DRAFT'
@@ -1954,7 +2245,7 @@ class TermResultsViewSet(viewsets.ViewSet):
 
             if exam_type in ['MODEL_EXAM', 'TERM', 'ALL']:
                 qs = StudentMark.objects.filter(
-                    assessment__assignment=assignment,
+                    assessment__assignment=target_ta,
                     assessment__assessment_type=Assessment.AssessmentType.MIDTERM,
                 ).exclude(assessment__status='LOCKED')
                 deleted, _ = qs.delete()
@@ -2052,53 +2343,56 @@ class SubjectAssignmentViewSet(viewsets.ViewSet):
         saved_count = 0
 
         with transaction.atomic():
-            assessment = Assessment.objects.filter(
-                assignment=assignment,
-                assessment_type=Assessment.AssessmentType.ASSIGNMENT,
-            ).order_by('-updated_at').first()
-
-            pass_m = (max_m * Decimal('0.40')).quantize(Decimal('0.01'))
-            if assessment:
-                assessment.title = combined_title
-                assessment.max_marks = max_m
-                assessment.pass_marks = pass_m
-                assessment.assessment_date = due_date
-                assessment.status = mode
-                assessment.save()
-            else:
-                assessment = Assessment.objects.create(
+            try:
+                assessment = Assessment.objects.filter(
                     assignment=assignment,
-                    title=combined_title,
                     assessment_type=Assessment.AssessmentType.ASSIGNMENT,
-                    max_marks=max_m,
-                    pass_marks=pass_m,
-                    assessment_date=due_date,
-                    status=mode,
-                )
+                ).order_by('-updated_at').first()
 
-            for row in records:
-                eid = row.get('enrollment_id')
-                eid_int = _to_int(eid, -1, 'enrollment_id')
-                if eid_int not in eligible_ids:
-                    raise ValidationError({
-                        "detail": f"Student enrollment {eid} does not belong to this assignment roster."
-                    })
-                obt = _to_dec(row.get('marks_obtained'), 'Assignment Mark')
-                if obt is None:
-                    StudentMark.objects.filter(assessment=assessment, enrollment_id=eid_int).delete()
-                    continue
-                if obt > max_m:
-                    raise ValidationError({"detail": f"Assignment mark ({obt}) exceeds max marks ({max_m})."})
-                StudentMark.objects.update_or_create(
-                    assessment=assessment,
-                    enrollment_id=eid_int,
-                    defaults={
-                        "marks_obtained": obt,
-                        "is_absent": False,
-                        "remarks": str(row.get('remarks') or '')[:200],
-                    }
-                )
-                saved_count += 1
+                pass_m = (max_m * Decimal('0.40')).quantize(Decimal('0.01'))
+                if assessment:
+                    assessment.title = combined_title
+                    assessment.max_marks = max_m
+                    assessment.pass_marks = pass_m
+                    assessment.assessment_date = due_date
+                    assessment.status = mode
+                    assessment.save()
+                else:
+                    assessment = Assessment.objects.create(
+                        assignment=assignment,
+                        title=combined_title,
+                        assessment_type=Assessment.AssessmentType.ASSIGNMENT,
+                        max_marks=max_m,
+                        pass_marks=pass_m,
+                        assessment_date=due_date,
+                        status=mode,
+                    )
+
+                for row in records:
+                    eid = row.get('enrollment_id')
+                    eid_int = _to_int(eid, -1, 'enrollment_id')
+                    if eid_int not in eligible_ids:
+                        raise ValidationError({
+                            "detail": f"Student enrollment {eid} does not belong to this assignment roster."
+                        })
+                    obt = _to_dec(row.get('marks_obtained'), 'Assignment Mark')
+                    if obt is None:
+                        StudentMark.objects.filter(assessment=assessment, enrollment_id=eid_int).delete()
+                        continue
+                    if obt > max_m:
+                        raise ValidationError({"detail": f"Assignment mark ({obt}) exceeds max marks ({max_m})."})
+                    StudentMark.objects.update_or_create(
+                        assessment=assessment,
+                        enrollment_id=eid_int,
+                        defaults={
+                            "marks_obtained": obt,
+                            "is_absent": False,
+                            "remarks": str(row.get('remarks') or '')[:200],
+                        }
+                    )
+                    saved_count += 1
+            except DjangoValidationError as exc:
+                raise _as_drf_validation_error(exc)
 
         return Response({
             "message": "Assignment marks saved successfully.",

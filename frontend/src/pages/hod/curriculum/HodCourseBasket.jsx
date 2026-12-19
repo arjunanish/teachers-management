@@ -24,7 +24,7 @@ import {
 import { hodService } from '../../../api/hodService';
 import apiClient from '../../../api/client';
 import CommonSubjectsModal from '../language_hod/CommonSubjectsModal';
-import { useHodStream } from '../../../context/HodStreamContext';
+import { useHodStream, useResolvedReadOnly } from '../../../context/HodStreamContext';
 import DepartmentPendingNotice from '../../../components/hod/DepartmentPendingNotice';
 
 export default function HodCourseBasket({
@@ -32,7 +32,7 @@ export default function HodCourseBasket({
   readOnly = false,
   canEdit = true,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {

@@ -15,7 +15,7 @@ export default function TeacherRoleChooser() {
       .then((data) => {
         if (!active) return;
         if (!data?.is_class_teacher) {
-          localStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
+          sessionStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
           navigate('/subject-teacher/dashboard', { replace: true });
           return;
         }
@@ -42,12 +42,12 @@ export default function TeacherRoleChooser() {
   }
 
   const chooseClassTeacher = () => {
-    localStorage.setItem('teacher_active_mode', 'CLASS_TEACHER');
+    sessionStorage.setItem('teacher_active_mode', 'CLASS_TEACHER');
     navigate('/teacher/dashboard');
   };
 
   const chooseSubjectTeacher = () => {
-    localStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
+    sessionStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
     navigate('/subject-teacher/dashboard');
   };
 

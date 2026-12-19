@@ -53,19 +53,12 @@ const readStoredToken = (key) => {
   if (fromSession && fromSession !== 'undefined' && fromSession !== 'null') {
     return fromSession;
   }
-  const fromLocal = localStorage.getItem(key);
-  if (fromLocal && fromLocal !== 'undefined' && fromLocal !== 'null') {
-    return fromLocal;
-  }
   return null;
 };
 
 const writeStoredToken = (key, value) => {
   if (typeof window === 'undefined' || !value) return;
   sessionStorage.setItem(key, value);
-  if (localStorage.getItem(key)) {
-    localStorage.setItem(key, value);
-  }
 };
 
 const isJwtExpiringSoon = (token, bufferSeconds = 20) => {
@@ -93,8 +86,18 @@ const clearSessionAndRedirect = () => {
   sessionStorage.removeItem('access_token');
   sessionStorage.removeItem('refresh_token');
   sessionStorage.removeItem('user');
+  sessionStorage.removeItem('role_choice_confirmed');
+  sessionStorage.removeItem('hod_active_mode');
+  sessionStorage.removeItem('teacher_active_mode');
+  sessionStorage.removeItem('hod_english_stream');
+  sessionStorage.removeItem('principal_scoped_department_id');
+  sessionStorage.removeItem('principal_hod_english_stream');
+  // Purge any legacy cross-tab auth/mode keys
   localStorage.removeItem('access_token');
   localStorage.removeItem('refresh_token');
+  localStorage.removeItem('user');
+  localStorage.removeItem('hod_active_mode');
+  localStorage.removeItem('teacher_active_mode');
   if (typeof window !== 'undefined' && !isPublicAuthPath()) {
     window.location.href = '/login';
   }
@@ -155,6 +158,23 @@ const setRequestHeader = (headers, key, value) => {
     headers[key] = value;
   }
 };
+
+const hasExplicitHeader = (headers, key) => {
+  if (!headers) return false;
+  if (typeof headers.has === 'function') {
+    return Boolean(headers.has(key));
+  }
+  const target = key.toLowerCase();
+  return Object.keys(headers).some(
+    (k) => k.toLowerCase() === target && headers[k] !== undefined && headers[k] !== null && headers[k] !== ''
+  );
+};
+
+const isPrincipalDeptScopedRoute = (pathname = '') =>
+  /^\/principal\/(departments|hods|faculty|students)/.test(pathname);
+
+const isHodPortalRoute = (pathname = '') =>
+  pathname.startsWith('/hod') && !pathname.startsWith('/hod/role-chooser');
 
 // Scoped department helpers for Principal drilldown into HOD views
 let activePrincipalDeptId = null;
@@ -236,27 +256,43 @@ apiClient.interceptors.request.use(
       config._sentAccessToken = accessToken;
       setRequestHeader(config.headers, 'Authorization', `Bearer ${accessToken}`);
       try {
-        const rawUser = sessionStorage.getItem('user') || localStorage.getItem('user');
+        const rawUser = sessionStorage.getItem('user');
         const parsedUser = rawUser ? JSON.parse(rawUser) : null;
         const role = parsedUser?.role;
-        if (role === 'HOD') {
-          const streamPref = sessionStorage.getItem('hod_english_stream');
-          if (streamPref) {
-            setRequestHeader(config.headers, 'X-HOD-Stream', streamPref);
+        const activePath = typeof window !== 'undefined' ? window.location.pathname : '';
+
+        if (!isAuthRequest && role === 'HOD') {
+          const inHodContext =
+            isHodPortalRoute(activePath) &&
+            sessionStorage.getItem('hod_active_mode') !== 'FACULTY';
+          if (inHodContext && !hasExplicitHeader(config.headers, 'X-HOD-Stream')) {
+            const streamPref = sessionStorage.getItem('hod_english_stream');
+            if (streamPref) {
+              setRequestHeader(config.headers, 'X-HOD-Stream', streamPref);
+            }
           }
-        } else if (role === 'PRINCIPAL' || role === 'ADMIN') {
+        } else if (!isAuthRequest && role === 'PRINCIPAL') {
+          const inPrincipalDeptScope = isPrincipalDeptScopedRoute(activePath);
+          if (!inPrincipalDeptScope && !config.departmentId) {
+            sessionStorage.removeItem('principal_scoped_department_id');
+            sessionStorage.removeItem('principal_hod_english_stream');
+          }
           const scopedDept =
             config.departmentId ||
-            activePrincipalDeptId ||
-            sessionStorage.getItem('principal_scoped_department_id');
-          if (scopedDept) {
+            (inPrincipalDeptScope
+              ? activePrincipalDeptId || sessionStorage.getItem('principal_scoped_department_id')
+              : null);
+          if (scopedDept && !hasExplicitHeader(config.headers, 'X-Department-Id')) {
             setRequestHeader(config.headers, 'X-Department-Id', String(scopedDept));
           }
-          const scopedStream =
-            activePrincipalStream || sessionStorage.getItem('principal_hod_english_stream');
-          if (scopedStream) {
+          const scopedStream = inPrincipalDeptScope
+            ? activePrincipalStream || sessionStorage.getItem('principal_hod_english_stream')
+            : '';
+          if (scopedStream && !hasExplicitHeader(config.headers, 'X-HOD-Stream')) {
             setRequestHeader(config.headers, 'X-HOD-Stream', scopedStream);
           }
+        } else if (config.departmentId && !hasExplicitHeader(config.headers, 'X-Department-Id')) {
+          setRequestHeader(config.headers, 'X-Department-Id', String(config.departmentId));
         }
       } catch {
         // Ignore malformed user storage cleanly

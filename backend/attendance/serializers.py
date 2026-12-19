@@ -154,6 +154,12 @@ class BulkAttendanceCreateSerializer(serializers.ModelSerializer):
         user = request.user if request else None
         instance = self.instance
 
+        if instance is not None:
+            if 'assignment' in attrs and attrs['assignment'] != instance.assignment:
+                raise PermissionDenied("Cannot change the subject assignment on an existing attendance session.")
+            if 'timetable_slot' in attrs and attrs['timetable_slot'] != instance.timetable_slot:
+                raise PermissionDenied("Cannot change the timetable slot on an existing attendance session.")
+
         slot = attrs.get('timetable_slot', instance.timetable_slot if instance else None)
         session_date = attrs.get('session_date', instance.session_date if instance else None)
         assignment = attrs.get('assignment', instance.assignment if instance else None)

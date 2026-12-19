@@ -16,6 +16,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { logbookService } from '../../api/logbookService';
+import { useResolvedReadOnly } from '../../context/HodStreamContext';
 
 const ROLE_CONFIG = {
   SUBJECT_TEACHER: {
@@ -88,9 +89,15 @@ export default function DigitalLogBookView({
 
   // HOD, Class Teacher, Principal, and Student are view-only; Subject Teacher can add/edit topics
   const isRoleViewOnly = effectiveRole !== 'SUBJECT_TEACHER';
+  const contextOrPropReadOnly = useResolvedReadOnly({
+    readOnly,
+    isPrincipalReadOnly,
+    isPrincipalView,
+    canEdit: canEdit ?? true,
+  });
   const canSubjectTeacherEdit =
     !isRoleViewOnly &&
-    !Boolean(isPrincipalView || isPrincipalReadOnly || readOnly) &&
+    !contextOrPropReadOnly &&
     (typeof canEdit === 'boolean' ? canEdit : cfg.allowEdit);
 
   // Derive activeScope directly from resolved role to prevent stale scope requests on mode switch

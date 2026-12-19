@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { hodService } from '../../api/hodService';
 import { useAuth } from '../../context/AuthContext';
-import { useHodStream } from '../../context/HodStreamContext';
+import { useHodStream, useResolvedReadOnly } from '../../context/HodStreamContext';
 import SquareTimetableGrid, {
   formatSubjectTypeLabel,
 } from '../../components/timetable/SquareTimetableGrid';
@@ -30,7 +30,7 @@ export default function HodTimetable({
   readOnly = false,
   canEdit = true,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const { user } = useAuth();
   const { isEnglishDept, isSecondLanguageDept, activeCourse, activeStream } = useHodStream();
   const [viewMode, setViewMode] = useState('class');

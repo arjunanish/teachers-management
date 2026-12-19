@@ -7,7 +7,7 @@ department/faculty filtering, sanitized text inputs, and ownership-verified atta
 import os
 import re
 
-from django.db.models import Q
+from django.db.models import Count, OuterRef, Q, Subquery
 from django.http import FileResponse
 from django.utils import timezone
 from django.utils.html import strip_tags
@@ -211,10 +211,23 @@ class PrincipalMessagingDirectoryView(APIView):
                 'designation': 'Head of Department' if u.role == CustomUser.Role.HOD else 'Faculty',
             }
 
+        latest_msg_qs = PrincipalFacultyMessage.objects.filter(
+            conversation_id=OuterRef('pk')
+        ).order_by('-created_at', '-id')
         convs_by_fid = {
             str(c.faculty_user_id): c
-            for c in PrincipalFacultyConversation.objects.filter(principal=request.user)
-            .prefetch_related('messages')
+            for c in PrincipalFacultyConversation.objects.filter(principal=request.user).annotate(
+                last_msg_body=Subquery(latest_msg_qs.values('body')[:1]),
+                last_msg_attachment_name=Subquery(latest_msg_qs.values('attachment_name')[:1]),
+                last_msg_created_at=Subquery(latest_msg_qs.values('created_at')[:1]),
+                unread_cnt=Count(
+                    'messages',
+                    filter=Q(
+                        messages__sender_type=PrincipalFacultyMessage.SenderType.FACULTY,
+                        messages__is_read_by_principal=False,
+                    ),
+                ),
+            )
         }
 
         faculty_out = []
@@ -224,20 +237,19 @@ class PrincipalMessagingDirectoryView(APIView):
                 if search_q not in hay:
                     continue
             conv = convs_by_fid.get(entry['id'])
-            msgs = list(conv.messages.all()) if conv else []
-            last_msg = msgs[-1] if msgs else None
-            unread_cnt = sum(
-                1 for m in msgs
-                if m.sender_type == PrincipalFacultyMessage.SenderType.FACULTY and not m.is_read_by_principal
+            last_created = getattr(conv, 'last_msg_created_at', None) if conv else None
+            last_preview = (
+                (getattr(conv, 'last_msg_body', None) or getattr(conv, 'last_msg_attachment_name', None) or '')
+                if conv and last_created else ''
             )
-            entry['has_conversation'] = bool(conv and msgs)
+            entry['has_conversation'] = bool(conv and last_created)
             entry['conversation_id'] = str(conv.id) if conv else None
-            entry['last_message_preview'] = (last_msg.body or last_msg.attachment_name) if last_msg else ''
+            entry['last_message_preview'] = last_preview
             entry['last_message_time'] = (
-                timezone.localtime(last_msg.created_at).strftime('%d %b %I:%M %p')
-                if last_msg else ''
+                timezone.localtime(last_created).strftime('%d %b %I:%M %p')
+                if last_created else ''
             )
-            entry['unread_count'] = unread_cnt
+            entry['unread_count'] = int(getattr(conv, 'unread_cnt', 0) or 0) if conv else 0
             faculty_out.append(entry)
 
         faculty_out.sort(key=lambda x: (0 if x['role_label'] == 'HOD' else 1, x['department_name'].lower(), x['name'].lower()))

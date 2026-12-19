@@ -78,6 +78,17 @@ const computeGrade = (obtainedStr, maxStr, isAbsent) => {
   return 'F';
 };
 
+const formatApiError = (err, fallback) => {
+  const data = err?.response?.data;
+  if (!data) return err?.message || fallback;
+  if (typeof data === 'string') return data;
+  if (typeof data.detail === 'string') return data.detail;
+  const fieldErrors = Object.entries(data)
+    .map(([field, msgs]) => `${field}: ${Array.isArray(msgs) ? msgs.join(', ') : String(msgs)}`)
+    .join(' | ');
+  return fieldErrors || fallback;
+};
+
 export default function TermResults() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -119,7 +130,7 @@ export default function TermResults() {
   const [savingMode, setSavingMode] = useState(null);
   const [clearing, setClearing] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
-  const [statusMessage, setStatusMessage] = useState('');
+  const [statusMessage, setStatusMessage] = useState({ type: '', text: '' });
   const [internalModalStudent, setInternalModalStudent] = useState(null);
 
   const loadSubjectOptions = useCallback(async () => {
@@ -185,7 +196,7 @@ export default function TermResults() {
 
   const handleYearChange = (yr) => {
     setSelectedYear(yr);
-    setStatusMessage('');
+    setStatusMessage({ type: '', text: '' });
     setCurrentPage(1);
     const matchingSems = semesters.filter((s) => String(s.year_number) === String(yr));
     const nextSem = matchingSems[0] ? String(matchingSems[0].semester_number) : '';
@@ -199,7 +210,7 @@ export default function TermResults() {
 
   const handleSemesterChange = (sem) => {
     setSelectedSemester(sem);
-    setStatusMessage('');
+    setStatusMessage({ type: '', text: '' });
     setCurrentPage(1);
     const matchingSubs = subjects.filter((sub) => {
       const yrOk = !selectedYear || String(sub.year_number) === String(selectedYear);
@@ -219,7 +230,7 @@ export default function TermResults() {
 
     try {
       setLoadingData(true);
-      setStatusMessage('');
+      setStatusMessage({ type: '', text: '' });
 
       const [rosterRes, wsRes, termRes] = await Promise.all([
         subjectTeacherService.getSubjectRoster({ assignmentId }),
@@ -241,18 +252,31 @@ export default function TermResults() {
       setWorkspaceData(wsRes);
       setCurrentPage(1);
 
-      if (termRes?.max_marks !== undefined && termRes?.max_marks !== null) {
-        setMaxMarks(String(termRes.max_marks));
-      }
-      if (termRes?.criteria) setCriteria(termRes.criteria);
-      if (termRes?.term_code && TERM_OPTIONS.some((o) => o.value === termRes.term_code)) {
-        setTermCode(termRes.term_code);
-      }
-      if (termRes?.exam_date) setExamDate(String(termRes.exam_date).split('T')[0]);
+      setMaxMarks(
+        termRes?.max_marks !== undefined && termRes?.max_marks !== null
+          ? String(termRes.max_marks)
+          : ''
+      );
+      setCriteria(termRes?.criteria || TERM_CRITERIA_OPTIONS[0]);
+      setTermCode(
+        termRes?.term_code && TERM_OPTIONS.some((o) => o.value === termRes.term_code)
+          ? termRes.term_code
+          : TERM_OPTIONS[0].value
+      );
+      setExamDate(
+        termRes?.exam_date
+          ? String(termRes.exam_date).split('T')[0]
+          : new Date().toISOString().split('T')[0]
+      );
 
+      // Prefer Model Exam records returned by GET /marks/term-results/ (results holds ESE Practical rows)
       const rows = Array.isArray(termRes)
         ? termRes
-        : termRes?.results || termRes?.records || [];
+        : Array.isArray(termRes?.records)
+          ? termRes.records
+          : Array.isArray(termRes?.results)
+            ? termRes.results
+            : [];
       const nextMap = {};
       rows.forEach((row) => {
         const key = row.enrollment_id ?? row.enrollment;
@@ -346,7 +370,7 @@ export default function TermResults() {
     if (!selectedAssignmentId) return;
     const effectiveMax = maxMarks === '' ? 50 : Number(maxMarks);
     if (!Number.isFinite(effectiveMax) || effectiveMax <= 0) {
-      setStatusMessage('Max Marks must be greater than zero.');
+      setStatusMessage({ type: 'error', text: 'Max Marks must be greater than zero.' });
       return;
     }
 
@@ -359,11 +383,17 @@ export default function TermResults() {
       if (!isAbs && entry.marksObtained !== '' && entry.marksObtained !== null && entry.marksObtained !== undefined) {
         const val = Number(entry.marksObtained);
         if (!Number.isFinite(val) || val < 0) {
-          setStatusMessage(`${st.name}: Model exam mark must be non-negative.`);
+          setStatusMessage({
+            type: 'error',
+            text: `${st.name}: Model exam mark must be non-negative.`,
+          });
           return;
         }
         if (val > effectiveMax) {
-          setStatusMessage(`${st.name}: Model exam mark (${val}) exceeds Max (${effectiveMax}).`);
+          setStatusMessage({
+            type: 'error',
+            text: `${st.name}: Model exam mark (${val}) exceeds Max (${effectiveMax}).`,
+          });
           return;
         }
       }
@@ -371,10 +401,10 @@ export default function TermResults() {
 
     try {
       setSavingMode(mode);
-      setStatusMessage('');
+      setStatusMessage({ type: '', text: '' });
       if (maxMarks === '') setMaxMarks('50');
 
-      await subjectTeacherService.saveTermResults({
+      const saveRes = await subjectTeacherService.saveTermResults({
         assignment_id: Number(selectedAssignmentId),
         assessment_type: assessmentType,
         criteria,
@@ -385,24 +415,50 @@ export default function TermResults() {
         records: validRoster.map((st) => {
           const entry = resultsByStudent[st.enrollment_id] || {};
           const isAbs = entry.examStatus === 'Absent';
+          const rawMarks = entry.marksObtained;
+          const hasMarks =
+            !isAbs && rawMarks !== '' && rawMarks !== null && rawMarks !== undefined;
           return {
             enrollment_id: Number(st.enrollment_id),
             exam_status: isAbs ? 'ABSENT' : 'PRESENT',
-            marks_obtained: isAbs || entry.marksObtained === '' ? null : Number(entry.marksObtained),
-            grade: computeGrade(entry.marksObtained, effectiveMax, isAbs),
+            marks_obtained: hasMarks ? Number(rawMarks) : null,
+            grade: computeGrade(rawMarks, effectiveMax, isAbs),
           };
         }),
       });
 
-      setStatusMessage(
-        mode === 'SUBMITTED'
-          ? 'Term exam results submitted and synced.'
-          : 'Term exam results saved as draft.'
-      );
+      if (!saveRes || typeof saveRes !== 'object') {
+        throw new Error('Invalid response from server while saving term exam results.');
+      }
+
+      // Sync persisted student entries cleanly so UI state stays consistent
+      setResultsByStudent((prev) => {
+        const next = { ...prev };
+        validRoster.forEach((st) => {
+          const curr = next[st.enrollment_id];
+          if (!curr) return;
+          const isAbs = curr.examStatus === 'Absent';
+          next[st.enrollment_id] = {
+            ...curr,
+            marksObtained: curr.marksObtained ?? '',
+            grade: computeGrade(curr.marksObtained, effectiveMax, isAbs),
+          };
+        });
+        return next;
+      });
+
+      setStatusMessage({
+        type: 'success',
+        text:
+          mode === 'SUBMITTED'
+            ? 'Term exam results submitted and synced.'
+            : 'Term exam results saved as draft.',
+      });
     } catch (err) {
-      setStatusMessage(
-        err?.response?.data?.detail || err?.message || 'Unable to save term exam results.'
-      );
+      setStatusMessage({
+        type: 'error',
+        text: formatApiError(err, 'Unable to save term exam results.'),
+      });
     } finally {
       setSavingMode(null);
     }
@@ -418,12 +474,13 @@ export default function TermResults() {
       });
       setResultsByStudent({});
       setShowClearConfirm(false);
-      setStatusMessage('All term exam marks cleared successfully.');
+      setStatusMessage({ type: 'success', text: 'All term exam marks cleared successfully.' });
     } catch (err) {
       setShowClearConfirm(false);
-      setStatusMessage(
-        err?.response?.data?.detail || err?.message || 'Unable to clear term exam marks.'
-      );
+      setStatusMessage({
+        type: 'error',
+        text: formatApiError(err, 'Unable to clear term exam marks.'),
+      });
     } finally {
       setClearing(false);
     }
@@ -632,7 +689,7 @@ export default function TermResults() {
             <Search className="w-3 h-3 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={searchQuery}
+              value={searchQuery ?? ''}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search students..."
               className="w-full pl-7 pr-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white text-[11px] font-medium text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -641,9 +698,15 @@ export default function TermResults() {
         </div>
       </div>
 
-      {statusMessage && (
-        <div className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-[11px] font-bold text-slate-800">
-          {statusMessage}
+      {statusMessage?.text && (
+        <div
+          className={`px-3 py-2 rounded-xl border text-[11px] font-bold ${
+            statusMessage.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-700'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          }`}
+        >
+          {statusMessage.text}
         </div>
       )}
 
@@ -724,7 +787,7 @@ export default function TermResults() {
 
           <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center">
             <select
-              value={assessmentType}
+              value={assessmentType ?? 'SUMMATIVE'}
               onChange={(e) => setAssessmentType(e.target.value)}
               aria-label="Assessment Type"
               className="col-span-2 sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -737,7 +800,7 @@ export default function TermResults() {
             </select>
 
             <select
-              value={criteria}
+              value={criteria ?? TERM_CRITERIA_OPTIONS[0]}
               onChange={(e) => setCriteria(e.target.value)}
               aria-label="Criteria"
               className="col-span-2 sm:col-span-4 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -752,7 +815,7 @@ export default function TermResults() {
             <input
               type="number"
               min={1}
-              value={maxMarks}
+              value={maxMarks ?? ''}
               onChange={(e) => setMaxMarks(e.target.value)}
               placeholder="Max Marks"
               aria-label="Max Marks"
@@ -760,7 +823,7 @@ export default function TermResults() {
             />
 
             <select
-              value={termCode}
+              value={termCode ?? TERM_OPTIONS[0].value}
               onChange={(e) => setTermCode(e.target.value)}
               aria-label="Term"
               className="col-span-1 sm:col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -774,7 +837,7 @@ export default function TermResults() {
 
             <input
               type="date"
-              value={examDate}
+              value={examDate ?? ''}
               onChange={(e) => setExamDate(e.target.value)}
               aria-label="Exam Date"
               className="col-span-2 sm:col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -849,7 +912,7 @@ export default function TermResults() {
                               min={0}
                               step="any"
                               disabled={isAbsent}
-                              value={isAbsent ? '' : entry.marksObtained}
+                              value={isAbsent ? '' : (entry.marksObtained ?? '')}
                               onChange={(e) => handleMarkInput(st.enrollment_id, e.target.value)}
                               placeholder={isAbsent ? 'AB' : '—'}
                               className="w-14 px-1.5 py-0.5 rounded border border-slate-200 bg-white text-center text-[11px] font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:border-[#085447]"

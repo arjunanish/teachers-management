@@ -91,41 +91,34 @@ export default function DeptStudentsSection({ department, onBackToHub }) {
         <HodStudents
           key={`stu-hub-${deptId}`}
           department={department}
-          isPrincipalReadOnly
           readOnly
-          canEdit={false}
           onSelectModule={handleOpenModule}
         />
       ) : activeModule === 'progress-report' ? (
         <HodStudentProgressReport
           key={`stu-pr-${deptId}`}
-          isPrincipalReadOnly
           readOnly
-          canEdit={false}
           externalDepartmentId={deptId}
         />
       ) : activeModule === 'attendance' ? (
         <HodStudentAttendance
           key={`stu-att-${deptId}`}
-          isPrincipalView
-          isPrincipalReadOnly
           readOnly
-          canEdit={false}
           onBackToStudents={() => setActiveModule(null)}
           onNavigateStudentModule={handleOpenModule}
         />
       ) : activeModule === 'profile' ? (
-        <HodStudentProfile key={`stu-prof-${deptId}`} isPrincipalReadOnly readOnly canEdit={false} />
+        <HodStudentProfile key={`stu-prof-${deptId}`} readOnly />
       ) : activeModule === 'course-registration' ? (
-        <HodStudentCourseRegistration key={`stu-creg-${deptId}`} isPrincipalReadOnly readOnly canEdit={false} />
+        <HodStudentCourseRegistration key={`stu-creg-${deptId}`} readOnly />
       ) : activeModule === 'notes' ? (
-        <HodStudentNotes key={`stu-notes-${deptId}`} isPrincipalReadOnly readOnly canEdit={false} />
+        <HodStudentNotes key={`stu-notes-${deptId}`} readOnly />
       ) : activeModule === 'internals' ? (
-        <HodStudentInternals key={`stu-int-${deptId}`} isPrincipalReadOnly readOnly canEdit={false} />
+        <HodStudentInternals key={`stu-int-${deptId}`} readOnly />
       ) : activeModule === 'results' ? (
-        <HodStudentResults key={`stu-res-${deptId}`} isPrincipalReadOnly readOnly canEdit={false} />
+        <HodStudentResults key={`stu-res-${deptId}`} readOnly />
       ) : (
-        <HodStudentDisciplinary key={`stu-disc-${deptId}`} isPrincipalReadOnly readOnly canEdit={false} />
+        <HodStudentDisciplinary key={`stu-disc-${deptId}`} readOnly />
       )}
     </div>
   );

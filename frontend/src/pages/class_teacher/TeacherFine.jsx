@@ -18,6 +18,7 @@ import {
   Trash2
 } from 'lucide-react';
 import apiClient from '../../api/client';
+import { useResolvedReadOnly } from '../../context/HodStreamContext';
 
 export default function TeacherFine({
   isPrincipalReadOnly = false,
@@ -25,7 +26,7 @@ export default function TeacherFine({
   canEdit = true,
   filterContext = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const [fines, setFines] = useState([]);
   const [students, setStudents] = useState([]);

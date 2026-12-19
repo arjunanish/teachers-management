@@ -197,6 +197,8 @@ export default function App() {
               <Route path="dashboard" element={<AdminDashboard />} />
               <Route path="principals" element={<AdminDashboard />} />
               <Route path="semester-control" element={<SemesterBatchManagement />} />
+              <Route path="batches" element={<Navigate to="/admin/semester-control" replace />} />
+              <Route path="*" element={<Navigate to="/admin/semester-control" replace />} />
             </Route>
           </Route>
 
@@ -436,15 +438,7 @@ export default function App() {
               <Route path="timetable" element={<PrincipalTimetable />} />
               <Route
                 path="log-book"
-                element={
-                  <DigitalLogBookView
-                    role="PRINCIPAL"
-                    isPrincipalView
-                    isPrincipalReadOnly
-                    readOnly
-                    canEdit={false}
-                  />
-                }
+                element={<DigitalLogBookView role="PRINCIPAL" readOnly />}
               />
               <Route
                 path="leaves"

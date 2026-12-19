@@ -306,7 +306,7 @@ export const hodService = {
   // ==========================================
   getSubjectNotesFeed: async (params = {}) => {
     try {
-      const res = await apiClient.get('/faculty/subject-notes/', { params });
+      const res = await apiClient.get('/faculty/notes/', { params });
       return Array.isArray(res.data) ? res.data : res.data?.results || [];
     } catch {
       return [];
@@ -518,13 +518,13 @@ export const hodService = {
   },
   // Fetch student course registration configuration and subjects for a semester
   getRegistrationConfig: async (params) => {
-    const res = await apiClient.get('/students/subject-enrollments/registration-config/', { params });
+    const res = await apiClient.get('/students/course-registration/registration-config/', { params });
     return res.data;
   },
 
   // Atomically save or replace student course registration (HOD)
   saveStudentRegistration: async (payload) => {
-    const res = await apiClient.post('/students/subject-enrollments/save-student-registration/', payload);
+    const res = await apiClient.post('/students/course-registration/save-student-registration/', payload);
     return res.data;
   },
   // Scoped Course Notes Options & List (HOD Read-Only)

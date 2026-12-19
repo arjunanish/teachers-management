@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
+import { useResolvedReadOnly } from '../../../context/HodStreamContext';
 import DepartmentFilterTabs, {
   extractRosterDepartments,
   filterAndSortRosterByDepartment,
@@ -37,7 +38,12 @@ export default function HodStudentAttendance({
   onBackToStudents = null,
   onNavigateStudentModule = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({
+    readOnly,
+    isPrincipalReadOnly,
+    isPrincipalView,
+    canEdit,
+  });
   const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const navigate = useNavigate();
   const location = useLocation();
@@ -860,7 +866,7 @@ export default function HodStudentAttendance({
   };
 
   const navigateWithContext = (targetPath) => {
-    if (isPrincipalView && typeof onNavigateStudentModule === 'function') {
+    if ((isPrincipalView || isReadOnlyMode) && typeof onNavigateStudentModule === 'function') {
       const modKey = targetPath.split('/').pop();
       onNavigateStudentModule(modKey, {
         classId: selectedClassId,
@@ -897,7 +903,7 @@ export default function HodStudentAttendance({
           ) : (
             <button
               onClick={() =>
-                isPrincipalView && typeof onBackToStudents === 'function'
+                (isPrincipalView || isReadOnlyMode) && typeof onBackToStudents === 'function'
                   ? onBackToStudents()
                   : navigate('/hod/students')
               }

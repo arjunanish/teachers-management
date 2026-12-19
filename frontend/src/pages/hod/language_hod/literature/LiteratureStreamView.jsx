@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { GraduationCap, Building2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { GraduationCap, Building2, CheckCircle2, AlertCircle, Lock } from 'lucide-react';
 import { hodService } from '../../../../api/hodService';
+import { useResolvedReadOnly } from '../../../../context/HodStreamContext';
 
 export default function LiteratureStreamView({
   activeStream,
@@ -8,7 +9,9 @@ export default function LiteratureStreamView({
   literatureBatches = [],
   courses = [],
   onAssigned,
+  readOnly = false,
 }) {
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly });
   // Counterpart English stream under the same HOD (never unrelated college departments)
   const ownedSubStreams = useMemo(() => {
     const commCourse = courses.find((c) => c.stream_key === 'COMM_ENGLISH' || /CE|COMM/i.test(c.code || ''));
@@ -57,7 +60,7 @@ export default function LiteratureStreamView({
 
   const handleAssignClassTeacher = async (e) => {
     e.preventDefault();
-    if (!selectedBatchClassId || !selectedTeacherId) return;
+    if (isReadOnlyMode || !selectedBatchClassId || !selectedTeacherId) return;
     try {
       setSaving(true);
       setErrorMsg('');
@@ -99,12 +102,20 @@ export default function LiteratureStreamView({
           </p>
         </div>
 
-        {savedNotice && (
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>{savedNotice}</span>
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {isReadOnlyMode && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 border border-slate-200 text-[11px] font-bold">
+              <Lock className="w-3 h-3" />
+              <span>Read-Only</span>
+            </span>
+          )}
+          {savedNotice && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>{savedNotice}</span>
+            </span>
+          )}
+        </div>
       </div>
 
       {errorMsg && (
@@ -118,6 +129,25 @@ export default function LiteratureStreamView({
         <p className="text-xs text-slate-500 py-3">
           No active BA Literature admission cohorts found yet. Enable a semester for Literature in Admin Portal to assign its cohort Class Teacher.
         </p>
+      ) : isReadOnlyMode ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+          {literatureBatches.map((b) => (
+            <div
+              key={b.batch_key || b.academic_class_id}
+              className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1"
+            >
+              <p className="font-bold text-slate-900">
+                {b.course_code} · Batch {b.academic_year_name}
+              </p>
+              <p className="text-[11px] text-slate-600">
+                Class Teacher:{' '}
+                <span className="font-bold text-slate-800">
+                  {b.faculty_name || 'Unassigned'}
+                </span>
+              </p>
+            </div>
+          ))}
+        </div>
       ) : (
         <form
           onSubmit={handleAssignClassTeacher}

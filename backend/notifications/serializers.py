@@ -33,7 +33,13 @@ class NotificationSerializer(serializers.ModelSerializer):
             'sender_role',
             'created_at',
         ]
-        read_only_fields = ['id', 'created_at', 'sender', 'sender_name', 'sender_role', 'academic_class_name', 'department_name']
+        read_only_fields = [
+            'id', 'created_at', 'sender', 'sender_name', 'sender_role',
+            'academic_class_name', 'department_name',
+            'is_read', 'status', 'target_audience', 'target_summary',
+            'year_number', 'semester_number', 'academic_class', 'department',
+            'scheduled_at',
+        ]
 
     def get_sender_name(self, obj):
         if obj.sender:

@@ -69,7 +69,7 @@ class IsAdminUserRole(BasePermission):
 
 class IsHODUserRole(permissions.BasePermission):
     """
-    Allows access to users with HOD role (or ADMIN / PRINCIPAL).
+    Allows access to users with HOD role (or ADMIN).
     """
     message = "Access restricted to Head of Department (HOD) role."
 
@@ -79,8 +79,24 @@ class IsHODUserRole(permissions.BasePermission):
         return request.user.role in [
             CustomUser.Role.HOD,
             CustomUser.Role.ADMIN,
-            CustomUser.Role.PRINCIPAL
         ]
+
+
+class IsHODOrPrincipalReadOnly(permissions.BasePermission):
+    """
+    Allows HOD and ADMIN full access; grants PRINCIPAL read-only (SAFE_METHODS) oversight.
+    """
+    message = "Access restricted to HOD or Admin (Principals have read-only oversight)."
+
+    def has_permission(self, request, view):
+        if not (request.user and request.user.is_authenticated):
+            return False
+        role = getattr(request.user, 'role', None)
+        if role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN] or getattr(request.user, 'is_superuser', False):
+            return True
+        if role == CustomUser.Role.PRINCIPAL and request.method in permissions.SAFE_METHODS:
+            return True
+        return False
 
 
 class IsTeacherUserRole(BasePermission):

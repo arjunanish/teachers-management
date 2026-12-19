@@ -1,9 +1,29 @@
 import apiClient from './client';
 
 const principalService = {
-  // Aggregate Stats
-  getDashboardSummary: async () => {
-    const res = await apiClient.get('/principal/dashboard/');
+  // Aggregate Executive Dashboard & Queue Endpoints
+  getDashboardSummary: async (params = {}) => {
+    const res = await apiClient.get('/principal/dashboard-summary/', { params });
+    return res.data;
+  },
+
+  getPendingApprovals: async (params = {}) => {
+    const res = await apiClient.get('/principal/pending-approvals/', { params });
+    return res.data;
+  },
+
+  reviewApproval: async (id, action, payload = {}) => {
+    const res = await apiClient.post(`/principal/pending-approvals/${id}/${action}/`, payload);
+    return res.data;
+  },
+
+  getTodayTimetable: async (params = {}) => {
+    const res = await apiClient.get('/principal/today-timetable/', { params });
+    return res.data;
+  },
+
+  getNotices: async (params = {}) => {
+    const res = await apiClient.get('/principal/notices/', { params });
     return res.data;
   },
 
@@ -18,13 +38,8 @@ const principalService = {
 
   // Pending HOD registrations
   getPendingHODs: async () => {
-    try {
-      const res = await apiClient.get('/principal/pending-hods/');
-      return Array.isArray(res.data) ? res.data : res.data.results || [];
-    } catch {
-      const res = await apiClient.get('/principal-portal/approvals/hods/');
-      return Array.isArray(res.data) ? res.data : res.data.results || [];
-    }
+    const res = await apiClient.get('/principal/pending-hods/');
+    return Array.isArray(res.data) ? res.data : res.data?.results || [];
   },
 
   // Atomic Approve & Assign HOD
@@ -65,17 +80,10 @@ const principalService = {
   },
   // Reject HOD
   rejectHOD: async (id, reason) => {
-    try {
-      const res = await apiClient.post(`/principal/${id}/reject-hod/`, {
-        rejection_reason: reason || 'Credentials could not be verified by the Principal.',
-      });
-      return res.data;
-    } catch {
-      const res = await apiClient.post(`/principal-portal/approvals/hods/${id}/reject/`, {
-        rejection_reason: reason || 'Credentials could not be verified by the Principal.',
-      });
-      return res.data;
-    }
+    const res = await apiClient.post(`/principal/${id}/reject-hod/`, {
+      rejection_reason: reason || 'Credentials could not be verified by the Principal.',
+    });
+    return res.data;
   },
 
   // Department Master APIs

@@ -1,6 +1,7 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Users, Share2, ArrowLeftRight, Lock, GraduationCap, Calendar, BookOpen } from 'lucide-react';
+import { useResolvedReadOnly } from '../../../../context/HodStreamContext';
 
 export default function SecondLanguageHodView({
   user,
@@ -10,8 +11,10 @@ export default function SecondLanguageHodView({
   crossDeptCount = 0,
   studentCount = 0,
   loading = false,
+  readOnly = false,
 }) {
   const navigate = useNavigate();
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly });
   const deptLabel = department?.name || user?.department_name || 'Language Department';
 
   return (
@@ -29,18 +32,25 @@ export default function SecondLanguageHodView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            sessionStorage.setItem('role_choice_confirmed', 'true');
-            localStorage.setItem('hod_active_mode', 'FACULTY');
-            navigate('/subject-teacher/dashboard');
-          }}
-          className="px-3.5 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
-        >
-          <ArrowLeftRight className="w-3.5 h-3.5" />
-          <span>Switch to Subject Teacher</span>
-        </button>
+        {isReadOnlyMode ? (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-600 border border-slate-200 text-xs font-bold self-start sm:self-auto">
+            <Lock className="w-3.5 h-3.5" />
+            <span>Read-Only View</span>
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              sessionStorage.setItem('role_choice_confirmed', 'true');
+              sessionStorage.setItem('hod_active_mode', 'FACULTY');
+              navigate('/subject-teacher/dashboard');
+            }}
+            className="px-3.5 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span>Switch to Subject Teacher</span>
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -73,13 +83,15 @@ export default function SecondLanguageHodView({
             <span>Sharing Subject Allocation</span>
             <Share2 className="w-4 h-4 text-[#107b70]" />
           </div>
-          <button
-            type="button"
-            onClick={() => navigate('/hod/faculty/subject-allocation')}
-            className="mt-2 text-xs font-bold text-[#085447] hover:underline cursor-pointer inline-block"
-          >
-            Open Sharing Allocation &rarr;
-          </button>
+          {!isReadOnlyMode && (
+            <button
+              type="button"
+              onClick={() => navigate('/hod/faculty/subject-allocation')}
+              className="mt-2 text-xs font-bold text-[#085447] hover:underline cursor-pointer inline-block"
+            >
+              Open Sharing Allocation &rarr;
+            </button>
+          )}
           <p className="text-[11px] text-slate-400 mt-1">
             Assign &amp; route shared faculty across cohorts
           </p>
@@ -126,37 +138,39 @@ export default function SecondLanguageHodView({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => navigate('/hod/pending-approvals')}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 transition cursor-pointer"
-          >
-            Pending Approvals ({crossDeptCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate('/hod/timetable')}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 transition cursor-pointer"
-          >
-            Timetable (Sem 1–3)
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate('/hod/college-basket')}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 transition cursor-pointer inline-flex items-center gap-1.5"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-[#107b70]" />
-            <span>College Basket</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate('/hod/course-basket')}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#085447] hover:bg-[#064237] text-white transition cursor-pointer"
-          >
-            Department Basket &rarr;
-          </button>
-        </div>
+        {!isReadOnlyMode && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('/hod/pending-approvals')}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 transition cursor-pointer"
+            >
+              Pending Approvals ({crossDeptCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/hod/timetable')}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 transition cursor-pointer"
+            >
+              Timetable (Sem 1–3)
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/hod/college-basket')}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 transition cursor-pointer inline-flex items-center gap-1.5"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-[#107b70]" />
+              <span>College Basket</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/hod/course-basket')}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#085447] hover:bg-[#064237] text-white transition cursor-pointer"
+            >
+              Department Basket &rarr;
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

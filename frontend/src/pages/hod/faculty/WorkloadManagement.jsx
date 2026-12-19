@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import { useAuth } from '../../../context/AuthContext';
-import { useHodStream } from '../../../context/HodStreamContext';
+import { useHodStream, useResolvedReadOnly } from '../../../context/HodStreamContext';
 import SquareTimetableGrid from '../../../components/timetable/SquareTimetableGrid';
 
 export default function WorkloadManagement({
@@ -25,10 +25,16 @@ export default function WorkloadManagement({
   filterContext = null,
   onNavigateSection = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({
+    readOnly,
+    isPrincipalReadOnly,
+    isPrincipalView,
+    canEdit,
+  });
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { isSecondLanguageDept, classTeacherDisabled } = useHodStream();
+  const { isSecondLanguageDept, classTeacherDisabled, isPrincipalScope } = useHodStream();
+  const isEmbeddedView = Boolean(isPrincipalView || isPrincipalScope);
   const hideClassTeacherTab = Boolean(
     classTeacherDisabled ||
       isSecondLanguageDept ||
@@ -265,7 +271,7 @@ export default function WorkloadManagement({
       </div>
 
       {/* Faculty Sub-Navigation Tabs */}
-      {!isPrincipalView && (
+      {!isEmbeddedView && (
       <div className="flex items-center gap-5 sm:gap-6 border-b border-slate-200 text-xs font-bold text-slate-500 overflow-x-auto">
         <button
           type="button"

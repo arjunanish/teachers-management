@@ -78,6 +78,9 @@ class StudentMaster(models.Model):
         ordering = ['admission_number']
         verbose_name = 'Student Master'
         verbose_name_plural = 'Students Master Records'
+        indexes = [
+            models.Index(fields=['department', 'is_approved', 'academic_status'], name='sm_dept_app_st_idx'),
+        ]
 
     @property
     def latest_enrollment(self):
@@ -166,6 +169,10 @@ class StudentAcademicEnrollment(models.Model):
                 name='unique_roll_number_per_class'
             )
         ]
+        indexes = [
+            models.Index(fields=['academic_class', 'status', 'student'], name='sae_cls_st_stu_idx'),
+            models.Index(fields=['student', 'status', '-created_at'], name='sae_stu_st_crt_idx'),
+        ]
 
     def clean(self):
         super().clean()
@@ -214,6 +221,13 @@ class StudentSubjectEnrollment(models.Model):
                 fields=['student_academic_enrollment', 'course_basket_item'],
                 name='unique_student_basket_item_registration'
             )
+        ]
+        indexes = [
+            models.Index(
+                fields=['course_basket_item', 'status', 'student_academic_enrollment'],
+                name='sse_cbi_st_enr_idx',
+            ),
+            models.Index(fields=['student_academic_enrollment', 'status'], name='sse_enr_st_idx'),
         ]
 
     def clean(self):

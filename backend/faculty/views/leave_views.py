@@ -2573,7 +2573,11 @@ class FacultySubstitutionListView(APIView):
 
         hod_dept_ids = set()
         if req_scope == "HOD" and not is_admin:
-            hod_dept_ids = _resolve_user_hod_department_ids(user)
+            if role == "PRINCIPAL":
+                if scoped_principal_dept:
+                    hod_dept_ids = {scoped_principal_dept.id}
+            else:
+                hod_dept_ids = _resolve_user_hod_department_ids(user)
             if not hod_dept_ids:
                 return Response({"detail": "HOD Department not assigned."}, status=status.HTTP_403_FORBIDDEN)
 

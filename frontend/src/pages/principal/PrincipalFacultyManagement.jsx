@@ -485,10 +485,7 @@ export default function PrincipalFacultyManagement() {
           ) : activeSection === 'PROFILES' ? (
             <TeachersProfiles
               key={`pfm-prof-${selectedDeptId}`}
-              isPrincipalView
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={deptContextParams}
               onNavigateSection={(sec) => {
                 if (sec === 'LEAVE_MANAGEMENT' || sec === 'LEAVE') setActiveSection('LEAVE');
@@ -500,10 +497,7 @@ export default function PrincipalFacultyManagement() {
           ) : activeSection === 'WORKLOAD' ? (
             <WorkloadManagement
               key={`pfm-work-${selectedDeptId}`}
-              isPrincipalView
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={deptContextParams}
               onNavigateSection={(sec) => {
                 if (sec === 'LEAVE_MANAGEMENT' || sec === 'LEAVE') setActiveSection('LEAVE');
@@ -514,19 +508,13 @@ export default function PrincipalFacultyManagement() {
           ) : activeSection === 'CLASS_TEACHER' ? (
             <ClassTeacherAssignment
               key={`pfm-ct-${selectedDeptId}`}
-              isPrincipalView
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={deptContextParams}
             />
           ) : activeSection === 'LEAVE' ? (
             <LeaveManagement
               key={`pfm-lv-${selectedDeptId}`}
-              isPrincipalView
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={deptContextParams}
               onNavigateSection={(sec) => {
                 if (sec === 'SUBSTITUTIONS') setActiveSection('SUBSTITUTIONS');
@@ -648,9 +636,7 @@ export default function PrincipalFacultyManagement() {
             <SubstitutionsView
               key={`pfm-sub-${selectedDeptId}`}
               role={selectedDepartmentObj?.id ? 'HOD' : 'PRINCIPAL'}
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={deptContextParams}
               config={{
                 showHodActions: false,

@@ -49,13 +49,13 @@ export default function HodRoleChooser() {
 
   const enterAsHod = () => {
     sessionStorage.setItem('role_choice_confirmed', 'true');
-    localStorage.setItem('hod_active_mode', 'HOD');
+    sessionStorage.setItem('hod_active_mode', 'HOD');
     navigate('/hod/dashboard', { replace: true });
   };
 
   const enterAsFaculty = () => {
     sessionStorage.setItem('role_choice_confirmed', 'true');
-    localStorage.setItem('hod_active_mode', 'FACULTY');
+    sessionStorage.setItem('hod_active_mode', 'FACULTY');
     navigate('/subject-teacher/dashboard', { replace: true });
   };
 

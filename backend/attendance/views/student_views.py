@@ -3,9 +3,86 @@ from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import PermissionDenied
 
-from students.models import StudentAcademicEnrollment
+from accounts.models import CustomUser
+from common.utils import (
+    get_active_hod_department,
+    get_hod_managed_department_ids,
+    get_assignment_target_students_queryset,
+)
+from faculty.models import ClassTeacherAssignment, TeacherAssignment
+from students.models import (
+    ParentStudentLink,
+    StudentAcademicEnrollment,
+    StudentSubjectEnrollment,
+)
 from ..models import AttendanceSession, AttendanceRecord
+
+
+def _authorize_attendance_detail_access(user, enrollment):
+    """Enforces strict role and object-level ownership for student attendance detail views."""
+    role = getattr(user, 'role', None)
+    if role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] or getattr(user, 'is_superuser', False):
+        return
+
+    if role == CustomUser.Role.STUDENT:
+        if enrollment.student.user_id != user.id:
+            raise PermissionDenied("You can only view your own attendance records.")
+        return
+
+    if role == CustomUser.Role.PARENT:
+        if not ParentStudentLink.objects.filter(parent__user=user, student=enrollment.student).exists():
+            raise PermissionDenied("Parents can only view attendance records for linked students.")
+        return
+
+    if role == CustomUser.Role.HOD:
+        managed_ids = get_hod_managed_department_ids(user, raise_exception=False)
+        if not managed_ids:
+            dept = get_active_hod_department(user, raise_exception=False)
+            managed_ids = {dept.id} if dept else set()
+        if not managed_ids:
+            raise PermissionDenied("Active HOD department could not be resolved.")
+        class_dept_id = (
+            enrollment.academic_class.course.department_id
+            if (enrollment.academic_class and enrollment.academic_class.course)
+            else None
+        )
+        in_own_dept = (
+            (enrollment.student.department_id in managed_ids)
+            or (class_dept_id in managed_ids)
+        )
+        if in_own_dept:
+            return
+        in_offered_subject = StudentSubjectEnrollment.objects.filter(
+            student_academic_enrollment=enrollment,
+            status='REGISTERED',
+            course_basket_item__subject__course__department_id__in=managed_ids,
+        ).exists()
+        if not in_offered_subject:
+            raise PermissionDenied("This student does not belong to your department.")
+        return
+
+    if role == CustomUser.Role.TEACHER:
+        ac = enrollment.academic_class
+        is_ct = bool(
+            ac and (
+                (ac.class_teacher and ac.class_teacher.user_id == user.id)
+                or ClassTeacherAssignment.objects.filter(academic_class=ac, faculty=user).exists()
+            )
+        )
+        if is_ct:
+            return
+        user_tas = TeacherAssignment.objects.filter(
+            teacher__user=user,
+            is_active=True,
+        ).select_related('academic_class', 'course_basket_item', 'subject')
+        for ta in user_tas:
+            if get_assignment_target_students_queryset(ta).filter(id=enrollment.id).exists():
+                return
+        raise PermissionDenied("You are not authorized to view this student's attendance records.")
+
+    raise PermissionDenied("You are not authorized to view student attendance records.")
 
 
 class StudentAttendanceDetailAPIView(APIView):
@@ -18,6 +95,18 @@ class StudentAttendanceDetailAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, enrollment_id):
+        user = request.user
+        allowed_roles = [
+            CustomUser.Role.ADMIN,
+            CustomUser.Role.PRINCIPAL,
+            CustomUser.Role.HOD,
+            CustomUser.Role.TEACHER,
+            CustomUser.Role.STUDENT,
+            CustomUser.Role.PARENT,
+        ]
+        if getattr(user, 'role', None) not in allowed_roles and not getattr(user, 'is_superuser', False):
+            raise PermissionDenied("You are not authorized to view student attendance records.")
+
         enrollment = StudentAcademicEnrollment.objects.select_related(
             'student__user',
             'student__department',
@@ -35,6 +124,8 @@ class StudentAttendanceDetailAPIView(APIView):
 
         if not enrollment:
             return Response({"detail": "Student academic enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        _authorize_attendance_detail_access(user, enrollment)
 
         student = enrollment.student
         student_user = student.user

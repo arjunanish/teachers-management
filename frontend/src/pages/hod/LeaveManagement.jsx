@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { subjectTeacherService } from '../../api/subjectTeacher';
 import { principalService } from '../../api/principalService';
+import { useHodStream, useResolvedReadOnly } from '../../context/HodStreamContext';
 
 export default function LeaveManagement({
   isPrincipalView = false,
@@ -30,9 +31,11 @@ export default function LeaveManagement({
   onNavigateSection = null,
   onBackToHub = null,
 }) {
-  const isReadOnlyMode = Boolean(
-    isPrincipalView || isPrincipalReadOnly || isPrincipalLeaveConsole || readOnly || !canEdit
-  );
+  const { isPrincipalScope } = useHodStream();
+  const isEmbeddedView = Boolean(isPrincipalView || isPrincipalScope);
+  const isReadOnlyMode =
+    useResolvedReadOnly({ readOnly, isPrincipalReadOnly, isPrincipalView, canEdit }) ||
+    Boolean(isPrincipalLeaveConsole);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const highlightedLeaveId = Number(searchParams.get('leaveId')) || null;
@@ -376,7 +379,7 @@ export default function LeaveManagement({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs">
         <div>
-          {!isPrincipalView && !isPrincipalLeaveConsole && (
+          {!isEmbeddedView && !isPrincipalLeaveConsole && (
             <button
               type="button"
               onClick={() => navigate('/hod/faculty')}
@@ -404,7 +407,7 @@ export default function LeaveManagement({
             onClick={() =>
               isPrincipalLeaveConsole
                 ? navigate('/principal/substitutions')
-                : isPrincipalView && typeof onNavigateSection === 'function'
+                : isEmbeddedView && typeof onNavigateSection === 'function'
                 ? onNavigateSection('SUBSTITUTIONS')
                 : navigate('/hod/faculty/substitutions')
             }

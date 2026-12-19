@@ -418,6 +418,25 @@ class AcademicClassSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'class_teacher', 'class_teacher_name']
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        request = self.context.get('request') if hasattr(self, 'context') else None
+        user = getattr(request, 'user', None)
+        is_admin = bool(
+            user and user.is_authenticated
+            and (getattr(user, 'role', '') == 'ADMIN' or getattr(user, 'is_superuser', False))
+        )
+        if self.instance is not None and not is_admin:
+            admin_protected = (
+                'course', 'academic_year', 'active_semester', 'active_semesters', 'is_active'
+            )
+            for field_name in admin_protected:
+                if field_name in attrs and attrs[field_name] != getattr(self.instance, field_name):
+                    raise serializers.ValidationError({
+                        field_name: f"Only Administrators can modify '{field_name}' on an existing academic class."
+                    })
+        return attrs
+
     def get_class_teacher_name(self, obj):
         if not obj.class_teacher_id:
             return None
@@ -591,15 +610,20 @@ class CourseBasketSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Basket name cannot be blank.")
         return cleaned
 
-    def get_total_credits(self, obj):
+    def _get_active_items(self, obj):
+        if hasattr(obj, '_prefetched_active_items'):
+            return obj._prefetched_active_items
+        cache = getattr(obj, '_prefetched_objects_cache', None)
+        if cache and 'items' in cache:
+            return [it for it in cache['items'] if it.is_active]
         items_mgr = getattr(obj, 'coursebasketitem_set', getattr(obj, 'items', None))
-        if items_mgr:
-            return sum(
-                (it.subject.credits or 0)
-                for it in items_mgr.filter(is_active=True).select_related('subject')
-                if it.subject
-            )
-        return 0
+        if items_mgr is not None:
+            return list(items_mgr.filter(is_active=True).select_related('subject', 'subject__course__department'))
+        return []
+
+    def get_total_credits(self, obj):
+        active_items = self._get_active_items(obj)
+        return sum((it.subject.credits or 0) for it in active_items if it.subject)
 
     def get_curriculum_scheme(self, obj):
         if hasattr(obj, 'curriculum_scheme') and obj.curriculum_scheme:
@@ -610,14 +634,8 @@ class CourseBasketSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         rep = super().to_representation(instance)
-        items_manager = getattr(instance, 'coursebasketitem_set', getattr(instance, 'items', None))
-        if items_manager:
-            rep['items'] = CourseBasketItemSerializer(
-                items_manager.filter(is_active=True).select_related('subject', 'subject__course__department'),
-                many=True
-            ).data
-        else:
-            rep['items'] = []
+        active_items = self._get_active_items(instance)
+        rep['items'] = CourseBasketItemSerializer(active_items, many=True).data if active_items else []
         return rep
 
 

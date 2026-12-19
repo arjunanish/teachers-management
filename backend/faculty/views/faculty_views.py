@@ -361,7 +361,16 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         self._enforce_staff_role(request, allow_teacher=True)
         dept_id = request.query_params.get('department_id') or request.query_params.get('department')
         include_own = str(request.query_params.get('include_own') or '').lower().strip() == 'true'
-        qs = TeacherProfile.objects.filter(is_active=True).select_related('user', 'department')
+        qs = (
+            TeacherProfile.objects.filter(is_active=True)
+            .select_related('user', 'department')
+            .annotate(
+                active_subjects_count=Count(
+                    'subject_assignments',
+                    filter=Q(subject_assignments__is_active=True),
+                )
+            )
+        )
         if dept_id and str(dept_id).lower() != 'all':
             qs = qs.filter(department_id=dept_id)
         elif not include_own and request.user.role == CustomUser.Role.HOD:
@@ -388,7 +397,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 "designation": desig or ('Head of Department' if is_hod else ''),
                 "is_hod": is_hod,
                 "initials": "".join([n[0] for n in raw_name.split() if n])[:2].upper() or 'FA',
-                "active_subjects_count": tp.subject_assignments.filter(is_active=True).count()
+                "active_subjects_count": getattr(tp, 'active_subjects_count', 0) or 0,
             })
         return Response(data, status=status.HTTP_200_OK)
 

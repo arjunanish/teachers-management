@@ -20,7 +20,7 @@ import {
   UserCheck,
   Activity,
 } from 'lucide-react';
-import principalApi from '../../api/principalApi';
+import principalService from '../../api/principalService';
 
 export default function PrincipalDashboard({ academicYear = '2026-27' }) {
   const navigate = useNavigate();
@@ -58,14 +58,14 @@ export default function PrincipalDashboard({ academicYear = '2026-27' }) {
 
       const [summaryRes, timetableRes, approvalsRes, noticesRes, activitiesRes] =
         await Promise.all([
-          principalApi.getDashboardSummary({ academic_year: academicYear }).catch(() => null),
-          principalApi.getTodayTimetable({ academic_year: academicYear }).catch(() => []),
-          principalApi
+          principalService.getDashboardSummary({ academic_year: academicYear }).catch(() => null),
+          principalService.getTodayTimetable({ academic_year: academicYear }).catch(() => []),
+          principalService
             .getPendingApprovals({ academic_year: academicYear, status: 'pending' })
             .catch(() => []),
-          principalApi.getNotices({ academic_year: academicYear, limit: 5 }).catch(() => []),
-          typeof principalApi.getRecentActivities === 'function'
-            ? principalApi.getRecentActivities({ academic_year: academicYear, limit: 6 }).catch(() => [])
+          principalService.getNotices({ academic_year: academicYear, limit: 5 }).catch(() => []),
+          typeof principalService.getRecentActivities === 'function'
+            ? principalService.getRecentActivities({ academic_year: academicYear, limit: 6 }).catch(() => [])
             : Promise.resolve([]),
         ]);
 
@@ -135,7 +135,7 @@ export default function PrincipalDashboard({ academicYear = '2026-27' }) {
     if (!itemId || actionLoadingId) return;
     try {
       setActionLoadingId(itemId);
-      await principalApi.reviewApproval(itemId, decision);
+      await principalService.reviewApproval(itemId, decision);
       setPendingApprovals((prev) => prev.filter((row) => row.id !== itemId));
       setSummary((prev) => ({
         ...prev,

@@ -1462,22 +1462,33 @@ class FacultyParentConversationsView(APIView):
         if role not in (CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN) and not user.is_superuser:
             raise PermissionDenied("Access restricted to authorized Faculty, HOD, and Admin accounts.")
 
+        from django.db.models import Count, OuterRef, Subquery
+        latest_msg_qs = ParentFacultyMessage.objects.filter(
+            conversation_id=OuterRef('pk')
+        ).order_by('-created_at', '-id')
         convs_qs = (
             ParentFacultyConversation.objects.filter(faculty_user=user)
             .select_related('parent__user', 'student__user', 'student__department', 'subject')
-            .prefetch_related('messages')
+            .annotate(
+                last_msg_body=Subquery(latest_msg_qs.values('body')[:1]),
+                last_msg_attachment_name=Subquery(latest_msg_qs.values('attachment_name')[:1]),
+                last_msg_created_at=Subquery(latest_msg_qs.values('created_at')[:1]),
+                unread_cnt=Count(
+                    'messages',
+                    filter=Q(
+                        messages__sender_type=ParentFacultyMessage.SenderType.PARENT,
+                        messages__is_read_by_faculty=False,
+                    ),
+                ),
+            )
             .order_by('-last_message_at', '-updated_at')
         )
 
         items = []
         unread_total = 0
         for conv in convs_qs:
-            msgs = list(conv.messages.all())
-            last_m = msgs[-1] if msgs else None
-            unread_cnt = sum(
-                1 for m in msgs
-                if m.sender_type == ParentFacultyMessage.SenderType.PARENT and not m.is_read_by_faculty
-            )
+            last_created = getattr(conv, 'last_msg_created_at', None)
+            unread_cnt = int(getattr(conv, 'unread_cnt', 0) or 0)
             unread_total += unread_cnt
             p_user = conv.parent.user
             s_user = getattr(conv.student, 'user', None)
@@ -1493,8 +1504,11 @@ class FacultyParentConversationsView(APIView):
                 'faculty_role': conv.faculty_role,
                 'subject_name': conv.subject.name if conv.subject else '',
                 'semester_number': conv.semester_number,
-                'last_message_preview': (last_m.body or last_m.attachment_name) if last_m else '',
-                'last_message_time': timezone.localtime(last_m.created_at).strftime('%d %b %I:%M %p') if last_m else '',
+                'last_message_preview': (
+                    (getattr(conv, 'last_msg_body', None) or getattr(conv, 'last_msg_attachment_name', None) or '')
+                    if last_created else ''
+                ),
+                'last_message_time': timezone.localtime(last_created).strftime('%d %b %I:%M %p') if last_created else '',
                 'unread_count': unread_cnt,
             })
 

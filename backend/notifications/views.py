@@ -160,13 +160,12 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 Q(title__icontains=search) | Q(message__icontains=search) | Q(target_summary__icontains=search)
             )
 
-        # Auto-expire past leave & substitution alert notifications cleanly
+        # Exclude expired system alerts on read (without mutating DB state globally inside get_queryset)
         today = timezone.localdate()
         expired_q = Q(
             notification_type=Notification.NotificationType.SYSTEM,
             due_date__lt=today,
         ) & (Q(title__icontains='Leave') | Q(title__icontains='Substitute'))
-        Notification.objects.filter(expired_q, is_read=False).update(is_read=True)
         qs = qs.exclude(expired_q)
 
         return qs.order_by('-is_pinned', '-created_at')
@@ -175,12 +174,12 @@ class NotificationViewSet(viewsets.ModelViewSet):
     def targeting_options(self, request):
         """
         Returns authorized Years, Semesters, Classes, and Students for Announcement creation.
-        Students receive 403 Forbidden.
+        Students and Parents receive 403 Forbidden.
         """
         u = request.user
         role = str(getattr(u, 'role', '') or '').upper()
-        if role == 'STUDENT':
-            raise PermissionDenied("Students cannot create announcements.")
+        if role in ('STUDENT', 'PARENT') or (role not in ('ADMIN', 'PRINCIPAL', 'HOD', 'TEACHER') and not u.is_superuser):
+            raise PermissionDenied("You do not have permission to create announcements.")
 
         classes_qs, ct_ids, dept = self._get_authorized_classes_for_user(u)
         req_dept_id = request.query_params.get('department_id')
@@ -616,7 +615,12 @@ class NotificationViewSet(viewsets.ModelViewSet):
             elif grp == 'DEPT_STUDENTS':
                 if user_role not in ['HOD', 'ADMIN', 'PRINCIPAL'] and not u.is_superuser:
                     raise PermissionDenied("Only HOD or Admin can message all department students.")
-                dept_to_notify = user_dept or resolve_safe_hod_department(u)
+                from common.utils import resolve_principal_scoped_department
+                dept_to_notify = user_dept or (
+                    resolve_principal_scoped_department(u, request=request)
+                    if user_role in ['PRINCIPAL', 'ADMIN']
+                    else resolve_safe_hod_department(u)
+                )
                 enr_qs = StudentAcademicEnrollment.objects.filter(
                     academic_class__is_active=True,
                     status__in=['ENROLLED', 'ACTIVE'],
@@ -723,11 +727,33 @@ class NotificationViewSet(viewsets.ModelViewSet):
         data['recipients_count'] = len(notifications_batch)
         return Response(data, status=status.HTTP_201_CREATED)
 
+    def _enforce_notice_mutation_scope(self, user, notice, action_label="modify"):
+        role = str(getattr(user, 'role', '') or '').upper()
+        is_owner = bool(notice.sender_id and str(notice.sender_id) == str(user.id))
+        if role == 'ADMIN' or getattr(user, 'is_superuser', False) or is_owner:
+            return True
+        if role == 'PRINCIPAL':
+            raise exceptions.PermissionDenied(f"Principals have view-only oversight and cannot {action_label} notices created by other users.")
+        if role == 'HOD':
+            from common.utils import get_hod_managed_department_ids
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False)
+            if not managed_ids:
+                dept = resolve_safe_hod_department(user)
+                managed_ids = {dept.id} if dept else set()
+            notice_dept_id = notice.department_id or (
+                notice.academic_class.course.department_id
+                if (notice.academic_class and notice.academic_class.course)
+                else None
+            )
+            if managed_ids and notice_dept_id in managed_ids:
+                return True
+            raise exceptions.PermissionDenied(f"You can only {action_label} notices belonging to your department.")
+        raise exceptions.PermissionDenied(f"You can only {action_label} notices created by your account.")
+
     @action(detail=True, methods=['patch', 'post'], url_path='toggle-pin')
     def toggle_pin(self, request, pk=None):
         n = self.get_object()
-        if n.sender != request.user and request.user.role not in ['HOD', 'ADMIN', 'PRINCIPAL']:
-            raise exceptions.PermissionDenied("You can only pin your own notices.")
+        self._enforce_notice_mutation_scope(request.user, n, action_label="pin")
         n.is_pinned = not n.is_pinned
         n.save(update_fields=['is_pinned'])
         return Response({'is_pinned': n.is_pinned}, status=status.HTTP_200_OK)
@@ -747,19 +773,14 @@ class NotificationViewSet(viewsets.ModelViewSet):
 
     def update(self, request, *args, **kwargs):
         notice = self.get_object()
-        if notice.sender != request.user and request.user.role not in ['HOD', 'ADMIN', 'PRINCIPAL']:
-            raise exceptions.PermissionDenied("You can only edit notices created by you.")
+        self._enforce_notice_mutation_scope(request.user, notice, action_label="edit")
         return super().update(request, *args, **kwargs)
 
     def destroy(self, request, *args, **kwargs):
         notice = self.get_object()
         user = request.user
-        user_role = str(getattr(user, 'role', '')).upper()
-        is_admin_or_hod = any(r in user_role for r in ['HOD', 'ADMIN', 'PRINCIPAL'])
+        self._enforce_notice_mutation_scope(user, notice, action_label="delete")
         is_owner = str(notice.sender_id or '') == str(user.id)
-
-        if not (is_owner or is_admin_or_hod):
-            raise exceptions.PermissionDenied("You are only authorized to delete notices created by your account.")
 
         if is_owner:
             Notification.objects.filter(

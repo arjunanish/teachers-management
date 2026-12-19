@@ -12,6 +12,12 @@ import {
   Trash2,
   Users,
   Loader2,
+  History,
+  Lock,
+  Settings2,
+  ChevronDown,
+  ChevronUp,
+  CheckCircle,
 } from 'lucide-react';
 import { adminService } from '../../api/adminService';
 
@@ -26,12 +32,94 @@ const ROLE_OPTIONS = [
 
 const ALL_ROLE_IDS = ROLE_OPTIONS.map((r) => r.id);
 
-export default function SemesterBatchManagement() {
+const SYNC_PORTALS = [
+  { key: 'hod', label: 'HOD Portal' },
+  { key: 'faculty', label: 'Faculty Portal' },
+  { key: 'parent', label: 'Parent Portal' },
+  { key: 'principal', label: 'Principal Dashboard' },
+  { key: 'student', label: 'Student Portal' },
+];
+
+function formatRange(start, end) {
+  if (!start && !end) return '';
+  const sYear = start ? String(start).slice(0, 4) : '';
+  const eYear = end ? String(end).slice(0, 4) : '';
+  return sYear && eYear ? `${sYear}–${eYear}` : `${start || ''} – ${end || ''}`;
+}
+
+function summarizeSemesters(semesters = [], maxSem = 8) {
+  const sorted = [...semesters]
+    .filter((s) => s.semester_number <= maxSem)
+    .sort((a, b) => a.semester_number - b.semester_number);
+
+  const enabledList = sorted.filter((s) => s.enabled);
+  const currentActive = enabledList.length ? enabledList[enabledList.length - 1] : null;
+
+  const completedNums = sorted
+    .filter(
+      (s) =>
+        s.completed ||
+        (currentActive && s.semester_number < currentActive.semester_number)
+    )
+    .map((s) => s.semester_number);
+
+  const nextScheduled =
+    sorted.find(
+      (s) =>
+        !s.enabled &&
+        (!currentActive || s.semester_number > currentActive.semester_number)
+    ) ||
+    sorted.find((s) => !s.enabled) ||
+    null;
+
+  const lockedNums = sorted
+    .filter(
+      (s) =>
+        !s.enabled &&
+        (!nextScheduled || s.semester_number > nextScheduled.semester_number)
+    )
+    .map((s) => s.semester_number);
+
+  const compactRanges = (nums) => {
+    if (!nums.length) return null;
+    const ranges = [];
+    let start = nums[0];
+    let prev = nums[0];
+    for (let i = 1; i <= nums.length; i++) {
+      if (nums[i] === prev + 1) {
+        prev = nums[i];
+      } else {
+        ranges.push(start === prev ? `${start}` : `${start}–${prev}`);
+        start = nums[i];
+        prev = nums[i];
+      }
+    }
+    return ranges.join(', ');
+  };
+
+  return {
+    sortedSemesters: sorted,
+    completedLabel: compactRanges(completedNums),
+    currentActive,
+    nextScheduled,
+    lockedLabel: compactRanges(lockedNums),
+    maxSem,
+  };
+}
+
+export default function SemesterBatchManagement({ academicLevel = 'UG' }) {
+  const [level, setLevel] = useState(academicLevel === 'PG' ? 'PG' : 'UG');
   const [batches, setBatches] = useState([]);
   const [selectedYearFilter, setSelectedYearFilter] = useState('ALL');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState(null);
+
+  // Per-card UI states
+  const [expandedConfig, setExpandedConfig] = useState({});
+  const [nextStartDates, setNextStartDates] = useState({});
+
+  const maxSemesters = level === 'PG' ? 4 : 8;
 
   // Create / Edit Batch Modal State
   const [batchModal, setBatchModal] = useState({
@@ -57,38 +145,56 @@ export default function SemesterBatchManagement() {
 
   const actionLockRef = useRef(false);
 
+  useEffect(() => {
+    setLevel(academicLevel === 'PG' ? 'PG' : 'UG');
+    setSelectedYearFilter('ALL');
+  }, [academicLevel]);
+
   const showMessage = (type, text) => {
     setToast({ type, text });
     setTimeout(() => setToast(null), 5000);
   };
 
   const extractError = (err, fallback) => {
-    if (err.userMessage) return err.userMessage;
-    return err.response?.data?.detail || err.response?.data?.message || fallback;
+    if (err?.userMessage) return err.userMessage;
+    return err?.response?.data?.detail || err?.response?.data?.message || fallback;
   };
-const fetchBatches = useCallback(async () => {
-  if (!sessionStorage.getItem('access_token')) {
-    setLoading(false);
-    return;
-  }
-  setLoading(true);
-  try {
-    const data = await adminService.getBatches();
-    setBatches(Array.isArray(data?.batches) ? data.batches : []);
-  } catch (err) {
-    if (err.response?.status !== 401) {
-      showMessage('error', extractError(err, 'Failed to load admission batches.'));
+
+  const fetchBatches = useCallback(async () => {
+    if (!sessionStorage.getItem('access_token')) {
+      setLoading(false);
+      return;
     }
-  } finally {
-    setLoading(false);
-  }
-}, []);
+    setLoading(true);
+    try {
+      let data;
+      try {
+        data = await adminService.getBatches({ level });
+      } catch (err) {
+        if (err?.response?.status === 400 || err?.response?.status === 404) {
+          data = await adminService.getBatches();
+        } else {
+          throw err;
+        }
+      }
+      const rawList = Array.isArray(data?.batches) ? data.batches : [];
+      const filtered = rawList.filter((b) =>
+        b.level ? String(b.level).toUpperCase() === level : level === 'UG'
+      );
+      setBatches(filtered);
+    } catch (err) {
+      if (err?.response?.status !== 401) {
+        showMessage('error', extractError(err, 'Failed to load admission batches.'));
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [level]);
 
   useEffect(() => {
     fetchBatches();
   }, [fetchBatches]);
 
-  // Create or Edit Batch via adminService
   const handleSaveBatch = async (e) => {
     e.preventDefault();
     if (actionLockRef.current || submitting) return;
@@ -102,6 +208,8 @@ const fetchBatches = useCallback(async () => {
       if (batchModal.mode === 'create') {
         const res = await adminService.createBatch({
           name: trimmedName,
+          level,
+          semester_count: maxSemesters,
           start_date: batchModal.start_date,
           end_date: batchModal.end_date,
           initial_semester: Number(batchModal.initial_semester),
@@ -111,12 +219,13 @@ const fetchBatches = useCallback(async () => {
       } else {
         const res = await adminService.editBatch(batchModal.id, {
           name: trimmedName,
+          level,
           start_date: batchModal.start_date,
           end_date: batchModal.end_date,
         });
         showMessage('success', res?.message || `Batch '${trimmedName}' updated.`);
       }
-      setBatchModal({ ...batchModal, open: false });
+      setBatchModal((prev) => ({ ...prev, open: false }));
       await fetchBatches();
     } catch (err) {
       showMessage('error', extractError(err, 'Could not save admission batch.'));
@@ -126,7 +235,6 @@ const fetchBatches = useCallback(async () => {
     }
   };
 
-  // Step 1 of Delete: Check student & class impact via adminService
   const handleOpenDeleteModal = async (batch) => {
     setDeleteModal({
       open: true,
@@ -151,7 +259,6 @@ const fetchBatches = useCallback(async () => {
     }
   };
 
-  // Step 2 of Delete: Execute safe cascade delete via adminService
   const handleConfirmDeleteBatch = async () => {
     if (actionLockRef.current || submitting || !deleteModal.batch) return;
 
@@ -170,15 +277,43 @@ const fetchBatches = useCallback(async () => {
     }
   };
 
-  // Toggle Semester ON / OFF Switch via adminService
+  const handleActivateScheduledSemester = async (batch, semItem) => {
+    if (!semItem || actionLockRef.current || submitting) return;
+    const dateKey = `${batch.id}-${semItem.semester_number}`;
+    const chosenDate =
+      nextStartDates[dateKey] ||
+      semItem.start_date ||
+      new Date().toISOString().split('T')[0];
+
+    actionLockRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await adminService.toggleSemester(batch.id, {
+        semester_number: semItem.semester_number,
+        enabled: true,
+        roles: semItem.roles?.length ? semItem.roles : [...ALL_ROLE_IDS],
+        start_date: chosenDate,
+        level,
+      });
+      showMessage(
+        'success',
+        res?.message || `Semester ${semItem.semester_number} activated for ${batch.name}.`
+      );
+      await fetchBatches();
+    } catch (err) {
+      showMessage('error', extractError(err, 'Failed to activate semester.'));
+    } finally {
+      actionLockRef.current = false;
+      setSubmitting(false);
+    }
+  };
+
   const handleToggleSwitch = async (batch, semItem) => {
     if (actionLockRef.current || submitting) return;
 
     const nextEnabled = !semItem.enabled;
     const defaultRoles =
-      semItem.roles && semItem.roles.length > 0
-        ? semItem.roles
-        : [...ALL_ROLE_IDS];
+      semItem.roles && semItem.roles.length > 0 ? semItem.roles : [...ALL_ROLE_IDS];
 
     setBatches((prev) =>
       prev.map((b) =>
@@ -203,6 +338,7 @@ const fetchBatches = useCallback(async () => {
         enabled: nextEnabled,
         roles: nextEnabled ? defaultRoles : [],
         start_date: semItem.start_date || new Date().toISOString().split('T')[0],
+        level,
       });
       showMessage('success', res?.message);
       await fetchBatches();
@@ -215,7 +351,6 @@ const fetchBatches = useCallback(async () => {
     }
   };
 
-  // Update Role Permissions for an Enabled Semester via adminService
   const handleToggleRoleForSemester = async (batch, semItem, roleId) => {
     if (actionLockRef.current || submitting || !semItem.enabled) return;
 
@@ -254,6 +389,7 @@ const fetchBatches = useCallback(async () => {
         enabled: true,
         roles: updatedRoles,
         start_date: semItem.start_date || new Date().toISOString().split('T')[0],
+        level,
       });
       showMessage(
         'success',
@@ -268,7 +404,6 @@ const fetchBatches = useCallback(async () => {
     }
   };
 
-  // Delete Enabled Semester Pool via adminService
   const handleDeleteSemesterPool = async (batch, semItem) => {
     if (actionLockRef.current || submitting) return;
     if (
@@ -297,28 +432,58 @@ const fetchBatches = useCallback(async () => {
       ? batches
       : batches.filter((b) => String(b.id) === String(selectedYearFilter));
 
+  const trackTitle =
+    level === 'PG'
+      ? 'PG Batches & Semesters (2-Year Master Track)'
+      : 'UG Batches & Semesters (FYUGP · 4-Year)';
+
+  const trackSubtitle =
+    level === 'PG'
+      ? 'Toggle and activate PG semesters for each batch. Control portal access for HOD, Class Teacher, Subject Teacher, Students, and Parents.'
+      : 'Toggle and activate UG semesters for each batch. Control portal access for HOD, Class Teacher, Subject Teacher, Students, and Parents.';
+
   return (
     <div className="p-6 max-w-[1440px] mx-auto space-y-6">
-      {/* Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Top Track Header */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
-            Semester &amp; Batch Management
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Toggle any semester ON or OFF anytime and control which portals (HOD, Class Teacher, Subject Teacher, Students, Parents) can access it.
+          <p className="text-[11px] font-bold tracking-wider uppercase text-slate-400">
+            Institutional Administration ·{' '}
+            {level === 'PG' ? 'Postgraduate Track' : 'Undergraduate Track'}
           </p>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight mt-0.5">
+            {trackTitle}
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">{trackSubtitle}</p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="flex items-center bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* UG / PG Switcher */}
+          <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+            {['UG', 'PG'].map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                onClick={() => setLevel(lvl)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  level === lvl
+                    ? 'bg-[#0d5c54] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {lvl} Track
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700">
             <Calendar className="w-3.5 h-3.5 text-slate-500 mr-2" />
             <select
               value={selectedYearFilter}
               onChange={(e) => setSelectedYearFilter(e.target.value)}
-              className="bg-transparent outline-none cursor-pointer pr-2"
+              className="bg-transparent outline-none cursor-pointer pr-1"
             >
-              <option value="ALL">All Batches</option>
+              <option value="ALL">2026–27 (All)</option>
               {batches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}
@@ -328,6 +493,7 @@ const fetchBatches = useCallback(async () => {
           </div>
 
           <button
+            type="button"
             onClick={() =>
               setBatchModal({
                 open: true,
@@ -341,7 +507,7 @@ const fetchBatches = useCallback(async () => {
               })
             }
             disabled={submitting}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[#0d5c54] hover:bg-[#094740] text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[#0d5c54] hover:bg-[#094740] text-white text-xs font-bold rounded-xl transition cursor-pointer disabled:opacity-50"
           >
             <Plus className="w-4 h-4" />
             New Academic Year
@@ -349,7 +515,7 @@ const fetchBatches = useCallback(async () => {
         </div>
       </div>
 
-      {/* Feedback Banner */}
+      {/* Toast Banner */}
       {toast && (
         <div
           className={`flex items-center justify-between p-3.5 rounded-xl border text-xs font-semibold ${
@@ -366,7 +532,11 @@ const fetchBatches = useCallback(async () => {
             )}
             <span>{toast.text}</span>
           </div>
-          <button onClick={() => setToast(null)} className="p-1 hover:bg-black/5 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="p-1 hover:bg-black/5 rounded-lg"
+          >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -376,189 +546,311 @@ const fetchBatches = useCallback(async () => {
       {loading ? (
         <div className="flex items-center justify-center py-20 bg-white rounded-2xl border border-slate-200/80 text-xs font-semibold text-slate-500 gap-2">
           <RefreshCw className="w-5 h-5 animate-spin text-[#0d5c54]" />
-          Loading admission batches...
+          Loading {level} admission batches...
         </div>
       ) : visibleBatches.length === 0 ? (
         <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-14 text-center space-y-3">
           <Layers className="w-10 h-10 text-slate-400 mx-auto" />
-          <h3 className="text-base font-bold text-slate-800">No Academic Batches Added Yet</h3>
+          <h3 className="text-base font-bold text-slate-800">
+            No {level} Academic Batches Added Yet
+          </h3>
           <p className="text-xs text-slate-500">
-            Click <strong>"+ New Academic Year"</strong> to create a batch (e.g., 2024–2027).
+            Click <strong>&quot;+ New Academic Year&quot;</strong> to create a {level} batch.
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-          {visibleBatches.map((batch) => (
-            <div
-              key={batch.id}
-              className="bg-white rounded-2xl border border-slate-200/90 shadow-[0_2px_10px_rgba(0,0,0,0.03)] flex flex-col overflow-hidden"
-            >
-              {/* Card Header with Edit & Delete */}
-              <div className="p-4 border-b border-slate-100 flex items-start justify-between gap-2 bg-slate-50/60">
-                <div>
-                  <h2 className="text-base font-extrabold text-slate-900">
-                    {batch.name} Batch
-                  </h2>
-                  <p className="text-[11px] text-slate-500 font-medium mt-0.5">
-                    {batch.start_date} – {batch.end_date} ·{' '}
-                    <span className="text-[#0d5c54] font-bold">
-                      {batch.active_semesters?.length || 0} Active
-                    </span>
-                  </p>
-                </div>
+          {visibleBatches.map((batch) => {
+            const summary = summarizeSemesters(batch.semesters, maxSemesters);
+            const isConfigOpen = !!expandedConfig[batch.id];
+            const nextSem = summary.nextScheduled;
+            const dateKey = nextSem ? `${batch.id}-${nextSem.semester_number}` : '';
 
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() =>
-                      setBatchModal({
-                        open: true,
-                        mode: 'edit',
-                        id: batch.id,
-                        name: batch.name,
-                        start_date: batch.start_date,
-                        end_date: batch.end_date,
-                        initial_semester: 1,
-                        roles: ALL_ROLE_IDS,
-                      })
-                    }
-                    title="Edit Batch Year / Dates"
-                    className="p-1.5 text-slate-500 hover:text-[#0d5c54] hover:bg-teal-50 rounded-lg transition cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => handleOpenDeleteModal(batch)}
-                    title="Delete Batch"
-                    className="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
+            return (
+              <div
+                key={batch.id}
+                className="bg-white rounded-2xl border border-slate-200/90 shadow-[0_2px_10px_rgba(0,0,0,0.03)] p-5 flex flex-col justify-between gap-4"
+              >
+                <div className="space-y-4">
+                  {/* Card Header */}
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="text-base font-extrabold text-slate-900">
+                        {formatRange(batch.start_date, batch.end_date) || batch.name} Batch{' '}
+                        <span className="font-semibold text-slate-500">
+                          ({level === 'PG' ? '2-Year PG' : '4-Year UG'})
+                        </span>
+                      </h2>
+                      <p className="text-[11px] text-slate-400 font-medium mt-0.5">
+                        {batch.name} ·{' '}
+                        <span className="text-[#0d5c54] font-bold">
+                          {batch.active_semesters?.length || 0} Active
+                        </span>
+                      </p>
+                    </div>
 
-              {/* Scrollable Vertical List of Semesters (S1 to S8) */}
-              <div className="p-4 max-h-[460px] overflow-y-auto divide-y divide-slate-100 space-y-2.5">
-                {(batch.semesters || []).map((sem) => {
-                  const isAllSelected = sem.roles?.length === ALL_ROLE_IDS.length;
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBatchModal({
+                            open: true,
+                            mode: 'edit',
+                            id: batch.id,
+                            name: batch.name,
+                            start_date: batch.start_date,
+                            end_date: batch.end_date,
+                            initial_semester: 1,
+                            roles: ALL_ROLE_IDS,
+                          })
+                        }
+                        title="Edit Batch Year / Dates"
+                        className="p-1.5 text-slate-400 hover:text-[#0d5c54] hover:bg-teal-50 rounded-lg transition cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenDeleteModal(batch)}
+                        title="Delete Batch"
+                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
 
-                  return (
-                    <div
-                      key={sem.semester_number}
-                      className={`pt-2.5 first:pt-0 transition ${
-                        sem.enabled ? 'opacity-100' : 'opacity-75'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              sem.enabled ? 'bg-[#147a6f]' : 'bg-slate-300'
-                            }`}
-                          />
-                          <span className="text-xs font-extrabold text-slate-800">
-                            Semester {sem.semester_number}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              sem.enabled
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                : 'bg-slate-100 text-slate-500'
-                            }`}
-                          >
-                            {sem.enabled ? 'ON' : 'OFF'}
-                          </span>
-                        </div>
-
-                        {/* Interactive Toggle Switch + Delete Semester Pool */}
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={submitting}
-                            onClick={() => handleDeleteSemesterPool(batch, sem)}
-                            title={`Delete Semester ${sem.semester_number} Pool`}
-                            className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer disabled:opacity-40"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={sem.enabled}
-                            disabled={submitting}
-                            onClick={() => handleToggleSwitch(batch, sem)}
-                            title={
-                              sem.enabled
-                                ? `Turn OFF Semester ${sem.semester_number}`
-                                : `Turn ON Semester ${sem.semester_number}`
-                            }
-                            className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
-                              sem.enabled ? 'bg-[#0d5c54]' : 'bg-slate-300'
-                            }`}
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition duration-200 ease-in-out ${
-                                sem.enabled ? 'translate-x-5' : 'translate-x-0'
-                              }`}
-                            />
-                          </button>
-                        </div>
+                  {/* Completed Semesters (Active History) */}
+                  {summary.completedLabel && (
+                    <div className="flex items-center justify-between text-xs text-slate-600 bg-slate-50/80 rounded-xl px-3 py-2 border border-slate-100">
+                      <div>
+                        <p className="font-bold text-slate-800">
+                          Semesters {summary.completedLabel}: Completed
+                        </p>
+                        <p className="text-[11px] text-slate-400">(Active History)</p>
                       </div>
+                      <History className="w-4 h-4 text-slate-400 shrink-0" />
+                    </div>
+                  )}
 
-                      {sem.enabled && (
-                        <div className="mt-2 pl-4 space-y-1.5">
-                          <div className="flex items-center gap-1 text-[10px] font-bold text-slate-400 uppercase">
-                            <Users className="w-3 h-3" />
-                            <span>Open For Portals:</span>
-                          </div>
+                  {/* Active Semester Row */}
+                  {summary.currentActive ? (
+                    <div className="flex items-center justify-between py-1">
+                      <span className="text-sm font-bold text-slate-900">
+                        Semester {summary.currentActive.semester_number}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        Active
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between py-1">
+                      <span className="text-sm font-semibold text-slate-500">
+                        No Active Semester
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-500">
+                        Standby
+                      </span>
+                    </div>
+                  )}
 
-                          <div className="flex flex-wrap gap-1.5">
-                            <button
-                              type="button"
-                              disabled={submitting}
-                              onClick={() =>
-                                handleToggleRoleForSemester(batch, sem, 'ALL')
-                              }
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer ${
-                                isAllSelected
-                                  ? 'bg-[#0d5c54] text-white border-[#0d5c54]'
-                                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-teal-600'
-                              }`}
-                            >
-                              All
-                            </button>
+                  {/* Next Scheduled + University Start Date + Activate */}
+                  {nextSem && (
+                    <div className="space-y-2 pt-1 border-t border-slate-100">
+                      <p className="text-xs font-bold text-slate-700">
+                        Semester {nextSem.semester_number}: Next Scheduled
+                      </p>
+                      <input
+                        type="date"
+                        aria-label="University Start Date"
+                        value={nextStartDates[dateKey] || nextSem.start_date || ''}
+                        onChange={(e) =>
+                          setNextStartDates((prev) => ({
+                            ...prev,
+                            [dateKey]: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:border-[#0d5c54]"
+                      />
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => handleActivateScheduledSemester(batch, nextSem)}
+                        className="w-full py-2.5 px-4 bg-[#0d5c54] hover:bg-[#094740] text-white text-xs font-bold rounded-xl transition cursor-pointer disabled:opacity-50"
+                      >
+                        + Activate Semester {nextSem.semester_number}
+                      </button>
+                    </div>
+                  )}
 
-                            {ROLE_OPTIONS.map((role) => {
-                              const activeRole = sem.roles?.includes(role.id);
-                              return (
-                                <button
-                                  key={role.id}
-                                  type="button"
-                                  disabled={submitting}
-                                  onClick={() =>
-                                    handleToggleRoleForSemester(batch, sem, role.id)
-                                  }
-                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer ${
-                                    activeRole
-                                      ? 'bg-teal-50 text-[#0d5c54] border-teal-400'
-                                      : 'bg-white text-slate-400 border-slate-200 hover:text-slate-700'
+                  {/* Locked / Inactive Summary */}
+                  {summary.lockedLabel && (
+                    <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
+                      <div>
+                        <p className="font-semibold">Semesters {summary.lockedLabel}:</p>
+                        <p className="text-[11px]">Inactive (Locked)</p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <Lock className="w-3.5 h-3.5" />
+                        <Lock className="w-3.5 h-3.5" />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Expandable Configure Semesters & Portal Access */}
+                <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedConfig((prev) => ({
+                        ...prev,
+                        [batch.id]: !prev[batch.id],
+                      }))
+                    }
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 transition cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Settings2 className="w-3.5 h-3.5 text-slate-500" />
+                      Configure Semesters &amp; Portal Access
+                    </span>
+                    {isConfigOpen ? (
+                      <ChevronUp className="w-4 h-4 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400" />
+                    )}
+                  </button>
+
+                  {isConfigOpen && (
+                    <div className="max-h-[300px] overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded-xl p-3 bg-slate-50/50 space-y-2.5">
+                      {summary.sortedSemesters.map((sem) => {
+                        const isAllSelected = sem.roles?.length === ALL_ROLE_IDS.length;
+                        return (
+                          <div key={sem.semester_number} className="pt-2 first:pt-0 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`w-2 h-2 rounded-full ${
+                                    sem.enabled ? 'bg-[#147a6f]' : 'bg-slate-300'
+                                  }`}
+                                />
+                                <span className="text-xs font-extrabold text-slate-800">
+                                  Semester {sem.semester_number}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    sem.enabled
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : 'bg-slate-100 text-slate-500'
                                   }`}
                                 >
-                                  {role.label}
+                                  {sem.enabled ? 'ON' : 'OFF'}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={submitting}
+                                  onClick={() => handleDeleteSemesterPool(batch, sem)}
+                                  title={`Delete Semester ${sem.semester_number} Pool`}
+                                  className="p-1 text-slate-400 hover:text-rose-600 rounded-md cursor-pointer disabled:opacity-40"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
-                              );
-                            })}
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={sem.enabled}
+                                  disabled={submitting}
+                                  onClick={() => handleToggleSwitch(batch, sem)}
+                                  className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                                    sem.enabled ? 'bg-[#0d5c54]' : 'bg-slate-300'
+                                  }`}
+                                >
+                                  <span
+                                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition ${
+                                      sem.enabled ? 'translate-x-5' : 'translate-x-0'
+                                    }`}
+                                  />
+                                </button>
+                              </div>
+                            </div>
+
+                            {sem.enabled && (
+                              <div className="pl-3 space-y-1.5">
+                                <div className="flex items-center gap-1 text-[10px] font-bold text-slate-400 uppercase">
+                                  <Users className="w-3 h-3" />
+                                  <span>Open For Portals:</span>
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={submitting}
+                                    onClick={() =>
+                                      handleToggleRoleForSemester(batch, sem, 'ALL')
+                                    }
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer ${
+                                      isAllSelected
+                                        ? 'bg-[#0d5c54] text-white border-[#0d5c54]'
+                                        : 'bg-white text-slate-600 border-slate-200'
+                                    }`}
+                                  >
+                                    All
+                                  </button>
+                                  {ROLE_OPTIONS.map((role) => {
+                                    const activeRole = sem.roles?.includes(role.id);
+                                    return (
+                                      <button
+                                        key={role.id}
+                                        type="button"
+                                        disabled={submitting}
+                                        onClick={() =>
+                                          handleToggleRoleForSemester(batch, sem, role.id)
+                                        }
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border cursor-pointer ${
+                                          activeRole
+                                            ? 'bg-teal-50 text-[#0d5c54] border-teal-400'
+                                            : 'bg-white text-slate-400 border-slate-200'
+                                        }`}
+                                      >
+                                        {role.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      )}
+                        );
+                      })}
                     </div>
-                  );
-                })}
+                  )}
+                </div>
               </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Cross-Portal Auto-Sync Status Strip */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-3">
+        <p className="text-xs font-extrabold text-slate-800">Cross-Portal Auto-Sync Status</p>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          {SYNC_PORTALS.map((portal) => (
+            <div
+              key={portal.key}
+              className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-50/80 border border-slate-100 text-xs font-semibold text-slate-700"
+            >
+              <span className="inline-flex items-center gap-2">
+                <CheckCircle className="w-3.5 h-3.5 text-[#0d5c54]" />
+                {portal.label}
+              </span>
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
             </div>
           ))}
         </div>
-      )}
+      </div>
 
       {/* Create / Edit Batch Modal */}
       {batchModal.open && (
@@ -567,11 +859,12 @@ const fetchBatches = useCallback(async () => {
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="text-base font-bold text-slate-900">
                 {batchModal.mode === 'create'
-                  ? 'Add New Academic Year / Batch'
-                  : 'Edit Academic Batch'}
+                  ? `Add New ${level} Academic Year / Batch`
+                  : `Edit ${level} Academic Batch`}
               </h3>
               <button
-                onClick={() => setBatchModal({ ...batchModal, open: false })}
+                type="button"
+                onClick={() => setBatchModal((prev) => ({ ...prev, open: false }))}
                 className="p-1 text-slate-400 hover:text-slate-700 rounded-full"
               >
                 <X className="w-5 h-5" />
@@ -581,14 +874,16 @@ const fetchBatches = useCallback(async () => {
             <form onSubmit={handleSaveBatch} className="space-y-4 mt-4 text-xs">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  Batch Year Name (e.g. 2024-2027) <span className="text-rose-500">*</span>
+                  Batch Year Name <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="2024-2027"
+                  placeholder={level === 'PG' ? '2026-2028' : '2026-2030'}
                   value={batchModal.name}
-                  onChange={(e) => setBatchModal({ ...batchModal, name: e.target.value })}
+                  onChange={(e) =>
+                    setBatchModal((prev) => ({ ...prev, name: e.target.value }))
+                  }
                   className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#0d5c54] font-semibold"
                 />
               </div>
@@ -601,7 +896,7 @@ const fetchBatches = useCallback(async () => {
                     required
                     value={batchModal.start_date}
                     onChange={(e) =>
-                      setBatchModal({ ...batchModal, start_date: e.target.value })
+                      setBatchModal((prev) => ({ ...prev, start_date: e.target.value }))
                     }
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#0d5c54]"
                   />
@@ -613,7 +908,7 @@ const fetchBatches = useCallback(async () => {
                     required
                     value={batchModal.end_date}
                     onChange={(e) =>
-                      setBatchModal({ ...batchModal, end_date: e.target.value })
+                      setBatchModal((prev) => ({ ...prev, end_date: e.target.value }))
                     }
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#0d5c54]"
                   />
@@ -629,14 +924,14 @@ const fetchBatches = useCallback(async () => {
                     <select
                       value={batchModal.initial_semester}
                       onChange={(e) =>
-                        setBatchModal({
-                          ...batchModal,
+                        setBatchModal((prev) => ({
+                          ...prev,
                           initial_semester: Number(e.target.value),
-                        })
+                        }))
                       }
                       className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#0d5c54] font-semibold"
                     >
-                      {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                      {Array.from({ length: maxSemesters }, (_, i) => i + 1).map((s) => (
                         <option key={s} value={s}>
                           Semester {s}
                         </option>
@@ -656,12 +951,12 @@ const fetchBatches = useCallback(async () => {
                             key={r.id}
                             type="button"
                             onClick={() =>
-                              setBatchModal({
-                                ...batchModal,
+                              setBatchModal((prev) => ({
+                                ...prev,
                                 roles: checked
-                                  ? batchModal.roles.filter((x) => x !== r.id)
-                                  : [...batchModal.roles, r.id],
-                              })
+                                  ? prev.roles.filter((x) => x !== r.id)
+                                  : [...prev.roles, r.id],
+                              }))
                             }
                             className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
                               checked
@@ -681,7 +976,7 @@ const fetchBatches = useCallback(async () => {
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setBatchModal({ ...batchModal, open: false })}
+                  onClick={() => setBatchModal((prev) => ({ ...prev, open: false }))}
                   className="px-4 py-2 font-semibold text-slate-600 hover:bg-slate-100 rounded-xl"
                 >
                   Cancel

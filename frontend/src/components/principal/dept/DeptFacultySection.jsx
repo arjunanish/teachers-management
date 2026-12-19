@@ -217,10 +217,7 @@ export default function DeptFacultySection({
       {activeSubCard === 'PROFILES' && (
         <TeachersProfiles
           key={`prof-${deptId}`}
-          isPrincipalView
-          isPrincipalReadOnly
           readOnly
-          canEdit={false}
           onNavigateSection={handleNavigateSubSection}
         />
       )}
@@ -228,10 +225,7 @@ export default function DeptFacultySection({
       {activeSubCard === 'WORKLOAD' && (
         <WorkloadManagement
           key={`work-${deptId}`}
-          isPrincipalView
-          isPrincipalReadOnly
           readOnly
-          canEdit={false}
           onNavigateSection={handleNavigateSubSection}
         />
       )}
@@ -239,23 +233,13 @@ export default function DeptFacultySection({
       {activeSubCard === 'CLASS_TEACHER' && !ctDisabled && (
         <ClassTeacherAssignment
           key={`ct-${deptId}`}
-          isPrincipalView
-          isPrincipalReadOnly
           readOnly
-          canEdit={false}
           onNavigateSection={handleNavigateSubSection}
         />
       )}
 
       {activeSubCard === 'LOG_BOOK' && (
-        <DigitalLogBookView
-          key={`log-${deptId}`}
-          role="HOD"
-          isPrincipalView
-          isPrincipalReadOnly
-          readOnly
-          canEdit={false}
-        />
+        <DigitalLogBookView key={`log-${deptId}`} role="HOD" readOnly />
       )}
     </div>
   );

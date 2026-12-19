@@ -13,6 +13,7 @@ import {
 import { hodService } from '../../../api/hodService';
 import apiClient from '../../../api/client';
 import InternalMarksDetailSheet from '../../../components/marks/InternalMarksDetailSheet';
+import { useResolvedReadOnly } from '../../../context/HodStreamContext';
 
 export default function HodStudentInternals({
   isPrincipalReadOnly = false,
@@ -20,7 +21,7 @@ export default function HodStudentInternals({
   canEdit = true,
   filterContext = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const navigate = useNavigate();
   const location = useLocation();

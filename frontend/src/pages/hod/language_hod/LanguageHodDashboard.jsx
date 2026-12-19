@@ -17,7 +17,7 @@ import {
 import { hodService } from '../../../api/hodService';
 import { teacherService } from '../../../api/teacherService';
 import { useAuth } from '../../../context/AuthContext';
-import { useHodStream } from '../../../context/HodStreamContext';
+import { useHodStream, useResolvedReadOnly } from '../../../context/HodStreamContext';
 import LiteratureStreamView from './literature/LiteratureStreamView';
 import SecondLanguageHodView from './common/SecondLanguageHodView';
 
@@ -32,11 +32,17 @@ const WEEK_DAYS = [
 export default function LanguageHodDashboard({
   initialDashboard = null,
   initialGovernance = [],
+  isPrincipalView = false,
   isPrincipalReadOnly = false,
   readOnly = false,
   canEdit = true,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({
+    readOnly,
+    isPrincipalReadOnly,
+    isPrincipalView,
+    canEdit,
+  });
   const navigate = useNavigate();
   const { user } = useAuth();
   const { activeStream } = useHodStream();
@@ -247,6 +253,7 @@ export default function LanguageHodDashboard({
         crossDeptCount={crossDeptRequests.length}
         studentCount={totalStudentCount}
         loading={loading}
+        readOnly={isReadOnlyMode}
       />
     );
   }
@@ -278,29 +285,35 @@ export default function LanguageHodDashboard({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => navigate('/hod/faculty/subject-allocation')}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#107b70] hover:bg-[#0d685f] text-white transition cursor-pointer inline-flex items-center gap-1.5"
-          >
-            <Share2 className="w-3.5 h-3.5" />
-            <span>Sharing Allocation</span>
-          </button>
+        {isReadOnlyMode ? (
+          <span className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-600 border border-slate-200 self-start xl:self-auto">
+            Read-Only View
+          </span>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigate('/hod/faculty/subject-allocation')}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#107b70] hover:bg-[#0d685f] text-white transition cursor-pointer inline-flex items-center gap-1.5"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Sharing Allocation</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              sessionStorage.setItem('role_choice_confirmed', 'true');
-              localStorage.setItem('hod_active_mode', 'FACULTY');
-              navigate('/subject-teacher/dashboard');
-            }}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-[#085447] border border-emerald-200 transition cursor-pointer inline-flex items-center gap-1.5"
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>My Teaching</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => {
+                sessionStorage.setItem('role_choice_confirmed', 'true');
+                sessionStorage.setItem('hod_active_mode', 'FACULTY');
+                navigate('/subject-teacher/dashboard');
+              }}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-[#085447] border border-emerald-200 transition cursor-pointer inline-flex items-center gap-1.5"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>My Teaching</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {actionFeedback && (
@@ -338,23 +351,25 @@ export default function LanguageHodDashboard({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => navigate('/hod/college-basket')}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 transition cursor-pointer inline-flex items-center gap-1.5"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-[#107b70]" />
-            <span>College Basket</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate('/hod/course-basket')}
-            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#085447] hover:bg-[#064237] text-white transition cursor-pointer"
-          >
-            Department Basket &rarr;
-          </button>
-        </div>
+        {!isReadOnlyMode && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('/hod/college-basket')}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 transition cursor-pointer inline-flex items-center gap-1.5"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-[#107b70]" />
+              <span>College Basket</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/hod/course-basket')}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[#085447] hover:bg-[#064237] text-white transition cursor-pointer"
+            >
+              Department Basket &rarr;
+            </button>
+          </div>
+        )}
       </div>
 
       {/* KPI Summary Row */}
@@ -370,13 +385,15 @@ export default function LanguageHodDashboard({
           <p className="text-2xl font-black text-slate-900 mt-1">
             {filteredStudentsForStream.length}
           </p>
-          <button
-            type="button"
-            onClick={() => navigate('/hod/students')}
-            className="text-[10.5px] font-bold text-[#107b70] hover:underline mt-1 inline-block cursor-pointer"
-          >
-            View students &amp; attendance &rarr;
-          </button>
+          {!isReadOnlyMode && (
+            <button
+              type="button"
+              onClick={() => navigate('/hod/students')}
+              className="text-[10.5px] font-bold text-[#107b70] hover:underline mt-1 inline-block cursor-pointer"
+            >
+              View students &amp; attendance &rarr;
+            </button>
+          )}
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs">
@@ -390,13 +407,15 @@ export default function LanguageHodDashboard({
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs">
           <p className="text-[11px] font-semibold text-slate-500">Minor &amp; Cross-Dept</p>
           <p className="text-lg font-black text-[#085447] mt-1.5">Active</p>
-          <button
-            type="button"
-            onClick={() => navigate('/hod/inter-dept-students')}
-            className="text-[10.5px] font-bold text-[#107b70] hover:underline mt-1 inline-block cursor-pointer"
-          >
-            Minor / cohort attendance &rarr;
-          </button>
+          {!isReadOnlyMode && (
+            <button
+              type="button"
+              onClick={() => navigate('/hod/inter-dept-students')}
+              className="text-[10.5px] font-bold text-[#107b70] hover:underline mt-1 inline-block cursor-pointer"
+            >
+              Minor / cohort attendance &rarr;
+            </button>
+          )}
         </div>
       </div>
 
@@ -413,13 +432,15 @@ export default function LanguageHodDashboard({
                 Faculty registrations appear across BA Comm. English &amp; BA Literature under one account
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => navigate('/hod/pending-approvals')}
-              className="text-xs font-bold text-[#107b70] hover:underline cursor-pointer"
-            >
-              All approvals &rarr;
-            </button>
+            {!isReadOnlyMode && (
+              <button
+                type="button"
+                onClick={() => navigate('/hod/pending-approvals')}
+                className="text-xs font-bold text-[#107b70] hover:underline cursor-pointer"
+              >
+                All approvals &rarr;
+              </button>
+            )}
           </div>
 
           {pendingTeachers.length === 0 ? (
@@ -664,13 +685,15 @@ export default function LanguageHodDashboard({
               Includes degree cohort students and students enrolled in {streamLabel} Minor / MDC / AEC papers with attendance
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => navigate('/hod/inter-dept-students')}
-            className="text-xs font-bold text-[#107b70] hover:underline cursor-pointer"
-          >
-            Minor &amp; MDC Roster &rarr;
-          </button>
+          {!isReadOnlyMode && (
+            <button
+              type="button"
+              onClick={() => navigate('/hod/inter-dept-students')}
+              className="text-xs font-bold text-[#107b70] hover:underline cursor-pointer"
+            >
+              Minor &amp; MDC Roster &rarr;
+            </button>
+          )}
         </div>
 
         {filteredStudentsForStream.length === 0 ? (
@@ -731,6 +754,7 @@ export default function LanguageHodDashboard({
         literatureBatches={literatureBatches}
         courses={courses}
         onAssigned={loadWorkspaceData}
+        readOnly={isReadOnlyMode}
       />
     </div>
   );

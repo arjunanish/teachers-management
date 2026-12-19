@@ -42,6 +42,17 @@ class Notification(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        indexes = [
+            models.Index(
+                fields=['recipient', 'status', 'is_read', '-is_pinned', '-created_at'],
+                name='ntf_rcp_st_rd_p_idx',
+            ),
+            models.Index(
+                fields=['due_date'],
+                condition=models.Q(notification_type='SYSTEM', is_read=False),
+                name='ntf_sys_unrd_due_idx',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.title} ({self.status})'

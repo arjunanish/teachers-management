@@ -67,6 +67,9 @@ class Assessment(models.Model):
                 name='check_assessment_pass_marks_valid'
             )
         ]
+        indexes = [
+            models.Index(fields=['assignment', 'assessment_type', '-updated_at'], name='asm_asg_type_upd_idx'),
+        ]
 
     def clean(self):
         super().clean()
@@ -115,26 +118,59 @@ class StudentMark(models.Model):
                 name='unique_mark_per_student_assessment'
             )
         ]
+        indexes = [
+            models.Index(fields=['enrollment', 'assessment'], name='smk_enr_asm_idx'),
+        ]
 
     def clean(self):
         super().clean()
         if self.assessment and self.enrollment:
-            # 1. Roster verification: Ensure student belongs to the assessment's class section
-            assessment_class = self.assessment.assignment.academic_class
+            # 1. Roster verification: Allow same-section enrollments and legitimately
+            # registered cross-department / shared-subject enrollments resolved by the
+            # shared assignment target queryset.
+            assignment = self.assessment.assignment
+            assessment_class = assignment.academic_class
             student_class = self.enrollment.academic_class
+            basket_item = assignment.course_basket_item
+
+            valid_reg_statuses = [
+                StudentSubjectEnrollment.Status.REGISTERED,
+                'ENROLLED',
+                'APPROVED',
+            ]
+
             if assessment_class != student_class:
-                raise ValidationError({
-                    'enrollment': f"Student section '{student_class}' does not match assessment section '{assessment_class}'."
-                })
-            basket_item = self.assessment.assignment.course_basket_item
-            if basket_item and not StudentSubjectEnrollment.objects.filter(
-                student_academic_enrollment=self.enrollment,
-                course_basket_item=basket_item,
-                status=StudentSubjectEnrollment.Status.REGISTERED
-            ).exists():
-                raise ValidationError({
-                    'enrollment': 'Student is not registered for this basket paper.'
-                })
+                from common.utils import get_assignment_target_students_queryset
+                if not get_assignment_target_students_queryset(assignment).filter(pk=self.enrollment_id).exists():
+                    raise ValidationError({
+                        'enrollment': (
+                            f"Student section '{student_class}' does not match assessment section "
+                            f"'{assessment_class}'."
+                        )
+                    })
+            elif basket_item:
+                reg_qs = StudentSubjectEnrollment.objects.filter(
+                    student_academic_enrollment=self.enrollment,
+                    status__in=valid_reg_statuses,
+                )
+                is_registered = reg_qs.filter(course_basket_item=basket_item).exists()
+                if not is_registered and assignment.subject_id:
+                    cross_cohort_keywords = ('MINOR', 'MDC', 'MULTI', 'SECOND_LANG', 'LANGUAGE', 'AEC')
+                    paper_type = str(getattr(basket_item, 'paper_type', '') or '').upper().strip()
+                    is_shared_or_cross = bool(
+                        getattr(assignment, 'target_department_id', None)
+                        or getattr(assignment, 'is_sharing', False)
+                        or getattr(basket_item, 'is_common_subject', False)
+                        or any(k in paper_type for k in cross_cohort_keywords)
+                    )
+                    if is_shared_or_cross:
+                        is_registered = reg_qs.filter(
+                            course_basket_item__subject_id=assignment.subject_id
+                        ).exists()
+                if not is_registered:
+                    raise ValidationError({
+                        'enrollment': 'Student is not registered for this basket paper.'
+                    })
 
             # 2. Absence vs Marks Logic
             if self.is_absent:
@@ -305,6 +341,9 @@ class FYUGPMarkRecord(models.Model):
                 fields=['assignment', 'enrollment'],
                 name='unique_fyugp_mark_per_assignment_enrollment'
             )
+        ]
+        indexes = [
+            models.Index(fields=['enrollment', 'assignment'], name='fyg_enr_asg_idx'),
         ]
 
     def __str__(self):

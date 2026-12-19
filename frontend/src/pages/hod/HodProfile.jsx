@@ -82,7 +82,7 @@ export default function HodProfile() {
 
   const handleSwitchToFacultyProfile = () => {
     sessionStorage.setItem('role_choice_confirmed', 'true');
-    localStorage.setItem('hod_active_mode', 'FACULTY');
+    sessionStorage.setItem('hod_active_mode', 'FACULTY');
     navigate('/subject-teacher/profile');
   };
 

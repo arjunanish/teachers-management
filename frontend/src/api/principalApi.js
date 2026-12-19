@@ -1,30 +1,13 @@
-import apiClient from './client';
+import principalService from './principalService';
 
+// Compatibility facade delegating to canonical principalService methods
 export const principalApi = {
-  getDashboardSummary: async (params = {}) => {
-    const res = await apiClient.get('/principal/dashboard-summary/', { params });
-    return res.data;
-  },
-
-  getPendingApprovals: async (params = {}) => {
-    const res = await apiClient.get('/principal/pending-approvals/', { params });
-    return res.data;
-  },
-
-  reviewApproval: async (id, action, payload = {}) => {
-    const res = await apiClient.post(`/principal/pending-approvals/${id}/${action}/`, payload);
-    return res.data;
-  },
-
-  getTodayTimetable: async (params = {}) => {
-    const res = await apiClient.get('/principal/today-timetable/', { params });
-    return res.data;
-  },
-
-  getNotices: async (params = {}) => {
-    const res = await apiClient.get('/principal/notices/', { params });
-    return res.data;
-  },
+  getDashboardSummary: (params = {}) => principalService.getDashboardSummary(params),
+  getPendingApprovals: (params = {}) => principalService.getPendingApprovals(params),
+  reviewApproval: (id, action, payload = {}) =>
+    principalService.reviewApproval(id, action, payload),
+  getTodayTimetable: (params = {}) => principalService.getTodayTimetable(params),
+  getNotices: (params = {}) => principalService.getNotices(params),
 };
 
 export default principalApi;

@@ -847,7 +847,7 @@ export default function InternalMarks() {
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-bold text-slate-700">Total Credits</span>
             <select
-              value={totalCredits}
+              value={totalCredits ?? 4}
               onChange={(e) => handleTotalCreditsChange(e.target.value)}
               aria-label="Total Credits"
               className="px-2 py-1 rounded-md border border-slate-300 bg-white font-bold text-slate-900 focus:outline-none focus:border-[#085447]"
@@ -863,7 +863,7 @@ export default function InternalMarks() {
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-bold text-slate-700">Lecture (Theory)</span>
             <select
-              value={lectureCredits}
+              value={lectureCredits ?? 0}
               onChange={(e) => handleLectureCreditsChange(e.target.value)}
               aria-label="Lecture Credits"
               className="px-2 py-1 rounded-md border border-slate-300 bg-white font-bold text-slate-900 focus:outline-none focus:border-[#085447]"
@@ -879,7 +879,7 @@ export default function InternalMarks() {
 
             <span className="font-bold text-slate-700">Practical</span>
             <select
-              value={practicalCredits}
+              value={practicalCredits ?? 0}
               onChange={(e) => handlePracticalCreditsChange(e.target.value)}
               aria-label="Practical Credits"
               className="px-2 py-1 rounded-md border border-slate-300 bg-white font-bold text-slate-900 focus:outline-none focus:border-[#085447]"
@@ -898,7 +898,7 @@ export default function InternalMarks() {
               <input
                 type="number"
                 min={0}
-                value={lectureScale}
+                value={lectureScale ?? 0}
                 onChange={(e) => setLectureScale(Number(e.target.value) || 0)}
                 aria-label="Lecture Scale"
                 className="w-10 text-center font-extrabold text-slate-900 focus:outline-none"
@@ -909,7 +909,7 @@ export default function InternalMarks() {
               <input
                 type="number"
                 min={0}
-                value={practicalScale}
+                value={practicalScale ?? 0}
                 onChange={(e) => setPracticalScale(Number(e.target.value) || 0)}
                 aria-label="Practical Scale"
                 className="w-10 text-center font-extrabold text-slate-900 focus:outline-none"
@@ -971,7 +971,7 @@ export default function InternalMarks() {
                         <input
                           type="number"
                           min={0}
-                          value={maxMarks.lectureSa}
+                          value={maxMarks.lectureSa ?? ''}
                           onChange={(e) =>
                             setMaxMarks((prev) => ({ ...prev, lectureSa: e.target.value }))
                           }
@@ -987,7 +987,7 @@ export default function InternalMarks() {
                         <input
                           type="number"
                           min={0}
-                          value={maxMarks.lectureFa}
+                          value={maxMarks.lectureFa ?? ''}
                           onChange={(e) =>
                             setMaxMarks((prev) => ({ ...prev, lectureFa: e.target.value }))
                           }
@@ -1003,7 +1003,7 @@ export default function InternalMarks() {
                         <input
                           type="number"
                           min={0}
-                          value={maxMarks.practicalSa}
+                          value={maxMarks.practicalSa ?? ''}
                           onChange={(e) =>
                             setMaxMarks((prev) => ({ ...prev, practicalSa: e.target.value }))
                           }
@@ -1019,7 +1019,7 @@ export default function InternalMarks() {
                         <input
                           type="number"
                           min={0}
-                          value={maxMarks.practicalFa}
+                          value={maxMarks.practicalFa ?? ''}
                           onChange={(e) =>
                             setMaxMarks((prev) => ({ ...prev, practicalFa: e.target.value }))
                           }
@@ -1065,7 +1065,7 @@ export default function InternalMarks() {
                             type="number"
                             min={0}
                             step="any"
-                            value={entry.lectureSa}
+                            value={entry.lectureSa ?? ''}
                             onChange={(e) =>
                               handleStudentMarkInput(st.enrollment_id, 'lectureSa', e.target.value)
                             }
@@ -1077,7 +1077,7 @@ export default function InternalMarks() {
                             type="number"
                             min={0}
                             step="any"
-                            value={entry.lectureFa}
+                            value={entry.lectureFa ?? ''}
                             onChange={(e) =>
                               handleStudentMarkInput(st.enrollment_id, 'lectureFa', e.target.value)
                             }
@@ -1089,7 +1089,7 @@ export default function InternalMarks() {
                             type="number"
                             min={0}
                             step="any"
-                            value={entry.practicalSa}
+                            value={entry.practicalSa ?? ''}
                             onChange={(e) =>
                               handleStudentMarkInput(st.enrollment_id, 'practicalSa', e.target.value)
                             }
@@ -1101,7 +1101,7 @@ export default function InternalMarks() {
                             type="number"
                             min={0}
                             step="any"
-                            value={entry.practicalFa}
+                            value={entry.practicalFa ?? ''}
                             onChange={(e) =>
                               handleStudentMarkInput(st.enrollment_id, 'practicalFa', e.target.value)
                             }

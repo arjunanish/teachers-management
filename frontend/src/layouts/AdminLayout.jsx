@@ -3,10 +3,7 @@ import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutGrid,
   PlusCircle,
-  Users,
-  Building2,
   UserCheck,
-  Megaphone,
   LogOut,
   Menu,
   X,
@@ -27,11 +24,7 @@ export default function AdminLayout() {
   const navItems = [
     { to: '/admin/dashboard', label: 'Dashboard', icon: LayoutGrid },
     { to: '/admin/principals', label: 'Principal Account', icon: UserCheck },
-    { to: '/admin/semester-control', label: 'Add Semester', icon: PlusCircle },
-    { to: '/admin/batches', label: 'Batches & Years', icon: Users },
-    { to: '/admin/departments', label: 'Departments', icon: Building2 },
-    { to: '/admin/faculty-hods', label: 'Faculty & HODs', icon: UserCheck },
-    { to: '/admin/announcements', label: 'Announcements', icon: Megaphone },
+    { to: '/admin/semester-control', label: 'Batches & Semesters', icon: PlusCircle },
   ];
 
   return (

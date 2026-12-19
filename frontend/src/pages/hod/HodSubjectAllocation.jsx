@@ -23,7 +23,7 @@ import {
   Pencil,
 } from 'lucide-react';
 import { hodService } from '../../api/hodService';
-import { useHodStream } from '../../context/HodStreamContext';
+import { useHodStream, useResolvedReadOnly } from '../../context/HodStreamContext';
 import SharingSubjectAllocation from './language_hod/SharingSubjectAllocation';
 import DepartmentPendingNotice from '../../components/hod/DepartmentPendingNotice';
 
@@ -32,7 +32,7 @@ export default function HodSubjectAllocation({
   readOnly = false,
   canEdit = true,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
@@ -936,9 +936,7 @@ export default function HodSubjectAllocation({
         initialBatch={selectedBatch}
         initialSemester={selectedSemester}
         initialScheme={selectedScheme}
-        isPrincipalReadOnly={isReadOnlyMode}
         readOnly={isReadOnlyMode}
-        canEdit={!isReadOnlyMode}
         onCommonSubjectsUpdated={fetchActiveCohortCourses}
       />
     );

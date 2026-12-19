@@ -53,6 +53,10 @@ class PeriodDefinition(models.Model):
         db_table = 'timetable_period_definition'
         unique_together = ('academic_year', 'day_of_week', 'period_number')
         ordering = ['academic_year', 'day_of_week', 'period_number']
+        indexes = [
+            models.Index(fields=['day_of_week', 'period_number'], name='pd_day_period_idx'),
+            models.Index(fields=['academic_year', 'day_of_week', 'period_number'], name='pd_ay_day_period_idx'),
+        ]
 
     def clean(self):
         if self.start_time and self.end_time and self.start_time >= self.end_time:
@@ -144,6 +148,16 @@ class TimetableSlot(models.Model):
                 fields=['period', 'classroom'],
                 condition=models.Q(is_active=True, classroom__isnull=False),
                 name='unique_active_classroom_period_slot'
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['is_active', 'period', 'slot_type'], name='tt_act_per_type_idx'),
+            models.Index(fields=['academic_class', 'is_active', 'is_locked'], name='tt_cls_act_lock_idx'),
+            models.Index(fields=['is_active', 'teacher_assignment'], name='tt_act_assign_idx'),
+            models.Index(
+                fields=['substitute_teacher'],
+                condition=models.Q(is_active=True, substitute_teacher__isnull=False),
+                name='tt_act_sub_part_idx',
             ),
         ]
 

@@ -90,7 +90,7 @@ export default function TeacherProfile() {
   };
 
   const handleOpenSubjectTeacherProfile = () => {
-    localStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
+    sessionStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
     navigate('/subject-teacher/profile');
   };
 

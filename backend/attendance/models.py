@@ -105,6 +105,10 @@ class AttendanceSession(models.Model):
                 name='unique_class_daily_session'
             ),
         ]
+        indexes = [
+            models.Index(fields=['academic_class', 'session_date', 'session_type'], name='ats_cls_dt_type_idx'),
+            models.Index(fields=['assignment', 'session_date'], name='ats_asg_dt_idx'),
+        ]
 
     def save(self, *args, **kwargs):
         if not self.academic_class and self.assignment:
@@ -158,6 +162,10 @@ class AttendanceRecord(models.Model):
                 fields=['session', 'enrollment'],
                 name='unique_student_session_record'
             )
+        ]
+        indexes = [
+            models.Index(fields=['session', 'status'], name='atr_sess_st_idx'),
+            models.Index(fields=['enrollment', 'status'], name='atr_enr_st_idx'),
         ]
 
     def clean(self):

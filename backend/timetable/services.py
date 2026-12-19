@@ -133,7 +133,7 @@ class TimetableConflictService:
         return None
 
     @classmethod
-    def is_stale_disabled_semester_slot(cls, slot) -> bool:
+    def is_stale_disabled_semester_slot(cls, slot, enabled_sems=None) -> bool:
         """
         Returns True when an active TimetableSlot belongs to a historical/disabled
         semester that Admin no longer keeps active on that AcademicClass.
@@ -147,8 +147,9 @@ class TimetableConflictService:
         ta = getattr(slot, 'teacher_assignment', None)
         if ta and (not getattr(ta, 'is_active', True) or getattr(ta, 'approval_status', '') == 'REJECTED'):
             return True
-        from common.utils import get_admin_enabled_semesters_for_class
-        enabled_sems = get_admin_enabled_semesters_for_class(ac)
+        if enabled_sems is None:
+            from common.utils import get_admin_enabled_semesters_for_class
+            enabled_sems = get_admin_enabled_semesters_for_class(ac)
         slot_sem = cls.resolve_slot_semester(slot)
         if enabled_sems and slot_sem is not None and slot_sem not in enabled_sems:
             cbi = getattr(slot, 'course_basket_item', None) or (getattr(ta, 'course_basket_item', None) if ta else None)
@@ -249,19 +250,22 @@ class TimetableConflictService:
         if exclude_slot_id:
             active_slots_qs = active_slots_qs.exclude(id=exclude_slot_id)
 
-        # Ignore historical/disabled-semester slots (auto-archived on write)
-        live_slot_ids = [
-            s.id for s in active_slots_qs if not cls.is_stale_disabled_semester_slot(s)
-        ]
-        # Exclude the slot being replaced in the same (period, academic_class) when replace_existing=True
-        replaced_slot_ids = []
-        if replace_existing and academic_class:
-            replaced_slot_ids = [
-                s.id for s in active_slots_qs
-                if s.academic_class_id == academic_class.id and s.id in live_slot_ids
-            ]
+        from common.utils import get_admin_enabled_semesters_for_class
 
-        active_slots = active_slots_qs.filter(id__in=[sid for sid in live_slot_ids if sid not in replaced_slot_ids])
+        # Evaluate active slots once and filter stale/replaced slots in memory to avoid repeating 9-JOIN queries.
+        raw_active_slots = list(active_slots_qs)
+        enabled_sems_cache = {}
+        live_slots = []
+        for s in raw_active_slots:
+            ac = getattr(s, 'academic_class', None)
+            if ac and ac.id not in enabled_sems_cache:
+                enabled_sems_cache[ac.id] = get_admin_enabled_semesters_for_class(ac)
+            cached_sems = enabled_sems_cache.get(ac.id) if ac else None
+            if cls.is_stale_disabled_semester_slot(s, enabled_sems=cached_sems):
+                continue
+            if replace_existing and academic_class and s.academic_class_id == academic_class.id:
+                continue
+            live_slots.append(s)
 
         # 1. Teacher Clash Detection (Global across all live assignments, allowing combined shared/language lectures)
         if teacher_assignment:
@@ -274,13 +278,18 @@ class TimetableConflictService:
                 or getattr(teacher_cbi, 'is_common_subject', False)
                 or paper_type_upper in ('LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE', 'AEC', 'MDC')
             )
-            teacher_clash_qs = active_slots.filter(teacher_assignment__teacher_id=teacher_id)
-            if is_combined_shared:
-                teacher_clash_qs = teacher_clash_qs.exclude(
-                    Q(teacher_assignment_id=teacher_assignment.id)
-                    | Q(teacher_assignment__subject_id=teacher_assignment.subject_id)
-                )
-            clashing_teacher_slot = teacher_clash_qs.first()
+            clashing_teacher_slot = next(
+                (
+                    s for s in live_slots
+                    if s.teacher_assignment and s.teacher_assignment.teacher_id == teacher_id and not (
+                        is_combined_shared and (
+                            s.teacher_assignment_id == teacher_assignment.id
+                            or s.teacher_assignment.subject_id == teacher_assignment.subject_id
+                        )
+                    )
+                ),
+                None,
+            )
 
             if clashing_teacher_slot:
                 teacher_name = (
@@ -303,7 +312,7 @@ class TimetableConflictService:
 
         # 2. Room Clash Detection (Global across all live slots)
         if classroom:
-            clashing_room_slot = active_slots.filter(classroom=classroom).first()
+            clashing_room_slot = next((s for s in live_slots if s.classroom_id == classroom.id), None)
             if clashing_room_slot:
                 loc = cls._format_slot_location(clashing_room_slot)
                 conflicts.append({
@@ -320,9 +329,7 @@ class TimetableConflictService:
 
         # 3. Class-Period Occupancy Detection (Matches unique_active_class_period_slot across Core & Elective)
         if academic_class and not replace_existing:
-            clashing_class_slot = active_slots.filter(
-                academic_class=academic_class
-            ).first()
+            clashing_class_slot = next((s for s in live_slots if s.academic_class_id == academic_class.id), None)
             if clashing_class_slot:
                 sub = getattr(clashing_class_slot.teacher_assignment, 'subject', None) if clashing_class_slot.teacher_assignment else None
                 t_user = (
@@ -365,29 +372,10 @@ class TimetableConflictService:
 
             if registered_student_ids:
                 # Check 4a: Do any target-class students have a CORE lecture on academic_class at this period?
-                core_conflicts = active_slots.filter(
-                    slot_type=TimetableSlot.SlotType.CORE,
-                    academic_class=academic_class,
-                )
-
-                for c_slot in core_conflicts:
-                    affected_list = cls._format_affected_students(registered_student_ids)
-                    loc = cls._format_slot_location(c_slot)
-                    sub_code = loc.get('subject_code') or 'CORE'
-                    conflicts.append({
-                        'type': 'STUDENT_CORE_ELECTIVE_CLASH',
-                        'message': (
-                            f"Elective slot conflicts with home core session '{sub_code}' in "
-                            f"'{loc.get('class_name')}' ({loc.get('department_name')}) during "
-                            f"{loc.get('day_label')} P{loc.get('period_number')}"
-                            + (f" ({loc.get('time_range')})" if loc.get('time_range') else '')
-                            + f" affecting {len(affected_list)} registered student(s)."
-                        ),
-                        'conflicting_slot_id': c_slot.id,
-                        'allocation': loc,
-                        'affected_students_count': len(affected_list),
-                        'affected_students': affected_list,
-                    })
+                core_conflicts = [
+                    s for s in live_slots
+                    if s.slot_type == TimetableSlot.SlotType.CORE and s.academic_class_id == academic_class.id
+                ]
 
                 # Check 4b: Are any target-class students enrolled in another elective slot that applies to academic_class?
                 other_basket_regs = list(
@@ -403,20 +391,53 @@ class TimetableConflictService:
                 other_basket_enrollments = {r['course_basket_item_id'] for r in other_basket_regs if r['course_basket_item_id']}
 
                 other_basket_conflicts = [
-                    b_slot for b_slot in active_slots.filter(
-                        slot_type=TimetableSlot.SlotType.BASKET_ELECTIVE,
-                        course_basket_item_id__in=other_basket_enrollments,
+                    b_slot for b_slot in live_slots
+                    if (
+                        b_slot.slot_type == TimetableSlot.SlotType.BASKET_ELECTIVE
+                        and b_slot.course_basket_item_id in other_basket_enrollments
+                        and cls._slot_applies_to_cohort(b_slot, academic_class)
                     )
-                    if cls._slot_applies_to_cohort(b_slot, academic_class)
                 ]
 
-                for b_slot in other_basket_conflicts:
-                    clashing_stu_ids = [
+                # Preload affected student display records once across Check 4a and 4b
+                preloaded_ids = set(registered_student_ids) if core_conflicts else set()
+                if other_basket_conflicts:
+                    conflict_cbi_ids = {b_slot.course_basket_item_id for b_slot in other_basket_conflicts}
+                    preloaded_ids.update(
                         r['student_academic_enrollment__student_id']
                         for r in other_basket_regs
+                        if r['course_basket_item_id'] in conflict_cbi_ids
+                    )
+                sorted_students = cls._format_affected_students(preloaded_ids) if preloaded_ids else []
+
+                if core_conflicts:
+                    reg_id_strs = {str(sid) for sid in registered_student_ids}
+                    affected_core_list = [item for item in sorted_students if item['student_id'] in reg_id_strs]
+                    for c_slot in core_conflicts:
+                        loc = cls._format_slot_location(c_slot)
+                        sub_code = loc.get('subject_code') or 'CORE'
+                        conflicts.append({
+                            'type': 'STUDENT_CORE_ELECTIVE_CLASH',
+                            'message': (
+                                f"Elective slot conflicts with home core session '{sub_code}' in "
+                                f"'{loc.get('class_name')}' ({loc.get('department_name')}) during "
+                                f"{loc.get('day_label')} P{loc.get('period_number')}"
+                                + (f" ({loc.get('time_range')})" if loc.get('time_range') else '')
+                                + f" affecting {len(affected_core_list)} registered student(s)."
+                            ),
+                            'conflicting_slot_id': c_slot.id,
+                            'allocation': loc,
+                            'affected_students_count': len(affected_core_list),
+                            'affected_students': affected_core_list,
+                        })
+
+                for b_slot in other_basket_conflicts:
+                    clashing_str_ids = {
+                        str(r['student_academic_enrollment__student_id'])
+                        for r in other_basket_regs
                         if r['course_basket_item_id'] == b_slot.course_basket_item_id
-                    ]
-                    affected_list = cls._format_affected_students(clashing_stu_ids)
+                    }
+                    affected_list = [item for item in sorted_students if item['student_id'] in clashing_str_ids]
                     loc = cls._format_slot_location(b_slot)
                     sub_code = loc.get('subject_code') or 'Elective'
                     conflicts.append({
@@ -437,42 +458,47 @@ class TimetableConflictService:
         elif slot_type == TimetableSlot.SlotType.CORE and academic_class:
             # If scheduling a CORE class, ensure students in academic_class aren't registered
             # in an elective slot actually scheduled for academic_class during this same period
-            class_student_ids = list(
-                StudentAcademicEnrollment.objects.filter(
-                    academic_class=academic_class,
-                    status__in=['ENROLLED', 'ACTIVE']
-                ).values_list('student_id', flat=True)
-            )
+            active_elective_slots = [
+                e_sl for e_sl in live_slots
+                if (
+                    e_sl.slot_type == TimetableSlot.SlotType.BASKET_ELECTIVE
+                    and e_sl.course_basket_item_id is not None
+                    and cls._slot_applies_to_cohort(e_sl, academic_class)
+                )
+            ]
+            if active_elective_slots:
+                class_student_ids = list(
+                    StudentAcademicEnrollment.objects.filter(
+                        academic_class=academic_class,
+                        status__in=['ENROLLED', 'ACTIVE']
+                    ).values_list('student_id', flat=True)
+                )
 
-            if class_student_ids:
-                active_elective_slots = [
-                    e_sl for e_sl in active_slots.filter(
-                        slot_type=TimetableSlot.SlotType.BASKET_ELECTIVE,
-                        course_basket_item__isnull=False,
-                    )
-                    if cls._slot_applies_to_cohort(e_sl, academic_class)
-                ]
-                slots_by_cbi = {}
-                for e_sl in active_elective_slots:
-                    slots_by_cbi.setdefault(e_sl.course_basket_item_id, []).append(e_sl)
+                if class_student_ids:
+                    slots_by_cbi = {}
+                    for e_sl in active_elective_slots:
+                        slots_by_cbi.setdefault(e_sl.course_basket_item_id, []).append(e_sl)
 
-                if slots_by_cbi:
                     clashing_regs = list(
                         StudentSubjectEnrollment.objects.filter(
                             student_academic_enrollment__academic_class=academic_class,
                             student_academic_enrollment__student_id__in=class_student_ids,
                             course_basket_item_id__in=list(slots_by_cbi.keys()),
                             status='REGISTERED'
-                        ).select_related('course_basket_item__subject')
+                        ).values('course_basket_item_id', 'student_academic_enrollment__student_id')
                     )
                     regs_by_cbi = {}
+                    all_clashing_ids = set()
                     for reg in clashing_regs:
-                        regs_by_cbi.setdefault(reg.course_basket_item_id, set()).add(
-                            reg.student_academic_enrollment.student_id
-                        )
+                        sid = reg['student_academic_enrollment__student_id']
+                        regs_by_cbi.setdefault(reg['course_basket_item_id'], set()).add(sid)
+                        all_clashing_ids.add(sid)
+
+                    sorted_students = cls._format_affected_students(all_clashing_ids) if all_clashing_ids else []
 
                     for cbi_id, clashing_stu_ids in regs_by_cbi.items():
-                        affected_list = cls._format_affected_students(clashing_stu_ids)
+                        clashing_str_ids = {str(sid) for sid in clashing_stu_ids}
+                        affected_list = [item for item in sorted_students if item['student_id'] in clashing_str_ids]
                         for e_slot in slots_by_cbi.get(cbi_id, []):
                             loc = cls._format_slot_location(e_slot)
                             sub_code = loc.get('subject_code') or 'Elective'

@@ -1,7 +1,7 @@
 from datetime import date, timedelta
 from django.db import transaction
 from django.utils import timezone
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.core.exceptions import ValidationError
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
@@ -84,25 +84,307 @@ def _is_assignment_semester_enabled_by_admin(assignment, role_key=None):
     return sem_num in enabled_sems
 
 
+def _get_class_teacher_owned_classes(user):
+    """Returns active AcademicClass records assigned to `user` as Class Teacher."""
+    if not user or not getattr(user, 'is_authenticated', False):
+        return AcademicClass.objects.none()
+    return AcademicClass.objects.filter(
+        Q(class_teacher__user=user) | Q(class_teacher_mapping__faculty=user),
+        is_active=True,
+        academic_year__is_archived=False,
+    ).select_related('course__department', 'academic_year').distinct()
+
+
+def _get_class_teacher_batch_classes(user, requested_class_id=None):
+    """
+    Resolves the Class Teacher's active section/class and all active cohorts in that batch.
+    Raises PermissionDenied if an explicit unowned class_id is requested.
+    """
+    owned_qs = _get_class_teacher_owned_classes(user)
+    ct_class = None
+    if requested_class_id is not None and str(requested_class_id).strip().isdigit():
+        ct_class = owned_qs.filter(id=int(requested_class_id)).first()
+        if not ct_class:
+            raise PermissionDenied("You do not have Class Teacher access to the requested academic class.")
+    else:
+        from faculty.views.utils import resolve_active_class_for_class_teacher
+        ct_class = resolve_active_class_for_class_teacher(user, getattr(user, 'teacher_profile', None))
+        if ct_class and (not ct_class.course_id or not ct_class.academic_year_id):
+            ct_class = owned_qs.first()
+
+    if not ct_class:
+        return None, []
+
+    ct_batch_classes = list(
+        AcademicClass.objects.filter(
+            course_id=ct_class.course_id,
+            academic_year_id=ct_class.academic_year_id,
+            is_active=True,
+        ).select_related('course__department', 'academic_year')
+    )
+    return ct_class, ct_batch_classes
+
+
+def _class_teacher_assignment_scope_q(ct_class, ct_batch_classes, target_semester=None):
+    """
+    Builds a TeacherAssignment Q filter strictly scoped to the Class Teacher's assigned
+    class/section, optional target semester, and active subjects registered by students
+    enrolled in that section. Excludes unrelated Subject Teacher assignments and other cohorts.
+    """
+    if not ct_class or not ct_batch_classes:
+        return Q(pk__in=[])
+
+    scoped_classes = list(ct_batch_classes)
+    if target_semester is not None:
+        target_yr = (int(target_semester) - 1) // 2 + 1
+        yr_matches = [c for c in scoped_classes if getattr(c, 'year_number', None) == target_yr]
+        if yr_matches:
+            scoped_classes = yr_matches
+
+    ct_dept_id = ct_class.course.department_id if ct_class.course else None
+    batch_class_ids = [c.id for c in scoped_classes]
+
+    # 1. Direct assignments on this section/cohort (excluding shared allocations aimed strictly at other departments)
+    scope_q = Q(academic_class_id__in=batch_class_ids) & (
+        Q(target_department__isnull=True)
+        | (Q(target_department_id=ct_dept_id) if ct_dept_id else Q(pk__in=[]))
+    )
+
+    # 2. Outward shared assignments explicitly targeting this Class Teacher's department/course in same batch
+    if ct_dept_id:
+        scope_q |= Q(
+            target_department_id=ct_dept_id,
+            academic_class__academic_year_id=ct_class.academic_year_id,
+        ) & (Q(target_course__isnull=True) | Q(target_course_id=ct_class.course_id))
+
+    # 3. Cross-department subjects registered by students enrolled in this Class Teacher's section
+    reg_qs = StudentSubjectEnrollment.objects.filter(
+        student_academic_enrollment__academic_class_id__in=batch_class_ids,
+        student_academic_enrollment__status__in=['ENROLLED', 'ACTIVE'],
+        status__in=['REGISTERED', 'ENROLLED', 'APPROVED'],
+        course_basket_item__is_active=True,
+        course_basket_item__course_basket__is_active=True,
+    )
+    if target_semester is not None:
+        reg_qs = reg_qs.filter(course_basket_item__course_basket__semester_number=int(target_semester))
+
+    reg_pairs = list(
+        reg_qs.values_list(
+            'course_basket_item_id',
+            'course_basket_item__course_basket__academic_class_id',
+            'course_basket_item__subject_id',
+        )
+    )
+    reg_cbi_ids = {cbi_id for cbi_id, _, _ in reg_pairs if cbi_id}
+    legacy_ac_subj_pairs = {(ac_id, sid) for _, ac_id, sid in reg_pairs if ac_id and sid}
+
+    if reg_cbi_ids:
+        cbi_target_q = Q(target_department__isnull=True)
+        if ct_dept_id:
+            cbi_target_q |= Q(target_department_id=ct_dept_id)
+        scope_q |= Q(course_basket_item_id__in=reg_cbi_ids) & cbi_target_q
+
+    # Scope legacy unlinked assignments strictly to the offering basket's academic_class, never college-wide
+    for offer_ac_id, subj_id in legacy_ac_subj_pairs:
+        scope_q |= Q(
+            academic_class_id=offer_ac_id,
+            subject_id=subj_id,
+            course_basket_item__isnull=True,
+            target_department__isnull=True,
+        )
+
+    return scope_q
+
+
+def _deduplicate_ct_subject_assignments(candidate_rows, user, ct_class, ct_batch_classes):
+    """
+    Removes stale/duplicate TeacherAssignment rows for the same subject in Class Teacher view
+    and annotates genuine co-taught/split subjects with grouped co-teacher metadata.
+    candidate_rows: list of (assignment, sem_num, sem_enabled, is_open)
+    Returns: list of (assignment, sem_num, sem_enabled, is_open, co_teach_meta)
+    """
+    if not candidate_rows:
+        return []
+
+    ct_dept_id = ct_class.course.department_id if (ct_class and ct_class.course) else None
+    batch_by_year = {getattr(c, 'year_number', None): c.id for c in (ct_batch_classes or [])}
+
+    grouped = {}
+    for row in candidate_rows:
+        a = row[0]
+        sem_num = row[1]
+        subj_id = getattr(a, 'subject_id', None) or getattr(getattr(a, 'subject', None), 'id', None)
+        key = (subj_id, sem_num)
+        grouped.setdefault(key, []).append(row)
+
+    # Identify subjects with multiple distinct teachers to batch-check active TimetableSlot usage once
+    multi_teacher_ta_ids = []
+    for rows in grouped.values():
+        teacher_ids = {
+            getattr(r[0], 'teacher_id', None) or getattr(getattr(r[0], 'teacher', None), 'id', None)
+            for r in rows
+            if getattr(r[0], 'teacher_id', None) or getattr(getattr(r[0], 'teacher', None), 'id', None)
+        }
+        if len(teacher_ids) > 1:
+            multi_teacher_ta_ids.extend(r[0].id for r in rows if r[0].id)
+
+    scheduled_ta_ids = set()
+    if multi_teacher_ta_ids:
+        scheduled_ta_ids = set(
+            TimetableSlot.objects.filter(
+                teacher_assignment_id__in=multi_teacher_ta_ids,
+                is_active=True,
+            ).values_list('teacher_assignment_id', flat=True)
+        )
+
+    def _row_rank(row):
+        a = row[0]
+        sem_num = row[1]
+        yr_for_sem = (sem_num - 1) // 2 + 1
+        target_ac_id = batch_by_year.get(yr_for_sem) or (ct_class.id if ct_class else None)
+        is_target_ac = 1 if (target_ac_id and a.academic_class_id == target_ac_id) else 0
+        is_scheduled = 1 if a.id in scheduled_ta_ids else 0
+        has_basket = 1 if getattr(a, 'course_basket_item_id', None) else 0
+        is_exact_dept = 1 if (ct_dept_id and getattr(a, 'target_department_id', None) == ct_dept_id) else 0
+        is_pri = 1 if getattr(a, 'is_primary', True) else 0
+        is_own = 1 if (a.teacher and a.teacher.user_id == user.id) else 0
+        upd = getattr(a, 'updated_at', None)
+        upd_ts = upd.timestamp() if upd else 0.0
+        return (is_target_ac, is_scheduled, has_basket, is_exact_dept, is_pri, is_own, upd_ts, getattr(a, 'id', 0) or 0)
+
+    resolved = []
+    for (_subj_id, sem_num), rows in grouped.items():
+        yr_for_sem = (sem_num - 1) // 2 + 1
+        target_ac_id = batch_by_year.get(yr_for_sem) or (ct_class.id if ct_class else None)
+
+        # Prefer rows anchored directly to the section's AcademicClass when available
+        if target_ac_id and any(r[0].academic_class_id == target_ac_id for r in rows):
+            rows = [r for r in rows if r[0].academic_class_id == target_ac_id]
+
+        # Drop unlinked stale rows if an active CourseBasketItem-linked assignment exists
+        if any(getattr(r[0], 'course_basket_item_id', None) for r in rows):
+            rows = [r for r in rows if getattr(r[0], 'course_basket_item_id', None)]
+
+        # Collapse duplicate rows belonging to the exact same teacher
+        by_teacher = {}
+        for r in rows:
+            tid = (
+                getattr(r[0], 'teacher_id', None)
+                or getattr(getattr(r[0], 'teacher', None), 'id', None)
+                or f"ta-{r[0].id}"
+            )
+            if tid not in by_teacher or _row_rank(r) > _row_rank(by_teacher[tid]):
+                by_teacher[tid] = r
+        unique_rows = list(by_teacher.values())
+
+        if len(unique_rows) == 1:
+            r = unique_rows[0]
+            resolved.append((r[0], r[1], r[2], r[3], None))
+            continue
+
+        # Multiple distinct teachers: keep all ONLY when genuinely co-taught (Mix roles) or multi-scheduled in timetable
+        tas = [r[0] for r in unique_rows]
+        has_mix_roles = any(getattr(t, 'is_primary', True) for t in tas) and any(
+            not getattr(t, 'is_primary', True) for t in tas
+        )
+        scheduled_in_group = sum(1 for t in tas if t.id in scheduled_ta_ids)
+        is_genuinely_cotaught = has_mix_roles or (scheduled_in_group >= 2)
+
+        if not is_genuinely_cotaught:
+            winner = max(unique_rows, key=_row_rank)
+            resolved.append((winner[0], winner[1], winner[2], winner[3], None))
+            continue
+
+        # Order co-taught rows deterministically: own subject first, then primary, then teacher name
+        sorted_cotaught = sorted(
+            unique_rows,
+            key=lambda r: (
+                0 if (r[0].teacher and r[0].teacher.user_id == user.id) else 1,
+                0 if getattr(r[0], 'is_primary', True) else 1,
+                (
+                    (r[0].teacher.user.get_full_name() or r[0].teacher.user.username)
+                    if (r[0].teacher and getattr(r[0].teacher, 'user', None))
+                    else ''
+                ).lower(),
+                getattr(r[0], 'id', 0) or 0,
+            ),
+        )
+        all_names = [
+            (r[0].teacher.user.get_full_name() or r[0].teacher.user.username)
+            if (r[0].teacher and getattr(r[0].teacher, 'user', None))
+            else 'Faculty'
+            for r in sorted_cotaught
+        ]
+        for r in sorted_cotaught:
+            a = r[0]
+            is_pri = bool(getattr(a, 'is_primary', True))
+            meta = {
+                'is_co_taught': True,
+                'co_teacher_count': len(sorted_cotaught),
+                'co_teacher_names': all_names,
+                'co_teacher_role': 'Primary Faculty' if is_pri else 'Co-Teacher',
+            }
+            resolved.append((a, r[1], r[2], r[3], meta))
+
+    return resolved
+
+
 def _is_class_teacher_for_assignment(user, assignment):
     """
-    Determines whether a teacher is designated as Class Teacher for the cohort/batch
-    served by `assignment`, enabling read-only supervision of other faculty subjects.
+    Determines whether a teacher is designated as Class Teacher for the cohort/section
+    served by `assignment` (direct cohort, shared target cohort, or student course registration),
+    enabling read-only supervision of other faculty subjects.
     """
     if not user or not getattr(user, 'is_authenticated', False) or not assignment or not assignment.academic_class_id:
         return False
 
     ac = assignment.academic_class
     target_dept_id = getattr(assignment, 'target_department_id', None)
-    batch_q = Q(course_id=ac.course_id, academic_year_id=ac.academic_year_id)
+    target_course_id = getattr(assignment, 'target_course_id', None)
+
     if target_dept_id:
-        batch_q |= Q(course__department_id=target_dept_id, academic_year_id=ac.academic_year_id)
+        batch_q = Q(course__department_id=target_dept_id, academic_year_id=ac.academic_year_id)
+        if target_course_id:
+            batch_q &= Q(course_id=target_course_id)
+        if ac.course and ac.course.department_id == target_dept_id:
+            batch_q |= Q(course_id=ac.course_id, academic_year_id=ac.academic_year_id)
+    else:
+        batch_q = Q(course_id=ac.course_id, academic_year_id=ac.academic_year_id)
 
     matching_classes = AcademicClass.objects.filter(batch_q, is_active=True)
-    return (
+    if (
         matching_classes.filter(class_teacher__user=user).exists()
         or ClassTeacherAssignment.objects.filter(academic_class__in=matching_classes, faculty=user).exists()
+    ):
+        return True
+
+    # Also permit read-only visibility when students in the Class Teacher's own section registered for this subject
+    owned_ids = list(_get_class_teacher_owned_classes(user).filter(academic_year_id=ac.academic_year_id).values_list('id', flat=True))
+    if not owned_ids:
+        return False
+
+    reg_qs = StudentSubjectEnrollment.objects.filter(
+        student_academic_enrollment__academic_class_id__in=owned_ids,
+        student_academic_enrollment__status__in=['ENROLLED', 'ACTIVE'],
+        status__in=['REGISTERED', 'ENROLLED', 'APPROVED'],
     )
+    if assignment.course_basket_item_id and reg_qs.filter(
+        course_basket_item_id=assignment.course_basket_item_id,
+        course_basket_item__is_active=True,
+    ).exists():
+        return True
+    if (
+        not target_dept_id
+        and not assignment.course_basket_item_id
+        and assignment.subject_id
+        and reg_qs.filter(
+            course_basket_item__subject_id=assignment.subject_id,
+            course_basket_item__course_basket__academic_class_id=assignment.academic_class_id,
+            course_basket_item__is_active=True,
+        ).exists()
+    ):
+        return True
+    return False
 
 
 def _is_assignment_attendance_open(assignment):
@@ -209,8 +491,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             return self.queryset
 
         if user.role == CustomUser.Role.TEACHER:
-            from faculty.views.utils import resolve_active_class_for_class_teacher
-            ct_class = resolve_active_class_for_class_teacher(user, getattr(user, 'teacher_profile', None))
+            ct_class, ct_batch_classes = _get_class_teacher_batch_classes(user)
             teacher_q = (
                 Q(assignment__teacher__user=user) |
                 Q(timetable_slot__substitute_teacher__user=user) |
@@ -220,15 +501,53 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 Q(academic_class__class_teacher_mapping__faculty=user) |
                 Q(marked_by=user)
             )
-            if ct_class and ct_class.course_id and ct_class.academic_year_id:
-                teacher_q |= Q(
-                    assignment__academic_class__course_id=ct_class.course_id,
-                    assignment__academic_class__academic_year_id=ct_class.academic_year_id,
+            if ct_class and ct_batch_classes:
+                ct_dept_id = ct_class.course.department_id if ct_class.course else None
+                batch_ids = [c.id for c in ct_batch_classes]
+                teacher_q |= (
+                    Q(assignment__academic_class_id__in=batch_ids)
+                    & (
+                        Q(assignment__target_department__isnull=True)
+                        | (Q(assignment__target_department_id=ct_dept_id) if ct_dept_id else Q(pk__in=[]))
+                    )
                 )
-                if ct_class.course and ct_class.course.department_id:
+                if ct_dept_id:
+                    teacher_q |= (
+                        Q(
+                            assignment__target_department_id=ct_dept_id,
+                            assignment__academic_class__academic_year_id=ct_class.academic_year_id,
+                        )
+                        & (
+                            Q(assignment__target_course__isnull=True)
+                            | Q(assignment__target_course_id=ct_class.course_id)
+                        )
+                    )
+                ct_reg_pairs = list(
+                    StudentSubjectEnrollment.objects.filter(
+                        student_academic_enrollment__academic_class_id__in=batch_ids,
+                        student_academic_enrollment__status__in=['ENROLLED', 'ACTIVE'],
+                        status__in=['REGISTERED', 'ENROLLED', 'APPROVED'],
+                        course_basket_item__is_active=True,
+                        course_basket_item__course_basket__is_active=True,
+                    ).values_list(
+                        'course_basket_item_id',
+                        'course_basket_item__course_basket__academic_class_id',
+                        'course_basket_item__subject_id',
+                    )
+                )
+                ct_cbi_ids = {cbi_id for cbi_id, _, _ in ct_reg_pairs if cbi_id}
+                ct_legacy_pairs = {(ac_id, sid) for _, ac_id, sid in ct_reg_pairs if ac_id and sid}
+                if ct_cbi_ids:
+                    cbi_target_q = Q(assignment__target_department__isnull=True)
+                    if ct_dept_id:
+                        cbi_target_q |= Q(assignment__target_department_id=ct_dept_id)
+                    teacher_q |= Q(assignment__course_basket_item_id__in=ct_cbi_ids) & cbi_target_q
+                for offer_ac_id, subj_id in ct_legacy_pairs:
                     teacher_q |= Q(
-                        assignment__target_department_id=ct_class.course.department_id,
-                        assignment__academic_class__academic_year_id=ct_class.academic_year_id,
+                        assignment__academic_class_id=offer_ac_id,
+                        assignment__subject_id=subj_id,
+                        assignment__course_basket_item__isnull=True,
+                        assignment__target_department__isnull=True,
                     )
             return self.queryset.filter(teacher_q).distinct()
 
@@ -339,7 +658,11 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                     "Changes require HOD unlock."
                 )
 
-            if instance.assignment:
+            if instance.session_type == AttendanceSession.SessionType.CLASS_DAILY and not instance.assignment_id:
+                target_ac = instance.academic_class
+                if not target_ac or not _get_class_teacher_owned_classes(user).filter(id=target_ac.id).exists():
+                    raise PermissionDenied("Only the assigned Class Teacher can modify daily attendance.")
+            elif instance.assignment:
                 authority = resolve_period_leave_authority(
                     instance.assignment,
                     instance.session_date,
@@ -349,12 +672,19 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 is_assigned = bool(instance.assignment.teacher and instance.assignment.teacher.user_id == user.id)
                 effective_sub = authority.get('substitute_teacher') or instance.substitute_teacher
                 is_sub = bool(effective_sub and effective_sub.user_id == user.id)
+                if not is_assigned and not is_sub:
+                    raise PermissionDenied(
+                        "Class Teachers have read-only visibility for other faculty subjects. "
+                        "Only the assigned Subject Teacher or approved substitute can modify this session."
+                    )
                 if authority.get('is_substituted') and is_assigned and not is_sub:
                     raise PermissionDenied(
                         "You cannot edit attendance for a period covered by a substitute teacher while you are on leave."
                     )
                 if authority.get('absent_on_leave') and is_assigned and not is_sub:
                     raise PermissionDenied("You cannot edit attendance while on approved leave.")
+            else:
+                raise PermissionDenied("You are not authorized to modify this attendance session.")
 
         with transaction.atomic():
             updated_session = serializer.save()
@@ -445,12 +775,26 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Timetable slot not found.'}, status=status.HTTP_404_NOT_FOUND)
 
         user = request.user
-        if user.role == CustomUser.Role.TEACHER:
-            is_assigned = (slot.teacher_assignment.teacher.user_id == user.id)
+        role = getattr(user, 'role', None)
+        allowed_roster_roles = [
+            CustomUser.Role.TEACHER,
+            CustomUser.Role.HOD,
+            CustomUser.Role.ADMIN,
+            CustomUser.Role.PRINCIPAL,
+        ]
+        if role not in allowed_roster_roles and not getattr(user, 'is_superuser', False):
+            raise PermissionDenied('Students and parents are not authorized to access class rosters.')
+
+        if role == CustomUser.Role.TEACHER:
+            is_assigned = bool(
+                slot.teacher_assignment
+                and slot.teacher_assignment.teacher
+                and slot.teacher_assignment.teacher.user_id == user.id
+            )
             is_sub = bool(slot.substitute_teacher and slot.substitute_teacher.user_id == user.id)
             if not is_assigned and not is_sub:
                 raise PermissionDenied('You are not authorized for this timetable slot.')
-        elif user.role == CustomUser.Role.HOD:
+        elif role == CustomUser.Role.HOD:
             from common.utils import get_hod_managed_department_ids
             dept = get_active_hod_department(user, raise_exception=True)
             managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or {dept.id}
@@ -602,7 +946,14 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='my-history', permission_classes=[IsAuthenticated])
     def my_history(self, request):
         user = request.user
-        qs = self.get_queryset()
+        qs = (
+            self.get_queryset()
+            .prefetch_related(None)
+            .select_related(
+                'academic_class__academic_year',
+                'assignment__course_basket_item__course_basket',
+            )
+        )
 
         assignment_id = request.query_params.get('assignment_id')
         date_from = request.query_params.get('date_from')
@@ -615,30 +966,51 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         if date_to:
             qs = qs.filter(session_date__lte=date_to)
 
-        sessions = qs.order_by('-session_date', '-period_number', '-id')[:60]
+        sessions = list(qs.order_by('-session_date', '-period_number', '-id')[:60])
+        session_ids = [s.id for s in sessions]
+        counts_by_session = (
+            {
+                row['session_id']: row
+                for row in AttendanceRecord.objects.filter(session_id__in=session_ids)
+                .values('session_id')
+                .annotate(
+                    total=Count('id'),
+                    present=Count('id', filter=Q(status='PRESENT')),
+                    late=Count('id', filter=Q(status='LATE')),
+                    absent=Count('id', filter=Q(status='ABSENT')),
+                )
+            }
+            if session_ids
+            else {}
+        )
         now = timezone.now()
+        today_local = timezone.localdate()
         is_privileged = user.role in [CustomUser.Role.HOD, CustomUser.Role.ADMIN]
         is_principal = user.role == CustomUser.Role.PRINCIPAL
+        assignment_open_cache = {}
+        timing_cache = {}
 
         results = []
         for s in sessions:
-            records = s.records.all()
-            total = records.count()
-            present = records.filter(status='PRESENT').count()
-            late = records.filter(status='LATE').count()
-            absent = records.filter(status='ABSENT').count()
+            sess_counts = counts_by_session.get(s.id) or {}
+            total = sess_counts.get('total', 0)
+            present = sess_counts.get('present', 0)
+            late = sess_counts.get('late', 0)
+            absent = sess_counts.get('absent', 0)
 
             can_edit, is_locked_effective, expired_24h, _deadline = is_session_editable_by_teacher(s, now=now)
             is_owner = bool(s.assignment and s.assignment.teacher and s.assignment.teacher.user_id == user.id)
             is_sub_actor = bool(s.substitute_teacher and s.substitute_teacher.user_id == user.id)
             if user.role == CustomUser.Role.TEACHER:
-                today_local = timezone.localdate()
                 unlocked_valid = bool(
                     not is_locked_effective
                     and s.unlocked_at
                     and now <= s.unlocked_at + timedelta(hours=24)
                 )
-                if (not is_owner and not is_sub_actor) or (s.assignment and not _is_assignment_attendance_open(s.assignment)):
+                if s.assignment_id and s.assignment_id not in assignment_open_cache:
+                    assignment_open_cache[s.assignment_id] = _is_assignment_attendance_open(s.assignment)
+                assignment_open = assignment_open_cache.get(s.assignment_id, True) if s.assignment_id else True
+                if (not is_owner and not is_sub_actor) or (s.assignment and not assignment_open):
                     can_edit = False
                 elif s.session_date and s.session_date != today_local and not unlocked_valid:
                     can_edit = False
@@ -661,12 +1033,28 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                         can_edit = False
 
             log_entry = getattr(s, 'log_entry', None)
-            timing = resolve_period_timing(
-                s.period_number,
-                slot=s.timetable_slot,
-                academic_class=s.academic_class or (s.assignment.academic_class if s.assignment else None),
-                target_date=s.session_date,
-            )
+            target_ac = s.academic_class or (s.assignment.academic_class if s.assignment else None)
+            if s.timetable_slot and getattr(s.timetable_slot, 'period', None):
+                timing = resolve_period_timing(
+                    s.period_number,
+                    slot=s.timetable_slot,
+                    academic_class=target_ac,
+                    target_date=s.session_date,
+                )
+            else:
+                timing_key = (
+                    s.period_number,
+                    getattr(target_ac, 'academic_year_id', None),
+                    s.session_date.weekday() if s.session_date else None,
+                )
+                if timing_key not in timing_cache:
+                    timing_cache[timing_key] = resolve_period_timing(
+                        s.period_number,
+                        slot=None,
+                        academic_class=target_ac,
+                        target_date=s.session_date,
+                    )
+                timing = timing_cache[timing_key]
 
             assigned_teacher_name = (
                 (s.assignment.teacher.user.get_full_name() or s.assignment.teacher.user.username)
@@ -839,23 +1227,58 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             class_sessions.filter(session_date=target_date, session_type=AttendanceSession.SessionType.CLASS_DAILY).first() or
             class_sessions.filter(session_date=target_date).order_by('-period_number').first()
         )
-        today_records = today_session.records.all() if today_session else AttendanceRecord.objects.none()
-        today_record_map = {r.enrollment_id: r for r in today_records}
+        today_records_list = list(today_session.records.all()) if today_session else []
+        today_record_map = {r.enrollment_id: r for r in today_records_list}
 
-        present_today = today_records.filter(status__in=['PRESENT', 'LATE']).count()
-        late_today = today_records.filter(status='LATE').count()
-        absent_today = today_records.filter(status='ABSENT').count()
-        marked_today = today_records.count()
+        marked_today = len(today_records_list)
+        late_today = sum(1 for r in today_records_list if r.status == 'LATE')
+        absent_today = sum(1 for r in today_records_list if r.status == 'ABSENT')
+        present_today = sum(1 for r in today_records_list if r.status in ('PRESENT', 'LATE'))
         today_pct = round((present_today / marked_today * 100), 1) if marked_today > 0 else 0.0
 
         first_of_month = target_date.replace(day=1)
         month_sessions = class_sessions.filter(session_date__gte=first_of_month, session_date__lte=target_date)
-        month_records = AttendanceRecord.objects.filter(session__in=month_sessions)
-        total_month_recs = month_records.count()
-        present_month_recs = month_records.filter(status__in=['PRESENT', 'LATE']).count()
+        month_session_ids = list(month_sessions.values_list('id', flat=True))
+        distinct_dates = list(month_sessions.values_list('session_date', flat=True).distinct().order_by('session_date'))
+        daily_stats_map = (
+            {
+                row['session__session_date']: row
+                for row in AttendanceRecord.objects.filter(session_id__in=month_session_ids)
+                .values('session__session_date')
+                .annotate(
+                    total=Count('id'),
+                    present=Count('id', filter=Q(status__in=['PRESENT', 'LATE'])),
+                    late=Count('id', filter=Q(status='LATE')),
+                    absent=Count('id', filter=Q(status='ABSENT')),
+                )
+            }
+            if month_session_ids
+            else {}
+        )
+        total_month_recs = sum(row['total'] for row in daily_stats_map.values())
+        present_month_recs = sum(row['present'] for row in daily_stats_map.values())
         monthly_pct = round((present_month_recs / total_month_recs * 100), 1) if total_month_recs > 0 else 0.0
 
-        past_sessions = class_sessions.filter(session_date__lte=target_date)
+        past_session_ids = list(class_sessions.filter(session_date__lte=target_date).values_list('id', flat=True))
+        enrollment_ids = [enr.id for enr in unique_enrollments]
+        student_stats_map = (
+            {
+                row['enrollment_id']: row
+                for row in AttendanceRecord.objects.filter(
+                    enrollment_id__in=enrollment_ids,
+                    session_id__in=past_session_ids,
+                )
+                .values('enrollment_id')
+                .annotate(
+                    total=Count('id'),
+                    present=Count('id', filter=Q(status__in=['PRESENT', 'LATE'])),
+                    late=Count('id', filter=Q(status='LATE')),
+                    absent=Count('id', filter=Q(status='ABSENT')),
+                )
+            }
+            if (enrollment_ids and past_session_ids)
+            else {}
+        )
 
         student_list = []
         shortage_list = []
@@ -904,11 +1327,11 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             today_late_time = today_rec.late_time.strftime("%I:%M %p").lstrip('0') if (today_rec and today_rec.late_time) else None
             today_remarks = today_rec.remarks if today_rec else ''
 
-            enr_records = AttendanceRecord.objects.filter(enrollment=enr, session__in=past_sessions)
-            enr_total = enr_records.count()
-            enr_present = enr_records.filter(status__in=['PRESENT', 'LATE']).count()
-            enr_late = enr_records.filter(status='LATE').count()
-            enr_absent = enr_records.filter(status='ABSENT').count()
+            st_stats = student_stats_map.get(enr.id) or {}
+            enr_total = st_stats.get('total', 0)
+            enr_present = st_stats.get('present', 0)
+            enr_late = st_stats.get('late', 0)
+            enr_absent = st_stats.get('absent', 0)
             enr_pct = round((enr_present / enr_total * 100), 1) if enr_total > 0 else 0.0
 
             is_shortage = enr_total >= 5 and enr_pct < 75.0
@@ -937,13 +1360,12 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 shortage_list.append(item)
 
         daily_chart = []
-        distinct_dates = list(month_sessions.values_list('session_date', flat=True).distinct().order_by('session_date'))
         for d in distinct_dates:
-            day_recs = AttendanceRecord.objects.filter(session__session_date=d, session__in=month_sessions)
-            d_tot = day_recs.count()
-            d_pres = day_recs.filter(status__in=['PRESENT', 'LATE']).count()
-            d_late = day_recs.filter(status='LATE').count()
-            d_abs = day_recs.filter(status='ABSENT').count()
+            day_stats = daily_stats_map.get(d) or {}
+            d_tot = day_stats.get('total', 0)
+            d_pres = day_stats.get('present', 0)
+            d_late = day_stats.get('late', 0)
+            d_abs = day_stats.get('absent', 0)
             d_pct = round((d_pres / d_tot * 100), 1) if d_tot > 0 else 0.0
             daily_chart.append({
                 'date': d.isoformat(),
@@ -954,13 +1376,34 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 'percentage': d_pct
             })
 
+        history_sessions = list(
+            class_sessions.select_related('assignment__subject')
+            .order_by('-session_date', '-period_number', '-id')[:60]
+        )
+        history_session_ids = [s.id for s in history_sessions]
+        history_stats_map = (
+            {
+                row['session_id']: row
+                for row in AttendanceRecord.objects.filter(session_id__in=history_session_ids)
+                .values('session_id')
+                .annotate(
+                    total=Count('id'),
+                    present=Count('id', filter=Q(status__in=['PRESENT', 'LATE'])),
+                    late=Count('id', filter=Q(status='LATE')),
+                    absent=Count('id', filter=Q(status='ABSENT')),
+                )
+            }
+            if history_session_ids
+            else {}
+        )
+
         date_wise_history = []
-        for s in class_sessions.order_by('-session_date', '-period_number', '-id')[:60]:
-            s_recs = s.records.all()
-            s_tot = s_recs.count()
-            s_pres = s_recs.filter(status__in=['PRESENT', 'LATE']).count()
-            s_late = s_recs.filter(status='LATE').count()
-            s_abs = s_recs.filter(status='ABSENT').count()
+        for s in history_sessions:
+            s_stats = history_stats_map.get(s.id) or {}
+            s_tot = s_stats.get('total', 0)
+            s_pres = s_stats.get('present', 0)
+            s_late = s_stats.get('late', 0)
+            s_abs = s_stats.get('absent', 0)
             s_can_edit = False if is_principal else ((not s.is_locked) and (now <= s.created_at + timedelta(hours=24)))
             date_wise_history.append({
                 'session_id': s.id,
@@ -1246,34 +1689,51 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         role_key = None
         scope_param = str(request.query_params.get('scope') or '').lower().strip()
         is_ct_scope = (scope_param == 'class_teacher')
+        req_sem_raw = str(
+            request.query_params.get('semester') or request.query_params.get('semester_number') or ''
+        ).strip()
+        requested_sem = int(req_sem_raw) if req_sem_raw.isdigit() else None
+        show_all_sems = (req_sem_raw.lower() == 'all')
         ct_class = None
         ct_batch_classes = []
+        ct_active_sem = None
+        effective_ct_sem = None
 
         if user.role == CustomUser.Role.TEACHER:
             if is_ct_scope:
                 role_key = 'CLASS_TEACHER'
-                from faculty.views.utils import resolve_active_class_for_class_teacher
-                ct_class = resolve_active_class_for_class_teacher(user, getattr(user, 'teacher_profile', None))
-                if ct_class:
-                    ct_batch_classes = list(
-                        AcademicClass.objects.filter(
-                            course_id=ct_class.course_id,
-                            academic_year_id=ct_class.academic_year_id,
-                        ).select_related('course__department', 'academic_year')
-                    )
-                    ct_dept_id = ct_class.course.department_id if ct_class.course else None
-                    scope_q = Q(teacher__user=user) | Q(academic_class__in=ct_batch_classes)
-                    if ct_dept_id:
-                        scope_q |= Q(
-                            target_department_id=ct_dept_id,
-                            academic_class__academic_year_id=ct_class.academic_year_id,
-                        )
-                    assignments_qs = assignments_qs.filter(scope_q).distinct()
+                req_class_id = request.query_params.get('class_id') or request.query_params.get('academic_class_id')
+                ct_class, ct_batch_classes = _get_class_teacher_batch_classes(user, requested_class_id=req_class_id)
+                if ct_class and ct_batch_classes:
+                    from students.views.class_teacher_views import get_batch_enabled_semesters
+                    batch_sems = get_batch_enabled_semesters(ct_class, role_key='CLASS_TEACHER')
+                    if getattr(ct_class, 'active_semester', None) and (
+                        not batch_sems or int(ct_class.active_semester) in batch_sems
+                    ):
+                        ct_active_sem = int(ct_class.active_semester)
+                    elif batch_sems:
+                        ct_active_sem = int(batch_sems[-1])
+                    elif getattr(ct_class, 'active_semester', None):
+                        ct_active_sem = int(ct_class.active_semester)
+                    else:
+                        ct_active_sem = (ct_class.year_number * 2 - 1) if ct_class.year_number else 1
+
+                    effective_ct_sem = requested_sem if requested_sem is not None else (None if show_all_sems else ct_active_sem)
+                    assignments_qs = assignments_qs.filter(
+                        _class_teacher_assignment_scope_q(ct_class, ct_batch_classes, target_semester=effective_ct_sem)
+                    ).filter(
+                        academic_class__is_active=True,
+                        academic_class__academic_year__is_archived=False,
+                        subject__is_active=True,
+                    ).distinct()
                 else:
-                    assignments_qs = assignments_qs.filter(teacher__user=user)
+                    # Strictly return empty when user has no assigned Class Teacher cohort in CT scope
+                    assignments_qs = assignments_qs.none()
+                    batch_sems = []
             else:
                 assignments_qs = assignments_qs.filter(teacher__user=user)
                 role_key = 'SUBJECT_TEACHER'
+                batch_sems = []
         elif user.role == CustomUser.Role.HOD:
             if scope_param == 'subject_teacher':
                 assignments_qs = assignments_qs.filter(teacher__user=user)
@@ -1300,8 +1760,6 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         inactive_details = []
 
         if is_ct_scope and ct_class:
-            from students.views.class_teacher_views import get_batch_enabled_semesters
-            batch_sems = get_batch_enabled_semesters(ct_class, role_key='CLASS_TEACHER')
             for s in batch_sems:
                 yr_for_s = (int(s) - 1) // 2 + 1
                 cls_for_s = next((c for c in ct_batch_classes if c.year_number == yr_for_s), ct_class)
@@ -1333,44 +1791,86 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                         "is_attendance_enabled": sem_active,
                     }
 
-        for a in assignments_qs:
-            if not a.subject or not a.academic_class:
-                continue
-            total_assigned_count += 1
-            sem_num = _resolve_assignment_semester(a)
+        assignments_list = list(assignments_qs)
+        if is_ct_scope:
+            ct_candidates = []
+            for a in assignments_list:
+                if not a.subject or not a.academic_class:
+                    continue
+                if getattr(a.subject, 'is_active', True) is False:
+                    continue
+                sem_num = _resolve_assignment_semester(a)
+                if effective_ct_sem is not None and sem_num != effective_ct_sem:
+                    continue
+                sem_enabled = _is_assignment_semester_enabled_by_admin(a, role_key='CLASS_TEACHER')
+                att_open = _is_assignment_attendance_open(a)
+                # Exclude stale/deactivated assignments, and exclude disabled semesters unless explicitly requested
+                if not att_open:
+                    continue
+                if not sem_enabled and requested_sem is None:
+                    continue
+                ct_candidates.append((a, sem_num, sem_enabled, bool(att_open and sem_enabled)))
+
+            total_assigned_count = len(ct_candidates)
+            processed_rows = _deduplicate_ct_subject_assignments(ct_candidates, user, ct_class, ct_batch_classes)
+        else:
+            processed_rows = []
+            for a in assignments_list:
+                if not a.subject or not a.academic_class:
+                    continue
+                total_assigned_count += 1
+                sem_num = _resolve_assignment_semester(a)
+                is_own_assignment = bool(a.teacher and a.teacher.user_id == user.id)
+                eff_role = 'SUBJECT_TEACHER' if is_own_assignment else role_key
+                sem_enabled = _is_assignment_semester_enabled_by_admin(a, role_key=eff_role)
+                if not sem_enabled and scope_param != 'hod_subject':
+                    ay = getattr(a.academic_class, 'academic_year', None)
+                    if ay and getattr(ay, 'is_archived', False):
+                        reason = f"Batch {ay.name} is archived in Admin settings"
+                    elif not getattr(a.academic_class, 'is_active', True):
+                        reason = "Class is currently inactive in Admin settings"
+                    else:
+                        reason = f"Semester {sem_num} is currently inactive in Admin settings"
+                    inactive_details.append({
+                        "assignment_id": a.id,
+                        "subject_code": a.subject.code,
+                        "subject_name": a.subject.name,
+                        "class_name": str(a.academic_class),
+                        "semester_number": sem_num,
+                        "reason": reason,
+                    })
+                    continue
+                is_open = bool(_is_assignment_attendance_open(a) and sem_enabled)
+                processed_rows.append((a, sem_num, sem_enabled, is_open, None))
+
+        sibling_map = {}
+        if is_ct_scope:
+            for a, _sem, _se, _io, _cm in processed_rows:
+                a_subj_id = getattr(a, 'subject_id', None) or getattr(getattr(a, 'subject', None), 'id', None)
+                a_cls_id = getattr(a, 'academic_class_id', None) or getattr(getattr(a, 'academic_class', None), 'id', None)
+                skey = (a_cls_id, a_subj_id, getattr(a, 'target_department_id', None))
+                sibling_map.setdefault(skey, []).append(a)
+
+        for a, sem_num, sem_enabled, is_open, co_teach_meta in processed_rows:
             is_own_assignment = bool(a.teacher and a.teacher.user_id == user.id)
-            eff_role = 'SUBJECT_TEACHER' if is_own_assignment else role_key
-            sem_enabled = _is_assignment_semester_enabled_by_admin(a, role_key=eff_role)
-            if not sem_enabled and not is_ct_scope and scope_param != 'hod_subject':
-                ay = getattr(a.academic_class, 'academic_year', None)
-                if ay and getattr(ay, 'is_archived', False):
-                    reason = f"Batch {ay.name} is archived in Admin settings"
-                elif not getattr(a.academic_class, 'is_active', True):
-                    reason = "Class is currently inactive in Admin settings"
-                else:
-                    reason = f"Semester {sem_num} is currently inactive in Admin settings"
-                inactive_details.append({
-                    "assignment_id": a.id,
-                    "subject_code": a.subject.code,
-                    "subject_name": a.subject.name,
-                    "class_name": str(a.academic_class),
-                    "semester_number": sem_num,
-                    "reason": reason,
-                })
-                continue
             yr_num = _resolve_assignment_year(a, sem_num)
-            is_open = bool(_is_assignment_attendance_open(a) and sem_enabled)
             course_code = a.academic_class.course.code if a.academic_class.course else ""
             batch_name = a.academic_class.academic_year.name if a.academic_class.academic_year else ""
 
-            sibling_tas = list(
-                TeacherAssignment.objects.filter(
-                    academic_class=a.academic_class,
-                    subject=a.subject,
-                    target_department_id=getattr(a, 'target_department_id', None),
-                    is_active=True,
-                ).select_related('teacher__user')
-            )
+            if is_ct_scope:
+                a_subj_id = getattr(a, 'subject_id', None) or getattr(getattr(a, 'subject', None), 'id', None)
+                a_cls_id = getattr(a, 'academic_class_id', None) or getattr(getattr(a, 'academic_class', None), 'id', None)
+                skey = (a_cls_id, a_subj_id, getattr(a, 'target_department_id', None))
+                sibling_tas = sibling_map.get(skey, [a])
+            else:
+                sibling_tas = list(
+                    TeacherAssignment.objects.filter(
+                        academic_class=a.academic_class,
+                        subject=a.subject,
+                        target_department_id=getattr(a, 'target_department_id', None),
+                        is_active=True,
+                    ).select_related('teacher__user')
+                )
             is_sharing_mode = bool(getattr(a, 'is_sharing', False))
             is_shared_subject = (not is_sharing_mode) and len(sibling_tas) > 1
             effective_primary = bool(getattr(a, 'is_primary', True)) or is_sharing_mode
@@ -1425,6 +1925,10 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 "is_sharing": is_sharing_mode,
                 "is_shared_subject": is_shared_subject,
                 "primary_teacher_name": primary_teacher_name,
+                "is_co_taught": bool(co_teach_meta and co_teach_meta.get('is_co_taught')),
+                "co_teacher_count": co_teach_meta.get('co_teacher_count', 1) if co_teach_meta else 1,
+                "co_teacher_names": co_teach_meta.get('co_teacher_names', [assigned_teacher_name]) if co_teach_meta else [assigned_teacher_name],
+                "co_teacher_role": co_teach_meta.get('co_teacher_role') if co_teach_meta else None,
             }
             options.append(item)
 
@@ -1460,7 +1964,12 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                     "in Admin Batch & Semester Settings."
                 )
             else:
-                status_message = "No active subject allocations are currently assigned to your account."
+                status_message = (
+                    f"No active subject allocations found for this class section"
+                    f"{f' in Semester {effective_ct_sem}' if effective_ct_sem else ''}."
+                    if is_ct_scope
+                    else "No active subject allocations are currently assigned to your account."
+                )
 
         today = timezone.localdate()
         active_leaves = []
@@ -1549,6 +2058,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         return Response({
             "years": sorted(years_map.values(), key=lambda x: x["year_number"]),
             "semesters": sorted(semesters_by_year.values(), key=lambda x: (x["year_number"], x["semester_number"])),
+            "active_semester": ct_active_sem,
+            "selected_semester": effective_ct_sem,
             "subjects": options,
             "substitutions": substitutions,
             "active_leaves": active_leaves,

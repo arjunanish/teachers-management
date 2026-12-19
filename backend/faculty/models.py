@@ -57,6 +57,11 @@ class TeacherProfile(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        indexes = [
+            models.Index(fields=['is_active', 'department'], name='tp_act_dept_idx'),
+        ]
+
     def __str__(self):
         return f"{self.user.get_full_name() or self.user.username} - {self.department.code}"
 
@@ -149,6 +154,11 @@ class TeacherAssignment(models.Model):
                 condition=models.Q(target_department__isnull=False, target_course__isnull=False),
                 name='unique_teacher_class_subject_target_course'
             ),
+        ]
+        indexes = [
+            models.Index(fields=['teacher', 'is_active', 'approval_status'], name='ta_tchr_act_st_idx'),
+            models.Index(fields=['academic_class', 'is_active'], name='ta_cls_act_idx'),
+            models.Index(fields=['target_department', 'is_active', 'approval_status'], name='ta_tdept_act_st_idx'),
         ]
 
     def clean(self):

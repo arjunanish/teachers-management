@@ -12,6 +12,7 @@ import {
   ArrowUpDown,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
+import { useResolvedReadOnly } from '../../../context/HodStreamContext';
 
 export default function HodStudentCourseRegistration({
   isPrincipalReadOnly = false,
@@ -19,7 +20,7 @@ export default function HodStudentCourseRegistration({
   canEdit = true,
   filterContext = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const navigate = useNavigate();
   const location = useLocation();

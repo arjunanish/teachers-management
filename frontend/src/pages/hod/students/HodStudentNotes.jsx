@@ -10,6 +10,7 @@ import {
   Search,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
+import { useResolvedReadOnly } from '../../../context/HodStreamContext';
 
 const SUB_NAV_TABS = [
   { label: 'Attendance', path: '/hod/students/attendance' },
@@ -27,7 +28,7 @@ export default function HodStudentNotes({
   canEdit = true,
   filterContext = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const navigate = useNavigate();
   const location = useLocation();

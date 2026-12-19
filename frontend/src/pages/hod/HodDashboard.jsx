@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { hodService } from '../../api/hodService';
 import { subjectTeacherService } from '../../api/subjectTeacher';
+import { useResolvedReadOnly } from '../../context/HodStreamContext';
 import LanguageHodDashboard from './language_hod/LanguageHodDashboard';
 
 export default function HodDashboard({
@@ -26,7 +27,12 @@ export default function HodDashboard({
   readOnly = false,
   canEdit = true,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({
+    readOnly,
+    isPrincipalReadOnly,
+    isPrincipalView,
+    canEdit,
+  });
   const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState(null);
@@ -277,9 +283,7 @@ export default function HodDashboard({
       <LanguageHodDashboard
         initialDashboard={dashboardData}
         initialGovernance={enabledGovernance}
-        isPrincipalReadOnly={isReadOnlyMode}
         readOnly={isReadOnlyMode}
-        canEdit={!isReadOnlyMode}
       />
     );
   }

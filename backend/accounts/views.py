@@ -1,7 +1,7 @@
 import os
 import logging
 from django.db import IntegrityError, models, transaction
-from django.db.models import ProtectedError, Q
+from django.db.models import Count, ProtectedError, Q
 from django.utils import timezone
 from rest_framework import generics, status, viewsets
 from rest_framework.decorators import action
@@ -227,35 +227,69 @@ def _roll_sort_key(roll_val, adm_val, name_val):
     return (0 if parts else 1, [(0, p) if isinstance(p, int) else (1, p) for p in parts], (name_val or "").lower())
 
 
-def _get_department_student_count(dept):
-    from students.models import StudentSubjectEnrollment
+def _get_department_student_counts_map(depts):
+    """Compute active/enrolled student counts per department using bulk queries."""
+    from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
     from common.utils import classify_language_department
 
-    direct_count = (
-        StudentMaster.objects.filter(
-            Q(department=dept)
-            | Q(course__department=dept)
-            | Q(enrollments__academic_class__course__department=dept, enrollments__status__in=['ENROLLED', 'ACTIVE'])
-        )
-        .exclude(academic_status__in=[StudentMaster.AcademicStatus.DISCONTINUED, StudentMaster.AcademicStatus.ALUMNI])
-        .distinct()
-        .count()
-    )
-    if direct_count > 0:
-        return direct_count
+    depts = list(depts or [])
+    if not depts:
+        return {}
+    dept_ids = {d.id for d in depts}
+    stu_sets = {did: set() for did in dept_ids}
 
-    lang_meta = classify_language_department(dept)
-    if lang_meta.get('is_second_language_department') or lang_meta.get('is_language_department'):
-        return (
-            StudentSubjectEnrollment.objects.filter(
-                course_basket_item__subject__course__department=dept,
-                status__in=['REGISTERED', 'ENROLLED', 'ACTIVE'],
-            )
-            .values('student_academic_enrollment__student_id')
-            .distinct()
-            .count()
+    for sid, d_id, c_dept_id in (
+        StudentMaster.objects.exclude(
+            academic_status__in=[StudentMaster.AcademicStatus.DISCONTINUED, StudentMaster.AcademicStatus.ALUMNI]
         )
-    return 0
+        .filter(Q(department_id__in=dept_ids) | Q(course__department_id__in=dept_ids))
+        .values_list('id', 'department_id', 'course__department_id')
+    ):
+        if d_id in stu_sets:
+            stu_sets[d_id].add(sid)
+        if c_dept_id in stu_sets:
+            stu_sets[c_dept_id].add(sid)
+
+    for sid, ac_dept_id in (
+        StudentAcademicEnrollment.objects.filter(
+            academic_class__course__department_id__in=dept_ids,
+            status__in=['ENROLLED', 'ACTIVE'],
+        )
+        .exclude(
+            student__academic_status__in=[
+                StudentMaster.AcademicStatus.DISCONTINUED,
+                StudentMaster.AcademicStatus.ALUMNI,
+            ]
+        )
+        .values_list('student_id', 'academic_class__course__department_id')
+    ):
+        if ac_dept_id in stu_sets:
+            stu_sets[ac_dept_id].add(sid)
+
+    zero_lang_dept_ids = {
+        d.id
+        for d in depts
+        if not stu_sets.get(d.id)
+        and (
+            classify_language_department(d).get('is_second_language_department')
+            or classify_language_department(d).get('is_language_department')
+        )
+    }
+    if zero_lang_dept_ids:
+        for s_dept_id, sid in (
+            StudentSubjectEnrollment.objects.filter(
+                course_basket_item__subject__course__department_id__in=zero_lang_dept_ids,
+                status__in=['REGISTERED', 'ENROLLED', 'ACTIVE'],
+            ).values_list('course_basket_item__subject__course__department_id', 'student_academic_enrollment__student_id')
+        ):
+            if s_dept_id in stu_sets and sid:
+                stu_sets[s_dept_id].add(sid)
+
+    return {did: len(sids) for did, sids in stu_sets.items()}
+
+
+def _get_department_student_count(dept):
+    return _get_department_student_counts_map([dept]).get(dept.id, 0)
 
 
 def _resolve_batch_class_teacher(ac):
@@ -308,13 +342,28 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
         """
         from common.utils import classify_language_department
 
-        departments = Department.objects.filter(is_active=True).order_by('name')
+        departments = list(Department.objects.filter(is_active=True).select_related('hod').order_by('name'))
+        dept_ids = [d.id for d in departments]
+
+        hod_assign_by_dept = {}
+        for ha in (
+            DepartmentHODAssignment.objects.filter(department_id__in=dept_ids, is_active=True)
+            .select_related('hod')
+            .order_by('-start_date', '-id')
+        ):
+            hod_assign_by_dept.setdefault(ha.department_id, ha)
+
+        teacher_counts = dict(
+            TeacherProfile.objects.filter(department_id__in=dept_ids, is_active=True)
+            .values('department_id')
+            .annotate(cnt=Count('id'))
+            .values_list('department_id', 'cnt')
+        )
+        student_counts = _get_department_student_counts_map(departments)
+
         results = []
         for d in departments:
-            assignment = DepartmentHODAssignment.objects.filter(
-                department=d,
-                is_active=True,
-            ).select_related('hod').first()
+            assignment = hod_assign_by_dept.get(d.id)
             hod_user = assignment.hod if assignment else getattr(d, 'hod', None)
             lang_meta = classify_language_department(d)
             results.append({
@@ -327,8 +376,8 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 "is_language_department": lang_meta['is_language_department'],
                 "is_english_department": lang_meta['is_english_department'],
                 "is_second_language_department": lang_meta['is_second_language_department'],
-                "total_teachers": TeacherProfile.objects.filter(department=d, is_active=True).count(),
-                "total_students": _get_department_student_count(d),
+                "total_teachers": teacher_counts.get(d.id, 0),
+                "total_students": student_counts.get(d.id, 0),
                 "hod": {
                     "id": str(hod_user.id),
                     "full_name": hod_user.get_full_name() or hod_user.username,
@@ -357,7 +406,9 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
         attended_statuses = {'PRESENT', 'LATE', 'EXCUSED'}
         lang_meta = classify_language_department(dept)
 
-        dept_classes = (
+        from faculty.models import ClassTeacherAssignment
+
+        dept_classes = list(
             AcademicClass.objects.filter(
                 course__department=dept,
                 is_active=True,
@@ -366,6 +417,37 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             .select_related('course', 'academic_year', 'class_teacher__user')
             .order_by('course__name', 'year_number', '-academic_year__start_date')
         )
+
+        # Preload class teacher assignments and cohort enrollments for all batches in this department
+        class_ids = [c.id for c in dept_classes]
+        cta_by_class = {}
+        cta_by_course_ay = {}
+        if dept_classes:
+            course_ay_pairs = {(c.course_id, c.academic_year_id) for c in dept_classes if c.course_id and c.academic_year_id}
+            cta_q = Q(academic_class_id__in=class_ids)
+            for cid, ay_id in course_ay_pairs:
+                cta_q |= Q(
+                    academic_class__course_id=cid,
+                    academic_class__academic_year_id=ay_id,
+                    academic_class__is_active=True,
+                )
+            for cta in ClassTeacherAssignment.objects.filter(cta_q).select_related('faculty__teacher_profile', 'academic_class'):
+                cta_by_class.setdefault(cta.academic_class_id, cta)
+                if cta.academic_class:
+                    cta_by_course_ay.setdefault(
+                        (cta.academic_class.course_id, cta.academic_class.academic_year_id), cta
+                    )
+
+        raw_enrs_by_class = {cid: [] for cid in class_ids}
+        if class_ids:
+            for enr in (
+                StudentAcademicEnrollment.objects.filter(
+                    academic_class_id__in=class_ids,
+                    status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
+                )
+                .select_related('student__user')
+            ):
+                raw_enrs_by_class.setdefault(enr.academic_class_id, []).append(enr)
 
         batches = []
         for ac in dept_classes:
@@ -386,7 +468,14 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             )
             batch_label = f"{ac.course.code} · {ac.academic_year.name} · {year_label}"
 
-            ct_user, ct_profile = _resolve_batch_class_teacher(ac)
+            cta = cta_by_class.get(ac.id) or cta_by_course_ay.get((ac.course_id, ac.academic_year_id))
+            if cta and cta.faculty:
+                ct_user = cta.faculty
+                ct_profile = getattr(cta.faculty, 'teacher_profile', None)
+            elif ac.class_teacher and ac.class_teacher.user:
+                ct_user, ct_profile = ac.class_teacher.user, ac.class_teacher
+            else:
+                ct_user, ct_profile = None, None
             ct_name = (ct_user.get_full_name() or ct_user.username) if ct_user else "Not Assigned"
             ct_email = (ct_user.email or "") if ct_user else ""
             ct_payload = {
@@ -398,13 +487,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 "email": ct_email,
             } if ct_user else None
 
-            raw_enrs = list(
-                StudentAcademicEnrollment.objects.filter(
-                    academic_class=ac,
-                    status__in=[StudentAcademicEnrollment.EnrollmentStatus.ENROLLED, 'ACTIVE'],
-                )
-                .select_related('student__user')
-            )
+            raw_enrs = raw_enrs_by_class.get(ac.id, [])
             # Deduplicate by student_id cleanly
             enrs_by_student = {}
             for enr in raw_enrs:
@@ -474,16 +557,21 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
 
             stats_map = {}
             if enr_ids and chosen_sessions.exists():
-                recs = AttendanceRecord.objects.filter(
-                    session__in=chosen_sessions,
-                    enrollment_id__in=enr_ids,
-                ).values('enrollment_id', 'status')
-                for r in recs:
-                    eid = r['enrollment_id']
-                    entry = stats_map.setdefault(eid, {'present': 0, 'total': 0})
-                    entry['total'] += 1
-                    if str(r['status']).upper() in attended_statuses:
-                        entry['present'] += 1
+                for row in (
+                    AttendanceRecord.objects.filter(
+                        session__in=chosen_sessions,
+                        enrollment_id__in=enr_ids,
+                    )
+                    .values('enrollment_id')
+                    .annotate(
+                        total=Count('id'),
+                        present=Count(
+                            'id',
+                            filter=Q(status__iexact='PRESENT') | Q(status__iexact='LATE') | Q(status__iexact='EXCUSED'),
+                        ),
+                    )
+                ):
+                    stats_map[row['enrollment_id']] = {'present': row['present'], 'total': row['total']}
 
             enrs.sort(
                 key=lambda e: _roll_sort_key(
@@ -965,17 +1053,42 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
         Returns active departments, current active HOD details, and pending HOD applicants.
         """
         try:
-            departments = Department.objects.all()
+            departments_qs = Department.objects.select_related('hod').all()
             if hasattr(Department, 'is_active'):
-                departments = departments.filter(is_active=True)
+                departments_qs = departments_qs.filter(is_active=True)
+            departments = list(departments_qs)
+            dept_ids = [d.id for d in departments]
 
+            active_assigns_list = list(
+                DepartmentHODAssignment.objects.filter(
+                    is_active=True,
+                    department__is_active=True,
+                ).select_related('hod', 'department').order_by('-start_date', '-id')
+            )
+            hod_assign_by_dept = {}
+            active_hod_dept_by_uid = {}
+            active_assignments_by_uid = {}
+            for ha in active_assigns_list:
+                hod_assign_by_dept.setdefault(ha.department_id, ha)
+                active_hod_dept_by_uid.setdefault(ha.hod_id, ha.department)
+                active_assignments_by_uid.setdefault(ha.hod_id, []).append(ha)
+
+            teacher_counts = dict(
+                TeacherProfile.objects.filter(department_id__in=dept_ids, is_active=True)
+                .values('department_id')
+                .annotate(cnt=Count('id'))
+                .values_list('department_id', 'cnt')
+            )
+            student_counts = _get_department_student_counts_map(departments)
+            courses_by_dept = {did: [] for did in dept_ids}
+            for c in Course.objects.filter(department_id__in=dept_ids, is_active=True).values('id', 'department_id', 'code', 'name'):
+                courses_by_dept[c['department_id']].append({'id': c['id'], 'code': c['code'], 'name': c['name']})
+            dept_by_hod_uid = {d.hod_id: d for d in departments if d.hod_id}
+
+            from common.utils import classify_language_department
             data = []
             for d in departments:
-                # Direct lookup on DepartmentHODAssignment
-                assignment = DepartmentHODAssignment.objects.filter(
-                    department=d,
-                    is_active=True
-                ).select_related('hod').first()
+                assignment = hod_assign_by_dept.get(d.id)
 
                 hod_user = assignment.hod if assignment else getattr(d, 'hod', None)
                 if hod_user and (not getattr(hod_user, 'is_active', True) or getattr(hod_user, 'account_status', '') in ('SUSPENDED', 'REJECTED')):
@@ -995,10 +1108,9 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                         "account_status": getattr(hod_user, 'account_status', 'ACTIVE'),
                     }
 
-                faculty_count = TeacherProfile.objects.filter(department=d, is_active=True).count()
-                student_count = _get_department_student_count(d)
-                dept_courses = list(Course.objects.filter(department=d, is_active=True).values('id', 'code', 'name'))
-                from common.utils import classify_language_department
+                faculty_count = teacher_counts.get(d.id, 0)
+                student_count = student_counts.get(d.id, 0)
+                dept_courses = courses_by_dept.get(d.id, [])
                 lang_meta = classify_language_department(d)
 
                 data.append({
@@ -1024,13 +1136,6 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             pending_serializer = PendingHODApprovalSerializer(pending_hods, many=True)
 
             # Approved HOD and active Faculty candidates available for Principal department assignment
-            active_hod_dept_by_uid = {}
-            for ha in DepartmentHODAssignment.objects.filter(
-                is_active=True,
-                department__is_active=True,
-            ).select_related('department'):
-                active_hod_dept_by_uid[ha.hod_id] = ha.department
-
             candidates_qs = CustomUser.objects.filter(
                 role__in=[CustomUser.Role.HOD, CustomUser.Role.TEACHER],
                 account_status=CustomUser.AccountStatus.ACTIVE,
@@ -1071,18 +1176,12 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 .select_related('requested_department', 'teacher_profile__department')
                 .order_by('first_name', 'last_name', 'username')
             )
-            active_assignments_by_uid = {}
-            for ha in DepartmentHODAssignment.objects.filter(
-                is_active=True,
-                department__is_active=True,
-            ).select_related('department').order_by('-start_date', '-id'):
-                active_assignments_by_uid.setdefault(ha.hod_id, []).append(ha)
 
             hod_directory = []
             for hu in hod_users_qs:
                 hu_assigns = active_assignments_by_uid.get(hu.id, [])
                 primary_ha = hu_assigns[0] if hu_assigns else None
-                primary_dept = primary_ha.department if primary_ha else Department.objects.filter(hod=hu, is_active=True).first()
+                primary_dept = primary_ha.department if primary_ha else dept_by_hod_uid.get(hu.id)
                 tp = getattr(hu, 'teacher_profile', None)
                 hod_directory.append({
                     "id": str(hu.id),
@@ -1685,23 +1784,33 @@ class PrincipalRegistrationView(generics.CreateAPIView):
     """
     POST /api/v1/auth/register/principal/
     Registers candidate Principal with account_status='PENDING'.
-    Requires an invitation secret from PRINCIPAL_REGISTRATION_SECRET env var.
+    Requires PRINCIPAL_REGISTRATION_SECRET when DEBUG=False (or whenever configured).
     """
     serializer_class = PrincipalRegistrationSerializer
     permission_classes = [AllowAny]
     throttle_scope = 'registration'
 
-    def perform_create(self, serializer):
+    def create(self, request, *args, **kwargs):
+        import hmac
+        from django.conf import settings
         required_secret = os.getenv('PRINCIPAL_REGISTRATION_SECRET', '').strip()
-        if required_secret:
+        if not required_secret:
+            if not getattr(settings, 'DEBUG', False):
+                raise PermissionDenied(
+                    "Principal self-registration is disabled because PRINCIPAL_REGISTRATION_SECRET is not configured."
+                )
+        else:
             secret = (
-                self.request.data.get('invite_code') or
-                self.request.data.get('secret_code') or
-                self.request.data.get('registration_secret')
+                request.data.get('invite_code')
+                or request.data.get('secret_code')
+                or request.data.get('registration_secret')
+                or ''
             )
-            if not secret or secret.strip() != required_secret:
+            if not hmac.compare_digest(str(secret).strip(), required_secret):
                 raise PermissionDenied("A valid Principal registration secret code is required.")
+        return super().create(request, *args, **kwargs)
 
+    def perform_create(self, serializer):
         user = serializer.save()
         admin_users = CustomUser.objects.filter(
             role=CustomUser.Role.ADMIN,
@@ -2118,15 +2227,15 @@ class TeacherStudentApprovalViewSet(viewsets.ReadOnlyModelViewSet):
         if not teacher:
             return CustomUser.objects.none()
 
-        taught_classes = teacher.subject_assignments.filter(is_active=True).values_list('academic_class_id', flat=True)
+        ct_classes = AcademicClass.objects.filter(
+            models.Q(class_teacher=teacher)
+            | models.Q(class_teacher_mapping__faculty=self.request.user)
+        ).values_list('id', flat=True)
 
         return CustomUser.objects.filter(
             role=CustomUser.Role.STUDENT,
             account_status=CustomUser.AccountStatus.PENDING,
-            student_profile__department=teacher.department
-        ).filter(
-            models.Q(student_profile__enrollments__academic_class_id__in=taught_classes) |
-            models.Q(student_profile__department=teacher.department)
+            student_profile__enrollments__academic_class_id__in=ct_classes,
         ).select_related('student_profile__department').prefetch_related('student_profile__enrollments__academic_class').distinct().order_by('-created_at')
 
     @action(detail=True, methods=['post'], url_path='approve')
@@ -2179,6 +2288,29 @@ class TeacherStudentApprovalViewSet(viewsets.ReadOnlyModelViewSet):
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 
+def _blacklist_user_refresh_tokens(user):
+    """Revokes all outstanding refresh tokens for the user after password change or reset."""
+    try:
+        from rest_framework_simplejwt.token_blacklist.models import OutstandingToken, BlacklistedToken
+        outstanding_ids = list(
+            OutstandingToken.objects.filter(user=user).values_list('id', flat=True)
+        )
+        if not outstanding_ids:
+            return
+        already_blacklisted = set(
+            BlacklistedToken.objects.filter(token_id__in=outstanding_ids).values_list('token_id', flat=True)
+        )
+        to_create = [
+            BlacklistedToken(token_id=tid)
+            for tid in outstanding_ids
+            if tid not in already_blacklisted
+        ]
+        if to_create:
+            BlacklistedToken.objects.bulk_create(to_create, ignore_conflicts=True)
+    except Exception:
+        logger.warning("Failed to blacklist outstanding refresh tokens for user %s", getattr(user, 'id', None))
+
+
 class ChangePasswordView(APIView):
     permission_classes = [IsAuthenticated]
     throttle_scope = 'login'
@@ -2211,6 +2343,7 @@ class ChangePasswordView(APIView):
 
         user.set_password(new_pwd)
         user.save()
+        _blacklist_user_refresh_tokens(user)
         return Response({"message": "Password updated successfully."}, status=status.HTTP_200_OK)
 
 
@@ -2229,33 +2362,29 @@ class PasswordResetRequestOTPView(APIView):
         if not identifier:
             return Response({"error": "Please provide your registered institutional email or username."}, status=status.HTTP_400_BAD_REQUEST)
 
+        generic_response = {
+            "status": "success",
+            "message": "If an account exists for that identifier, a 6-digit verification code has been dispatched."
+        }
+
         user = CustomUser.objects.filter(
             models.Q(email__iexact=identifier) | models.Q(username__iexact=identifier)
         ).first()
 
         if not user:
-            return Response({
-                "message": "If an account exists with this email, a 6-digit verification code has been sent.",
-                "email_hint": identifier
-            }, status=status.HTTP_200_OK)
+            return Response(generic_response, status=status.HTTP_200_OK)
 
         PasswordResetOTP.objects.filter(user=user, is_used=False).update(is_used=True)
 
         otp_code = ''.join([str(secrets.randbelow(10)) for _ in range(6)])
         expires_at = timezone.now() + timedelta(minutes=15)
-        
-        PasswordResetOTP.objects.create(
+
+        otp_record = PasswordResetOTP(
             user=user,
-            otp_code=otp_code,
             expires_at=expires_at
         )
-
-        user_email = user.email or identifier
-        parts = user_email.split('@')
-        if len(parts) == 2 and len(parts[0]) > 2:
-            masked_email = f"{parts[0][0]}***{parts[0][-1]}@{parts[1]}"
-        else:
-            masked_email = user_email
+        otp_record.set_otp(otp_code)
+        otp_record.save()
 
         try:
             from django.core.mail import send_mail
@@ -2269,14 +2398,7 @@ class PasswordResetRequestOTPView(APIView):
         except Exception:
             pass
 
-        print(f"[OTP DEBUG] Generated OTP {otp_code} for user {user.username} ({user.email})")
-
-        return Response({
-            "status": "success",
-            "message": "A 6-digit verification code has been dispatched to your email.",
-            "email_hint": masked_email,
-            "dev_otp": otp_code if getattr(settings, 'DEBUG', False) else None
-        }, status=status.HTTP_200_OK)
+        return Response(generic_response, status=status.HTTP_200_OK)
 
 
 class PasswordResetVerifyOTPView(APIView):
@@ -2300,33 +2422,49 @@ class PasswordResetVerifyOTPView(APIView):
         if new_pwd != confirm_pwd:
             return Response({"error": "Passwords do not match."}, status=status.HTTP_400_BAD_REQUEST)
 
+        generic_invalid_error = {"error": "Invalid or expired verification code. Please request a new code."}
+
         user = CustomUser.objects.filter(
             models.Q(email__iexact=identifier) | models.Q(username__iexact=identifier)
         ).first()
 
         if not user:
-            return Response({"error": "Invalid verification code or email."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(generic_invalid_error, status=status.HTTP_400_BAD_REQUEST)
 
         otp_record = PasswordResetOTP.objects.filter(
             user=user,
-            otp_code=otp,
             is_used=False,
             expires_at__gte=timezone.now()
-        ).first()
+        ).order_by('-created_at').first()
 
         if not otp_record:
-            return Response({"error": "Invalid or expired verification code. Please request a new code."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(generic_invalid_error, status=status.HTTP_400_BAD_REQUEST)
+
+        if otp_record.failed_attempts >= PasswordResetOTP.MAX_FAILED_ATTEMPTS:
+            otp_record.is_used = True
+            otp_record.save(update_fields=['is_used'])
+            return Response(generic_invalid_error, status=status.HTTP_400_BAD_REQUEST)
+
+        if not otp_record.verify_otp(otp):
+            otp_record.failed_attempts += 1
+            update_fields = ['failed_attempts']
+            if otp_record.failed_attempts >= PasswordResetOTP.MAX_FAILED_ATTEMPTS:
+                otp_record.is_used = True
+                update_fields.append('is_used')
+            otp_record.save(update_fields=update_fields)
+            return Response(generic_invalid_error, status=status.HTTP_400_BAD_REQUEST)
 
         try:
             validate_password(new_pwd, user=user)
         except DjangoValidationError as e:
             return Response({"error": e.messages}, status=status.HTTP_400_BAD_REQUEST)
 
-        user.set_password(new_pwd)
-        user.save()
-
-        otp_record.is_used = True
-        otp_record.save(update_fields=['is_used'])
+        with transaction.atomic():
+            user.set_password(new_pwd)
+            user.save()
+            otp_record.is_used = True
+            otp_record.save(update_fields=['is_used'])
+            _blacklist_user_refresh_tokens(user)
 
         return Response({
             "status": "success",

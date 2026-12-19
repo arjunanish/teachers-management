@@ -186,3 +186,19 @@ class AcademicClassViewSet(viewsets.ModelViewSet):
                 serializer.save(department=dept)
                 return
         serializer.save()
+
+    def perform_update(self, serializer):
+        user = self.request.user
+        user_role = getattr(user, 'role', '')
+        if user_role == getattr(getattr(CustomUser, 'Role', None), 'HOD', 'HOD') or user_role == 'HOD':
+            from common.utils import get_hod_managed_department_ids
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False)
+            if not managed_ids:
+                dept = get_safe_hod_department(user)
+                managed_ids = {dept.id} if dept else set()
+            course = serializer.validated_data.get('course', getattr(serializer.instance, 'course', None))
+            if not managed_ids or (course and getattr(course, 'department_id', None) not in managed_ids):
+                raise PermissionDenied(
+                    "You cannot modify classes or move courses outside your assigned department."
+                )
+        serializer.save()

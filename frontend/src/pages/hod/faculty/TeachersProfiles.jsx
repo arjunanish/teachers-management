@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import { useAuth } from '../../../context/AuthContext';
-import { useHodStream } from '../../../context/HodStreamContext';
+import { useHodStream, useResolvedReadOnly } from '../../../context/HodStreamContext';
 import AddFacultyModal from '../../../components/hod/AddFacultyModal';
 
 export default function TeachersProfiles({
@@ -34,10 +34,16 @@ export default function TeachersProfiles({
   filterContext = null,
   onNavigateSection = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({
+    readOnly,
+    isPrincipalReadOnly,
+    isPrincipalView,
+    canEdit,
+  });
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { isEnglishDept, isSecondLanguageDept, classTeacherDisabled } = useHodStream();
+  const { isEnglishDept, isSecondLanguageDept, classTeacherDisabled, isPrincipalScope } = useHodStream();
+  const isEmbeddedView = Boolean(isPrincipalView || isPrincipalScope);
   const hideClassTeacherTab = Boolean(
     classTeacherDisabled ||
       isSecondLanguageDept ||
@@ -355,7 +361,7 @@ export default function TeachersProfiles({
       </div>
 
       {/* Faculty Sub-Navigation Tabs */}
-      {!isPrincipalView && (
+      {!isEmbeddedView && (
       <div className="flex items-center gap-5 sm:gap-6 border-b border-slate-200 text-xs font-bold text-slate-500 overflow-x-auto">
         <button
           type="button"

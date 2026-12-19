@@ -16,6 +16,7 @@ import {
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
 import MarksResultSheet from '../../../components/marks/MarksResultSheet';
+import { useResolvedReadOnly } from '../../../context/HodStreamContext';
 
 export default function HodStudentProfile({
   isPrincipalReadOnly = false,
@@ -23,7 +24,7 @@ export default function HodStudentProfile({
   canEdit = true,
   filterContext = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const navigate = useNavigate();
   const location = useLocation();

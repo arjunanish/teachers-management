@@ -26,6 +26,8 @@ export const AuthProvider = ({ children }) => {
     const { access, refresh, user: userData } = response.data;
 
     sessionStorage.removeItem('role_choice_confirmed');
+    sessionStorage.removeItem('hod_active_mode');
+    sessionStorage.removeItem('teacher_active_mode');
     sessionStorage.removeItem('hod_english_stream');
     sessionStorage.removeItem('principal_scoped_department_id');
     sessionStorage.removeItem('principal_hod_english_stream');
@@ -54,9 +56,14 @@ export const AuthProvider = ({ children }) => {
     sessionStorage.removeItem('refresh_token');
     sessionStorage.removeItem('user');
     sessionStorage.removeItem('role_choice_confirmed');
+    sessionStorage.removeItem('hod_active_mode');
+    sessionStorage.removeItem('teacher_active_mode');
     sessionStorage.removeItem('hod_english_stream');
     sessionStorage.removeItem('principal_scoped_department_id');
     sessionStorage.removeItem('principal_hod_english_stream');
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('refresh_token');
+    localStorage.removeItem('user');
     localStorage.removeItem('hod_active_mode');
     localStorage.removeItem('teacher_active_mode');
     setUser(null);

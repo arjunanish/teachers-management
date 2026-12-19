@@ -59,6 +59,17 @@ const CRITERIA_OPTIONS = [
   'Practical Assignments',
 ];
 
+const formatApiError = (err, fallback) => {
+  const data = err?.response?.data;
+  if (!data) return err?.message || fallback;
+  if (typeof data === 'string') return data;
+  if (typeof data.detail === 'string') return data.detail;
+  const fieldErrors = Object.entries(data)
+    .map(([field, msgs]) => `${field}: ${Array.isArray(msgs) ? msgs.join(', ') : String(msgs)}`)
+    .join(' | ');
+  return fieldErrors || fallback;
+};
+
 export default function Assignments() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -166,29 +177,31 @@ export default function Assignments() {
   }, [workspaceData, activeSubject]);
 
   const handleYearChange = (yr) => {
-    setSelectedYear(yr);
+    const nextYear = yr ?? '';
+    setSelectedYear(nextYear);
     setStatusMessage({ type: '', text: '' });
     setCurrentPage(1);
-    const matchingSems = semesters.filter((s) => String(s.year_number) === String(yr));
-    const nextSem = matchingSems[0] ? String(matchingSems[0].semester_number) : '';
+    const matchingSems = semesters.filter((s) => String(s.year_number) === String(nextYear));
+    const nextSem = matchingSems[0] ? String(matchingSems[0].semester_number ?? '') : '';
     setSelectedSemester(nextSem);
 
     const matchingSubs = subjects.filter(
-      (sub) => String(sub.year_number) === String(yr) && String(sub.semester_number) === nextSem
+      (sub) => String(sub.year_number) === String(nextYear) && String(sub.semester_number) === nextSem
     );
-    setSelectedAssignmentId(matchingSubs[0] ? String(matchingSubs[0].assignment_id) : '');
+    setSelectedAssignmentId(matchingSubs[0] ? String(matchingSubs[0].assignment_id ?? '') : '');
   };
 
   const handleSemesterChange = (sem) => {
-    setSelectedSemester(sem);
+    const nextSem = sem ?? '';
+    setSelectedSemester(nextSem);
     setStatusMessage({ type: '', text: '' });
     setCurrentPage(1);
     const matchingSubs = subjects.filter((sub) => {
       const yrOk = !selectedYear || String(sub.year_number) === String(selectedYear);
-      const semOk = !sem || String(sub.semester_number) === String(sem);
+      const semOk = !nextSem || String(sub.semester_number) === String(nextSem);
       return yrOk && semOk;
     });
-    setSelectedAssignmentId(matchingSubs[0] ? String(matchingSubs[0].assignment_id) : '');
+    setSelectedAssignmentId(matchingSubs[0] ? String(matchingSubs[0].assignment_id ?? '') : '');
   };
 
   const loadAssignmentsData = useCallback(async (assignmentId) => {
@@ -225,17 +238,19 @@ export default function Assignments() {
 
       const firstItem = Array.isArray(assignList) && assignList.length > 0 ? assignList[0] : null;
       if (firstItem) {
-        if (firstItem.assessment_type) setAssessmentType(firstItem.assessment_type);
-        if (firstItem.criteria) setCriteria(firstItem.criteria);
-        if (firstItem.max_marks !== undefined && firstItem.max_marks !== null) {
-          setMaxMarks(String(firstItem.max_marks));
-        }
-        if (firstItem.title || firstItem.topic) {
-          setAssignmentTopic(firstItem.title || firstItem.topic);
-        }
-        if (firstItem.due_date) {
-          setDueDate(String(firstItem.due_date).split('T')[0]);
-        }
+        setAssessmentType(firstItem.assessment_type || 'FORMATIVE');
+        setCriteria(firstItem.criteria || CRITERIA_OPTIONS[0]);
+        setMaxMarks(
+          firstItem.max_marks !== undefined && firstItem.max_marks !== null
+            ? String(firstItem.max_marks)
+            : ''
+        );
+        setAssignmentTopic(firstItem.title || firstItem.topic || '');
+        setDueDate(
+          firstItem.due_date
+            ? String(firstItem.due_date).split('T')[0]
+            : new Date().toISOString().split('T')[0]
+        );
 
         const submissions = Array.isArray(firstItem.submissions) ? firstItem.submissions : [];
         const nextMap = {};
@@ -255,6 +270,11 @@ export default function Assignments() {
         });
         setEntriesByStudent(nextMap);
       } else {
+        setAssessmentType('FORMATIVE');
+        setCriteria(CRITERIA_OPTIONS[0]);
+        setMaxMarks('');
+        setAssignmentTopic('');
+        setDueDate(new Date().toISOString().split('T')[0]);
         setEntriesByStudent({});
       }
     } catch (err) {
@@ -376,9 +396,17 @@ export default function Assignments() {
       setEntriesByStudent((prev) => {
         const next = { ...prev };
         validRoster.forEach((st) => {
-          if (next[st.enrollment_id]?.marksObtained !== '') {
+          const prevEntry = next[st.enrollment_id];
+          if (
+            prevEntry &&
+            prevEntry.marksObtained !== '' &&
+            prevEntry.marksObtained !== null &&
+            prevEntry.marksObtained !== undefined
+          ) {
             next[st.enrollment_id] = {
-              ...next[st.enrollment_id],
+              ...prevEntry,
+              marksObtained: String(prevEntry.marksObtained),
+              remarks: prevEntry.remarks ?? '',
               submissionStatus: statusLabel,
             };
           }
@@ -396,7 +424,7 @@ export default function Assignments() {
     } catch (err) {
       setStatusMessage({
         type: 'error',
-        text: err?.response?.data?.detail || err?.message || 'Unable to save assignment marks.',
+        text: formatApiError(err, 'Unable to save assignment marks.'),
       });
     } finally {
       setSavingMode(null);
@@ -534,7 +562,7 @@ export default function Assignments() {
 
         <div className="grid grid-cols-3 gap-2 lg:w-[460px] shrink-0">
           <select
-            value={selectedYear}
+            value={selectedYear ?? ''}
             onChange={(e) => handleYearChange(e.target.value)}
             aria-label="Select Year"
             className="px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -548,7 +576,7 @@ export default function Assignments() {
           </select>
 
           <select
-            value={selectedSemester}
+            value={selectedSemester ?? ''}
             disabled={!selectedYear}
             onChange={(e) => handleSemesterChange(e.target.value)}
             aria-label="Select Semester"
@@ -563,7 +591,7 @@ export default function Assignments() {
           </select>
 
           <select
-            value={selectedAssignmentId}
+            value={selectedAssignmentId ?? ''}
             disabled={!selectedSemester}
             onChange={(e) => setSelectedAssignmentId(e.target.value)}
             aria-label="Select Subject"
@@ -625,7 +653,7 @@ export default function Assignments() {
             <Search className="w-3 h-3 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={searchQuery}
+              value={searchQuery ?? ''}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search students..."
               className="w-full pl-7 pr-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white text-[11px] font-medium text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -723,7 +751,7 @@ export default function Assignments() {
 
           <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center">
             <select
-              value={assessmentType}
+              value={assessmentType ?? 'FORMATIVE'}
               onChange={(e) => setAssessmentType(e.target.value)}
               aria-label="Assessment Type"
               className="col-span-2 sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -736,7 +764,7 @@ export default function Assignments() {
             </select>
 
             <select
-              value={criteria}
+              value={criteria ?? CRITERIA_OPTIONS[0]}
               onChange={(e) => setCriteria(e.target.value)}
               aria-label="Criteria"
               className="col-span-2 sm:col-span-4 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -751,7 +779,7 @@ export default function Assignments() {
             <input
               type="number"
               min={1}
-              value={maxMarks}
+              value={maxMarks ?? ''}
               onChange={(e) => setMaxMarks(e.target.value)}
               placeholder="Max Marks"
               aria-label="Max Marks"
@@ -760,7 +788,7 @@ export default function Assignments() {
 
             <input
               type="text"
-              value={assignmentTopic}
+              value={assignmentTopic ?? ''}
               onChange={(e) => setAssignmentTopic(e.target.value)}
               placeholder="Topic / title..."
               className="col-span-1 sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -768,7 +796,7 @@ export default function Assignments() {
 
             <input
               type="date"
-              value={dueDate}
+              value={dueDate ?? ''}
               onChange={(e) => setDueDate(e.target.value)}
               aria-label="Due Date"
               className="col-span-2 sm:col-span-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -839,7 +867,7 @@ export default function Assignments() {
                               type="number"
                               min={0}
                               step="any"
-                              value={entry.marksObtained}
+                              value={entry.marksObtained ?? ''}
                               onChange={(e) => handleMarkChange(st.enrollment_id, e.target.value)}
                               placeholder="—"
                               className="w-14 px-1.5 py-0.5 rounded border border-slate-200 bg-white text-center text-[11px] font-bold text-slate-800 focus:outline-none focus:border-[#085447]"
@@ -887,7 +915,7 @@ export default function Assignments() {
                   of <strong className="text-slate-800">{filteredRoster.length}</strong> students
                 </span>
                 <select
-                  value={pageSize}
+                  value={pageSize ?? 10}
                   onChange={(e) => {
                     setPageSize(Number(e.target.value));
                     setCurrentPage(1);

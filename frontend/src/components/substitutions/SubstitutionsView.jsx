@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { subjectTeacherService } from '../../api/subjectTeacher';
 import { hodService } from '../../api/hodService';
+import { useResolvedReadOnly } from '../../context/HodStreamContext';
 
 const ROLE_CONFIG = {
   SUBJECT_TEACHER: {
@@ -88,7 +89,7 @@ export default function SubstitutionsView({
   forcedYearSemester = '',
   filterContext = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const navigate = useNavigate();
   const normalizedRole = ROLE_CONFIG[role] ? role : 'SUBJECT_TEACHER';
   const cfg = useMemo(

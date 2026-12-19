@@ -166,26 +166,26 @@ export const subjectTeacherService = {
 
   // My Classes Hub: Course Notes & Materials
   getCourseNotesOptions: async (params = {}) => {
-    const res = await apiClient.get('/academics/course-notes/options/', { params });
+    const res = await apiClient.get('/faculty/notes/options/', { params });
     return res.data;
   },
 
   getCourseNotes: async (assignmentId) => {
-    const res = await apiClient.get('/academics/course-notes/', {
+    const res = await apiClient.get('/faculty/notes/', {
       params: { assignment_id: assignmentId, scope: 'subject_teacher' },
     });
     return normalizeList(res.data);
   },
 
   uploadCourseNote: async (formData) => {
-    const res = await apiClient.post('/academics/course-notes/', formData, {
+    const res = await apiClient.post('/faculty/notes/', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
     return res.data;
   },
 
   deleteCourseNote: async (noteId) => {
-    const res = await apiClient.delete(`/academics/course-notes/${noteId}/`);
+    const res = await apiClient.delete(`/faculty/notes/${noteId}/`);
     return res.data;
   },
 

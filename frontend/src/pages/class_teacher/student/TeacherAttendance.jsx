@@ -78,6 +78,7 @@ export default function TeacherAttendance() {
   const [lectureDate, setLectureDate] = useState(getTodayISO());
   const [lecturePeriod, setLecturePeriod] = useState(1);
   const lecturePeriodOverrideRef = useRef(null);
+  const lectureSemManualRef = useRef(false);
   const [lecturePeriodMeta, setLecturePeriodMeta] = useState({
     autoDetectedPeriod: null,
     periodSource: null,
@@ -145,16 +146,59 @@ export default function TeacherAttendance() {
   }, [enabledSemesters, activeCurrentSemester, lectureSemesters]);
 
   const filteredLectureAssignments = useMemo(() => {
-    const list = selectedLectureSemester
+    const semFiltered = selectedLectureSemester
       ? myAssignments.filter((a) => Number(a.semester_number) === Number(selectedLectureSemester))
       : myAssignments;
-    return [...list].sort((a, b) => {
+    const seenIds = new Set();
+    const deduped = [];
+    semFiltered.forEach((a) => {
+      const idKey = String(a?.id ?? a?.assignment_id ?? '');
+      if (!idKey || seenIds.has(idKey)) return;
+      seenIds.add(idKey);
+      deduped.push(a);
+    });
+    return deduped.sort((a, b) => {
       const ownA = a.is_own_assignment !== false ? 0 : 1;
       const ownB = b.is_own_assignment !== false ? 0 : 1;
       if (ownA !== ownB) return ownA - ownB;
-      return String(a.subject_name || '').localeCompare(String(b.subject_name || ''));
+      const subCmp = String(a.subject_name || '').localeCompare(String(b.subject_name || ''));
+      if (subCmp !== 0) return subCmp;
+      const priA = a.is_primary !== false ? 0 : 1;
+      const priB = b.is_primary !== false ? 0 : 1;
+      if (priA !== priB) return priA - priB;
+      return String(a.assigned_teacher_name || a.teacher_name || '').localeCompare(
+        String(b.assigned_teacher_name || b.teacher_name || '')
+      );
     });
   }, [myAssignments, selectedLectureSemester]);
+
+  const groupedLectureAssignments = useMemo(() => {
+    const bySubject = new Map();
+    filteredLectureAssignments.forEach((a) => {
+      const subKey = `${a.subject_id || a.subject_code || a.id}::${a.semester_number || ''}`;
+      if (!bySubject.has(subKey)) bySubject.set(subKey, []);
+      bySubject.get(subKey).push(a);
+    });
+    const entries = [];
+    bySubject.forEach((items, subKey) => {
+      const first = items[0];
+      const isGrouped = items.length > 1 || Boolean(first?.is_co_taught);
+      if (!isGrouped) {
+        entries.push({ type: 'single', key: String(first.id ?? first.assignment_id), item: first });
+      } else {
+        const code = first.subject_code || first.subject?.code || '';
+        const name = first.subject_name || first.subject?.name || '';
+        const cls = first.class_name || first.academic_class_name || 'Class Cohort';
+        entries.push({
+          type: 'group',
+          key: `cotaught-${subKey}`,
+          label: `${code} - ${name} • ${cls} (Co-Taught · ${items.length} Faculty)`,
+          items,
+        });
+      }
+    });
+    return entries;
+  }, [filteredLectureAssignments]);
 
   const selectedLectureAssignment = useMemo(
     () =>
@@ -170,8 +214,10 @@ export default function TeacherAttendance() {
   const canEditLecture = useMemo(() => {
     if (!selectedLectureAssignment) return false;
     if (selectedLectureAssignment.is_own_assignment === false) return false;
+    if (selectedLectureAssignment.can_take_attendance === false) return false;
     if (selectedLectureAssignment.is_active_semester === false) return false;
     if (selectedLectureAssignment.is_attendance_enabled === false) return false;
+    if (lectureRosterMeta?.isClassTeacherReadonly) return false;
     if (!isLectureToday) return false;
     if (lectureRosterMeta && lectureRosterMeta.canEdit === false) return false;
     return true;
@@ -287,9 +333,10 @@ export default function TeacherAttendance() {
   // -------------------------------------------------------------
   // DATA FETCHING: SUBJECT LECTURE ASSIGNMENTS & ROSTER
   // -------------------------------------------------------------
-  const fetchLectureAssignments = useCallback(async () => {
+  const fetchLectureAssignments = useCallback(async (semOverride = null) => {
     try {
-      const data = await teacherService.getClassSubjectOptions();
+      const reqParams = semOverride ? { semester: semOverride } : {};
+      const data = await teacherService.getClassSubjectOptions(reqParams);
       const validAssignments = Array.isArray(data?.subjects)
         ? data.subjects
         : Array.isArray(data)
@@ -297,25 +344,32 @@ export default function TeacherAttendance() {
         : [];
       const sems = Array.isArray(data?.semesters) ? data.semesters : [];
       setMyAssignments(validAssignments);
-      setLectureSemesters(sems);
+      if (sems.length > 0 || !semOverride) {
+        setLectureSemesters(sems);
+      }
 
-      const defaultSemObj =
-        sems.find((s) => s.is_active_semester) ||
-        sems[sems.length - 1] ||
-        null;
-      if (!selectedLectureSemester) {
-        if (selectedSemester) {
-          setSelectedLectureSemester(String(selectedSemester));
-        } else if (defaultSemObj) {
-          setSelectedLectureSemester(String(defaultSemObj.semester_number));
-        } else if (validAssignments.length > 0 && validAssignments[0].semester_number) {
-          setSelectedLectureSemester(String(validAssignments[0].semester_number));
+      if (!semOverride && !lectureSemManualRef.current) {
+        const latestActiveSem = [...sems].reverse().find((s) => s.is_active_semester);
+        const fallbackSem =
+          data?.selected_semester ??
+          data?.active_semester ??
+          latestActiveSem?.semester_number ??
+          sems[sems.length - 1]?.semester_number ??
+          validAssignments[0]?.semester_number ??
+          null;
+        const resolvedDefault = selectedSemester || (fallbackSem ? String(fallbackSem) : '');
+        if (resolvedDefault) {
+          setSelectedLectureSemester(resolvedDefault);
         }
       }
     } catch (err) {
       console.error('Failed to load assignments:', err);
+      setMyAssignments([]);
+      if (!semOverride) {
+        setLectureSemesters([]);
+      }
     }
-  }, [selectedLectureSemester, selectedSemester]);
+  }, [selectedSemester]);
 
   const fetchLectureRoster = useCallback(async (assignmentId, targetDateStr, targetPeriod = null) => {
     if (!assignmentId) {
@@ -418,10 +472,11 @@ export default function TeacherAttendance() {
   }, [fetchLectureAssignments]);
 
   useEffect(() => {
-    if (!selectedLectureSemester && selectedSemester) {
+    if (!lectureSemManualRef.current && selectedSemester && String(selectedSemester) !== String(selectedLectureSemester)) {
       setSelectedLectureSemester(String(selectedSemester));
+      fetchLectureAssignments(selectedSemester);
     }
-  }, [selectedSemester, selectedLectureSemester]);
+  }, [selectedSemester, selectedLectureSemester, fetchLectureAssignments]);
 
   useEffect(() => {
     if (filteredLectureAssignments.length === 0) {
@@ -448,6 +503,7 @@ export default function TeacherAttendance() {
   }, [selectedAssignmentId, lectureDate, fetchLectureRoster]);
 
   const handleSemesterChange = (newSem) => {
+    lectureSemManualRef.current = false;
     setSelectedSemester(newSem);
     setSelectedLectureSemester(newSem);
     lecturePeriodOverrideRef.current = null;
@@ -456,12 +512,15 @@ export default function TeacherAttendance() {
       setViewMode('register');
     }
     fetchDailyAttendance(selectedDate, newSem);
+    fetchLectureAssignments(newSem);
   };
 
   const handleLectureSemesterChange = (newSem) => {
+    lectureSemManualRef.current = true;
     lecturePeriodOverrideRef.current = null;
     setSelectedLectureSemester(newSem);
     setLectureSearch('');
+    fetchLectureAssignments(newSem);
   };
 
   // Helpers
@@ -2088,7 +2147,7 @@ export default function TeacherAttendance() {
                     <span className="text-[11px] font-bold text-teal-800">Semester:</span>
                   </div>
                   <select
-                    value={selectedLectureSemester}
+                    value={selectedLectureSemester ?? ''}
                     onChange={(e) => handleLectureSemesterChange(e.target.value)}
                     aria-label="Subject Lecture Semester"
                     className="bg-transparent text-xs font-extrabold text-teal-950 outline-none cursor-pointer"
@@ -2109,16 +2168,39 @@ export default function TeacherAttendance() {
               <div className="sm:col-span-2 space-y-1">
                 <label className="text-xs font-bold text-slate-700">Subject &amp; Assigned Faculty</label>
                 <select
-                  value={selectedAssignmentId}
+                  value={selectedAssignmentId ?? ''}
                   onChange={(e) => setSelectedAssignmentId(e.target.value)}
                   className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
                 >
-                  {filteredLectureAssignments.length === 0 ? (
+                  {groupedLectureAssignments.length === 0 ? (
                     <option value="">
                       No subject assignments found{selectedLectureSemester ? ` for Semester ${selectedLectureSemester}` : ''}
                     </option>
                   ) : (
-                    filteredLectureAssignments.map((a) => {
+                    groupedLectureAssignments.map((entry) => {
+                      if (entry.type === 'group') {
+                        return (
+                          <optgroup key={entry.key} label={entry.label}>
+                            {entry.items.map((a) => {
+                              const aId = a.id ?? a.assignment_id;
+                              const isOwn = a.is_own_assignment !== false;
+                              const facName = a.assigned_teacher_name || a.teacher_name || 'Assigned';
+                              const rolePrefix = a.co_teacher_role || 'Faculty';
+                              const facLabel = isOwn
+                                ? `Your Subject · Co-Taught (${facName})`
+                                : `${rolePrefix}: ${facName} · View Only`;
+                              const semTag = a.is_active_semester === false ? ' · Inactive Sem' : '';
+                              return (
+                                <option key={aId} value={aId}>
+                                  {a.subject_code || a.subject?.code} - {a.subject_name || a.subject?.name} ({facLabel}
+                                  {semTag})
+                                </option>
+                              );
+                            })}
+                          </optgroup>
+                        );
+                      }
+                      const a = entry.item;
                       const aId = a.id ?? a.assignment_id;
                       const isOwn = a.is_own_assignment !== false;
                       const facLabel = isOwn
@@ -2143,7 +2225,7 @@ export default function TeacherAttendance() {
                 <input
                   type="date"
                   max={todayISO}
-                  value={lectureDate}
+                  value={lectureDate ?? todayISO}
                   onChange={(e) => handleLectureDateChange(e.target.value)}
                   className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
                 />
@@ -2171,7 +2253,7 @@ export default function TeacherAttendance() {
                     )}
                 </div>
                 <select
-                  value={lecturePeriod}
+                  value={lecturePeriod ?? 1}
                   onChange={(e) => handleManualLecturePeriodChange(e.target.value)}
                   aria-label="Lecture Period Slot"
                   className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition cursor-pointer"
@@ -2214,7 +2296,7 @@ export default function TeacherAttendance() {
                     ? 'e.g. Module 3: Cyber Security Vulnerability Analysis & Buffer Overflows'
                     : 'View-Only mode: topic entry disabled'
                 }
-                value={lectureRemarks}
+                value={lectureRemarks ?? ''}
                 onChange={(e) => setLectureRemarks(e.target.value)}
                 className="w-full px-3 py-2.5 sm:py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:bg-white transition disabled:opacity-60 disabled:cursor-not-allowed"
               />

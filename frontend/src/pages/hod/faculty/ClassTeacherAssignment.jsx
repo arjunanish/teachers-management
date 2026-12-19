@@ -16,7 +16,7 @@ import {
 import { hodService } from '../../../api/hodService';
 import { teacherService } from '../../../api/teacherService';
 import { useAuth } from '../../../context/AuthContext';
-import { useHodStream } from '../../../context/HodStreamContext';
+import { useHodStream, useResolvedReadOnly } from '../../../context/HodStreamContext';
 
 export default function ClassTeacherAssignment({
   isPrincipalView = false,
@@ -27,10 +27,16 @@ export default function ClassTeacherAssignment({
   selectedAcademicYearName = '',
   onNavigateSection = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({
+    readOnly,
+    isPrincipalReadOnly,
+    isPrincipalView,
+    canEdit,
+  });
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { isEnglishDept, activeCourse, activeStream } = useHodStream();
+  const { isEnglishDept, activeCourse, activeStream, isPrincipalScope } = useHodStream();
+  const isEmbeddedView = Boolean(isPrincipalView || isPrincipalScope);
   const [loading, setLoading] = useState(true);
 
   const [facultyList, setFacultyList] = useState([]);
@@ -120,10 +126,10 @@ export default function ClassTeacherAssignment({
   ]);
 
   useEffect(() => {
-    if (isPrincipalView) {
+    if (isEmbeddedView) {
       setSelectedYear(selectedAcademicYearName || 'ALL');
     }
-  }, [isPrincipalView, selectedAcademicYearName]);
+  }, [isEmbeddedView, selectedAcademicYearName]);
 
   useEffect(() => {
     loadData();
@@ -327,7 +333,7 @@ export default function ClassTeacherAssignment({
         </p>
       </div>
 
-      {!isPrincipalView && (
+      {!isEmbeddedView && (
       <div className="flex items-center gap-6 border-b border-slate-200 text-xs font-bold text-slate-500 overflow-x-auto">
         <button
           type="button"

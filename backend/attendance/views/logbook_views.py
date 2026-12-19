@@ -1,5 +1,7 @@
 from datetime import date, timedelta
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import Count, IntegerField, OuterRef, Q, Subquery, Value
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework import serializers, status, viewsets
 from rest_framework.exceptions import PermissionDenied
@@ -16,8 +18,21 @@ from faculty.models import (
     TeacherProfile,
 )
 from students.models import StudentAcademicEnrollment, StudentSubjectEnrollment
-from ..models import AttendanceSession, DigitalLogBookEntry
+from ..models import AttendanceRecord, AttendanceSession, DigitalLogBookEntry
 from ..services import sync_digital_logbook_entry
+
+
+def _logbook_session_status_subquery(status_val=None):
+    qs = AttendanceRecord.objects.filter(session_id=OuterRef("attendance_session_id"))
+    if status_val:
+        qs = qs.filter(status=status_val)
+    return Coalesce(
+        Subquery(
+            qs.values("session_id").annotate(cnt=Count("id")).values("cnt")[:1],
+            output_field=IntegerField(),
+        ),
+        Value(0),
+    )
 
 
 class DigitalLogBookEntrySerializer(serializers.ModelSerializer):
@@ -179,17 +194,35 @@ class DigitalLogBookEntrySerializer(serializers.ModelSerializer):
 
     def _session_counts(self, obj):
         if not hasattr(obj, "_cached_counts"):
-            sess = getattr(obj, "attendance_session", None)
-            if sess:
-                recs = list(sess.records.all())
+            if (
+                hasattr(obj, "_total_students")
+                and hasattr(obj, "_present_count")
+                and hasattr(obj, "_late_count")
+                and hasattr(obj, "_absent_count")
+            ):
                 obj._cached_counts = (
-                    len(recs),
-                    sum(1 for r in recs if r.status == "PRESENT"),
-                    sum(1 for r in recs if r.status == "LATE"),
-                    sum(1 for r in recs if r.status == "ABSENT"),
+                    int(obj._total_students or 0),
+                    int(obj._present_count or 0),
+                    int(obj._late_count or 0),
+                    int(obj._absent_count or 0),
                 )
             else:
-                obj._cached_counts = (0, 0, 0, 0)
+                sess_id = getattr(obj, "attendance_session_id", None)
+                if sess_id:
+                    agg = AttendanceRecord.objects.filter(session_id=sess_id).aggregate(
+                        total=Count("id"),
+                        present=Count("id", filter=Q(status="PRESENT")),
+                        late=Count("id", filter=Q(status="LATE")),
+                        absent=Count("id", filter=Q(status="ABSENT")),
+                    )
+                    obj._cached_counts = (
+                        agg.get("total") or 0,
+                        agg.get("present") or 0,
+                        agg.get("late") or 0,
+                        agg.get("absent") or 0,
+                    )
+                else:
+                    obj._cached_counts = (0, 0, 0, 0)
         return obj._cached_counts
 
     def get_total_students(self, obj):
@@ -228,12 +261,20 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
             "faculty__user",
             "absent_faculty__user",
         )
-        .prefetch_related("attendance_session__records")
+        .annotate(
+            _total_students=_logbook_session_status_subquery(),
+            _present_count=_logbook_session_status_subquery("PRESENT"),
+            _late_count=_logbook_session_status_subquery("LATE"),
+            _absent_count=_logbook_session_status_subquery("ABSENT"),
+        )
         .all()
     )
 
-    def _sync_missing_entries(self):
-        missing_sessions = (
+    def _sync_missing_entries(self, user=None):
+        # Never execute DB write backfill during read-only role GET requests
+        if getattr(user, "role", None) in (CustomUser.Role.STUDENT, CustomUser.Role.PRINCIPAL):
+            return
+        missing_sessions = list(
             AttendanceSession.objects.filter(
                 session_type=AttendanceSession.SessionType.SUBJECT_LECTURE,
                 log_entry__isnull=True,
@@ -249,8 +290,11 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
                 "substitute_teacher",
             )[:100]
         )
-        for sess in missing_sessions:
-            sync_digital_logbook_entry(sess)
+        if not missing_sessions:
+            return
+        with transaction.atomic():
+            for sess in missing_sessions:
+                sync_digital_logbook_entry(sess)
 
     def _resolve_scope(self, request):
         user = request.user
@@ -308,18 +352,32 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
         return sorted(ids)
 
     def _filter_by_admin_enabled_semesters(self, qs, role_key):
-        allowed_pairs = set()
-        class_cache = {}
-        for cid, sem in qs.values_list("academic_class_id", "semester_number").distinct():
-            if not cid or not sem:
-                continue
-            if cid not in class_cache:
-                class_cache[cid] = AcademicClass.objects.filter(id=cid, is_active=True, academic_year__is_archived=False).select_related("academic_year").first()
-            ac = class_cache[cid]
-            if not ac:
-                continue
-            if int(sem) in get_admin_enabled_semesters_for_class(ac, role_key=role_key):
-                allowed_pairs.add((cid, int(sem)))
+        distinct_pairs = [
+            (cid, int(sem))
+            for cid, sem in qs.values_list("academic_class_id", "semester_number").distinct()
+            if cid and sem
+        ]
+        if not distinct_pairs:
+            return qs.none()
+
+        distinct_cids = {cid for cid, _ in distinct_pairs}
+        class_cache = {
+            ac.id: ac
+            for ac in AcademicClass.objects.filter(
+                id__in=distinct_cids,
+                is_active=True,
+                academic_year__is_archived=False,
+            ).select_related("academic_year")
+        }
+        enabled_by_cid = {
+            cid: set(get_admin_enabled_semesters_for_class(ac, role_key=role_key))
+            for cid, ac in class_cache.items()
+        }
+        allowed_pairs = {
+            (cid, sem)
+            for cid, sem in distinct_pairs
+            if sem in enabled_by_cid.get(cid, ())
+        }
         if not allowed_pairs:
             return qs.none()
         pair_q = Q()
@@ -620,8 +678,9 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
         }
 
     def list(self, request, *args, **kwargs):
-        self._sync_missing_entries()
         scope = self._resolve_scope(request)
+        if scope != "STUDENT":
+            self._sync_missing_entries(user=request.user)
         qs = self.get_queryset()
 
         today = timezone.localdate()

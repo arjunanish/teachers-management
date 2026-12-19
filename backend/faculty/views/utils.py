@@ -2,18 +2,16 @@ from collections import defaultdict
 from django.db.models import Q
 from django.utils import timezone
 from academics.models import Department, DepartmentHODAssignment, AcademicClass
+from accounts.models import CustomUser
 from ..models import TeacherProfile, ClassTeacherAssignment
 
 
 def resolve_safe_hod_department(user):
-    """Safely resolves the active Department for an HOD user or scoped Principal."""
+    """Safely resolves the active Department strictly for an authenticated HOD user."""
     if not user or not getattr(user, 'is_authenticated', False):
         return None
-
-    from common.utils import resolve_principal_scoped_department
-    scoped = resolve_principal_scoped_department(user)
-    if scoped:
-        return scoped
+    if getattr(user, 'role', None) != CustomUser.Role.HOD:
+        return None
 
     assignment = (
         DepartmentHODAssignment.objects.filter(hod=user, is_active=True)

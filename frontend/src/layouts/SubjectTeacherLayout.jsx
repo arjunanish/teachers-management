@@ -78,6 +78,14 @@ export default function SubjectTeacherLayout({ children }) {
 
   const isHodUser = user?.role === 'HOD' || profile?.role === 'HOD';
 
+  useEffect(() => {
+    if (isHodUser && location.pathname.startsWith('/subject-teacher')) {
+      sessionStorage.setItem('hod_active_mode', 'FACULTY');
+    } else if (user?.role === 'TEACHER' && location.pathname.startsWith('/subject-teacher')) {
+      sessionStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
+    }
+  }, [isHodUser, user?.role, location.pathname]);
+
   const fullName =
     profile?.full_name ||
     `${profile?.first_name || ''} ${profile?.last_name || ''}`.trim() ||
@@ -96,18 +104,20 @@ export default function SubjectTeacherLayout({ children }) {
 
   const handleSwitchToClassTeacher = () => {
     sessionStorage.setItem('role_choice_confirmed', 'true');
-    localStorage.setItem('teacher_active_mode', 'CLASS_TEACHER');
+    sessionStorage.setItem('teacher_active_mode', 'CLASS_TEACHER');
     navigate('/teacher/dashboard');
   };
 
   const handleSwitchToHod = () => {
     sessionStorage.setItem('role_choice_confirmed', 'true');
-    localStorage.setItem('hod_active_mode', 'HOD');
+    sessionStorage.setItem('hod_active_mode', 'HOD');
     navigate('/hod/dashboard');
   };
 
   const handleLogout = () => {
     sessionStorage.removeItem('role_choice_confirmed');
+    sessionStorage.removeItem('teacher_active_mode');
+    sessionStorage.removeItem('hod_active_mode');
     localStorage.removeItem('teacher_active_mode');
     localStorage.removeItem('hod_active_mode');
     if (logout) logout();

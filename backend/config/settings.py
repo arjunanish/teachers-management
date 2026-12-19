@@ -30,18 +30,23 @@ if not SECRET_KEY:
 
 base_allowed_hosts = [
     host.strip()
-    for host in os.getenv('ALLOWED_HOSTS', '127.0.0.1,localhost').split(',')
+    for host in os.getenv('ALLOWED_HOSTS', '127.0.0.1,localhost' if DEBUG else '').split(',')
     if host.strip()
 ]
-# Subdomain wildcards (.domain) match the apex domain and all subdomains (e.g. *.devtunnels.ms, *.trycloudflare.com, *.onrender.com)
-tunnel_and_cloud_hosts = [
-    '.devtunnels.ms',
-    '.trycloudflare.com',
-    '.onrender.com',
-    '127.0.0.1',
-    'localhost',
-]
-ALLOWED_HOSTS = list(dict.fromkeys(base_allowed_hosts + tunnel_and_cloud_hosts))
+if DEBUG:
+    # Local dev & tunnel hosts are permitted ONLY when DEBUG=True or explicitly set in ALLOWED_HOSTS
+    dev_hosts = [
+        '.devtunnels.ms',
+        '.trycloudflare.com',
+        '.onrender.com',
+        '127.0.0.1',
+        'localhost',
+    ]
+    ALLOWED_HOSTS = list(dict.fromkeys(base_allowed_hosts + dev_hosts))
+else:
+    if not base_allowed_hosts:
+        raise ValueError("CRITICAL SECURITY RISK: ALLOWED_HOSTS environment variable must be set when DEBUG=False")
+    ALLOWED_HOSTS = list(dict.fromkeys(base_allowed_hosts))
 
 # Custom Authentication User Model
 AUTH_USER_MODEL = 'accounts.CustomUser'
@@ -113,15 +118,30 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # DATABASE (PostgreSQL)
 # ==============================================================================
 
+db_name = os.getenv('DB_NAME', 'college_db' if DEBUG else '').strip()
+db_user = os.getenv('DB_USER', 'postgres' if DEBUG else '').strip()
+db_password = os.getenv('DB_PASSWORD', '' if DEBUG else None)
+db_host = os.getenv('DB_HOST', 'localhost' if DEBUG else '').strip()
+db_port = os.getenv('DB_PORT', '5432').strip()
+db_sslmode = os.getenv('DB_SSLMODE', '').strip()
+
+if not DEBUG and (not db_name or not db_user or not db_password or not db_host):
+    raise ValueError(
+        "CRITICAL SECURITY RISK: DB_NAME, DB_USER, DB_PASSWORD, and DB_HOST must be set in environment when DEBUG=False"
+    )
+
+db_options = {'sslmode': db_sslmode} if db_sslmode else {}
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('DB_NAME', 'college_db'),
-        'USER': os.getenv('DB_USER', 'postgres'),
-        'PASSWORD': os.getenv('DB_PASSWORD', ''),
-        'HOST': os.getenv('DB_HOST', 'localhost'),
-        'PORT': os.getenv('DB_PORT', '5432'),
+        'NAME': db_name,
+        'USER': db_user,
+        'PASSWORD': db_password or '',
+        'HOST': db_host,
+        'PORT': db_port,
         'CONN_MAX_AGE': 600,  # 10-minute persistent connection pooling
+        **({'OPTIONS': db_options} if db_options else {}),
     }
 }
 
@@ -170,31 +190,38 @@ SIMPLE_JWT = {
 
 raw_cors = os.getenv(
     'CORS_ALLOWED_ORIGINS',
-    'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000'
+    'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000' if DEBUG else ''
 )
 CORS_ALLOWED_ORIGINS = [origin.strip() for origin in raw_cors.split(',') if origin.strip()]
 
-# Wildcard origin regexes for VS Code Port Forwarding, Cloudflare Tunnels, and Render
-CORS_ALLOWED_ORIGIN_REGEXES = [
+# Explicit regex origins via env var; tunnel/hosting wildcards are only enabled in DEBUG mode
+env_cors_regexes = [
+    regex.strip()
+    for regex in os.getenv('CORS_ALLOWED_ORIGIN_REGEXES', '').split(',')
+    if regex.strip()
+]
+dev_cors_regexes = [
     r"^https://.*\.devtunnels\.ms$",
     r"^https://.*\.trycloudflare\.com$",
     r"^https://.*\.onrender\.com$",
-]
+] if DEBUG else []
+CORS_ALLOWED_ORIGIN_REGEXES = list(dict.fromkeys(env_cors_regexes + dev_cors_regexes))
 
 raw_csrf = os.getenv('CSRF_TRUSTED_ORIGINS', '')
 env_csrf = [origin.strip() for origin in raw_csrf.split(',') if origin.strip()]
+dev_csrf_origins = [
+    'https://*.devtunnels.ms',
+    'https://*.trycloudflare.com',
+    'https://*.onrender.com',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+] if DEBUG else []
 CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(
     env_csrf + [
         origin for origin in CORS_ALLOWED_ORIGINS if origin.startswith(('http://', 'https://'))
-    ] + [
-        'https://*.devtunnels.ms',
-        'https://*.trycloudflare.com',
-        'https://*.onrender.com',
-        'http://localhost:5173',
-        'http://127.0.0.1:5173',
-        'http://localhost:3000',
-        'http://127.0.0.1:3000',
-    ]
+    ] + dev_csrf_origins
 ))
 
 CORS_ALLOW_CREDENTIALS = True
@@ -253,8 +280,9 @@ MEDIA_ROOT = BASE_DIR / 'media'
 # SECURITY TRANSPORT & COOKIE HEADERS
 # ==============================================================================
 
-# Unconditionally trust reverse proxy SSL headers (Render, Cloudflare, DevTunnels)
-SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+# Trust reverse proxy SSL headers in production or when explicitly enabled
+if not DEBUG or os.getenv('USE_PROXY_SSL_HEADER', '').strip().lower() in ('true', '1', 'yes'):
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 # Default to secure in production (when not DEBUG), while allowing explicit override via env vars
 SECURE_SSL_REDIRECT = os.getenv('SECURE_SSL_REDIRECT', str(not DEBUG)).strip().lower() in ('true', '1', 'yes')

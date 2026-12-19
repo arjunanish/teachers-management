@@ -19,9 +19,13 @@ from rest_framework import permissions
 from accounts.models import CustomUser
 from academics.models import AcademicClass, CourseBasket, CourseBasketItem
 from .utils import get_grading_mark_model
-from common.utils import get_active_hod_department
+from common.utils import (
+    get_active_hod_department,
+    get_hod_managed_department_ids,
+    get_assignment_target_students_queryset,
+)
 from common.permissions import IsHODUserRole
-from faculty.models import TeacherAssignment
+from faculty.models import ClassTeacherAssignment, TeacherAssignment
 
 from ..models import (
     ParentStudentLink,
@@ -36,6 +40,7 @@ from ..serializers import (
     StudentAcademicEnrollmentSerializer,
     ClassRosterSerializer,
     StudentSubjectEnrollmentSerializer,
+    annotate_student_master_queryset,
 )
 
 logger = logging.getLogger(__name__)
@@ -66,7 +71,7 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
                     enrollments__academic_class_id=class_id,
                     enrollments__status='ENROLLED'
                 )
-            return qs.distinct().order_by('id')
+            return annotate_student_master_queryset(qs).distinct().order_by('id')
 
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
             from common.utils import resolve_principal_scoped_department
@@ -80,7 +85,7 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
                     enrollments__academic_class_id=class_id,
                     enrollments__status='ENROLLED'
                 )
-            return qs.distinct().order_by('id')
+            return annotate_student_master_queryset(qs).distinct().order_by('id')
 
         if user.role == CustomUser.Role.TEACHER:
             teacher_profile = getattr(user, 'teacher_profile', None)
@@ -112,10 +117,12 @@ class StudentMasterViewSet(viewsets.ModelViewSet):
 
             if class_id:
                 qs = qs.filter(enrollments__academic_class_id=class_id)
-            return qs
+            return annotate_student_master_queryset(qs)
 
         if user.role == CustomUser.Role.STUDENT:
-            return StudentMaster.objects.filter(user=user).select_related('user', 'department').order_by('id')
+            return annotate_student_master_queryset(
+                StudentMaster.objects.filter(user=user).select_related('user', 'department')
+            ).order_by('id')
 
         return StudentMaster.objects.none()
 
@@ -330,10 +337,14 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'], url_path='withdraw-student')
     def withdraw_student(self, request):
         user = request.user
-        if user.role == CustomUser.Role.PRINCIPAL:
+        role = getattr(user, 'role', None)
+        if role == CustomUser.Role.PRINCIPAL:
             raise PermissionDenied("Principals have view-only access and cannot withdraw students.")
+        if role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN] and not getattr(user, 'is_superuser', False):
+            raise PermissionDenied("You do not have permission to withdraw students.")
+
         teacher = getattr(user, 'teacher_profile', None)
-        if not teacher and user.role != CustomUser.Role.ADMIN:
+        if role == CustomUser.Role.TEACHER and not teacher:
             raise PermissionDenied("Teacher profile authorization required.")
 
         enrollment_id = request.data.get('enrollment_id')
@@ -341,16 +352,35 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
 
         enrollment = None
         if enrollment_id:
-            enrollment = StudentAcademicEnrollment.objects.filter(id=enrollment_id).first()
+            enrollment = StudentAcademicEnrollment.objects.select_related('academic_class__course', 'student__user').filter(id=enrollment_id).first()
         elif student_id:
-            enrollment = StudentAcademicEnrollment.objects.filter(student_id=student_id, status='ENROLLED').first()
+            enrollment = StudentAcademicEnrollment.objects.select_related('academic_class__course', 'student__user').filter(student_id=student_id, status='ENROLLED').first()
 
         if not enrollment:
             return Response({"detail": "Active enrollment not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        if user.role == CustomUser.Role.TEACHER:
-            if enrollment.academic_class.class_teacher_id != teacher.id:
+        if role == CustomUser.Role.TEACHER:
+            ac = enrollment.academic_class
+            is_ct = bool(
+                ac and (
+                    ac.class_teacher_id == teacher.id
+                    or ClassTeacherAssignment.objects.filter(academic_class=ac, faculty=user).exists()
+                )
+            )
+            if not is_ct:
                 raise PermissionDenied("You can only drop students from your assigned class.")
+        elif role == CustomUser.Role.HOD:
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False)
+            if not managed_ids:
+                dept = get_active_hod_department(user, raise_exception=True)
+                managed_ids = {dept.id}
+            class_dept_id = (
+                enrollment.academic_class.course.department_id
+                if (enrollment.academic_class and enrollment.academic_class.course)
+                else None
+            )
+            if class_dept_id not in managed_ids:
+                raise PermissionDenied("You can only withdraw students belonging to your department.")
 
         enrollment.status = StudentAcademicEnrollment.EnrollmentStatus.WITHDRAWN
         enrollment.save(update_fields=['status', 'updated_at'])
@@ -362,10 +392,11 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post', 'delete'], url_path='delete-student')
     def delete_student(self, request):
         user = request.user
-        if user.role == CustomUser.Role.PRINCIPAL:
+        role = getattr(user, 'role', None)
+        if role == CustomUser.Role.PRINCIPAL:
             raise PermissionDenied("Principals have view-only access and cannot delete student records.")
         allowed_roles = [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN]
-        if user.role not in allowed_roles and not user.is_staff:
+        if role not in allowed_roles and not getattr(user, 'is_superuser', False):
             raise PermissionDenied("You do not have permission to delete student records.")
 
         enrollment_id = request.data.get('enrollment_id')
@@ -381,6 +412,30 @@ class StudentAcademicEnrollmentViewSet(viewsets.ModelViewSet):
 
         if not student:
             return Response({"detail": "Student record not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if role == CustomUser.Role.HOD:
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False)
+            if not managed_ids:
+                dept = get_active_hod_department(user, raise_exception=True)
+                managed_ids = {dept.id}
+            in_dept = (
+                (student.department_id in managed_ids)
+                if student.department_id is not None
+                else student.enrollments.filter(academic_class__course__department_id__in=managed_ids).exists()
+            )
+            if not in_dept:
+                raise PermissionDenied("You can only delete students belonging to your department.")
+        elif role == CustomUser.Role.TEACHER:
+            teacher = getattr(user, 'teacher_profile', None)
+            enr_class_ids = list(student.enrollments.values_list('academic_class_id', flat=True))
+            is_ct = bool(
+                enr_class_ids and (
+                    (teacher and AcademicClass.objects.filter(id__in=enr_class_ids, class_teacher=teacher).exists())
+                    or ClassTeacherAssignment.objects.filter(academic_class_id__in=enr_class_ids, faculty=user).exists()
+                )
+            )
+            if not is_ct:
+                raise PermissionDenied("You can only delete students belonging to your assigned class cohort.")
 
         student_name = student.user.get_full_name() or student.user.username if student.user else student.admission_number
         auth_user = student.user
@@ -2165,6 +2220,67 @@ class StudentSemesterResultView(APIView):
         if not student:
             return Response({"detail": "Student record not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        user = request.user
+        role = getattr(user, 'role', None)
+        teacher_authorized_subject_ids = None
+
+        if role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] or getattr(user, 'is_superuser', False):
+            pass
+        elif role == CustomUser.Role.STUDENT:
+            if student.user_id != user.id:
+                raise PermissionDenied("Students are only permitted to view their own semester results.")
+        elif role == CustomUser.Role.PARENT:
+            if not ParentStudentLink.objects.filter(parent__user=user, student=student).exists():
+                raise PermissionDenied("Parents can only view semester results for linked students.")
+        elif role == CustomUser.Role.HOD:
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False)
+            if not managed_ids:
+                dept = get_active_hod_department(user, raise_exception=False)
+                managed_ids = {dept.id} if dept else set()
+            if not managed_ids:
+                raise PermissionDenied("Active HOD department could not be resolved.")
+            belongs = (
+                student.department_id in managed_ids
+                or student.enrollments.filter(academic_class__course__department_id__in=managed_ids).exists()
+                or StudentSubjectEnrollment.objects.filter(
+                    student_academic_enrollment__student=student,
+                    status='REGISTERED',
+                    course_basket_item__subject__course__department_id__in=managed_ids,
+                ).exists()
+            )
+            if not belongs:
+                raise PermissionDenied("This student does not belong to your department.")
+        elif role == CustomUser.Role.TEACHER:
+            student_class_ids = list(
+                StudentAcademicEnrollment.objects.filter(student=student).values_list('academic_class_id', flat=True)
+            )
+            is_ct = bool(
+                student_class_ids and (
+                    AcademicClass.objects.filter(
+                        id__in=student_class_ids,
+                        class_teacher__user=user,
+                    ).exists()
+                    or ClassTeacherAssignment.objects.filter(
+                        academic_class_id__in=student_class_ids,
+                        faculty=user,
+                    ).exists()
+                )
+            )
+            if not is_ct:
+                user_tas = TeacherAssignment.objects.filter(
+                    teacher__user=user,
+                    is_active=True,
+                ).select_related('academic_class', 'course_basket_item', 'subject')
+                allowed_sids = set()
+                for ta in user_tas:
+                    if ta.subject_id and get_assignment_target_students_queryset(ta).filter(student=student).exists():
+                        allowed_sids.add(ta.subject_id)
+                if not allowed_sids:
+                    raise PermissionDenied("You are not authorized to view this student's semester results.")
+                teacher_authorized_subject_ids = allowed_sids
+        else:
+            raise PermissionDenied("You are not authorized to view semester results.")
+
         enrollment = StudentAcademicEnrollment.objects.filter(
             student=student, status='ENROLLED'
         ).select_related('academic_class__academic_year', 'academic_class__course').first()
@@ -2197,6 +2313,12 @@ class StudentSemesterResultView(APIView):
                 is_active=True
             ).select_related('subject').distinct()
             basket_items = list(registered_items)
+
+        if teacher_authorized_subject_ids is not None:
+            basket_items = [
+                item for item in basket_items
+                if item.subject_id in teacher_authorized_subject_ids
+            ]
 
         courses_data = []
         total_weighted_points = 0

@@ -25,7 +25,7 @@ import {
   Send,
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
-import { useHodStream } from '../../../context/HodStreamContext';
+import { useHodStream, useResolvedReadOnly } from '../../../context/HodStreamContext';
 
 export default function SharingSubjectAllocation({
   streamCode = '',
@@ -39,7 +39,7 @@ export default function SharingSubjectAllocation({
   canEdit = true,
   onCommonSubjectsUpdated = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { activeStream, activeCourse, streamLabel: ctxStreamLabel } = useHodStream();
@@ -1533,7 +1533,7 @@ export default function SharingSubjectAllocation({
                                   : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 cursor-pointer'
                               }`}
                             >
-                              SHARING
+                              Mix
                             </button>
 
                             <button
@@ -1553,7 +1553,7 @@ export default function SharingSubjectAllocation({
                                   : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 cursor-pointer'
                               }`}
                             >
-                              COMMON
+                              Sharing
                             </button>
                           </div>
 

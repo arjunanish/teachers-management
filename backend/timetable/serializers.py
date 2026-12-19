@@ -262,6 +262,22 @@ class TimetableSlotReadSerializer(serializers.ModelSerializer):
         if obj.teacher_assignment and obj.teacher_assignment.course_basket_item:
             return getattr(obj.teacher_assignment.course_basket_item, 'paper_type', None) or obj.course_category or 'CORE'
         if obj.teacher_assignment and obj.teacher_assignment.subject_id:
+            paper_type_map = self.context.get('paper_type_map')
+            if paper_type_map is not None:
+                # Use preloaded class/course paper-type mappings to avoid N+1 BasketItem lookups.
+                if obj.academic_class_id:
+                    matched = paper_type_map.get('by_class', {}).get((obj.academic_class_id, obj.teacher_assignment.subject_id))
+                    if matched:
+                        return matched
+                course_id = getattr(obj.academic_class, 'course_id', None)
+                academic_year_id = getattr(obj.academic_class, 'academic_year_id', None)
+                if course_id and academic_year_id:
+                    matched = paper_type_map.get('by_course_year', {}).get(
+                        (course_id, academic_year_id, obj.teacher_assignment.subject_id)
+                    )
+                    if matched:
+                        return matched
+                return obj.course_category or 'CORE'
             if obj.academic_class_id:
                 matched_type = (
                     CourseBasketItem.objects.filter(

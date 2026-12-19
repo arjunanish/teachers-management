@@ -6,7 +6,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 
 from accounts.models import CustomUser
 from ..models import StudentMaster
-from ..serializers import StudentMasterSerializer
+from ..serializers import StudentMasterSerializer, annotate_student_master_queryset
 
 
 class IsPrincipalReadOnly(IsAuthenticated):
@@ -30,4 +30,6 @@ class PrincipalStudentDirectoryView(generics.ListAPIView):
     search_fields = ['admission_number', 'register_number', 'user__first_name', 'user__last_name', 'user__email']
 
     def get_queryset(self):
-        return StudentMaster.objects.all().select_related('user', 'department', 'course').order_by('department__name', 'admission_number')
+        return annotate_student_master_queryset(
+            StudentMaster.objects.all().select_related('user', 'department', 'course')
+        ).order_by('department__name', 'admission_number')

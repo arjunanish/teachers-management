@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   Eye,
 } from 'lucide-react';
-import principalApi from '../../api/principalApi';
+import principalService from '../../api/principalService';
 import { subjectTeacherService } from '../../api/subjectTeacher';
 
 export default function PrincipalPendingApprovals() {
@@ -39,7 +39,7 @@ export default function PrincipalPendingApprovals() {
       setError('');
 
       const [pendingRes, leaveHistoryRes] = await Promise.all([
-        principalApi.getPendingApprovals().catch((err) => {
+        principalService.getPendingApprovals().catch((err) => {
           throw err;
         }),
         subjectTeacherService.getPrincipalLeaveRequests().catch(() => []),
@@ -70,7 +70,7 @@ export default function PrincipalPendingApprovals() {
     try {
       setActionLoadingId(itemId);
       setFeedback(null);
-      const res = await principalApi.reviewApproval(itemId, decision);
+      const res = await principalService.reviewApproval(itemId, decision);
       setFeedback({
         type: 'success',
         text:

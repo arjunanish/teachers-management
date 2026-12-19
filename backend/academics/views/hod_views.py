@@ -1,6 +1,6 @@
 import logging
 from django.utils import timezone
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.db.models.deletion import ProtectedError
 from django.db import transaction
 from django.apps import apps
@@ -79,12 +79,23 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if not user or not user.is_authenticated:
             return CourseBasket.objects.none()
-        qs = CourseBasket.objects.select_related(
-            'academic_class__course__department',
-            'academic_class__academic_year'
-        ).annotate(
-            items_count=Count('items', filter=Q(items__is_active=True))
-        ).order_by('academic_class__year_number', 'semester_number', 'name')
+        qs = (
+            CourseBasket.objects.select_related(
+                'academic_class__course__department',
+                'academic_class__academic_year',
+            )
+            .annotate(items_count=Count('items', filter=Q(items__is_active=True)))
+            .prefetch_related(
+                Prefetch(
+                    'items',
+                    queryset=CourseBasketItem.objects.filter(is_active=True)
+                    .select_related('subject', 'subject__course__department')
+                    .order_by('id'),
+                    to_attr='_prefetched_active_items',
+                )
+            )
+            .order_by('academic_class__year_number', 'semester_number', 'name')
+        )
 
         user_role = getattr(user, 'role', '')
         is_privileged, _, target_depts, _ = resolve_college_basket_scope(user, request=self.request)

@@ -73,47 +73,33 @@ export default function DeptHubSectionView({
       </div>
 
       {/* Reused HOD Views Scoped Strictly to Clicked Department ID */}
-      {sectionKey === 'TIMETABLE' && (
-        <HodTimetable key={`tt-${deptId}`} isPrincipalReadOnly readOnly canEdit={false} />
-      )}
+      {sectionKey === 'TIMETABLE' && <HodTimetable key={`tt-${deptId}`} readOnly />}
 
       {sectionKey === 'DEPARTMENT_REPORTS' && (
-        <HodDashboard
-          key={`rep-${deptId}`}
-          department={department}
-          isPrincipalView
-          isPrincipalReadOnly
-          readOnly
-          canEdit={false}
-        />
+        <HodDashboard key={`rep-${deptId}`} department={department} readOnly />
       )}
 
       {sectionKey === 'PENDING_APPROVALS' && (
         <HodPendingApprovals
           key={`pa-${deptId}`}
           department={department}
-          isPrincipalView
-          isPrincipalReadOnly
           readOnly
-          canEdit={false}
           onNavigateSection={onNavigateSection}
         />
       )}
 
       {sectionKey === 'SUBJECTS' &&
         (subjectsSubTab === 'BASKET' ? (
-          <HodCourseBasket key={`cb-${deptId}`} isPrincipalReadOnly readOnly canEdit={false} />
+          <HodCourseBasket key={`cb-${deptId}`} readOnly />
         ) : (
-          <HodSubjectAllocation key={`sa-${deptId}`} isPrincipalReadOnly readOnly canEdit={false} />
+          <HodSubjectAllocation key={`sa-${deptId}`} readOnly />
         ))}
 
       {sectionKey === 'SUBSTITUTIONS' && (
         <SubstitutionsView
           key={`sub-${deptId}`}
           role="HOD"
-          isPrincipalReadOnly
           readOnly
-          canEdit={false}
           config={{
             showHodActions: false,
             showDepartmentFilter: false,
@@ -125,10 +111,7 @@ export default function DeptHubSectionView({
       {sectionKey === 'LEAVE_REQUEST' && (
         <LeaveManagement
           key={`lv-${deptId}`}
-          isPrincipalView
-          isPrincipalReadOnly
           readOnly
-          canEdit={false}
           onNavigateSection={onNavigateSection}
         />
       )}

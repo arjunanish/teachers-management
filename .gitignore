@@ -9,6 +9,15 @@ __pycache__/
 .env
 .env.*
 !.env.example
+!backend/.env.example
+
+# Database dumps, fixtures & scratch scripts
+full_data_fixture.json
+backend/full_data_fixture.json
+*_fixture.json
+*.dump
+*.sql
+scratch/
 
 # React / Node
 node_modules/

@@ -8,6 +8,7 @@ const DEFAULT_HOD_STREAM_CONTEXT = {
   hasAssignedDepartment: true,
   deptAssignmentChecked: false,
   isPrincipalScope: false,
+  isReadOnly: false,
   courses: [],
   activeStream: 'COMM_ENGLISH',
   setActiveStream: () => {},
@@ -20,6 +21,23 @@ export const HodStreamContext = createContext(DEFAULT_HOD_STREAM_CONTEXT);
 
 export function useHodStream() {
   return useContext(HodStreamContext) || DEFAULT_HOD_STREAM_CONTEXT;
+}
+
+export function useResolvedReadOnly({
+  readOnly = false,
+  isPrincipalReadOnly = false,
+  isPrincipalView = false,
+  canEdit = true,
+} = {}) {
+  const ctx = useHodStream();
+  return Boolean(
+    readOnly ||
+      isPrincipalReadOnly ||
+      isPrincipalView ||
+      canEdit === false ||
+      ctx?.isReadOnly ||
+      ctx?.isPrincipalScope
+  );
 }
 
 export function resolveCourseForStream(courses = [], activeStream = 'COMM_ENGLISH') {

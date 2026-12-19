@@ -207,14 +207,16 @@ export default function TeacherLayout() {
           resolvedStudentCount = summaryRes.class_summary?.total_students || 0;
         }
 
-        const savedMode = localStorage.getItem('teacher_active_mode');
+        const savedMode = sessionStorage.getItem('teacher_active_mode');
         if (!isClassTeacher) {
-          localStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
+          sessionStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
           navigate('/subject-teacher/dashboard', { replace: true });
           return;
         } else if (!savedMode && location.pathname === '/teacher/dashboard') {
           navigate('/teacher/role-chooser', { replace: true });
           return;
+        } else if (!savedMode) {
+          sessionStorage.setItem('teacher_active_mode', 'CLASS_TEACHER');
         }
 
         const fullName =
@@ -273,11 +275,12 @@ export default function TeacherLayout() {
   }, [location.pathname, refreshApprovalCounts]);
 
   const handleSwitchToSubjectTeacher = () => {
-    localStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
+    sessionStorage.setItem('teacher_active_mode', 'SUBJECT_TEACHER');
     navigate('/subject-teacher/dashboard');
   };
 
   const handleLogout = () => {
+    sessionStorage.removeItem('teacher_active_mode');
     localStorage.removeItem('teacher_active_mode');
     if (logout) logout();
     navigate('/login', { replace: true });

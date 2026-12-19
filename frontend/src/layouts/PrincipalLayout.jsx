@@ -22,7 +22,7 @@ import {
   Bell,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { principalApi } from '../api/principalApi';
+import { principalService } from '../api/principalService';
 import AdminSemesterPopup from '../components/AdminSemesterPopup';
 import chmmLogo from '../img/logos.png';
 
@@ -36,7 +36,7 @@ export default function PrincipalLayout() {
 
   const fetchPendingApprovalsCount = useCallback(async () => {
     try {
-      const data = await principalApi.getPendingApprovals().catch(() => null);
+      const data = await principalService.getPendingApprovals().catch(() => null);
       if (!data) return;
 
       if (typeof data.count === 'number') {

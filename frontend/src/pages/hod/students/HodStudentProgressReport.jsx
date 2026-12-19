@@ -2,6 +2,7 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import ProgressReportExplorer from '../../../components/progress/ProgressReportExplorer';
+import { useResolvedReadOnly } from '../../../context/HodStreamContext';
 
 /**
  * HOD Portal Progress Report Console (View-Only).
@@ -9,18 +10,20 @@ import ProgressReportExplorer from '../../../components/progress/ProgressReportE
  */
 export default function HodStudentProgressReport({
   isPrincipalReadOnly = false,
+  readOnly = false,
   filterContext = null,
   externalDepartmentId = null,
 }) {
   const navigate = useNavigate();
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly });
   const isEmbeddedReadOnly = Boolean(
-    isPrincipalReadOnly && (filterContext || externalDepartmentId)
+    isReadOnlyMode && (filterContext || externalDepartmentId)
   );
   const resolvedDeptId = externalDepartmentId || filterContext?.departmentId || null;
 
   return (
     <div className="w-full max-w-[1550px] mx-auto space-y-4 pb-12 px-2 sm:px-0">
-      {!isEmbeddedReadOnly && !isPrincipalReadOnly && (
+      {!isEmbeddedReadOnly && !isReadOnlyMode && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"

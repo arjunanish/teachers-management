@@ -200,10 +200,15 @@ export default function HodLayout() {
 
   useEffect(() => {
     setSidebarOpen(false);
+    if (location.pathname.startsWith('/hod') && !location.pathname.startsWith('/hod/role-chooser')) {
+      sessionStorage.setItem('hod_active_mode', 'HOD');
+    }
   }, [location.pathname]);
 
   const handleLogout = () => {
     sessionStorage.removeItem('role_choice_confirmed');
+    sessionStorage.removeItem('hod_active_mode');
+    sessionStorage.removeItem('teacher_active_mode');
     sessionStorage.removeItem('hod_english_stream');
     localStorage.removeItem('hod_active_mode');
     localStorage.removeItem('teacher_active_mode');
@@ -213,7 +218,7 @@ export default function HodLayout() {
 
   const handleSwitchToFaculty = () => {
     sessionStorage.setItem('role_choice_confirmed', 'true');
-    localStorage.setItem('hod_active_mode', 'FACULTY');
+    sessionStorage.setItem('hod_active_mode', 'FACULTY');
     navigate('/subject-teacher/dashboard');
   };
 

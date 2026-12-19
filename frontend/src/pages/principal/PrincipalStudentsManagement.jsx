@@ -541,10 +541,7 @@ export default function PrincipalStudentsManagement() {
           ) : activeModule === 'attendance' ? (
             <HodStudentAttendance
               key={childModuleKey}
-              isPrincipalView
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={studentFilterContext}
               onBackToStudents={() => setActiveModule(null)}
               onNavigateStudentModule={handleNavigateStudentModule}
@@ -552,49 +549,37 @@ export default function PrincipalStudentsManagement() {
           ) : activeModule === 'course-registration' ? (
             <HodStudentCourseRegistration
               key={childModuleKey}
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={studentFilterContext}
             />
           ) : activeModule === 'profile' ? (
             <HodStudentProfile
               key={childModuleKey}
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={studentFilterContext}
             />
           ) : activeModule === 'results' ? (
             <HodStudentResults
               key={childModuleKey}
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={studentFilterContext}
             />
           ) : activeModule === 'internals' ? (
             <HodStudentInternals
               key={childModuleKey}
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={studentFilterContext}
             />
           ) : activeModule === 'notes' ? (
             <HodStudentNotes
               key={childModuleKey}
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={studentFilterContext}
             />
           ) : activeModule === 'fine' ? (
             <TeacherFine
               key={childModuleKey}
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={studentFilterContext}
             />
           ) : activeModule === 'external-inter-dept' ? (
@@ -613,9 +598,7 @@ export default function PrincipalStudentsManagement() {
           ) : (
             <HodStudentDisciplinary
               key={childModuleKey}
-              isPrincipalReadOnly
               readOnly
-              canEdit={false}
               filterContext={studentFilterContext}
             />
           )}

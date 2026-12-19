@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { hodService } from '../../api/hodService';
+import { useResolvedReadOnly } from '../../context/HodStreamContext';
 
 export default function HodPendingApprovals({
   department = null,
@@ -32,7 +33,12 @@ export default function HodPendingApprovals({
   canEdit = true,
   onNavigateSection = null,
 }) {
-  const isPrincipalMode = Boolean(isPrincipalView || isPrincipalReadOnly || readOnly || !canEdit);
+  const isPrincipalMode = useResolvedReadOnly({
+    readOnly,
+    isPrincipalReadOnly,
+    isPrincipalView,
+    canEdit,
+  });
   const navigate = useNavigate();
 
   const [approvals, setApprovals] = useState([]);

@@ -68,7 +68,11 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
             'assigned_subjects', 'assigned_classes', 'documents',
             'created_at', 'updated_at'
         ]
-        read_only_fields = ['id', 'user', 'user_id', 'username', 'name', 'role', 'department', 'department_id', 'created_at', 'updated_at']
+        read_only_fields = [
+            'id', 'user', 'user_id', 'username', 'name', 'role',
+            'department', 'department_id', 'joining_date', 'is_active',
+            'created_at', 'updated_at',
+        ]
 
     def get_full_name(self, obj):
         user = getattr(obj, 'user', None)

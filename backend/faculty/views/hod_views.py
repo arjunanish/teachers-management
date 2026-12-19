@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 
 from faculty.views.utils import resolve_safe_hod_department, sync_batch_class_teachers
-from common.permissions import IsHODUserRole
+from common.permissions import IsHODUserRole, IsHODOrPrincipalReadOnly
 from common.utils import (
     ensure_hod_teacher_profile,
     get_admin_enabled_semesters_for_class,
@@ -74,7 +74,11 @@ class FacultyProfileListView(generics.ListAPIView):
 
     def get_queryset(self):
         user = self.request.user
-        qs = CustomUser.objects.filter(role=CustomUser.Role.TEACHER, is_active=True).order_by('first_name', 'last_name')
+        qs = (
+            CustomUser.objects.filter(role=CustomUser.Role.TEACHER, is_active=True)
+            .select_related('teacher_profile__department')
+            .order_by('first_name', 'last_name')
+        )
 
         if user.role in [CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN] or user.is_superuser:
             managed_depts = get_hod_managed_departments(user, raise_exception=False)
@@ -550,6 +554,8 @@ class HODDepartmentCodeUpdateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        if getattr(request.user, 'role', None) != CustomUser.Role.HOD:
+            raise PermissionDenied("Only active Heads of Department can access department verification codes.")
         dept = resolve_safe_hod_department(request.user)
         if not dept:
             return Response(
@@ -563,11 +569,13 @@ class HODDepartmentCodeUpdateView(APIView):
         }, status=status.HTTP_200_OK)
 
     def post(self, request):
-        if getattr(request.user, 'role', '') == CustomUser.Role.PRINCIPAL:
+        if getattr(request.user, 'role', None) == CustomUser.Role.PRINCIPAL:
             return Response(
                 {"detail": "Principals have view-only access and cannot update department verification codes."},
                 status=status.HTTP_403_FORBIDDEN
             )
+        if getattr(request.user, 'role', None) != CustomUser.Role.HOD:
+            raise PermissionDenied("Only active Heads of Department can update department verification codes.")
         dept = resolve_safe_hod_department(request.user)
         if not dept:
             return Response(
@@ -601,7 +609,7 @@ class HODDepartmentCodeUpdateView(APIView):
 
 
 class HODDashboardSummaryView(APIView):
-    permission_classes = [IsAuthenticated, IsHODUserRole]
+    permission_classes = [IsAuthenticated, IsHODOrPrincipalReadOnly]
 
     def get(self, request):
         user = request.user
@@ -1637,7 +1645,7 @@ class HODDashboardSummaryView(APIView):
 
 
 class PendingTeacherApprovalViewSet(viewsets.ViewSet):
-    permission_classes = [IsAuthenticated, IsHODUserRole]
+    permission_classes = [IsAuthenticated, IsHODOrPrincipalReadOnly]
 
     def list(self, request):
         managed_depts = get_hod_managed_departments(request.user, raise_exception=False)
@@ -2441,28 +2449,58 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
 
 
 class HODFacultyManagementViewSet(viewsets.ViewSet):
-    permission_classes = [IsAuthenticated, IsHODUserRole]
+    permission_classes = [IsAuthenticated, IsHODOrPrincipalReadOnly]
 
     def list(self, request):
-        dept = resolve_safe_hod_department(request.user)
-        if not dept:
+        user_role = getattr(request.user, 'role', '')
+        managed_depts = get_hod_managed_departments(request.user, raise_exception=False)
+        dept = managed_depts[0] if managed_depts else resolve_safe_hod_department(request.user)
+        unscoped_admin_or_principal = (
+            user_role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] or request.user.is_superuser
+        ) and not dept
+        if not dept and not unscoped_admin_or_principal:
             return Response([], status=status.HTTP_200_OK)
 
-        ensure_hod_teacher_profile(request.user, dept)
+        target_depts = managed_depts if managed_depts else ([dept] if dept else [])
+        if user_role == CustomUser.Role.HOD and dept:
+            ensure_hod_teacher_profile(request.user, dept)
 
-        teachers = TeacherProfile.objects.filter(
-            Q(department=dept) | Q(user=request.user),
-            is_active=True,
-        ).select_related('user', 'department').distinct().order_by('id')
+        if unscoped_admin_or_principal:
+            teachers = TeacherProfile.objects.filter(
+                is_active=True,
+            ).select_related('user', 'department').distinct().order_by('id')
+        elif user_role == CustomUser.Role.HOD:
+            teachers = TeacherProfile.objects.filter(
+                Q(department__in=target_depts) | Q(user=request.user),
+                is_active=True,
+            ).select_related('user', 'department').distinct().order_by('id')
+        else:
+            teachers = TeacherProfile.objects.filter(
+                department__in=target_depts,
+                is_active=True,
+            ).select_related('user', 'department').distinct().order_by('id')
+
+        teacher_list = list(teachers)
+        teacher_ids = [t.id for t in teacher_list]
+        assignments_by_tid = {tid: [] for tid in teacher_ids}
+        ct_classes_by_tid = {tid: [] for tid in teacher_ids}
+        if teacher_ids:
+            for a in (
+                TeacherAssignment.objects.filter(teacher_id__in=teacher_ids, is_active=True)
+                .select_related('subject', 'academic_class__course', 'academic_class__academic_year')
+            ):
+                assignments_by_tid[a.teacher_id].append(a)
+            for ac in (
+                AcademicClass.objects.filter(class_teacher_id__in=teacher_ids)
+                .select_related('course', 'academic_year')
+            ):
+                ct_classes_by_tid[ac.class_teacher_id].append(ac)
 
         data = []
-        for t in teachers:
-            active_assignments = TeacherAssignment.objects.filter(
-                teacher=t,
-                is_active=True
-            ).select_related('subject', 'academic_class')
+        for t in teacher_list:
+            active_assignments = assignments_by_tid.get(t.id, [])
 
-            class_teacher_classes = AcademicClass.objects.filter(class_teacher=t)
+            class_teacher_classes = ct_classes_by_tid.get(t.id, [])
             class_teacher_of = [str(c) for c in class_teacher_classes]
 
             total_credits = sum(getattr(a.subject, 'credits', 3) for a in active_assignments if a.subject)

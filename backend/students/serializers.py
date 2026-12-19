@@ -51,6 +51,26 @@ class CourseBasketSerializer(serializers.ModelSerializer):
         return attrs
 
 
+def annotate_student_master_queryset(queryset):
+    """Annotates latest cohort class/semester/roll via Subquery and prefetches historical marks."""
+    from django.db.models import OuterRef, Prefetch, Subquery
+    from .models import HistoricalSemesterMark
+
+    latest_enr = StudentAcademicEnrollment.objects.filter(
+        student_id=OuterRef('pk')
+    ).order_by('-created_at')
+    return queryset.annotate(
+        _latest_roll_number=Subquery(latest_enr.values('roll_number')[:1]),
+        _latest_ac_course_code=Subquery(latest_enr.values('academic_class__course__code')[:1]),
+        _latest_ac_year_name=Subquery(latest_enr.values('academic_class__academic_year__name')[:1]),
+        _latest_ac_year_number=Subquery(latest_enr.values('academic_class__year_number')[:1]),
+        _latest_ac_active_semester=Subquery(latest_enr.values('academic_class__active_semester')[:1]),
+        _latest_ac_active_semesters=Subquery(latest_enr.values('academic_class__active_semesters')[:1]),
+    ).prefetch_related(
+        Prefetch('historical_marks', queryset=HistoricalSemesterMark.objects.order_by('semester_number'))
+    )
+
+
 class StudentMasterSerializer(serializers.ModelSerializer):
     username = serializers.CharField(source='user.username', read_only=True)
     email = serializers.CharField(source='user.email', read_only=True)
@@ -85,23 +105,65 @@ class StudentMasterSerializer(serializers.ModelSerializer):
     def get_full_name(self, obj):
         return obj.user.get_full_name() or obj.user.username
 
+    def _get_latest_enrollment(self, obj):
+        if not hasattr(obj, '_cached_latest_enrollment'):
+            obj._cached_latest_enrollment = (
+                obj.enrollments.select_related('academic_class__course', 'academic_class__academic_year')
+                .order_by('-created_at')
+                .first()
+            )
+        return obj._cached_latest_enrollment
+
+    def _resolve_annotated_semester(self, obj):
+        if not getattr(obj, '_latest_ac_course_code', None):
+            return None
+        yr = getattr(obj, '_latest_ac_year_number', None)
+        active_sem = getattr(obj, '_latest_ac_active_semester', None)
+        raw_sems = getattr(obj, '_latest_ac_active_semesters', None) or []
+        valid_enabled = [
+            int(s) for s in raw_sems
+            if str(s).isdigit() and (not yr or ((int(s) - 1) // 2 + 1) == yr)
+        ]
+        if active_sem and (not valid_enabled or int(active_sem) in valid_enabled):
+            return int(active_sem)
+        if valid_enabled:
+            return max(valid_enabled)
+        return ((yr or 1) * 2) - 1
+
     def get_current_class_name(self, obj):
-        enr = obj.enrollments.order_by('-created_at').first()
+        if hasattr(obj, '_latest_ac_course_code'):
+            code = obj._latest_ac_course_code
+            if not code:
+                return None
+            sem = self._resolve_annotated_semester(obj)
+            yr = getattr(obj, '_latest_ac_year_number', None)
+            yr_disp = dict(AcademicClass.YearLevel.choices).get(yr, str(yr or ''))
+            ay_name = getattr(obj, '_latest_ac_year_name', '') or ''
+            return f"{code} S{sem} {yr_disp} ({ay_name})"
+        enr = self._get_latest_enrollment(obj)
         return str(enr.academic_class) if (enr and enr.academic_class) else None
 
     def get_current_semester(self, obj):
-        enr = obj.enrollments.order_by('-created_at').first()
+        if hasattr(obj, '_latest_ac_course_code'):
+            return self._resolve_annotated_semester(obj)
+        enr = self._get_latest_enrollment(obj)
         if enr and enr.academic_class:
             return enr.academic_class.current_semester
         return None
 
     def get_roll_number(self, obj):
-        enr = obj.enrollments.order_by('-created_at').first()
+        if hasattr(obj, '_latest_roll_number'):
+            return obj._latest_roll_number or ""
+        enr = self._get_latest_enrollment(obj)
         return enr.roll_number if enr else ""
 
     def get_historical_marks(self, obj):
-        from .models import HistoricalSemesterMark
-        marks = HistoricalSemesterMark.objects.filter(student=obj).order_by('semester_number')
+        cache = getattr(obj, '_prefetched_objects_cache', None)
+        if cache and 'historical_marks' in cache:
+            marks = obj.historical_marks.all()
+        else:
+            from .models import HistoricalSemesterMark
+            marks = HistoricalSemesterMark.objects.filter(student=obj).order_by('semester_number')
         return [
             {
                 "semester_number": m.semester_number,

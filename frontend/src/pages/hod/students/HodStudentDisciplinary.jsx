@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { hodService } from '../../../api/hodService';
 import apiClient from '../../../api/client';
+import { useResolvedReadOnly } from '../../../context/HodStreamContext';
 
 export default function HodStudentDisciplinary({
   isPrincipalReadOnly = false,
@@ -20,7 +21,7 @@ export default function HodStudentDisciplinary({
   canEdit = true,
   filterContext = null,
 }) {
-  const isReadOnlyMode = Boolean(isPrincipalReadOnly || readOnly || !canEdit);
+  const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const isEmbeddedReadOnly = Boolean(isReadOnlyMode && filterContext);
   const navigate = useNavigate();
   const location = useLocation();

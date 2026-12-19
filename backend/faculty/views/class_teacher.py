@@ -252,8 +252,11 @@ class TeacherPendingApprovalsView(APIView):
 
     def post(self, request, pk=None):
         user = request.user
-        if getattr(user, 'role', '') == CustomUser.Role.STUDENT:
-            raise PermissionDenied("Students are not permitted to approve or reject requests.")
+        role = getattr(user, 'role', None)
+        if role == CustomUser.Role.PRINCIPAL:
+            raise PermissionDenied("Principals have view-only access and cannot modify or delete student approvals.")
+        if role not in [CustomUser.Role.TEACHER, CustomUser.Role.HOD, CustomUser.Role.ADMIN] and not getattr(user, 'is_superuser', False):
+            raise PermissionDenied("You are not permitted to approve, reject, or delete student requests.")
 
         action = request.data.get('action', 'APPROVE').upper()
         category = request.data.get('category', '').upper()
@@ -268,7 +271,7 @@ class TeacherPendingApprovalsView(APIView):
         def is_authorized_for_class(academic_class):
             if not academic_class:
                 return False
-            if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            if user.role == CustomUser.Role.ADMIN or getattr(user, 'is_superuser', False):
                 return True
             if user.role == CustomUser.Role.HOD:
                 dept = resolve_safe_hod_department(user)
@@ -288,8 +291,30 @@ class TeacherPendingApprovalsView(APIView):
             if not st:
                 return Response({"detail": "Student record not found."}, status=status.HTTP_404_NOT_FOUND)
 
-            if enroll and not is_authorized_for_class(enroll.academic_class):
-                raise PermissionDenied("You are not authorized to delete records from this cohort.")
+            if enroll:
+                if not is_authorized_for_class(enroll.academic_class):
+                    raise PermissionDenied("You are not authorized to delete records from this cohort.")
+            elif role == CustomUser.Role.ADMIN or getattr(user, 'is_superuser', False):
+                pass
+            elif role == CustomUser.Role.HOD:
+                from common.utils import get_hod_managed_department_ids
+                dept = resolve_safe_hod_department(user)
+                managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or ({dept.id} if dept else set())
+                if not managed_ids:
+                    raise PermissionDenied("Active HOD department could not be resolved.")
+                in_dept = (
+                    (st.department_id in managed_ids)
+                    if st.department_id is not None
+                    else st.enrollments.filter(academic_class__course__department_id__in=managed_ids).exists()
+                )
+                if not in_dept:
+                    raise PermissionDenied("You are not authorized to delete student records outside your department.")
+            elif role == CustomUser.Role.TEACHER:
+                st_enrollments = list(st.enrollments.select_related('academic_class__course'))
+                if not st_enrollments or not any(is_authorized_for_class(en.academic_class) for en in st_enrollments):
+                    raise PermissionDenied("You are not authorized to delete records outside your assigned class cohort.")
+            else:
+                raise PermissionDenied("You are not authorized to delete this student record.")
 
             st_name = st.user.get_full_name() or st.user.username if st.user else "Student"
             st_user = st.user
@@ -502,13 +527,13 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
 
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
             from common.utils import resolve_principal_scoped_department
-            scoped_d = resolve_principal_scoped_department(user, request=request)
+            scoped_d = resolve_principal_scoped_department(user, request=self.request)
             qs = AcademicClass.objects.filter(is_active=True, academic_year__is_archived=False)
-            dept_filter = request.query_params.get('department_id') or request.query_params.get('department') or (scoped_d.id if scoped_d else None)
+            dept_filter = self.request.query_params.get('department_id') or self.request.query_params.get('department') or (scoped_d.id if scoped_d else None)
             if dept_filter and str(dept_filter).isdigit():
                 qs = qs.filter(course__department_id=int(dept_filter))
-            ay_id = request.query_params.get('academic_year_id')
-            yr_num = request.query_params.get('year_number')
+            ay_id = self.request.query_params.get('academic_year_id')
+            yr_num = self.request.query_params.get('year_number')
             if ay_id and str(ay_id).isdigit():
                 qs = qs.filter(academic_year_id=int(ay_id))
             if yr_num and str(yr_num).isdigit():
@@ -867,12 +892,28 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'], url_path='send-reminders')
     def send_reminders(self, request):
-        if request.user.role == CustomUser.Role.PRINCIPAL:
+        user = request.user
+        role = getattr(user, 'role', None)
+        if role == CustomUser.Role.PRINCIPAL:
             raise PermissionDenied("Principals have view-only access and cannot send fine reminders.")
-        ct_class = self.get_teacher_class(request.user)
-        unpaid = StudentFine.objects.filter(status=StudentFine.PaymentStatus.UNPAID)
-        if ct_class:
+        if role not in [CustomUser.Role.ADMIN, CustomUser.Role.HOD, CustomUser.Role.TEACHER] and not getattr(user, 'is_superuser', False):
+            raise PermissionDenied("You are not authorized to send fine payment reminders.")
+
+        unpaid = StudentFine.objects.filter(status=StudentFine.PaymentStatus.UNPAID).select_related(
+            'enrollment__student__user'
+        )
+        if role == CustomUser.Role.TEACHER:
+            ct_class = self.get_teacher_class(user)
+            if not ct_class:
+                raise PermissionDenied("Only assigned Class Teachers can send fine reminders for their class.")
             unpaid = unpaid.filter(enrollment__academic_class=ct_class)
+        elif role == CustomUser.Role.HOD:
+            from common.utils import get_hod_managed_department_ids
+            dept = resolve_safe_hod_department(user)
+            managed_ids = get_hod_managed_department_ids(user, raise_exception=False) or ({dept.id} if dept else set())
+            if not managed_ids:
+                raise PermissionDenied("Active HOD department could not be resolved.")
+            unpaid = unpaid.filter(enrollment__academic_class__course__department_id__in=managed_ids)
 
         count = 0
         for f in unpaid:

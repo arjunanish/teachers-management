@@ -50,14 +50,12 @@ def resolve_assignment_paper_type(assignment, selected_class, selected_sem):
 
 def resolve_safe_hod_department(user):
     """
-    Safely resolves active HOD department (or scoped Principal department).
+    Safely resolves active HOD department strictly for an authenticated HOD user.
     """
     if not user or not user.is_authenticated:
         return None
-    from common.utils import resolve_principal_scoped_department
-    scoped = resolve_principal_scoped_department(user)
-    if scoped:
-        return scoped
+    if getattr(user, 'role', None) != CustomUser.Role.HOD:
+        return None
     try:
         dept = get_active_hod_department(user, raise_exception=False)
         if dept:
@@ -128,7 +126,11 @@ class PeriodDefinitionViewSet(viewsets.ModelViewSet):
     filterset_fields = ['academic_year', 'day_of_week', 'is_break']
 
     def get_queryset(self):
-        return PeriodDefinition.objects.select_related('academic_year').order_by('academic_year_id', 'day_of_week', 'period_number')
+        qs = PeriodDefinition.objects.select_related('academic_year').order_by('academic_year_id', 'day_of_week', 'period_number')
+        raw_ay = self.request.query_params.get('academic_year') or self.request.query_params.get('academic_year_id')
+        if raw_ay and str(raw_ay).isdigit():
+            return qs.filter(academic_year_id=int(raw_ay))
+        return qs.filter(academic_year__is_archived=False)
 
     @action(detail=False, methods=['post'], url_path='bulk-update-timings')
     def bulk_update_timings(self, request):
@@ -225,7 +227,11 @@ class PeriodDefinitionViewSet(viewsets.ModelViewSet):
                             }
                         )
 
-        all_periods = PeriodDefinition.objects.select_related('academic_year').order_by('day_of_week', 'period_number')
+        all_periods = (
+            PeriodDefinition.objects.filter(academic_year__in=target_years)
+            .select_related('academic_year')
+            .order_by('day_of_week', 'period_number')
+        )
         serializer = self.get_serializer(all_periods, many=True)
         return Response({
             "detail": "Period timings saved across all college schedules.",
@@ -455,6 +461,66 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         )
         return result
 
+    def _build_paper_type_map(self, slots):
+        """
+        Preload CourseBasketItem.paper_type lookups in a single batch query so
+        TimetableSlotReadSerializer.get_paper_type triggers zero N+1 DB hits.
+        """
+        class_ids = set()
+        course_ids = set()
+        ay_ids = set()
+        subject_ids = set()
+
+        for obj in slots:
+            if getattr(obj, 'course_basket_item', None) and getattr(obj.course_basket_item, 'paper_type', None):
+                continue
+            ta = getattr(obj, 'teacher_assignment', None)
+            if not ta or not getattr(ta, 'subject_id', None):
+                continue
+            if getattr(ta, 'course_basket_item', None):
+                continue
+            subject_ids.add(ta.subject_id)
+            if obj.academic_class_id:
+                class_ids.add(obj.academic_class_id)
+            ac = getattr(obj, 'academic_class', None)
+            if ac and getattr(ac, 'course_id', None) and getattr(ac, 'academic_year_id', None):
+                course_ids.add(ac.course_id)
+                ay_ids.add(ac.academic_year_id)
+
+        by_class = {}
+        by_course_year = {}
+        if subject_ids and (class_ids or (course_ids and ay_ids)):
+            scope_q = Q()
+            if class_ids:
+                scope_q |= Q(course_basket__academic_class_id__in=class_ids)
+            if course_ids and ay_ids:
+                scope_q |= Q(
+                    course_basket__academic_class__course_id__in=course_ids,
+                    course_basket__academic_class__academic_year_id__in=ay_ids,
+                )
+            rows = (
+                CourseBasketItem.objects.filter(
+                    is_active=True,
+                    subject_id__in=subject_ids,
+                )
+                .filter(scope_q)
+                .values_list(
+                    'course_basket__academic_class_id',
+                    'course_basket__academic_class__course_id',
+                    'course_basket__academic_class__academic_year_id',
+                    'subject_id',
+                    'paper_type',
+                )
+                .order_by('id')
+            )
+            for ac_id, cid, ay_id, sid, p_type in rows:
+                if ac_id:
+                    by_class.setdefault((ac_id, sid), p_type)
+                if cid and ay_id:
+                    by_course_year.setdefault((cid, ay_id, sid), p_type)
+
+        return {'by_class': by_class, 'by_course_year': by_course_year}
+
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
         raw_class_id = request.query_params.get('academic_class') or request.query_params.get('class_id')
@@ -463,10 +529,12 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
 
         page = self.paginate_queryset(slots)
         if page is not None:
-            serializer = self.get_serializer(page, many=True)
+            ctx = {**self.get_serializer_context(), 'paper_type_map': self._build_paper_type_map(page)}
+            serializer = self.get_serializer(page, many=True, context=ctx)
             return self.get_paginated_response(serializer.data)
 
-        serializer = self.get_serializer(slots, many=True)
+        ctx = {**self.get_serializer_context(), 'paper_type_map': self._build_paper_type_map(slots)}
+        serializer = self.get_serializer(slots, many=True, context=ctx)
         return Response(serializer.data)
 
     def get_queryset(self):
@@ -484,7 +552,8 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             'teacher_assignment__teacher__user',
             'teacher_assignment__teacher__department',
             'teacher_assignment__target_department',
-            'teacher_assignment__subject',
+            'teacher_assignment__academic_class__course__department',
+            'teacher_assignment__subject__course__department',
             'teacher_assignment__course_basket_item__course_basket',
             'course_basket_item__course_basket',
             'substitute_teacher__user'
@@ -523,7 +592,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(Q(teacher_assignment__teacher_id=teacher_param) | Q(substitute_teacher_id=teacher_param))
             if class_id is not None:
                 qs = qs.filter(self._class_slot_scope_q(class_id))
-            return qs.distinct().order_by('period__day_of_week', 'period__period_number')
+            return qs.order_by('period__day_of_week', 'period__period_number')
 
         # 2. HOD & Teaching Faculty (Strict Portal-Role Isolation: subject_teacher vs class_teacher vs hod)
         if user.role in [CustomUser.Role.HOD, CustomUser.Role.TEACHER]:
@@ -551,7 +620,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                         raise permissions.exceptions.PermissionDenied(
                             "You do not have Class Teacher access to the requested academic class."
                         )
-                    return qs.filter(self._class_slot_scope_q(class_id)).distinct().order_by(
+                    return qs.filter(self._class_slot_scope_q(class_id)).order_by(
                         'period__day_of_week', 'period__period_number'
                     )
                 if not ct_class_ids:
@@ -559,7 +628,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 combined_ct_q = Q(pk__in=[])
                 for cid in ct_class_ids:
                     combined_ct_q |= self._class_slot_scope_q(cid)
-                return qs.filter(combined_ct_q).distinct().order_by(
+                return qs.filter(combined_ct_q).order_by(
                     'period__day_of_week', 'period__period_number'
                 )
 
@@ -593,7 +662,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                     qs = qs.filter(
                         active_approved_q | Q(is_active=False, teacher_assignment__approval_status='PENDING')
                     )
-                return qs.distinct().order_by('period__day_of_week', 'period__period_number')
+                return qs.order_by('period__day_of_week', 'period__period_number')
 
             # Default TEACHER fallback: strictly return only this faculty member's assigned/substitute slots.
             # Class-wide timetables require explicit scope=class_teacher (validated against CT ownership above).
@@ -603,7 +672,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             qs = qs.filter(own_slots_filter)
             if class_id is not None:
                 qs = qs.filter(academic_class_id=class_id)
-            return qs.distinct().order_by('period__day_of_week', 'period__period_number')
+            return qs.order_by('period__day_of_week', 'period__period_number')
 
         # 4. Student (Strictly own enrolled class & registered electives; active & approved slots only)
         if user.role == CustomUser.Role.STUDENT:
@@ -686,7 +755,7 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
                 course_basket_item__paper_type__in=['LANGUAGE', 'SECOND_LANG', 'SECOND LANGUAGE'],
             )
 
-        return base_qs.filter(target_match_q).filter(slot_selection_q).distinct()
+        return base_qs.filter(target_match_q).filter(slot_selection_q)
 
     def _enforce_hod_slot_department(self, user, academic_class):
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
@@ -1417,7 +1486,9 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
             'academic_class__course__department',
             'teacher_assignment__teacher__user',
             'teacher_assignment__teacher__department',
-            'teacher_assignment__subject',
+            'teacher_assignment__target_department',
+            'teacher_assignment__academic_class__course__department',
+            'teacher_assignment__subject__course__department',
             'teacher_assignment__course_basket_item__course_basket',
             'course_basket_item__course_basket',
             'substitute_teacher__user'
@@ -1462,14 +1533,21 @@ class TimetableSlotViewSet(viewsets.ModelViewSet):
         else:
             qs = self.get_queryset()
 
-        qs = qs.order_by('period__day_of_week', 'period__period_number')
-        serializer = TimetableSlotReadSerializer(qs, many=True)
-        periods = PeriodDefinitionSerializer(
-            PeriodDefinition.objects.select_related('academic_year').order_by('day_of_week', 'period_number'),
-            many=True
-        ).data
+        slots = list(qs.order_by('period__day_of_week', 'period__period_number'))
+        ctx = {**self.get_serializer_context(), 'paper_type_map': self._build_paper_type_map(slots)}
+        serializer = TimetableSlotReadSerializer(slots, many=True, context=ctx)
+        ay_ids = {s.period.academic_year_id for s in slots if s.period_id and getattr(s.period, 'academic_year_id', None)}
+        raw_ay = request.query_params.get('academic_year') or request.query_params.get('academic_year_id')
+        pd_qs = PeriodDefinition.objects.select_related('academic_year').order_by('day_of_week', 'period_number')
+        if raw_ay and str(raw_ay).isdigit():
+            pd_qs = pd_qs.filter(academic_year_id=int(raw_ay))
+        elif ay_ids:
+            pd_qs = pd_qs.filter(academic_year_id__in=ay_ids)
+        else:
+            pd_qs = pd_qs.filter(academic_year__is_archived=False)
+        periods = PeriodDefinitionSerializer(pd_qs, many=True).data
         return Response({
-            'count': qs.count(),
+            'count': len(slots),
             'schedule': serializer.data,
             'periods': periods
         }, status=status.HTTP_200_OK)
