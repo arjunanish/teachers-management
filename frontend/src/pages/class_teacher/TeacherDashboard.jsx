@@ -38,8 +38,10 @@ export default function TeacherDashboard() {
   const [loading, setLoading] = useState(true);
   const [assignedClassInfo, setAssignedClassInfo] = useState(null);
   const [joinCode, setJoinCode] = useState('');
+  const [joinCodeUnavailable, setJoinCodeUnavailable] = useState(false);
   const [copied, setCopied] = useState(false);
   const [regeneratingCode, setRegeneratingCode] = useState(false);
+  const assignedClassId = data?.class_summary?.class_id || assignedClassInfo?.classId || null;
 
   const getInitialDayCode = () => {
     const dayIndex = new Date().getDay();
@@ -58,17 +60,25 @@ export default function TeacherDashboard() {
   };
 
   const handleRegenerateJoinCode = async () => {
+    if (!assignedClassId && !joinCode) return;
     if (!window.confirm('Are you sure you want to regenerate the Class Join Code? Students must use the new code for self-registration.')) return;
     try {
       setRegeneratingCode(true);
-      const res = await teacherService.regenerateClassJoinCode();
+      const res = await teacherService.regenerateClassJoinCode(
+        assignedClassId ? { class_id: assignedClassId } : {}
+      );
       if (res && res.join_code) {
         setJoinCode(res.join_code);
+        setJoinCodeUnavailable(false);
         alert('Class Join Code regenerated successfully: ' + res.join_code);
+      } else {
+        setJoinCode('');
+        setJoinCodeUnavailable(true);
+        alert('No active class cohort assigned to your account.');
       }
     } catch (err) {
       console.error('Failed to regenerate code', err);
-      alert('Could not regenerate join code. Please try again.');
+      alert(err?.response?.data?.detail || 'Could not regenerate join code. Please try again.');
     } finally {
       setRegeneratingCode(false);
     }
@@ -77,23 +87,19 @@ export default function TeacherDashboard() {
   const fetchDashboardData = async () => {
     try {
       setLoading(true);
+      setJoinCodeUnavailable(false);
 
-      const [summaryRes, slotsRes, assignRes, codeRes, appRes] = await Promise.allSettled([
+      const [summaryRes, slotsRes, assignRes, appRes] = await Promise.allSettled([
         teacherService.getDashboardSummary(),
         teacherService.getClassTimetable
           ? teacherService.getClassTimetable({ scope: 'class_teacher' })
           : Promise.resolve([]),
         apiClient.get('/faculty/class-teacher-assignments/').catch(() => ({ data: [] })),
-        teacherService.getClassJoinCode().catch(() => null),
         teacherService.getPendingApprovals().catch(() => null)
       ]);
 
       if (appRes.status === 'fulfilled' && appRes.value) {
         setApprovalsData(appRes.value);
-      }
-
-      if (codeRes.status === 'fulfilled' && codeRes.value?.join_code) {
-        setJoinCode(codeRes.value.join_code);
       }
 
       let resolvedSummaryClassId = null;
@@ -112,11 +118,13 @@ export default function TeacherDashboard() {
         setTimetableSlots(rawSlots);
       }
 
+      let resolvedFallbackClassId = null;
       if (summaryPayload && (summaryPayload.active_semester || summaryPayload.semester_number)) {
         const semNum = summaryPayload.active_semester || summaryPayload.semester_number;
         const batchDisp = summaryPayload.admission_batch || summaryPayload.academic_year || '';
         const courseCode = summaryPayload.course_code || 'Cohort';
         setAssignedClassInfo({
+          classId: resolvedSummaryClassId,
           className: `${courseCode} S${semNum} ${batchDisp ? `· ${batchDisp}` : ''}`.trim(),
           totalStudents: summaryPayload.total_students ?? 0,
           academicYear: batchDisp,
@@ -152,6 +160,7 @@ export default function TeacherDashboard() {
             pool[0];
 
           if (myAssignment) {
+            resolvedFallbackClassId = myAssignment.academic_class || myAssignment.class_id || null;
             const semNumber =
               myAssignment.effective_semester ||
               myAssignment.semester ||
@@ -168,6 +177,7 @@ export default function TeacherDashboard() {
             }
 
             setAssignedClassInfo({
+              classId: resolvedFallbackClassId,
               className: finalClassName,
               totalStudents: myAssignment.student_count ?? myAssignment.total_students ?? myAssignment.students_count,
               academicYear: myAssignment.academic_year_name || myAssignment.academic_year,
@@ -175,6 +185,23 @@ export default function TeacherDashboard() {
             });
           }
         }
+      }
+
+      const targetJoinClassId = resolvedSummaryClassId || resolvedFallbackClassId;
+      if (targetJoinClassId) {
+        const codeData = await teacherService
+          .getClassJoinCode({ class_id: targetJoinClassId })
+          .catch(() => null);
+        if (codeData?.join_code) {
+          setJoinCode(codeData.join_code);
+          setJoinCodeUnavailable(false);
+        } else {
+          setJoinCode('');
+          setJoinCodeUnavailable(true);
+        }
+      } else {
+        setJoinCode('');
+        setJoinCodeUnavailable(true);
       }
     } catch (err) {
       console.error('Failed to load dashboard metrics:', err);
@@ -427,12 +454,13 @@ export default function TeacherDashboard() {
             </div>
             <div className="flex items-center gap-2.5 sm:gap-3 mt-1.5 flex-wrap">
               <span className="text-xl sm:text-3xl font-black font-mono tracking-wider text-white select-all">
-                {joinCode || (loading ? 'Loading...' : '—')}
+                {joinCode || (loading ? 'Loading...' : joinCodeUnavailable ? 'Not assigned' : '—')}
               </span>
               <button
                 type="button"
                 onClick={handleCopyJoinCode}
-                className="px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 backdrop-blur-sm cursor-pointer shadow-xs active:scale-95"
+                disabled={!joinCode}
+                className="px-3 py-1.5 bg-white/20 hover:bg-white/30 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 backdrop-blur-sm cursor-pointer shadow-xs active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
                 title="Copy Join Code to Clipboard"
               >
                 {copied ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
@@ -446,8 +474,8 @@ export default function TeacherDashboard() {
           <button
             type="button"
             onClick={handleRegenerateJoinCode}
-            disabled={regeneratingCode}
-            className="justify-center px-3.5 py-2 bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold rounded-xl transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 active:scale-95 shadow-xs"
+            disabled={regeneratingCode || (!assignedClassId && !joinCode)}
+            className="justify-center px-3.5 py-2 bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold rounded-xl transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 shadow-xs"
             title="Generate a fresh unique join code for your cohort"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${regeneratingCode ? 'animate-spin' : ''}`} />

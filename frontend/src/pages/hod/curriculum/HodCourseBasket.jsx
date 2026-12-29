@@ -547,6 +547,37 @@ function HodCourseBasketContent({
     );
   };
 
+  const handleInitiateSwap = (targetBasketItemId) => {
+    if (!isEditing) return;
+    setSwapTargetId(targetBasketItemId);
+  };
+
+  const handleCompleteSwap = (candidateCourse) => {
+    if (!isEditing || !swapTargetId) return;
+
+    setSelectedCourseMap((prev) => {
+      const next = { ...prev };
+      delete next[swapTargetId];
+
+      next[String(candidateCourse.basket_item_id)] = {
+        paper_type: '',
+        subject_id: candidateCourse.id,
+        code: candidateCourse.code,
+        name: candidateCourse.name,
+        credits: candidateCourse.credits,
+      };
+      return next;
+    });
+
+    setSwapTargetId(null);
+    showFeedback(
+      'success',
+      'Course Swapped',
+      `Swapped with ${candidateCourse.code} · ${candidateCourse.name}. Select its Subject Type, then click "Save Course Package".`,
+      4000
+    );
+  };
+
   const handleToggleSelectCourse = (course) => {
     if (!isEditing) return;
     const id = String(course.basket_item_id);
@@ -600,37 +631,6 @@ function HodCourseBasketContent({
 
     setPoolSubjects((prev) =>
       prev.map((p) => (p.basket_item_id === basketItemId ? { ...p, paper_type: cleanType } : p))
-    );
-  };
-
-  const handleInitiateSwap = (targetBasketItemId) => {
-    if (!isEditing) return;
-    setSwapTargetId(targetBasketItemId);
-  };
-
-  const handleCompleteSwap = (candidateCourse) => {
-    if (!isEditing || !swapTargetId) return;
-
-    setSelectedCourseMap((prev) => {
-      const next = { ...prev };
-      delete next[swapTargetId];
-
-      next[String(candidateCourse.basket_item_id)] = {
-        paper_type: '',
-        subject_id: candidateCourse.id,
-        code: candidateCourse.code,
-        name: candidateCourse.name,
-        credits: candidateCourse.credits,
-      };
-      return next;
-    });
-
-    setSwapTargetId(null);
-    showFeedback(
-      'success',
-      'Course Swapped',
-      `Swapped with ${candidateCourse.code} · ${candidateCourse.name}. Select its Subject Type, then click "Save Course Package".`,
-      4000
     );
   };
 

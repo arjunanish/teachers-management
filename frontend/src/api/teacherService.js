@@ -258,8 +258,28 @@ export const teacherService = {
   },
 
   // Class Join Code & Student Management
-  getClassJoinCode: async () => (await apiClient.get('/faculty/class/join-code/')).data,
-  regenerateClassJoinCode: async () => (await apiClient.post('/faculty/class/regenerate-join-code/')).data,
+  getClassJoinCode: async (params = {}) => {
+    try {
+      const res = await apiClient.get('/faculty/class/join-code/', { params });
+      return res.data;
+    } catch (err) {
+      if (err?.response?.status === 404) {
+        return null;
+      }
+      throw err;
+    }
+  },
+  regenerateClassJoinCode: async (payload = {}) => {
+    try {
+      const res = await apiClient.post('/faculty/class/regenerate-join-code/', payload);
+      return res.data;
+    } catch (err) {
+      if (err?.response?.status === 404) {
+        return null;
+      }
+      throw err;
+    }
+  },
   getStudentOfficialDetails: async (studentId) =>
     (await apiClient.get(`/faculty/students/${studentId}/official-details/`)).data,
   updateStudentOfficialDetails: async (studentId, payload) =>

@@ -396,6 +396,24 @@ export default function SubjectTeacherAttendance() {
     [selectedAssignmentId]
   );
 
+  const hasMultipleDepartments = useMemo(
+    () => extractRosterDepartments(roster).length > 1,
+    [roster]
+  );
+
+  const filteredRoster = useMemo(() => {
+    const deptScoped = filterAndSortRosterByDepartment(roster, selectedDepartment);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return deptScoped;
+    return deptScoped.filter(
+      (st) =>
+        (st.name || '').toLowerCase().includes(q) ||
+        String(st.roll_number || '').toLowerCase().includes(q) ||
+        String(st.student_id || '').toLowerCase().includes(q) ||
+        getStudentDepartmentInfo(st).label.toLowerCase().includes(q)
+    );
+  }, [roster, selectedDepartment, searchQuery]);
+
   const handleStatusChange = (enrollmentId, nextStatus) => {
     if (!rosterMeta.canEdit) return;
     setRoster((prev) =>
@@ -512,24 +530,6 @@ export default function SubjectTeacherAttendance() {
       });
     }
   };
-
-  const hasMultipleDepartments = useMemo(
-    () => extractRosterDepartments(roster).length > 1,
-    [roster]
-  );
-
-  const filteredRoster = useMemo(() => {
-    const deptScoped = filterAndSortRosterByDepartment(roster, selectedDepartment);
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return deptScoped;
-    return deptScoped.filter(
-      (st) =>
-        (st.name || '').toLowerCase().includes(q) ||
-        String(st.roll_number || '').toLowerCase().includes(q) ||
-        String(st.student_id || '').toLowerCase().includes(q) ||
-        getStudentDepartmentInfo(st).label.toLowerCase().includes(q)
-    );
-  }, [roster, selectedDepartment, searchQuery]);
 
   // Reset roster pagination on filter or search change
   useEffect(() => {

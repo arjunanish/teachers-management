@@ -348,57 +348,6 @@ export default function SharingSubjectAllocation({
     );
   }, [activeBasket?.id, activeCourses]);
 
-  const toggleCommonItem = (basketItemId) => {
-    const idStr = String(basketItemId);
-    setSelectedCommonIds((prev) =>
-      prev.includes(idStr) ? prev.filter((x) => x !== idStr) : [...prev, idStr]
-    );
-  };
-
-  const handleOpenCommonMode = () => {
-    setSelectedCommonIds(
-      activeCourses
-        .filter((c) => Boolean(c.is_common || c.is_common_subject))
-        .map((c) => String(c.basket_item_id))
-    );
-    setIsCommonMode(true);
-  };
-
-  const handleSaveCommonSubjects = async () => {
-    if (!activeBasket?.id || savingCommon) return;
-    try {
-      setSavingCommon(true);
-      const hasAny = selectedCommonIds.length > 0;
-      await hodService.saveCommonSubjects({
-        course_basket_id: activeBasket.id,
-        has_common_subjects: hasAny,
-        common_subject_ids: selectedCommonIds,
-        ...(resolvedCourseId ? { course_id: resolvedCourseId } : {}),
-        ...(resolvedStreamCode ? { stream: resolvedStreamCode } : {}),
-      });
-      setIsCommonMode(false);
-      showToast(
-        'success',
-        'Common Subjects Updated',
-        hasAny
-          ? `Sharing enabled for ${selectedCommonIds.length} selected subject(s).`
-          : 'Common sharing disabled for all subjects in this semester.'
-      );
-      await fetchCohortCourses();
-      if (typeof onCommonSubjectsUpdated === 'function') {
-        await onCommonSubjectsUpdated();
-      }
-    } catch (err) {
-      showToast(
-        'error',
-        'Update Failed',
-        err?.response?.data?.detail || 'Could not update Common subjects setting.'
-      );
-    } finally {
-      setSavingCommon(false);
-    }
-  };
-
   const fetchCohortCourses = useCallback(async () => {
     if (!selectedBatch || !selectedSemester) {
       setActiveBasket(null);
@@ -531,6 +480,57 @@ export default function SharingSubjectAllocation({
   useEffect(() => {
     fetchCohortCourses();
   }, [fetchCohortCourses]);
+
+  const toggleCommonItem = (basketItemId) => {
+    const idStr = String(basketItemId);
+    setSelectedCommonIds((prev) =>
+      prev.includes(idStr) ? prev.filter((x) => x !== idStr) : [...prev, idStr]
+    );
+  };
+
+  const handleOpenCommonMode = () => {
+    setSelectedCommonIds(
+      activeCourses
+        .filter((c) => Boolean(c.is_common || c.is_common_subject))
+        .map((c) => String(c.basket_item_id))
+    );
+    setIsCommonMode(true);
+  };
+
+  const handleSaveCommonSubjects = async () => {
+    if (!activeBasket?.id || savingCommon) return;
+    try {
+      setSavingCommon(true);
+      const hasAny = selectedCommonIds.length > 0;
+      await hodService.saveCommonSubjects({
+        course_basket_id: activeBasket.id,
+        has_common_subjects: hasAny,
+        common_subject_ids: selectedCommonIds,
+        ...(resolvedCourseId ? { course_id: resolvedCourseId } : {}),
+        ...(resolvedStreamCode ? { stream: resolvedStreamCode } : {}),
+      });
+      setIsCommonMode(false);
+      showToast(
+        'success',
+        'Common Subjects Updated',
+        hasAny
+          ? `Sharing enabled for ${selectedCommonIds.length} selected subject(s).`
+          : 'Common sharing disabled for all subjects in this semester.'
+      );
+      await fetchCohortCourses();
+      if (typeof onCommonSubjectsUpdated === 'function') {
+        await onCommonSubjectsUpdated();
+      }
+    } catch (err) {
+      showToast(
+        'error',
+        'Update Failed',
+        err?.response?.data?.detail || 'Could not update Common subjects setting.'
+      );
+    } finally {
+      setSavingCommon(false);
+    }
+  };
 
   const serializeCourseState = (stateObj) => {
     if (!stateObj) return '';

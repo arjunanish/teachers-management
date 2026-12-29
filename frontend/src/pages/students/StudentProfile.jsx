@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Camera,
   Trash2,
@@ -44,11 +44,7 @@ const StudentProfile = () => {
   const [pwdSuccess, setPwdSuccess] = useState('');
   const [showMarksSheet, setShowMarksSheet] = useState(false);
 
-  useEffect(() => {
-    fetchProfile();
-  }, []);
-
-  const fetchProfile = async () => {
+  const fetchProfile = useCallback(async () => {
     try {
       setLoading(true);
       setError('');
@@ -60,7 +56,13 @@ const StudentProfile = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    Promise.resolve().then(() => {
+      fetchProfile();
+    });
+  }, [fetchProfile]);
 
   const handleSaveBloodGroup = async (e) => {
     e.preventDefault();

@@ -67,21 +67,6 @@ const getAttendanceStatusPill = (statusVal) => {
 export default function ExternalOutgoingStudents({ role = 'HOD' }) {
   const { user } = useAuth();
   const hodStream = useHodStream();
-  const isMbaPg = useMemo(
-    () =>
-      isMbaPgContext({
-        user,
-        stream: hodStream,
-        contextData: payload?.department
-          ? {
-              academic_level: payload.department.academic_level,
-              department_code: payload.department.code,
-              department_name: payload.department.name,
-            }
-          : undefined,
-      }),
-    [user, hodStream, payload]
-  );
   const isEnglishDept = Boolean(hodStream?.isEnglishDept);
   const activeCourse = hodStream?.activeCourse || null;
   const activeStream = hodStream?.activeStream || '';
@@ -107,6 +92,22 @@ export default function ExternalOutgoingStudents({ role = 'HOD' }) {
   // View Tab & Detail Modal
   const [activeTab, setActiveTab] = useState('students'); // 'students' | 'sessions'
   const [detailRow, setDetailRow] = useState(null);
+
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        stream: hodStream,
+        contextData: payload?.department
+          ? {
+              academic_level: payload.department.academic_level,
+              department_code: payload.department.code,
+              department_name: payload.department.name,
+            }
+          : undefined,
+      }),
+    [user, hodStream, payload]
+  );
 
   const fetchExternalData = useCallback(
     async (background = false) => {

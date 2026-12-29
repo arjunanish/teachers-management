@@ -17,8 +17,9 @@ import { useHodStream, useResolvedReadOnly } from '../../../context/HodStreamCon
 import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
 import { isMcaPgContext } from '../../pg/shared/isMcaPgScope';
 
+import MbaTrackMinorRoster from '../../pg/mba/hod/MbaTrackMinorRoster';
+
 const McaCourseRegistration = lazy(() => import('../../pg/mca/student/McaCourseRegistration'));
-const MbaTrackMinorRoster = lazy(() => import('../../pg/mba/hod/MbaTrackMinorRoster'));
 
 export default function HodStudentCourseRegistration({
   isPrincipalReadOnly = false,
