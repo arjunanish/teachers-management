@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Search,
   RotateCcw,
@@ -68,7 +68,7 @@ export default function ExternalOutgoingStudents({ role = 'HOD' }) {
   const { user } = useAuth();
   const hodStream = useHodStream();
   const isEnglishDept = Boolean(hodStream?.isEnglishDept);
-  const activeCourse = hodStream?.activeCourse || null;
+  const activeCourseId = hodStream?.activeCourse?.id || null;
   const activeStream = hodStream?.activeStream || '';
   const todayIso = useMemo(() => getLocalTodayIso(), []);
 
@@ -128,7 +128,7 @@ export default function ExternalOutgoingStudents({ role = 'HOD' }) {
         if (selectedHomeDept && selectedHomeDept !== 'ALL') params.home_dept = selectedHomeDept;
         if (selectedDate) params.date = selectedDate;
         if (searchQuery.trim()) params.search = searchQuery.trim();
-        if (role === 'HOD' && isEnglishDept && activeCourse?.id) params.course_id = activeCourse.id;
+        if (role === 'HOD' && isEnglishDept && activeCourseId) params.course_id = activeCourseId;
         if (role === 'HOD' && isEnglishDept && activeStream) params.stream = activeStream;
 
         const res = await apiClient.get('/students/external-outgoing/', { params });
@@ -142,6 +142,7 @@ export default function ExternalOutgoingStudents({ role = 'HOD' }) {
       }
     },
     [
+      isMbaPg,
       selectedBatch,
       selectedSemester,
       selectedCategory,
@@ -151,23 +152,29 @@ export default function ExternalOutgoingStudents({ role = 'HOD' }) {
       searchQuery,
       role,
       isEnglishDept,
-      activeCourse?.id,
+      activeCourseId,
       activeStream,
     ]
   );
 
   useEffect(() => {
-    fetchExternalData(false);
+    Promise.resolve().then(() => {
+      fetchExternalData(false);
+    });
   }, [fetchExternalData]);
 
-  const filterOptions = payload?.filter_options || {
-    batches: [],
-    semesters: [],
-    categories: [],
-    subjects: [],
-    home_departments: [],
-    teaching_departments: [],
-  };
+  const filterOptions = useMemo(
+    () =>
+      payload?.filter_options || {
+        batches: [],
+        semesters: [],
+        categories: [],
+        subjects: [],
+        home_departments: [],
+        teaching_departments: [],
+      },
+    [payload]
+  );
 
   const students = useMemo(() => (Array.isArray(payload?.students) ? payload.students : []), [payload]);
   const sessions = useMemo(() => (Array.isArray(payload?.sessions) ? payload.sessions : []), [payload]);
@@ -193,7 +200,9 @@ export default function ExternalOutgoingStudents({ role = 'HOD' }) {
         (s) => String(s.subject_id) === String(selectedSubjectId)
       );
       if (!stillPresent) {
-        setSelectedSubjectId('ALL');
+        Promise.resolve().then(() => {
+          setSelectedSubjectId('ALL');
+        });
       }
     }
   }, [filterOptions.subjects, selectedSubjectId]);
