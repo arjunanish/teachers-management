@@ -117,6 +117,22 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             if header_course:
                 qs = qs.filter(academic_class__course_id=header_course.id)
 
+        lvl_param = (
+            self.request.query_params.get('academic_level')
+            or self.request.query_params.get('level')
+            or ''
+        ).strip().upper()
+        if lvl_param in ('UG', 'PG'):
+            from accounts.principal_portal_helpers import resolve_department_academic_level
+            matched_dept_ids = [
+                d.id for d in Department.objects.filter(is_active=True)
+                if resolve_department_academic_level(d) == lvl_param
+            ]
+            qs = qs.filter(
+                Q(academic_class__academic_level=lvl_param)
+                | Q(academic_class__course__department_id__in=matched_dept_ids)
+            )
+
         year_param = self.request.query_params.get('year_of_study') or self.request.query_params.get('year_number')
         if year_param:
             try:
@@ -790,10 +806,23 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
                 if allowed_roles is None or 'HOD' in allowed_roles:
                     hod_allowed_sems.append(s)
 
+            from accounts.principal_portal_helpers import resolve_department_academic_level
+            lvl_param = (
+                request.query_params.get('academic_level')
+                or request.query_params.get('level')
+                or ''
+            ).strip().upper()
+            is_pg_scope = lvl_param == 'PG' or (
+                bool(target_depts) and all(resolve_department_academic_level(d) == 'PG' for d in target_depts)
+            )
+            if is_pg_scope:
+                hod_allowed_sems = [s for s in hod_allowed_sems if 1 <= int(s) <= 4]
+
             if hod_allowed_sems:
                 enabled_batches.append({
                     "id": ay.id,
                     "name": ay.name,
+                    "academic_level": "PG" if is_pg_scope else "UG",
                     "start_date": ay.start_date.isoformat() if ay.start_date else "",
                     "end_date": ay.end_date.isoformat() if ay.end_date else "",
                     "enabled_semesters": hod_allowed_sems,
@@ -876,6 +905,7 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             "id": dept.id,
             "name": dept.name,
             "code": dept.code,
+            "academic_level": getattr(dept, 'academic_level', 'UG') or 'UG',
             **lang_meta,
             "courses": courses_list,
         } if dept else {
@@ -1071,13 +1101,26 @@ class CourseBasketViewSet(viewsets.ModelViewSet):
             if not basket:
                 basket = cohort_qs.first()
 
-            # 2. Collect Master Syllabus Pool from College Basket (never cross-leaking across English streams)
+            # 2. Collect Master Syllabus Pool from College Basket (never cross-leaking across English streams or PG MBA batches)
+            from academics.models import is_mba_pg_department
             master_pool_items_qs = CourseBasketItem.objects.filter(
                 course_basket__is_active=True
             ).select_related('subject', 'course_basket__academic_class__course__department')
 
             if sem_val:
                 master_pool_items_qs = master_pool_items_qs.filter(course_basket__semester_number=sem_val)
+
+            if any(is_mba_pg_department(d) for d in (target_depts or [])):
+                if target_class and target_class.academic_year_id:
+                    master_pool_items_qs = master_pool_items_qs.filter(
+                        course_basket__academic_class__academic_year_id=target_class.academic_year_id
+                    )
+                elif batch_name:
+                    clean_b = str(batch_name).strip().replace('–', '-').replace('—', '-')
+                    master_pool_items_qs = master_pool_items_qs.filter(
+                        Q(course_basket__academic_class__academic_year__name__iexact=batch_name.strip())
+                        | Q(course_basket__academic_class__academic_year__name__iexact=clean_b)
+                    )
 
             if active_course_obj:
                 master_pool_items_qs = master_pool_items_qs.filter(

@@ -42,6 +42,7 @@ class DigitalLogBookEntrySerializer(serializers.ModelSerializer):
     department_id = serializers.SerializerMethodField()
     department_name = serializers.SerializerMethodField()
     department_code = serializers.SerializerMethodField()
+    academic_level = serializers.SerializerMethodField()
     class_name = serializers.SerializerMethodField()
     subject_code = serializers.CharField(source="subject.code", read_only=True)
     subject_name = serializers.CharField(source="subject.name", read_only=True)
@@ -71,6 +72,7 @@ class DigitalLogBookEntrySerializer(serializers.ModelSerializer):
             "department_id",
             "department_name",
             "department_code",
+            "academic_level",
             "academic_class",
             "class_name",
             "subject",
@@ -135,6 +137,17 @@ class DigitalLogBookEntrySerializer(serializers.ModelSerializer):
         if ac and ac.course and ac.course.department:
             return ac.course.department.name
         return "—"
+
+    def get_academic_level(self, obj):
+        from accounts.principal_portal_helpers import resolve_department_academic_level
+        ac = obj.academic_class
+        if ac:
+            if getattr(ac, "academic_level", None) == "PG":
+                return "PG"
+            if ac.course and ac.course.department:
+                return resolve_department_academic_level(ac.course.department)
+            return getattr(ac, "academic_level", "UG") or "UG"
+        return "UG"
 
     def get_department_code(self, obj):
         ac = obj.academic_class
@@ -487,7 +500,9 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
 
         return DigitalLogBookEntry.objects.none()
 
-    def _build_filters_and_leaves(self, request, scope):
+    def _build_filters_and_leaves(self, request, scope, level_param="ALL"):
+        from accounts.principal_portal_helpers import resolve_department_academic_level
+
         user = request.user
         role_key = scope if scope in ("HOD", "CLASS_TEACHER", "SUBJECT_TEACHER", "STUDENT", "PRINCIPAL") else None
 
@@ -495,6 +510,20 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
             "course__department", "academic_year"
         )
         faculty_qs = TeacherProfile.objects.filter(is_active=True).select_related("user", "department")
+
+        level_dept_ids = None
+        if level_param in ("UG", "PG"):
+            level_dept_ids = [
+                d.id for d in Department.objects.filter(is_active=True)
+                if resolve_department_academic_level(d) == level_param
+            ]
+            classes_qs = classes_qs.filter(
+                Q(academic_level=level_param) | Q(course__department_id__in=level_dept_ids)
+            )
+            faculty_qs = faculty_qs.filter(
+                Q(department_id__in=level_dept_ids)
+                | Q(department__isnull=True, academic_level=level_param)
+            )
 
         dept = None
         dept_ids = set()
@@ -610,6 +639,12 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
         elif scope == "STUDENT":
             leave_qs = FacultyLeaveRequest.objects.none()
 
+        if level_dept_ids is not None:
+            leave_qs = leave_qs.filter(
+                Q(requester__department_id__in=level_dept_ids)
+                | Q(requester__department__isnull=True, academic_level=level_param)
+            )
+
         date_preset = str(request.query_params.get("date_preset") or "all").lower().strip()
         date_str = request.query_params.get("date")
         target_filter_date = None
@@ -663,8 +698,14 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
         departments = []
         if user.role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN):
             departments = [
-                {"id": d.id, "name": d.name, "code": d.code}
+                {
+                    "id": d.id,
+                    "name": d.name,
+                    "code": d.code,
+                    "academic_level": resolve_department_academic_level(d),
+                }
                 for d in Department.objects.filter(is_active=True).order_by("name")
+                if level_param not in ("UG", "PG") or resolve_department_academic_level(d) == level_param
             ]
 
         return {
@@ -678,10 +719,33 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
         }
 
     def list(self, request, *args, **kwargs):
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+
+        raw_lvl = request.query_params.get("academic_level") or request.query_params.get("level")
+        level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl not in (None, "") else "ALL"
+        if level_param == "__INVALID__":
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         scope = self._resolve_scope(request)
         if scope != "STUDENT":
             self._sync_missing_entries(user=request.user)
         qs = self.get_queryset()
+
+        if level_param in ("UG", "PG"):
+            lvl_dept_ids = [
+                d.id for d in Department.objects.filter(is_active=True)
+                if resolve_department_academic_level(d) == level_param
+            ]
+            qs = qs.filter(
+                Q(academic_class__academic_level=level_param)
+                | Q(academic_class__course__department_id__in=lvl_dept_ids)
+            )
 
         today = timezone.localdate()
         date_preset = str(request.query_params.get("date_preset") or "all").lower().strip()
@@ -745,7 +809,7 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
 
         entries = list(qs.order_by("-log_date", "-period_number", "-id")[:200])
         serializer = self.get_serializer(entries, many=True)
-        filter_data = self._build_filters_and_leaves(request, scope)
+        filter_data = self._build_filters_and_leaves(request, scope, level_param=level_param)
 
         # Build subject options from scoped queryset for quick filtering
         subj_seen = {}
@@ -761,6 +825,7 @@ class DigitalLogBookViewSet(viewsets.ModelViewSet):
         return Response(
             {
                 "scope": scope,
+                "academic_level": level_param,
                 "count": len(serializer.data),
                 "results": serializer.data,
                 "filters": {

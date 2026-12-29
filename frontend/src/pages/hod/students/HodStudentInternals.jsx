@@ -66,10 +66,13 @@ export default function HodStudentInternals({
     const fetchAdminCohorts = async () => {
       try {
         setLoading(true);
+        const levelParams = filterContext?.academic_level
+          ? { academic_level: filterContext.academic_level }
+          : {};
         const [govRes, basketRes, classRes] = await Promise.all([
-          hodService.getHodEnabledGovernance().catch(() => []),
-          hodService.getCourseBaskets({ is_active: true }).catch(() => []),
-          hodService.getClasses().catch(() => []),
+          hodService.getHodEnabledGovernance(levelParams).catch(() => []),
+          hodService.getCourseBaskets({ is_active: true, ...levelParams }).catch(() => []),
+          hodService.getClasses(levelParams).catch(() => []),
         ]);
 
         if (!isMounted) return;

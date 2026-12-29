@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { useHodStream } from './context/HodStreamContext';
@@ -44,14 +44,14 @@ import HodTimetable from './pages/hod/HodTimetable';
 // Modular HOD Students Pages
 import HodStudents from './pages/hod/students/HodStudents';
 import HodStudentAttendance from './pages/hod/students/HodStudentAttendance';
-import HodStudentProfile from './pages/hod/students/HodStudentProfile';
 import HodStudentCourseRegistration from './pages/hod/students/HodStudentCourseRegistration';
-import HodStudentNotes from './pages/hod/students/HodStudentNotes';
-import HodStudentInternals from './pages/hod/students/HodStudentInternals';
-import HodStudentResults from './pages/hod/students/HodStudentResults';
 import HodStudentDisciplinary from './pages/hod/students/HodStudentDisciplinary';
-import HodStudentProgressReport from './pages/hod/students/HodStudentProgressReport';
 import HodStudentExternalInterDept from './pages/hod/students/HodStudentExternalInterDept';
+import HodStudentInternals from './pages/hod/students/HodStudentInternals';
+import HodStudentNotes from './pages/hod/students/HodStudentNotes';
+import HodStudentProfile from './pages/hod/students/HodStudentProfile';
+import HodStudentProgressReport from './pages/hod/students/HodStudentProgressReport';
+import HodStudentResults from './pages/hod/students/HodStudentResults';
 import HodInterDeptStudents from './pages/hod/HodInterDeptStudents';
 
 // Modular HOD Faculty Pages
@@ -114,8 +114,7 @@ import PrincipalNotices from './pages/principal/PrincipalNotices';
 import PrincipalMessages from './pages/principal/PrincipalMessages';
 import PrincipalProfile from './pages/principal/PrincipalProfile';
 
-// Shared Role-Driven Substitutions View
-// Shared Substitution & Log Book Component (Explicit Role Props)
+// Shared Role-Driven Substitutions & Log Book Views
 import SubstitutionsView from './components/substitutions/SubstitutionsView';
 import DigitalLogBookView from './components/logbook/DigitalLogBookView';
 import ExternalOutgoingStudents from './pages/common/ExternalOutgoingStudents';
@@ -134,6 +133,18 @@ import ParentAnnouncements from './pages/parent/ParentAnnouncements';
 import ParentTeacherCommunication from './pages/parent/ParentTeacherCommunication';
 import ParentReportsDownloads from './pages/parent/ParentReportsDownloads';
 import ParentProfile from './pages/parent/ParentProfile';
+
+// PG / MBA Isolated Modules (Lazy-loaded to avoid breaking builds before file creation)
+const MbaBasketSetup = lazy(() => import('./pages/pg/mba/hod/MbaBasketSetup'));
+const MbaStudentSelection = lazy(() => import('./pages/pg/mba/student/MbaStudentSelection'));
+
+function PgModuleFallback() {
+  return (
+    <div className="py-12 text-center text-xs font-semibold text-slate-500">
+      Loading PG MBA module...
+    </div>
+  );
+}
 
 function SecondLanguageRestrictedGuard({ moduleName = 'Module', children }) {
   const { isSecondLanguageDept, classTeacherDisabled } = useHodStream();
@@ -182,318 +193,331 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Routes>
-          {/* Public Auth Routes */}
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
-          <Route path="/forgot-password" element={<ForgotPassword />} />
-          <Route path="/unauthorized" element={<Unauthorized />} />
+        <Suspense fallback={<PgModuleFallback />}>
+          <Routes>
+            {/* Public Auth Routes */}
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
+            <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/unauthorized" element={<Unauthorized />} />
 
-          {/* Institutional Admin Scope */}
-          <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
-            <Route path="/admin/portal" element={<Navigate to="/admin/semester-control" replace />} />
-            <Route path="/admin" element={<AdminLayout />}>
-              <Route index element={<Navigate to="/admin/semester-control" replace />} />
-              <Route path="dashboard" element={<AdminDashboard />} />
-              <Route path="principals" element={<AdminDashboard />} />
-              <Route path="semester-control" element={<SemesterBatchManagement />} />
-              <Route path="batches" element={<Navigate to="/admin/semester-control" replace />} />
-              <Route path="*" element={<Navigate to="/admin/semester-control" replace />} />
+            {/* Institutional Admin Scope */}
+            <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
+              <Route path="/admin/portal" element={<Navigate to="/admin/semester-control" replace />} />
+              <Route path="/admin" element={<AdminLayout />}>
+                <Route index element={<Navigate to="/admin/semester-control" replace />} />
+                <Route path="dashboard" element={<AdminDashboard />} />
+                <Route path="principals" element={<AdminDashboard />} />
+                <Route path="semester-control" element={<SemesterBatchManagement />} />
+                <Route path="batches" element={<Navigate to="/admin/semester-control" replace />} />
+                <Route path="*" element={<Navigate to="/admin/semester-control" replace />} />
+              </Route>
             </Route>
-          </Route>
 
-          {/* Department Head (HOD) Nested Scope */}
-          <Route element={<ProtectedRoute allowedRoles={['HOD']} />}>
-            <Route path="/hod/role-chooser" element={<HodRoleChooser />} />
+            {/* Department Head (HOD) Nested Scope */}
+            <Route element={<ProtectedRoute allowedRoles={['HOD']} />}>
+              <Route path="/hod/role-chooser" element={<HodRoleChooser />} />
 
-            <Route path="/hod" element={<HodLayout />}>
-              <Route index element={<Navigate to="/hod/dashboard" replace />} />
-              <Route path="dashboard" element={<HodDashboard />} />
-              <Route path="college-basket" element={<HodCollegeBasket />} />
+              <Route path="/hod" element={<HodLayout />}>
+                <Route index element={<Navigate to="/hod/dashboard" replace />} />
+                <Route path="dashboard" element={<HodDashboard />} />
+                <Route path="college-basket" element={<HodCollegeBasket />} />
 
-              {/* Course Basket (Tier 2 Selection Route) */}
-              <Route path="course-basket" element={<HodCourseBasket />} />
-              <Route path="curriculum/course-basket" element={<Navigate to="/hod/course-basket" replace />} />
+                {/* Course Basket (Tier 2 Selection Route) */}
+                <Route path="course-basket" element={<HodCourseBasket />} />
+                <Route path="curriculum/course-basket" element={<Navigate to="/hod/course-basket" replace />} />
 
-              <Route
-                path="faculty/class-teacher"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Class Teacher Assignment">
-                    <ClassTeacherAssignment />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-
-              {/* Modular HOD Students Section */}
-              <Route
-                path="students"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Students Hub">
-                    <HodStudents />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route
-                path="inter-dept-students"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Inter-Departmental Students">
-                    <HodInterDeptStudents />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route
-                path="external-students"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="External Outgoing Students">
-                    <ExternalOutgoingStudents role="HOD" />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route
-                path="late-movement"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Late & Movement Tracking">
-                    <LateMovementTracking role="HOD" />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route path="students/inter-dept" element={<Navigate to="/hod/inter-dept-students" replace />} />
-              <Route
-                path="students/attendance"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Student Attendance">
-                    <HodStudentAttendance />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route
-                path="students/profile"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Student Profiles">
-                    <HodStudentProfile />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route
-                path="students/course-registration"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Student Course Registration">
-                    <HodStudentCourseRegistration />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route
-                path="students/notes"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Student Notes">
-                    <HodStudentNotes />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route
-                path="students/internals"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Student Internals">
-                    <HodStudentInternals />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route
-                path="students/results"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Exam Results">
-                    <HodStudentResults />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route
-                path="students/disciplinary"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Student Disciplinary">
-                    <HodStudentDisciplinary />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route
-                path="students/progress-report"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="Progress Report">
-                    <HodStudentProgressReport />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-              <Route
-                path="students/external-inter-dept"
-                element={
-                  <SecondLanguageRestrictedGuard moduleName="External / Inter-Department">
-                    <HodStudentExternalInterDept />
-                  </SecondLanguageRestrictedGuard>
-                }
-              />
-
-              {/* Modular Faculty Section with Sub-Routes */}
-              <Route path="faculty" element={<HodFaculty />}>
-                <Route index element={<FacultyManagementHub />} />
-                <Route path="profiles" element={<TeachersProfiles />} />
-                <Route path="workload" element={<WorkloadManagement />} />
-                <Route path="subject-allocation" element={<HodSubjectAllocation />} />
+                {/* Isolated PG / MBA HOD Basket Setup */}
                 <Route
-                  path="class-teacher"
+                  path="pg/mba/baskets"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="PG MBA Basket Setup">
+                      <MbaBasketSetup />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+
+                <Route
+                  path="faculty/class-teacher"
                   element={
                     <SecondLanguageRestrictedGuard moduleName="Class Teacher Assignment">
                       <ClassTeacherAssignment />
                     </SecondLanguageRestrictedGuard>
                   }
                 />
+
+                {/* Modular HOD Students Section */}
+                <Route
+                  path="students"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Students Hub">
+                      <HodStudents />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route
+                  path="inter-dept-students"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Inter-Departmental Students">
+                      <HodInterDeptStudents />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route
+                  path="external-students"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="External Outgoing Students">
+                      <ExternalOutgoingStudents role="HOD" />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route
+                  path="late-movement"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Late & Movement Tracking">
+                      <LateMovementTracking role="HOD" />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route path="students/inter-dept" element={<Navigate to="/hod/inter-dept-students" replace />} />
+                <Route
+                  path="students/attendance"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Student Attendance">
+                      <HodStudentAttendance />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route
+                  path="students/profile"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Student Profiles">
+                      <HodStudentProfile />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route
+                  path="students/course-registration"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Student Course Registration">
+                      <HodStudentCourseRegistration />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route
+                  path="students/notes"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Student Notes">
+                      <HodStudentNotes />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route
+                  path="students/internals"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Student Internals">
+                      <HodStudentInternals />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route
+                  path="students/results"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Exam Results">
+                      <HodStudentResults />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route
+                  path="students/disciplinary"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Student Disciplinary">
+                      <HodStudentDisciplinary />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route
+                  path="students/progress-report"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="Progress Report">
+                      <HodStudentProgressReport />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+                <Route
+                  path="students/external-inter-dept"
+                  element={
+                    <SecondLanguageRestrictedGuard moduleName="External / Inter-Department">
+                      <HodStudentExternalInterDept />
+                    </SecondLanguageRestrictedGuard>
+                  }
+                />
+
+                {/* Modular Faculty Section with Sub-Routes */}
+                <Route path="faculty" element={<HodFaculty />}>
+                  <Route index element={<FacultyManagementHub />} />
+                  <Route path="profiles" element={<TeachersProfiles />} />
+                  <Route path="workload" element={<WorkloadManagement />} />
+                  <Route path="subject-allocation" element={<HodSubjectAllocation />} />
+                  <Route
+                    path="class-teacher"
+                    element={
+                      <SecondLanguageRestrictedGuard moduleName="Class Teacher Assignment">
+                        <ClassTeacherAssignment />
+                      </SecondLanguageRestrictedGuard>
+                    }
+                  />
+                  <Route path="leave" element={<LeaveManagement />} />
+                  <Route path="leaves" element={<Navigate to="/hod/faculty/leave" replace />} />
+                  <Route path="substitutions" element={<SubstitutionsView role="HOD" />} />
+                  <Route path="log-book" element={<DigitalLogBookView key="hod-faculty-logbook" role="HOD" />} />
+                </Route>
+
+                <Route path="pending-approvals" element={<HodPendingApprovals />} />
+                <Route path="announcements" element={<HodAnnouncements />} />
+                <Route path="parent-messages" element={<FacultyParentMessages roleLabel="HOD" />} />
+                <Route path="profile" element={<HodProfile />} />
+                <Route path="timetable" element={<HodTimetable />} />
                 <Route path="leave" element={<LeaveManagement />} />
-                <Route path="leaves" element={<Navigate to="/hod/faculty/leave" replace />} />
                 <Route path="substitutions" element={<SubstitutionsView role="HOD" />} />
-                <Route path="log-book" element={<DigitalLogBookView key="hod-faculty-logbook" role="HOD" />} />
+                <Route path="log-book" element={<DigitalLogBookView key="hod-logbook" role="HOD" />} />
               </Route>
-
-              <Route path="pending-approvals" element={<HodPendingApprovals />} />
-              <Route path="announcements" element={<HodAnnouncements />} />
-              <Route path="parent-messages" element={<FacultyParentMessages roleLabel="HOD" />} />
-              <Route path="profile" element={<HodProfile />} />
-              <Route path="timetable" element={<HodTimetable />} />
-              <Route path="leave" element={<LeaveManagement />} />
-              <Route path="substitutions" element={<SubstitutionsView role="HOD" />} />
-              <Route path="log-book" element={<DigitalLogBookView key="hod-logbook" role="HOD" />} />
             </Route>
-          </Route>
 
-          {/* Class Teacher Shared TEACHER Scope */}
-          <Route element={<ProtectedRoute allowedRoles={['TEACHER']} />}>
-            <Route path="/teacher/role-chooser" element={<TeacherRoleChooser />} />
+            {/* Class Teacher Shared TEACHER Scope */}
+            <Route element={<ProtectedRoute allowedRoles={['TEACHER']} />}>
+              <Route path="/teacher/role-chooser" element={<TeacherRoleChooser />} />
 
-            <Route path="/teacher" element={<TeacherLayout />}>
-              <Route index element={<Navigate to="/teacher/dashboard" replace />} />
-              <Route path="dashboard" element={<TeacherDashboard />} />
-              <Route path="my-subject-classes" element={<MySubjectClasses />} />
-              <Route path="approvals" element={<TeacherApprovals />} />
-              <Route path="timetable" element={<TeacherTimetable />} />
-              <Route path="substitutions" element={<SubstitutionsView role="CLASS_TEACHER" />} />
-              <Route path="log-book" element={<DigitalLogBookView role="CLASS_TEACHER" />} />
-              <Route path="notices" element={<TeacherNotices />} />
-              <Route path="parent-messages" element={<FacultyParentMessages roleLabel="Class Teacher" />} />
-              <Route path="profile" element={<TeacherProfile />} />
-              <Route path="settings" element={<TeacherSettings />} />
-              <Route path="fine" element={<TeacherFine />} />
+              <Route path="/teacher" element={<TeacherLayout />}>
+                <Route index element={<Navigate to="/teacher/dashboard" replace />} />
+                <Route path="dashboard" element={<TeacherDashboard />} />
+                <Route path="my-subject-classes" element={<MySubjectClasses />} />
+                <Route path="approvals" element={<TeacherApprovals />} />
+                <Route path="timetable" element={<TeacherTimetable />} />
+                <Route path="substitutions" element={<SubstitutionsView role="CLASS_TEACHER" />} />
+                <Route path="log-book" element={<DigitalLogBookView role="CLASS_TEACHER" />} />
+                <Route path="notices" element={<TeacherNotices />} />
+                <Route path="parent-messages" element={<FacultyParentMessages roleLabel="Class Teacher" />} />
+                <Route path="profile" element={<TeacherProfile />} />
+                <Route path="settings" element={<TeacherSettings />} />
+                <Route path="fine" element={<TeacherFine />} />
 
-              {/* Class Teacher Student Sub-Modules */}
-              <Route path="students" element={<TeacherStudents />} />
-              <Route path="progress-report" element={<TeacherProgressReport />} />
-              <Route path="attendance" element={<TeacherAttendance />} />
-              <Route path="marks" element={<TeacherMarks />} />
-              <Route path="course-registration" element={<CourseRegistration />} />
-              <Route path="external-students" element={<ExternalOutgoingStudents role="CLASS_TEACHER" />} />
-              <Route path="late-movement" element={<LateMovementTracking role="CLASS_TEACHER" />} />
-              <Route path="notes" element={<TeacherNotes />} />
+                {/* Class Teacher Student Sub-Modules */}
+                <Route path="students" element={<TeacherStudents />} />
+                <Route path="progress-report" element={<TeacherProgressReport />} />
+                <Route path="attendance" element={<TeacherAttendance />} />
+                <Route path="marks" element={<TeacherMarks />} />
+                <Route path="course-registration" element={<CourseRegistration />} />
+                <Route path="external-students" element={<ExternalOutgoingStudents role="CLASS_TEACHER" />} />
+                <Route path="late-movement" element={<LateMovementTracking role="CLASS_TEACHER" />} />
+                <Route path="notes" element={<TeacherNotes />} />
+              </Route>
             </Route>
-          </Route>
 
-          {/* Subject Teacher Dedicated Layout & Pages (Accessible by TEACHER & HOD) */}
-          <Route element={<ProtectedRoute allowedRoles={['TEACHER', 'HOD']} />}>
-            <Route path="/subject-teacher" element={<SubjectTeacherLayout />}>
-              <Route index element={<Navigate to="/subject-teacher/dashboard" replace />} />
-              <Route path="dashboard" element={<SubjectTeacherDashboard />} />
-              <Route path="classes" element={<SubjectTeacherClasses />} />
-              <Route path="attendance" element={<SubjectTeacherAttendance />} />
-              <Route path="late-movement" element={<LateMovementTracking role="SUBJECT_TEACHER" />} />
-              <Route path="log-book" element={<DigitalLogBookView key="st-logbook" role="SUBJECT_TEACHER" />} />
-              <Route path="timetable" element={<SubjectTeacherTimetable />} />
-              <Route path="leave-request" element={<SubjectTeacherLeaveRequest />} />
-              <Route path="substitutions" element={<SubstitutionsView role="SUBJECT_TEACHER" />} />
-              <Route path="notices" element={<SubjectTeacherNotices />} />
-              <Route path="parent-messages" element={<FacultyParentMessages roleLabel="Subject Teacher" />} />
-              <Route path="profile" element={<SubjectTeacherProfile />} />
-              <Route path="settings" element={<SubjectTeacherProfile />} />
+            {/* Subject Teacher Dedicated Layout & Pages (Accessible by TEACHER & HOD) */}
+            <Route element={<ProtectedRoute allowedRoles={['TEACHER', 'HOD']} />}>
+              <Route path="/subject-teacher" element={<SubjectTeacherLayout />}>
+                <Route index element={<Navigate to="/subject-teacher/dashboard" replace />} />
+                <Route path="dashboard" element={<SubjectTeacherDashboard />} />
+                <Route path="classes" element={<SubjectTeacherClasses />} />
+                <Route path="attendance" element={<SubjectTeacherAttendance />} />
+                <Route path="late-movement" element={<LateMovementTracking role="SUBJECT_TEACHER" />} />
+                <Route path="log-book" element={<DigitalLogBookView key="st-logbook" role="SUBJECT_TEACHER" />} />
+                <Route path="timetable" element={<SubjectTeacherTimetable />} />
+                <Route path="leave-request" element={<SubjectTeacherLeaveRequest />} />
+                <Route path="substitutions" element={<SubstitutionsView role="SUBJECT_TEACHER" />} />
+                <Route path="notices" element={<SubjectTeacherNotices />} />
+                <Route path="parent-messages" element={<FacultyParentMessages roleLabel="Subject Teacher" />} />
+                <Route path="profile" element={<SubjectTeacherProfile />} />
+                <Route path="settings" element={<SubjectTeacherProfile />} />
 
-              {/* Subject Teacher Modular Students Sub-Routes */}
-              <Route path="students" element={<SubjectTeacherClassList />} />
-              <Route path="students/class-list" element={<SubjectTeacherClassList />} />
-              <Route path="students/internal-marks" element={<SubjectTeacherInternalMarks />} />
-              <Route path="students/assignments" element={<SubjectTeacherAssignments />} />
-              <Route path="students/term-results" element={<SubjectTeacherTermResults />} />
-              <Route path="students/course-notes" element={<SubjectTeacherCourseNotes />} />
-              <Route path="students/university-practical" element={<SubjectTeacherUniversityPractical />} />
+                {/* Subject Teacher Modular Students Sub-Routes */}
+                <Route path="students" element={<SubjectTeacherClassList />} />
+                <Route path="students/class-list" element={<SubjectTeacherClassList />} />
+                <Route path="students/internal-marks" element={<SubjectTeacherInternalMarks />} />
+                <Route path="students/assignments" element={<SubjectTeacherAssignments />} />
+                <Route path="students/term-results" element={<SubjectTeacherTermResults />} />
+                <Route path="students/course-notes" element={<SubjectTeacherCourseNotes />} />
+                <Route path="students/university-practical" element={<SubjectTeacherUniversityPractical />} />
 
-              <Route path="*" element={<Navigate to="/subject-teacher/dashboard" replace />} />
+                <Route path="*" element={<Navigate to="/subject-teacher/dashboard" replace />} />
+              </Route>
             </Route>
-          </Route>
 
-          {/* Principal Scope */}
-          <Route element={<ProtectedRoute allowedRoles={['PRINCIPAL']} />}>
-            <Route path="/principal" element={<PrincipalLayout />}>
-              <Route index element={<Navigate to="/principal/dashboard" replace />} />
-              <Route path="dashboard" element={<PrincipalDashboard />} />
-              <Route path="departments" element={<PrincipalHODs />} />
-              <Route path="hods" element={<PrincipalHODs />} />
-              <Route path="approvals" element={<PrincipalPendingApprovals />} />
-              <Route path="notices" element={<PrincipalNotices />} />
-              <Route path="messages" element={<PrincipalMessages />} />
-              <Route path="faculty" element={<PrincipalFacultyManagement />} />
-              <Route path="students" element={<PrincipalStudentsManagement />} />
-              <Route path="progress-report" element={<PrincipalProgressReport />} />
-              <Route path="timetable" element={<PrincipalTimetable />} />
-              <Route
-                path="log-book"
-                element={<DigitalLogBookView role="PRINCIPAL" readOnly />}
-              />
-              <Route
-                path="leaves"
-                element={<LeaveManagement isPrincipalLeaveConsole />}
-              />
-              <Route path="substitutions" element={<SubstitutionsView role="PRINCIPAL" />} />
-              <Route path="late-movement" element={<LateMovementTracking role="PRINCIPAL" />} />
-              <Route path="profile" element={<PrincipalProfile />} />
-              <Route path="*" element={<Navigate to="/principal/dashboard" replace />} />
+            {/* Principal Scope */}
+            <Route element={<ProtectedRoute allowedRoles={['PRINCIPAL']} />}>
+              <Route path="/principal" element={<PrincipalLayout />}>
+                <Route index element={<Navigate to="/principal/dashboard" replace />} />
+                <Route path="dashboard" element={<PrincipalDashboard />} />
+                <Route path="departments" element={<PrincipalHODs />} />
+                <Route path="hods" element={<PrincipalHODs />} />
+                <Route path="approvals" element={<PrincipalPendingApprovals />} />
+                <Route path="notices" element={<PrincipalNotices />} />
+                <Route path="messages" element={<PrincipalMessages />} />
+                <Route path="faculty" element={<PrincipalFacultyManagement />} />
+                <Route path="students" element={<PrincipalStudentsManagement />} />
+                <Route path="progress-report" element={<PrincipalProgressReport />} />
+                <Route path="timetable" element={<PrincipalTimetable />} />
+                <Route
+                  path="log-book"
+                  element={<DigitalLogBookView role="PRINCIPAL" readOnly />}
+                />
+                <Route
+                  path="leaves"
+                  element={<LeaveManagement isPrincipalLeaveConsole />}
+                />
+                <Route path="substitutions" element={<SubstitutionsView role="PRINCIPAL" />} />
+                <Route path="late-movement" element={<LateMovementTracking role="PRINCIPAL" />} />
+                <Route path="profile" element={<PrincipalProfile />} />
+                <Route path="*" element={<Navigate to="/principal/dashboard" replace />} />
+              </Route>
             </Route>
-          </Route>
 
-          {/* Student Scope */}
-          <Route element={<ProtectedRoute allowedRoles={['STUDENT']} />}>
-            <Route path="/student" element={<StudentLayout />}>
-              <Route index element={<Navigate to="/student/dashboard" replace />} />
-              <Route path="dashboard" element={<StudentDashboard />} />
-              <Route path="attendance" element={<StudentAttendance />} />
-              <Route path="late-movement" element={<LateMovementTracking role="STUDENT" />} />
-              <Route path="log-book" element={<DigitalLogBookView role="STUDENT" />} />
-              <Route path="marks" element={<StudentMarks />} />
-              <Route path="timetable" element={<StudentTimetable />} />
-              <Route path="course-registration" element={<StudentCourseRegistration />} />
-              <Route path="profile" element={<StudentProfile />} />
-              <Route path="progress-report" element={<StudentProgressReport />} />
-              <Route path="disciplinary" element={<StudentDisciplinary />} />
-              <Route path="notes" element={<StudentNotes />} />
-              <Route path="notices" element={<StudentNotices />} />
-              <Route path="*" element={<Navigate to="/student/dashboard" replace />} />
+            {/* Student Scope */}
+            <Route element={<ProtectedRoute allowedRoles={['STUDENT']} />}>
+              <Route path="/student" element={<StudentLayout />}>
+                <Route index element={<Navigate to="/student/dashboard" replace />} />
+                <Route path="dashboard" element={<StudentDashboard />} />
+                <Route path="attendance" element={<StudentAttendance />} />
+                <Route path="late-movement" element={<LateMovementTracking role="STUDENT" />} />
+                <Route path="log-book" element={<DigitalLogBookView role="STUDENT" />} />
+                <Route path="marks" element={<StudentMarks />} />
+                <Route path="timetable" element={<StudentTimetable />} />
+                <Route path="course-registration" element={<StudentCourseRegistration />} />
+                <Route path="pg/mba/course-selection" element={<MbaStudentSelection />} />
+                <Route path="profile" element={<StudentProfile />} />
+                <Route path="progress-report" element={<StudentProgressReport />} />
+                <Route path="disciplinary" element={<StudentDisciplinary />} />
+                <Route path="notes" element={<StudentNotes />} />
+                <Route path="notices" element={<StudentNotices />} />
+                <Route path="*" element={<Navigate to="/student/dashboard" replace />} />
+              </Route>
             </Route>
-          </Route>
 
-          {/* Parent Scope */}
-          <Route element={<ProtectedRoute allowedRoles={['PARENT']} />}>
-            <Route path="/parent" element={<ParentsLayout />}>
-              <Route index element={<Navigate to="/parent/dashboard" replace />} />
-              <Route path="dashboard" element={<ParentDashboard />} />
-              <Route path="student-profile" element={<ParentStudentProfile />} />
-              <Route path="courses" element={<ParentCourseSubjects />} />
-              <Route path="course-subjects" element={<Navigate to="/parent/courses" replace />} />
-              <Route path="attendance" element={<ParentAttendance />} />
-              <Route path="marks-results" element={<ParentMarksResults />} />
-              <Route path="timetable" element={<ParentTimetable />} />
-              <Route path="late-movement" element={<LateMovementTracking role="PARENT" />} />
-              <Route path="announcements" element={<ParentAnnouncements />} />
-              <Route path="communication" element={<ParentTeacherCommunication />} />
-              <Route path="reports" element={<ParentReportsDownloads />} />
-              <Route path="profile" element={<ParentProfile />} />
-              <Route path="*" element={<Navigate to="/parent/dashboard" replace />} />
+            {/* Parent Scope */}
+            <Route element={<ProtectedRoute allowedRoles={['PARENT']} />}>
+              <Route path="/parent" element={<ParentsLayout />}>
+                <Route index element={<Navigate to="/parent/dashboard" replace />} />
+                <Route path="dashboard" element={<ParentDashboard />} />
+                <Route path="student-profile" element={<ParentStudentProfile />} />
+                <Route path="courses" element={<ParentCourseSubjects />} />
+                <Route path="course-subjects" element={<Navigate to="/parent/courses" replace />} />
+                <Route path="attendance" element={<ParentAttendance />} />
+                <Route path="marks-results" element={<ParentMarksResults />} />
+                <Route path="timetable" element={<ParentTimetable />} />
+                <Route path="late-movement" element={<LateMovementTracking role="PARENT" />} />
+                <Route path="announcements" element={<ParentAnnouncements />} />
+                <Route path="communication" element={<ParentTeacherCommunication />} />
+                <Route path="reports" element={<ParentReportsDownloads />} />
+                <Route path="profile" element={<ParentProfile />} />
+                <Route path="*" element={<Navigate to="/parent/dashboard" replace />} />
+              </Route>
             </Route>
-          </Route>
 
-          {/* Fallback to Login */}
-          <Route path="*" element={<Navigate to="/login" replace />} />
-        </Routes>
+            {/* Fallback to Login */}
+            <Route path="*" element={<Navigate to="/login" replace />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </AuthProvider>
   );

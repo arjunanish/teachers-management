@@ -12,7 +12,11 @@ import {
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
 import MarksResultSheet from '../../../components/marks/MarksResultSheet';
-import { useResolvedReadOnly } from '../../../context/HodStreamContext';
+import { useHodStream, useResolvedReadOnly } from '../../../context/HodStreamContext';
+import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
+import MbaMarksSheet from '../../pg/mba/student/MbaMarksSheet';
+import { isMcaPgContext } from '../../pg/shared/isMcaPgScope';
+import McaSemesterMemorandum from '../../pg/mca/student/McaSemesterMemorandum';
 
 export default function HodStudentResults({
   isPrincipalReadOnly = false,
@@ -26,6 +30,25 @@ export default function HodStudentResults({
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
+  const hodStream = useHodStream();
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        stream: hodStream,
+        contextData: filterContext,
+      }),
+    [user, hodStream, filterContext]
+  );
+  const isMcaPg = useMemo(
+    () =>
+      isMcaPgContext({
+        user,
+        stream: hodStream,
+        contextData: filterContext,
+      }),
+    [user, hodStream, filterContext]
+  );
 
   const SUB_NAV_TABS = [
     { label: 'Attendance', path: '/hod/students/attendance' },
@@ -62,10 +85,13 @@ export default function HodStudentResults({
     const fetchAdminCohorts = async () => {
       try {
         setLoading(true);
+        const levelParams = filterContext?.academic_level
+          ? { academic_level: filterContext.academic_level }
+          : {};
         const [govRes, basketRes, classRes] = await Promise.all([
-          hodService.getHodEnabledGovernance().catch(() => []),
-          hodService.getCourseBaskets({ is_active: true }).catch(() => []),
-          hodService.getClasses().catch(() => []),
+          hodService.getHodEnabledGovernance(levelParams).catch(() => []),
+          hodService.getCourseBaskets({ is_active: true, ...levelParams }).catch(() => []),
+          hodService.getClasses(levelParams).catch(() => []),
         ]);
 
         if (!isMounted) return;
@@ -457,13 +483,26 @@ export default function HodStudentResults({
             </div>
           </div>
 
-          <MarksResultSheet
-            studentId={selectedStudentTargetId}
-            initialSemester={selectedResultSemester || ''}
-            initialSubjectId="ALL"
-            allowSubjectFilter={true}
-            title={`Semester ${selectedResultSemester || ''} Official FYUGP Marks (CCA & ESE)`}
-          />
+          {isMbaPg ? (
+            <MbaMarksSheet
+              studentId={selectedStudentTargetId}
+              initialSemester={selectedResultSemester || 'ALL'}
+              title={`Semester ${selectedResultSemester || ''} PG MBA Marks Sheet`}
+            />
+          ) : isMcaPg ? (
+            <McaSemesterMemorandum
+              studentId={selectedStudentTargetId}
+              initialSemester={selectedResultSemester || 1}
+            />
+          ) : (
+            <MarksResultSheet
+              studentId={selectedStudentTargetId}
+              initialSemester={selectedResultSemester || ''}
+              initialSubjectId="ALL"
+              allowSubjectFilter={true}
+              title={`Semester ${selectedResultSemester || ''} Official FYUGP Marks (CCA & ESE)`}
+            />
+          )}
         </div>
       ) : (
         <div className="space-y-4">

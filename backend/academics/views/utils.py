@@ -202,20 +202,24 @@ def ensure_default_periods_for_academic_year(academic_year):
     return created_count
 
 
-def ensure_department_courses(departments=None, min_semesters=8):
+def ensure_department_courses(departments=None, min_semesters=8, academic_level=None):
     """
     Ensure every targeted active Department (Standard or Language) has at least one active Course
     so Admin-enabled batches, cohorts, and College/Department Baskets inherit automatically.
-    Returns list of (department, lang_meta_dict, list_of_active_courses).
+    Respects UG (8-sem) vs PG (4-sem) track boundaries without cross-mixing.
     """
     dept_qs = Department.objects.filter(is_active=True).order_by('id')
+    if academic_level in ('UG', 'PG'):
+        dept_qs = dept_qs.filter(academic_level=academic_level)
     if departments is not None:
         dept_ids = [getattr(d, 'id', d) for d in departments if d]
         dept_qs = dept_qs.filter(id__in=dept_ids) if dept_ids else Department.objects.none()
 
-    min_sems = max(6, int(min_semesters or 8))
     results = []
-    lang_results = ensure_language_department_courses(departments=dept_qs, min_semesters=min_sems)
+    ug_depts = [d for d in dept_qs if getattr(d, 'academic_level', 'UG') != 'PG']
+    lang_results = ensure_language_department_courses(
+        departments=ug_depts, min_semesters=max(6, int(min_semesters or 8))
+    ) if ug_depts else []
     lang_by_id = {d.id: (d, info, courses) for d, info, courses in lang_results}
 
     for dept in dept_qs:
@@ -223,29 +227,48 @@ def ensure_department_courses(departments=None, min_semesters=8):
             results.append(lang_by_id[dept.id])
             continue
 
+        dept_level = getattr(dept, 'academic_level', 'UG') or 'UG'
+        target_sems = 4 if dept_level == 'PG' else max(6, int(min_semesters or 8))
+
         cls_info = classify_language_department(dept)
         active_courses = list(Course.objects.filter(department=dept, is_active=True).order_by('id'))
         if not active_courses:
             inactive_course = Course.objects.filter(department=dept).order_by('id').first()
             if inactive_course:
                 inactive_course.is_active = True
-                inactive_course.total_semesters = max(inactive_course.total_semesters or 0, min_sems)
-                inactive_course.save(update_fields=['is_active', 'total_semesters', 'updated_at'])
+                inactive_course.academic_level = dept_level
+                inactive_course.total_semesters = (
+                    min(inactive_course.total_semesters or target_sems, 4)
+                    if dept_level == 'PG'
+                    else max(inactive_course.total_semesters or 0, target_sems)
+                )
+                inactive_course.save(update_fields=['is_active', 'academic_level', 'total_semesters', 'updated_at'])
                 active_courses = [inactive_course]
             else:
                 course = Course.objects.create(
                     department=dept,
-                    code=_generate_unique_department_course_code(dept, fallback_prefix='DEPT'),
+                    academic_level=dept_level,
+                    code=_generate_unique_department_course_code(dept, fallback_prefix='PG' if dept_level == 'PG' else 'DEPT'),
                     name=dept.name[:100],
-                    total_semesters=min_sems,
+                    total_semesters=target_sems,
                     is_active=True,
                 )
                 active_courses = [course]
         else:
             for course in active_courses:
-                if (course.total_semesters or 0) < min_sems:
-                    course.total_semesters = min_sems
-                    course.save(update_fields=['total_semesters', 'updated_at'])
+                updated_fields = []
+                if getattr(course, 'academic_level', 'UG') != dept_level:
+                    course.academic_level = dept_level
+                    updated_fields.append('academic_level')
+                if dept_level == 'UG' and (course.total_semesters or 0) < target_sems:
+                    course.total_semesters = target_sems
+                    updated_fields.append('total_semesters')
+                elif dept_level == 'PG' and (not course.total_semesters or course.total_semesters > 4):
+                    course.total_semesters = target_sems
+                    updated_fields.append('total_semesters')
+                if updated_fields:
+                    updated_fields.append('updated_at')
+                    course.save(update_fields=updated_fields)
 
         results.append((dept, cls_info, active_courses))
 
@@ -255,7 +278,7 @@ def ensure_department_courses(departments=None, min_semesters=8):
 def _build_institutional_year_state_map(years, target_dept_ids=None):
     """
     Collects college-wide Admin-enabled semester and role toggles per (academic_year_id, year_number)
-    from active institutional AcademicClass and CourseBasket records.
+    strictly within each AcademicYear's UG or PG track boundary.
     """
     all_active_depts = list(Department.objects.filter(is_active=True).order_by('id'))
     all_lang_dept_ids = {
@@ -268,7 +291,16 @@ def _build_institutional_year_state_map(years, target_dept_ids=None):
     target_set = set(target_dept_ids or [])
 
     for ay in years:
-        all_ay_classes = list(AcademicClass.objects.filter(academic_year=ay).select_related('course'))
+        ay_level = getattr(ay, 'academic_level', 'UG') or 'UG'
+        ay_sem_cap = min(
+            int(getattr(ay, 'semester_count', None) or (4 if ay_level == 'PG' else 8)),
+            4 if ay_level == 'PG' else 8,
+        )
+        ay_yr_cap = 2 if ay_level == 'PG' else 4
+
+        all_ay_classes = list(
+            AcademicClass.objects.filter(academic_year=ay, course__academic_level=ay_level).select_related('course')
+        )
         # Prefer standard institutional classes excluding unsynced target departments when building authority state
         if target_set:
             non_target_std = [
@@ -291,19 +323,23 @@ def _build_institutional_year_state_map(years, target_dept_ids=None):
 
         by_yr = {}
         for cls in authority_pool:
-            by_yr.setdefault(cls.year_number, []).append(cls)
+            if 1 <= (cls.year_number or 1) <= ay_yr_cap:
+                by_yr.setdefault(cls.year_number, []).append(cls)
 
         all_by_yr = {}
         for cls in all_ay_classes:
-            all_by_yr.setdefault(cls.year_number, []).append(cls)
+            if 1 <= (cls.year_number or 1) <= ay_yr_cap:
+                all_by_yr.setdefault(cls.year_number, []).append(cls)
 
         active_basket_sems_by_yr = {}
         for sem_num in CourseBasket.objects.filter(
             academic_class__academic_year=ay,
+            academic_class__course__academic_level=ay_level,
+            semester_number__lte=ay_sem_cap,
             is_active=True,
         ).values_list('semester_number', flat=True).distinct():
-            if sem_num and int(sem_num) >= 1:
-                yr_val = max(1, min(4, (int(sem_num) - 1) // 2 + 1))
+            if sem_num and 1 <= int(sem_num) <= ay_sem_cap:
+                yr_val = max(1, min(ay_yr_cap, (int(sem_num) - 1) // 2 + 1))
                 active_basket_sems_by_yr.setdefault(yr_val, set()).add(int(sem_num))
 
         candidate_years = sorted(set(by_yr.keys()) | set(all_by_yr.keys()) | set(active_basket_sems_by_yr.keys()))
@@ -318,13 +354,13 @@ def _build_institutional_year_state_map(years, target_dept_ids=None):
             for cls in source_classes:
                 if isinstance(cls.active_semesters, list):
                     for s in cls.active_semesters:
-                        if str(s).isdigit() and ((int(s) - 1) // 2 + 1) == yr:
+                        if str(s).isdigit() and 1 <= int(s) <= ay_sem_cap and ((int(s) - 1) // 2 + 1) == yr:
                             enabled_sems.add(int(s))
                 cfg = cls.portal_sync_config or {}
                 raw_roles = cfg.get('semester_roles', {}) if isinstance(cfg, dict) else {}
                 if isinstance(raw_roles, dict):
                     for k, v in raw_roles.items():
-                        if str(k).isdigit() and ((int(k) - 1) // 2 + 1) == yr and isinstance(v, list):
+                        if str(k).isdigit() and 1 <= int(k) <= ay_sem_cap and ((int(k) - 1) // 2 + 1) == yr and isinstance(v, list):
                             existing_r = sem_roles.get(str(k), [])
                             sem_roles[str(k)] = list(dict.fromkeys([*existing_r, *v]))
                 if cls.university_start_date and (u_start_date is None or cls.university_start_date > u_start_date):
@@ -347,8 +383,8 @@ def _build_institutional_year_state_map(years, target_dept_ids=None):
 
 def sync_departments_with_admin_semesters(academic_year=None, departments=None, ensure_baskets=True):
     """
-    Synchronize target active Departments (Standard or Language) with the current
-    college-wide Admin batch, semester, role-visibility, and College Basket toggles.
+    Synchronize target active Departments (Standard or Language) with Admin batch, semester,
+    role-visibility, and College Basket toggles strictly within matching UG or PG tracks.
     """
     if academic_year is not None:
         years = [academic_year] if not getattr(academic_year, 'is_archived', False) else []
@@ -393,6 +429,7 @@ def sync_departments_with_admin_semesters(academic_year=None, departments=None, 
 
     with transaction.atomic():
         for (_ay_id, yr), (ay, enabled_sems, sem_roles, u_start_date, _has_auth) in year_state_map.items():
+            ay_level = getattr(ay, 'academic_level', 'UG') or 'UG'
             sorted_sems = sorted(list(enabled_sems))
             if sorted_sems:
                 ensure_default_periods_for_academic_year(ay)
@@ -406,8 +443,15 @@ def sync_departments_with_admin_semesters(academic_year=None, departments=None, 
                 if isinstance(r_list, list):
                     all_roles_active.update(r_list)
 
-            for _dept, _cls_info, courses in dept_bundles:
+            for dept, _cls_info, courses in dept_bundles:
+                dept_level = getattr(dept, 'academic_level', 'UG') or 'UG'
+                # Strictly isolate UG and PG pools: never pair a UG department with a PG batch or vice versa
+                if dept_level != ay_level:
+                    continue
                 for course in courses:
+                    course_level = getattr(course, 'academic_level', dept_level) or dept_level
+                    if course_level != ay_level:
+                        continue
                     existing_cls = AcademicClass.objects.filter(
                         academic_year=ay,
                         course=course,
@@ -444,6 +488,8 @@ def sync_departments_with_admin_semesters(academic_year=None, departments=None, 
                             'year_number': yr,
                             'is_active': True,
                         }
+                        if 'academic_level' in class_fields:
+                            create_kwargs['academic_level'] = ay_level
                         if 'active_semesters' in class_fields:
                             create_kwargs['active_semesters'] = sorted_sems
                         if 'active_semester' in class_fields:
@@ -458,6 +504,7 @@ def sync_departments_with_admin_semesters(academic_year=None, departments=None, 
                         existing_roles = existing_cfg.get('semester_roles', {}) if isinstance(existing_cfg, dict) else {}
                         needs_update = (
                             not existing_cls.is_active
+                            or getattr(existing_cls, 'academic_level', 'UG') != ay_level
                             or sorted([int(s) for s in (existing_cls.active_semesters or []) if str(s).isdigit()]) != sorted_sems
                             or existing_roles != sem_roles
                             or existing_cls.active_semester != max(sorted_sems)
@@ -466,6 +513,8 @@ def sync_departments_with_admin_semesters(academic_year=None, departments=None, 
                         if needs_update:
                             existing_cfg.update(target_cfg_flags)
                             update_kwargs = {'is_active': True}
+                            if 'academic_level' in class_fields:
+                                update_kwargs['academic_level'] = ay_level
                             if 'active_semesters' in class_fields:
                                 update_kwargs['active_semesters'] = sorted_sems
                             if 'active_semester' in class_fields:
@@ -482,7 +531,7 @@ def sync_departments_with_admin_semesters(academic_year=None, departments=None, 
                         Semester.objects.update_or_create(
                             course=course,
                             semester_number=sem_num,
-                            defaults={'is_active': True},
+                            defaults={'is_active': True, 'academic_level': course_level},
                         )
 
                     if ensure_baskets:

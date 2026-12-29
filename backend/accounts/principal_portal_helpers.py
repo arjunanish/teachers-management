@@ -13,7 +13,7 @@ from academics.models import (
     DepartmentHODAssignment,
     Subject,
 )
-from attendance.models import AttendanceRecord, AttendanceSession, DigitalLogBookEntry
+from attendance.models import AttendanceRecord, AttendanceSession, DigitalLogBookEntry, LateRecord
 from attendance.services import sync_digital_logbook_entry
 from common.models import AuditLog
 from common.utils import classify_language_department, get_admin_enabled_semesters_for_class
@@ -36,7 +36,7 @@ from students.models import (
     StudentMaster,
     StudentSubjectEnrollment,
 )
-from timetable.models import TimetableSlot
+from timetable.models import PeriodDefinition, TimetableSlot
 
 from .models import CustomUser
 
@@ -44,6 +44,68 @@ from .models import CustomUser
 DAY_TO_CODE = {0: "MON", 1: "TUE", 2: "WED", 3: "THU", 4: "FRI", 5: "SAT", 6: "SUN"}
 DAY_ORDER = {"MON": 1, "TUE": 2, "WED": 3, "THU": 4, "FRI": 5, "SAT": 6, "SUN": 7}
 ATTENDED_STATUSES = {"PRESENT", "LATE", "EXCUSED"}
+
+EXCLUDED_UG_HINDI_CODES = {"HINDI", "HIN", "LANG_HINDI"}
+EXCLUDED_UG_HINDI_NAMES = {"HINDI", "HINDI DEPARTMENT", "DEPARTMENT OF HINDI"}
+PG_PROGRAMME_PREFIXES = ("MCA", "MBA", "MSW", "MCOM")
+
+
+def normalize_academic_level_param(raw_val, allow_all=True):
+    s = str(raw_val or "").strip().upper()
+    if not s:
+        return "ALL" if allow_all else None
+    if allow_all and s == "ALL":
+        return "ALL"
+    if s in ("PG", "POSTGRADUATE", "MASTER"):
+        return "PG"
+    if s in ("UG", "UNDERGRADUATE", "FYUGP"):
+        return "UG"
+    return "__INVALID__"
+
+
+def resolve_department_academic_level(dept):
+    if not dept:
+        return "UG"
+    explicit = str(getattr(dept, "academic_level", "") or "").strip().upper()
+    if explicit == "PG":
+        return "PG"
+    code = str(getattr(dept, "code", "") or "").strip().upper()
+    if any(code == p or code.startswith(p) for p in PG_PROGRAMME_PREFIXES):
+        return "PG"
+    return "UG"
+
+
+def is_excluded_ug_hindi_department(dept):
+    if not dept or resolve_department_academic_level(dept) != "UG":
+        return False
+    code = str(getattr(dept, "code", "") or "").strip().upper()
+    name = str(getattr(dept, "name", "") or "").strip().upper()
+    return code in EXCLUDED_UG_HINDI_CODES or name in EXCLUDED_UG_HINDI_NAMES
+
+
+def _resolve_user_academic_level(user, fallback_dept=None):
+    if fallback_dept:
+        return resolve_department_academic_level(fallback_dept)
+    tp = getattr(user, "teacher_profile", None) if user else None
+    if tp and getattr(tp, "department", None):
+        return resolve_department_academic_level(tp.department)
+    if tp and getattr(tp, "academic_level", None) in ("UG", "PG"):
+        return tp.academic_level
+    req_dept = getattr(user, "requested_department", None) if user else None
+    if req_dept:
+        return resolve_department_academic_level(req_dept)
+    raw = str(getattr(user, "academic_level", "") or "").strip().upper()
+    return "PG" if raw == "PG" else "UG"
+
+
+def _compute_att_status_label(pct):
+    if pct is None:
+        return "No Data"
+    if pct >= 75:
+        return "Healthy"
+    if pct >= 65:
+        return "Watch"
+    return "Alert"
 
 
 def _format_time_disp(t_obj):
@@ -88,73 +150,338 @@ def _compute_semester_attendance_rate(sem_num, today):
     return round((present / total) * 100, 1)
 
 
-def build_principal_dashboard_summary(dept_count_fn, academic_year_param=None):
-    """Aggregates live PostgreSQL KPIs for PrincipalDashboard.jsx."""
+def build_principal_dashboard_summary(dept_count_fn, academic_year_param=None, academic_level_param=None):
+    """Aggregates live PostgreSQL KPIs for PrincipalDashboard.jsx scoped by academic_level ('UG' | 'PG' | 'ALL')."""
     today = timezone.localdate()
+    now_time = timezone.localtime().time()
+    level_filter = normalize_academic_level_param(academic_level_param, allow_all=True)
+    if level_filter == "__INVALID__":
+        level_filter = "ALL"
 
     active_depts = list(Department.objects.filter(is_active=True).order_by("name"))
-    std_count = 0
-    lang_count = 0
-    dept_strength = []
-    total_students_sum = 0
+    dept_by_id = {d.id: d for d in active_depts}
+    courses_by_dept = defaultdict(list)
+    for crs in Course.objects.filter(is_active=True):
+        courses_by_dept[crs.department_id].append(crs)
 
-    for d in active_depts:
-        meta = classify_language_department(d)
-        if meta.get("is_second_language_department") or meta.get("is_language_department"):
-            lang_count += 1
-        else:
-            std_count += 1
-        s_count = dept_count_fn(d)
-        if not meta.get("is_second_language_department"):
-            total_students_sum += s_count
-        if s_count > 0 or not meta.get("is_second_language_department"):
-            dept_strength.append({
-                "id": d.id,
-                "code": d.code,
-                "name": d.name,
-                "student_count": s_count,
-            })
-
-    # Fallback: if direct student total across StudentMaster is higher (e.g. pending students), use direct active StudentMaster count
-    direct_active_students = (
-        StudentMaster.objects.exclude(
-            academic_status__in=[StudentMaster.AcademicStatus.DISCONTINUED, StudentMaster.AcademicStatus.ALUMNI]
-        ).count()
-    )
-    total_students = max(total_students_sum, direct_active_students)
-
-    dept_strength.sort(key=lambda x: (-x["student_count"], x["name"]))
-
-    total_faculty = TeacherProfile.objects.filter(is_active=True).count()
-    active_hods = DepartmentHODAssignment.objects.filter(is_active=True).count()
-
+    # Pre-aggregate active classes per department for UG and PG batches
     active_classes_qs = AcademicClass.objects.filter(
         is_active=True,
         academic_year__is_archived=False,
-    )
+    ).select_related("course__department", "academic_year")
     if academic_year_param and AcademicYear.objects.filter(name__iexact=academic_year_param).exists():
         active_classes_qs = active_classes_qs.filter(academic_year__name__iexact=academic_year_param)
-    active_batches_count = sum(1 for ac in active_classes_qs if get_admin_enabled_semesters_for_class(ac, role_key="PRINCIPAL"))
 
-    pending_hod_count = CustomUser.objects.filter(
-        role=CustomUser.Role.HOD,
-        account_status=CustomUser.AccountStatus.PENDING,
-    ).count()
-    pending_teacher_count = CustomUser.objects.filter(
-        role=CustomUser.Role.TEACHER,
-        account_status=CustomUser.AccountStatus.PENDING,
-    ).count()
-    pending_leave_count = FacultyLeaveRequest.objects.filter(
-        hod_status=ApprovalStatusChoices.APPROVED,
-        principal_status=ApprovalStatusChoices.PENDING,
-    ).count()
-    pending_ta_count = TeacherAssignment.objects.filter(approval_status="PENDING", is_active=True).count()
-    pending_approvals_count = pending_hod_count + pending_teacher_count + pending_leave_count + pending_ta_count
+    active_classes = list(active_classes_qs)
+    enabled_batches_by_dept = defaultdict(int)
+    ug_active_batches_total = 0
+    pg_active_batches_total = 0
+    for ac in active_classes:
+        dept = ac.course.department if (ac.course and ac.course.department) else None
+        if not dept or is_excluded_ug_hindi_department(dept):
+            continue
+        enabled_sems = get_admin_enabled_semesters_for_class(ac, role_key="PRINCIPAL")
+        if enabled_sems:
+            enabled_batches_by_dept[dept.id] += 1
+            if resolve_department_academic_level(dept) == "PG":
+                pg_active_batches_total += 1
+            else:
+                ug_active_batches_total += 1
+
+    # Single-query attendance aggregates by department for today and cumulative
+    today_att_by_dept = {
+        row["session__academic_class__course__department_id"]: row
+        for row in (
+            AttendanceRecord.objects.filter(session__session_date=today)
+            .values("session__academic_class__course__department_id")
+            .annotate(
+                total_cnt=Count("id"),
+                present_cnt=Count("id", filter=Q(status__in=list(ATTENDED_STATUSES))),
+                absent_cnt=Count("id", filter=Q(status="ABSENT")),
+                late_cnt=Count("id", filter=Q(status="LATE")),
+            )
+        )
+    }
+    cum_att_by_dept = {
+        row["session__academic_class__course__department_id"]: row
+        for row in (
+            AttendanceRecord.objects.filter(session__session_date__lte=today)
+            .values("session__academic_class__course__department_id")
+            .annotate(
+                total_cnt=Count("id"),
+                present_cnt=Count("id", filter=Q(status__in=list(ATTENDED_STATUSES))),
+            )
+        )
+    }
+
+    # Late arrival counts from LateRecord for today split by track
+    today_late_records = list(
+        LateRecord.objects.filter(late_date=today).select_related(
+            "department",
+            "academic_class__course__department",
+            "student__department",
+        )
+    )
+    late_by_dept = defaultdict(int)
+    late_ug = 0
+    late_pg = 0
+    for lr_rec in today_late_records:
+        st_dept = (
+            getattr(lr_rec, "department", None)
+            or (
+                lr_rec.academic_class.course.department
+                if (getattr(lr_rec, "academic_class", None) and lr_rec.academic_class.course)
+                else None
+            )
+            or (lr_rec.student.department if getattr(lr_rec, "student", None) else None)
+        )
+        if st_dept and is_excluded_ug_hindi_department(st_dept):
+            continue
+        lvl = (
+            resolve_department_academic_level(st_dept)
+            if st_dept
+            else (getattr(lr_rec, "academic_level", "UG") or "UG")
+        )
+        if lvl == "PG":
+            late_pg += 1
+        else:
+            late_ug += 1
+        if st_dept:
+            late_by_dept[st_dept.id] += 1
+
+    ug_departments = []
+    pg_programmes = []
+    dept_strength = []
+    ug_std_count = 0
+    ug_lang_count = 0
+    pg_dept_count = 0
+    ug_total_enrolled = 0
+    pg_total_enrolled = 0
+    ug_att_present_sum = 0
+    ug_att_total_sum = 0
+    pg_att_present_sum = 0
+    pg_att_total_sum = 0
+    absent_ug = 0
+    absent_pg = 0
+    att_late_ug = 0
+    att_late_pg = 0
+
+    for d in active_depts:
+        if is_excluded_ug_hindi_department(d):
+            continue
+        dept_level = resolve_department_academic_level(d)
+        meta = classify_language_department(d, courses=courses_by_dept.get(d.id, []))
+        s_count = dept_count_fn(d)
+
+        t_stat = today_att_by_dept.get(d.id, {})
+        c_stat = cum_att_by_dept.get(d.id, {})
+        t_tot = int(t_stat.get("total_cnt") or 0)
+        t_pres = int(t_stat.get("present_cnt") or 0)
+        t_abs = int(t_stat.get("absent_cnt") or 0)
+        t_late = max(late_by_dept.get(d.id, 0), int(t_stat.get("late_cnt") or 0))
+        c_tot = int(c_stat.get("total_cnt") or 0)
+        c_pres = int(c_stat.get("present_cnt") or 0)
+
+        dept_att_pct = (
+            round((t_pres / t_tot) * 100, 1)
+            if t_tot > 0
+            else (round((c_pres / c_tot) * 100, 1) if c_tot > 0 else None)
+        )
+        batches_cnt = enabled_batches_by_dept.get(d.id, 0)
+        row_payload = {
+            "id": d.id,
+            "code": d.code,
+            "name": d.name,
+            "academic_level": dept_level,
+            "batches_count": batches_cnt,
+            "batches_label": f"{batches_cnt} Batch{'es' if batches_cnt != 1 else ''}",
+            "student_count": s_count,
+            "present": t_pres,
+            "absent": t_abs,
+            "late": t_late,
+            "attendance_percentage": dept_att_pct,
+            "status": _compute_att_status_label(dept_att_pct),
+        }
+
+        if dept_level == "PG":
+            pg_dept_count += 1
+            pg_total_enrolled += s_count
+            absent_pg += t_abs
+            att_late_pg += int(t_stat.get("late_cnt") or 0)
+            pg_att_present_sum += t_pres if t_tot > 0 else c_pres
+            pg_att_total_sum += t_tot if t_tot > 0 else c_tot
+            if level_filter != "UG":
+                pg_programmes.append(row_payload)
+        else:
+            if meta.get("is_second_language_department") or meta.get("is_language_department"):
+                ug_lang_count += 1
+            else:
+                ug_std_count += 1
+            if not meta.get("is_second_language_department"):
+                ug_total_enrolled += s_count
+            absent_ug += t_abs
+            att_late_ug += int(t_stat.get("late_cnt") or 0)
+            ug_att_present_sum += t_pres if t_tot > 0 else c_pres
+            ug_att_total_sum += t_tot if t_tot > 0 else c_tot
+            if (s_count > 0 or not meta.get("is_second_language_department")) and level_filter != "PG":
+                ug_departments.append(row_payload)
+
+        if (level_filter == "ALL" or level_filter == dept_level) and (
+            s_count > 0 or dept_level == "PG" or not meta.get("is_second_language_department")
+        ):
+            dept_strength.append(row_payload)
+
+    # Supplement UG/PG direct StudentMaster counts when students are active but not yet linked to class enrollment
+    direct_ug_students = (
+        StudentMaster.objects.exclude(
+            academic_status__in=[StudentMaster.AcademicStatus.DISCONTINUED, StudentMaster.AcademicStatus.ALUMNI]
+        )
+        .filter(Q(department__isnull=True) | Q(department__academic_level="UG"))
+        .exclude(
+            Q(department__code__in=list(EXCLUDED_UG_HINDI_CODES))
+            | Q(department__name__iexact="Hindi")
+            | Q(department__name__iexact="Hindi Department")
+        )
+        .exclude(department__code__regex=r"^(MCA|MBA|MSW|MCOM)")
+        .count()
+    )
+    direct_pg_students = (
+        StudentMaster.objects.exclude(
+            academic_status__in=[StudentMaster.AcademicStatus.DISCONTINUED, StudentMaster.AcademicStatus.ALUMNI]
+        )
+        .filter(
+            Q(department__academic_level="PG")
+            | Q(department__code__regex=r"^(MCA|MBA|MSW|MCOM)")
+        )
+        .count()
+    )
+    ug_total_enrolled = max(ug_total_enrolled, direct_ug_students)
+    pg_total_enrolled = max(pg_total_enrolled, direct_pg_students)
+    dept_strength.sort(key=lambda x: (-x["student_count"], x["name"]))
+
+    # Faculty & HOD counts scoped by level
+    active_tp_qs = TeacherProfile.objects.filter(is_active=True).select_related("department")
+    tp_ug = 0
+    tp_pg = 0
+    for tp in active_tp_qs:
+        d = tp.department
+        if d and is_excluded_ug_hindi_department(d):
+            continue
+        lvl = resolve_department_academic_level(d) if d else (getattr(tp, "academic_level", "UG") or "UG")
+        if lvl == "PG":
+            tp_pg += 1
+        else:
+            tp_ug += 1
+
+    active_hod_assigns = list(
+        DepartmentHODAssignment.objects.filter(is_active=True, department__is_active=True).select_related("department")
+    )
+    hods_ug = sum(
+        1
+        for ha in active_hod_assigns
+        if not is_excluded_ug_hindi_department(ha.department) and resolve_department_academic_level(ha.department) == "UG"
+    )
+    hods_pg = sum(1 for ha in active_hod_assigns if resolve_department_academic_level(ha.department) == "PG")
+
+    # Pending approvals split UG vs PG
+    all_pending = build_principal_pending_approvals(academic_level_param="ALL")
+    approvals_ug = sum(1 for p in all_pending if p.get("academic_level") == "UG")
+    approvals_pg = sum(1 for p in all_pending if p.get("academic_level") == "PG")
+
+    # Faculty on leave today split UG vs PG
+    leave_today_qs = (
+        FacultyLeaveRequest.objects.filter(
+            from_date__lte=today,
+            to_date__gte=today,
+            hod_status=ApprovalStatusChoices.APPROVED,
+        )
+        .exclude(principal_status=ApprovalStatusChoices.REJECTED)
+        .select_related("requester__user", "requester__department")
+        .prefetch_related("substitutions__substitute_teacher__user")
+        .order_by("requester__user__first_name", "id")
+    )
+    faculty_leave_ug = 0
+    faculty_leave_pg = 0
+    faculty_on_leave_today = []
+    for lr in leave_today_qs:
+        ru = lr.requester.user if lr.requester else None
+        dept = lr.requester.department if lr.requester else None
+        if dept and is_excluded_ug_hindi_department(dept):
+            continue
+        lr_lvl = (
+            resolve_department_academic_level(dept)
+            if dept
+            else (getattr(lr, "academic_level", "UG") or "UG")
+        )
+        if lr_lvl == "PG":
+            faculty_leave_pg += 1
+        else:
+            faculty_leave_ug += 1
+        if level_filter != "ALL" and lr_lvl != level_filter:
+            continue
+        first_sub = next(iter(lr.substitutions.all()), None)
+        sub_user = first_sub.substitute_teacher.user if (first_sub and first_sub.substitute_teacher) else None
+        faculty_on_leave_today.append({
+            "id": lr.id,
+            "teacher_name": (ru.get_full_name() or ru.username) if ru else "Faculty",
+            "department": dept.code if dept else "",
+            "dept_track": f"{dept.code if dept else 'Dept'} · {lr_lvl}",
+            "academic_level": lr_lvl,
+            "leave_type": lr.get_leave_type_display(),
+            "substitute_name": (sub_user.get_full_name() or sub_user.username) if sub_user else "Pending",
+        })
+
+    # Period schedule from PeriodDefinition (zero fake fallback entries if unconfigured)
+    day_code = DAY_TO_CODE.get(today.weekday(), "MON")
+    day_periods = list(
+        PeriodDefinition.objects.filter(day_of_week=day_code, is_break=False).order_by("period_number")
+    )
+    periods_by_num = {}
+    for pd in day_periods:
+        periods_by_num.setdefault(pd.period_number, pd)
+
+    def _build_period_pills(max_periods):
+        pills = []
+        live_labels = []
+        for p_num in sorted(periods_by_num.keys()):
+            if p_num > max_periods:
+                continue
+            pd = periods_by_num[p_num]
+            if pd.start_time and pd.end_time:
+                if pd.start_time <= now_time <= pd.end_time:
+                    st = "LIVE"
+                    live_labels.append(f"P{p_num} Live")
+                elif now_time > pd.end_time:
+                    st = "DONE"
+                else:
+                    st = "NEXT"
+            else:
+                st = "NEXT"
+            pills.append({"label": f"P{p_num}", "status": st})
+        return pills, (", ".join(live_labels) if live_labels else f"{len(pills)} Scheduled Periods") if pills else ""
+
+    ug_periods, ug_live_summary = _build_period_pills(5)
+    pg_periods, pg_live_summary = _build_period_pills(6)
+
+    today_subs_count = FacultyLeaveSubstitution.objects.filter(date=today).count()
+    today_sub_assigned = FacultyLeaveSubstitution.objects.filter(date=today, substitute_teacher__isnull=False).count()
+    substitutions_summary = (
+        f"{today_sub_assigned}/{today_subs_count} Substitutions Assigned Today"
+        if today_subs_count > 0
+        else "No active substitutions scheduled today"
+    )
 
     sem1_att = _compute_semester_attendance_rate(1, today)
     sem3_att = _compute_semester_attendance_rate(3, today)
 
     today_recs = AttendanceRecord.objects.filter(session__session_date=today)
+    if level_filter in ("UG", "PG"):
+        level_dept_ids = [
+            d.id for d in active_depts
+            if not is_excluded_ug_hindi_department(d) and resolve_department_academic_level(d) == level_filter
+        ]
+        today_recs = today_recs.filter(session__academic_class__course__department_id__in=level_dept_ids)
+
     today_total = today_recs.count()
     today_pct = (
         round((today_recs.filter(status__in=ATTENDED_STATUSES).count() / today_total) * 100, 1)
@@ -163,6 +490,8 @@ def build_principal_dashboard_summary(dept_count_fn, academic_year_param=None):
     )
     if today_pct is None:
         all_recs = AttendanceRecord.objects.filter(session__session_date__lte=today)
+        if level_filter in ("UG", "PG"):
+            all_recs = all_recs.filter(session__academic_class__course__department_id__in=level_dept_ids)
         all_total = all_recs.count()
         overall_pct = (
             round((all_recs.filter(status__in=ATTENDED_STATUSES).count() / all_total) * 100, 1)
@@ -175,30 +504,110 @@ def build_principal_dashboard_summary(dept_count_fn, academic_year_param=None):
             else "No attendance sessions recorded yet"
         )
     else:
+        overall_pct = today_pct
         comparison_text = f"Today's Attendance: {today_pct}% across {today_total} records"
 
-    today_timetable_count = TimetableSlot.objects.filter(
+    ug_att_pct = round((ug_att_present_sum / ug_att_total_sum) * 100, 1) if ug_att_total_sum > 0 else None
+    pg_att_pct = round((pg_att_present_sum / pg_att_total_sum) * 100, 1) if pg_att_total_sum > 0 else None
+
+    late_ug_effective = max(late_ug, att_late_ug)
+    late_pg_effective = max(late_pg, att_late_pg)
+
+    if level_filter == "PG":
+        total_depts_out = pg_dept_count
+        dept_meta = f"{pg_dept_count} PG Programmes"
+        total_faculty_out = tp_pg
+        faculty_meta = f"{hods_pg} PG HODs assigned"
+        total_students_out = pg_total_enrolled
+        active_batches_out = pg_active_batches_total
+        pending_out = approvals_pg
+        absent_out = absent_pg
+        late_out = late_pg_effective
+        leave_out = faculty_leave_pg
+    elif level_filter == "UG":
+        total_depts_out = ug_std_count + ug_lang_count
+        dept_meta = f"{ug_std_count} Academic · {ug_lang_count} Language (excl. UG Hindi pool)"
+        total_faculty_out = tp_ug
+        faculty_meta = f"{hods_ug} UG HODs assigned"
+        total_students_out = ug_total_enrolled
+        active_batches_out = ug_active_batches_total
+        pending_out = approvals_ug
+        absent_out = absent_ug
+        late_out = late_ug_effective
+        leave_out = faculty_leave_ug
+    else:
+        total_depts_out = ug_std_count + ug_lang_count + pg_dept_count
+        dept_meta = f"{ug_std_count} UG Academic · {ug_lang_count} Language · {pg_dept_count} PG"
+        total_faculty_out = tp_ug + tp_pg
+        faculty_meta = f"{hods_ug + hods_pg} HODs assigned"
+        total_students_out = ug_total_enrolled + pg_total_enrolled
+        active_batches_out = ug_active_batches_total + pg_active_batches_total
+        pending_out = approvals_ug + approvals_pg
+        absent_out = absent_ug + absent_pg
+        late_out = late_ug_effective + late_pg_effective
+        leave_out = faculty_leave_ug + faculty_leave_pg
+
+    tt_qs = TimetableSlot.objects.filter(
         is_active=True,
-        period__day_of_week=DAY_TO_CODE.get(today.weekday(), "MON"),
+        period__day_of_week=day_code,
         academic_class__academic_year__is_archived=False,
-    ).count()
-    notices_count = Notification.objects.filter(status="PUBLISHED").count()
+    )
+    if level_filter in ("UG", "PG"):
+        tt_qs = tt_qs.filter(
+            Q(academic_class__academic_level=level_filter)
+            | Q(academic_class__course__department_id__in=level_dept_ids)
+        )
+    today_timetable_count = tt_qs.count()
+
+    notices_qs = Notification.objects.filter(status="PUBLISHED")
+    if level_filter in ("UG", "PG"):
+        notices_qs = notices_qs.filter(Q(academic_level=level_filter) | Q(academic_level__isnull=True, target_audience="COLLEGE_ALL"))
+    notices_count = notices_qs.count()
 
     return {
-        "total_departments": len(active_depts),
-        "department_meta": f"{std_count} Academic · {lang_count} Language",
-        "total_faculty": total_faculty,
-        "total_teachers": total_faculty,
-        "faculty_meta": f"{active_hods} HODs assigned",
-        "total_students": total_students,
-        "students_meta": f"Across {active_batches_count} active batches",
-        "pending_approvals_count": pending_approvals_count,
-        "pending_approvals": pending_approvals_count,
-        "approvals_meta": f"{pending_approvals_count} awaiting review" if pending_approvals_count else "All caught up",
+        "academic_level": level_filter,
+        "total_departments": total_depts_out,
+        "department_meta": dept_meta,
+        "total_faculty": total_faculty_out,
+        "total_teachers": total_faculty_out,
+        "faculty_meta": faculty_meta,
+        "total_students": total_students_out,
+        "students_meta": f"Across {active_batches_out} active batches",
+        "absent_students_today": absent_out,
+        "absent_ug": absent_ug,
+        "absent_pg": absent_pg,
+        "late_comers_today": late_out,
+        "late_ug": late_ug_effective,
+        "late_pg": late_pg_effective,
+        "late_meta": f"{late_out} recorded today" if late_out else "No late arrivals today",
+        "faculty_on_leave_count": leave_out,
+        "faculty_leave_ug": faculty_leave_ug,
+        "faculty_leave_pg": faculty_leave_pg,
+        "faculty_leave_meta": f"{today_sub_assigned} substitute(s) assigned" if today_sub_assigned else "On approved leave today",
+        "faculty_on_leave_today": faculty_on_leave_today,
+        "pending_approvals_count": pending_out,
+        "pending_approvals": pending_out,
+        "approvals_ug": approvals_ug,
+        "approvals_pg": approvals_pg,
+        "approvals_meta": f"{pending_out} awaiting review" if pending_out else "All caught up",
         "department_strength": dept_strength,
+        "ug_total_enrolled": ug_total_enrolled,
+        "ug_active_batches": ug_active_batches_total,
+        "ug_attendance_percentage": ug_att_pct,
+        "ug_departments": ug_departments,
+        "pg_total_enrolled": pg_total_enrolled,
+        "pg_active_batches": pg_active_batches_total,
+        "pg_attendance_percentage": pg_att_pct,
+        "pg_programmes": pg_programmes,
+        "ug_periods": ug_periods,
+        "ug_live_summary": ug_live_summary,
+        "pg_periods": pg_periods,
+        "pg_live_summary": pg_live_summary,
+        "substitutions_summary": substitutions_summary,
         "semester_1_attendance": sem1_att,
         "semester_3_attendance": sem3_att,
         "today_attendance_percentage": today_pct,
+        "overall_attendance_percentage": overall_pct,
         "attendance_comparison_text": comparison_text,
         "today_timetable_count": today_timetable_count,
         "notices_count": notices_count,
@@ -259,12 +668,12 @@ def build_principal_today_timetable():
     return items
 
 
-def build_principal_notices(limit=10):
-    raw = (
-        Notification.objects.filter(status="PUBLISHED")
-        .select_related("sender", "department")
-        .order_by("-is_pinned", "-created_at")[: max(1, min(int(limit or 10), 50)) * 3]
-    )
+def build_principal_notices(limit=10, academic_level_param=None):
+    level_filter = normalize_academic_level_param(academic_level_param, allow_all=True)
+    qs = Notification.objects.filter(status="PUBLISHED").select_related("sender", "department")
+    if level_filter in ("UG", "PG"):
+        qs = qs.filter(Q(academic_level=level_filter) | Q(academic_level__isnull=True, target_audience="COLLEGE_ALL"))
+    raw = qs.order_by("-is_pinned", "-created_at")[: max(1, min(int(limit or 10), 50)) * 3]
     seen = set()
     results = []
     for n in raw:
@@ -280,6 +689,7 @@ def build_principal_notices(limit=10):
             "message": n.message,
             "notification_type": n.notification_type,
             "priority": n.priority,
+            "academic_level": getattr(n, "academic_level", None),
             "posted_by": f"{sender_name}{dept_tag}",
             "created_at": n.created_at.isoformat() if n.created_at else None,
             "time_ago": f"{timesince(n.created_at).split(',')[0]} ago" if n.created_at else "",
@@ -289,27 +699,37 @@ def build_principal_notices(limit=10):
     return results
 
 
-def build_principal_pending_approvals():
+def build_principal_pending_approvals(academic_level_param=None):
+    level_filter = normalize_academic_level_param(academic_level_param, allow_all=True)
     items = []
 
     for u in CustomUser.objects.filter(
         role=CustomUser.Role.HOD, account_status=CustomUser.AccountStatus.PENDING
     ).select_related("requested_department").order_by("-created_at"):
         dept_name = u.requested_department.name if u.requested_department else "Unassigned"
-        subtitle = (
-            f"Requested Dept: {dept_name}"
+        hod_level = (
+            resolve_department_academic_level(u.requested_department)
             if u.requested_department
-            else f"{u.email} · Approve account first, then assign department"
+            else _resolve_user_academic_level(u)
+        )
+        if level_filter in ("UG", "PG") and hod_level != level_filter:
+            continue
+        subtitle = (
+            f"Requested Dept: {dept_name} ({hod_level})"
+            if u.requested_department
+            else f"{u.email} · Track: {hod_level} · Approve account first, then assign {hod_level} department"
         )
         items.append({
             "id": f"hod_{u.id}",
             "item_type": "HOD_APPLICATION",
             "principal_actionable": True,
+            "academic_level": hod_level,
             "requester_name": u.get_full_name() or u.username,
-            "title": f"HOD Application · {u.get_full_name() or u.username}",
+            "title": f"HOD Application ({hod_level}) · {u.get_full_name() or u.username}",
             "subtitle": subtitle,
             "category": "HOD Registration",
             "department_id": u.requested_department_id,
+            "department_code": u.requested_department.code if u.requested_department else "",
             "department_name": dept_name,
             "created_at": u.created_at.isoformat() if u.created_at else None,
         })
@@ -322,6 +742,13 @@ def build_principal_pending_approvals():
     ).order_by("-created_at"):
         ru = lr.requester.user if lr.requester else None
         dept = lr.requester.department if lr.requester else None
+        lr_level = (
+            resolve_department_academic_level(dept)
+            if dept
+            else (getattr(lr, "academic_level", None) or _resolve_user_academic_level(ru))
+        )
+        if level_filter in ("UG", "PG") and lr_level != level_filter:
+            continue
         subs_list = []
         for s in lr.substitutions.all():
             sub_u = s.substitute_teacher.user if s.substitute_teacher else None
@@ -339,11 +766,13 @@ def build_principal_pending_approvals():
             "leave_id": lr.id,
             "item_type": "FACULTY_LEAVE",
             "principal_actionable": True,
+            "academic_level": lr_level,
             "requester_name": (ru.get_full_name() or ru.username) if ru else "Faculty",
             "title": f"{(ru.get_full_name() or ru.username) if ru else 'Faculty'} — {lr.get_leave_type_display()}",
             "subtitle": f"{lr.from_date} to {lr.to_date} ({lr.days}d) · HOD Approved",
             "category": "Faculty Leave",
             "department_id": dept.id if dept else None,
+            "department_code": dept.code if dept else "",
             "department_name": dept.name if dept else "",
             "from_date": lr.from_date.isoformat() if lr.from_date else None,
             "to_date": lr.to_date.isoformat() if lr.to_date else None,
@@ -362,15 +791,23 @@ def build_principal_pending_approvals():
     ).select_related("teacher__user", "teacher__department", "subject", "academic_class__course__department").order_by("-created_at"):
         tu = ta.teacher.user if ta.teacher else None
         t_dept = ta.academic_class.course.department if (ta.academic_class and ta.academic_class.course) else None
+        ta_level = (
+            getattr(ta.academic_class, "academic_level", None)
+            or (resolve_department_academic_level(t_dept) if t_dept else "UG")
+        )
+        if level_filter in ("UG", "PG") and ta_level != level_filter:
+            continue
         items.append({
             "id": f"ta_{ta.id}",
             "item_type": "TEACHER_ASSIGNMENT",
             "principal_actionable": False,
+            "academic_level": ta_level,
             "requester_name": (tu.get_full_name() or tu.username) if tu else "Faculty",
             "title": f"Allocation: {ta.subject.code} ({ta.subject.name})",
             "subtitle": f"{(tu.get_full_name() or tu.username) if tu else 'Faculty'} -> {ta.academic_class}",
             "category": "Cross-Dept Subject Allocation",
             "department_id": t_dept.id if t_dept else None,
+            "department_code": t_dept.code if t_dept else "",
             "department_name": t_dept.name if t_dept else "",
             "created_at": ta.created_at.isoformat() if ta.created_at else None,
         })
@@ -380,15 +817,20 @@ def build_principal_pending_approvals():
     ).select_related("requested_department", "teacher_profile__department").order_by("-created_at"):
         tp = getattr(u, "teacher_profile", None)
         dept = (tp.department if tp else None) or u.requested_department
+        fac_level = _resolve_user_academic_level(u, fallback_dept=dept)
+        if level_filter in ("UG", "PG") and fac_level != level_filter:
+            continue
         items.append({
             "id": f"teacher_{u.id}",
             "item_type": "FACULTY_REGISTRATION",
             "principal_actionable": False,
+            "academic_level": fac_level,
             "requester_name": u.get_full_name() or u.username,
             "title": f"Faculty Registration · {u.get_full_name() or u.username}",
-            "subtitle": f"Department: {dept.name if dept else 'Unassigned'}",
+            "subtitle": f"Department: {dept.name if dept else 'Unassigned'} ({fac_level})",
             "category": "Faculty Registration",
             "department_id": dept.id if dept else None,
+            "department_code": dept.code if dept else "",
             "department_name": dept.name if dept else "",
             "created_at": u.created_at.isoformat() if u.created_at else None,
         })
@@ -1325,12 +1767,17 @@ def execute_dept_leave_decision(dept, leave_id, decision, actor_user, remarks=""
     return None, "Invalid leave request identifier."
 
 
-def build_principal_faculty_filter_options(department_id=None):
+def build_principal_faculty_filter_options(department_id=None, academic_level_param=None):
     """
     Returns Admin-enabled Department, Year, and Semester filter options for Principal Faculty Management
     from live PostgreSQL tables, tagging the currently active AcademicYear and active Semester with is_current.
+    Optionally scopes returned departments and batches by academic_level ('UG' | 'PG' | 'ALL').
     """
     today = timezone.localdate()
+    level_filter = normalize_academic_level_param(academic_level_param, allow_all=True)
+    if level_filter == "__INVALID__":
+        level_filter = "ALL"
+
     active_depts = list(Department.objects.filter(is_active=True).order_by("name"))
     courses_by_dept = defaultdict(list)
     for c in Course.objects.filter(is_active=True).order_by("code"):
@@ -1339,10 +1786,16 @@ def build_principal_faculty_filter_options(department_id=None):
             "code": c.code,
             "name": c.name,
             "total_semesters": c.total_semesters,
+            "academic_level": getattr(c, "academic_level", "UG") or "UG",
         })
 
     departments_out = []
+    scoped_dept_ids = set()
     for d in active_depts:
+        d_lvl = resolve_department_academic_level(d)
+        if level_filter in ("UG", "PG") and d_lvl != level_filter:
+            continue
+        scoped_dept_ids.add(d.id)
         lmeta = classify_language_department(d)
         departments_out.append({
             "id": d.id,
@@ -1351,6 +1804,7 @@ def build_principal_faculty_filter_options(department_id=None):
             "department_name": d.name,
             "code": d.code,
             "department_code": d.code,
+            "academic_level": d_lvl,
             "is_language_department": lmeta["is_language_department"],
             "is_english_department": lmeta["is_english_department"],
             "is_second_language_department": lmeta["is_second_language_department"],
@@ -1358,50 +1812,92 @@ def build_principal_faculty_filter_options(department_id=None):
             "courses": courses_by_dept.get(d.id, []),
         })
 
+    selected_dept_obj = None
+    selected_dept_level = None
+    if department_id and str(department_id).isdigit():
+        selected_dept_obj = Department.objects.filter(id=int(department_id), is_active=True).first()
+        if selected_dept_obj:
+            selected_dept_level = resolve_department_academic_level(selected_dept_obj)
+
     base_classes = AcademicClass.objects.filter(
         is_active=True,
         academic_year__is_archived=False,
     ).select_related("academic_year", "course__department").order_by("year_number", "-academic_year__start_date")
 
+    if level_filter in ("UG", "PG"):
+        base_classes = base_classes.filter(
+            Q(academic_level=level_filter) | Q(course__department_id__in=scoped_dept_ids)
+        )
+
     if department_id and str(department_id).isdigit():
-        dept_classes = list(base_classes.filter(course__department_id=int(department_id)))
+        if level_filter in ("UG", "PG") and selected_dept_obj and selected_dept_level != level_filter:
+            dept_classes = []
+        else:
+            dept_classes = list(base_classes.filter(course__department_id=int(department_id)))
     else:
         dept_classes = list(base_classes)
 
-    grouped = {}
-    for ac in dept_classes:
-        sems = get_admin_enabled_semesters_for_class(ac, role_key="PRINCIPAL")
-        if not sems or not ac.academic_year:
-            continue
-        yr_num = int(ac.year_number or ((min(sems) - 1) // 2 + 1))
-        key = (ac.academic_year_id, yr_num)
-        entry = grouped.setdefault(key, {
-            "academic_year": ac.academic_year,
+    def _add_class_to_grouped(ac_obj, target_dict, expected_level=None):
+        sems = get_admin_enabled_semesters_for_class(ac_obj, role_key="PRINCIPAL")
+        if not sems or not ac_obj.academic_year:
+            return
+        ac_dept = getattr(getattr(ac_obj, "course", None), "department", None)
+        ac_lvl = (
+            "PG"
+            if (
+                getattr(ac_obj, "academic_level", None) == "PG"
+                or (ac_dept and resolve_department_academic_level(ac_dept) == "PG")
+            )
+            else "UG"
+        )
+        eff_lvl = expected_level or (level_filter if level_filter in ("UG", "PG") else ac_lvl)
+        if eff_lvl == "PG":
+            sems = [int(s) for s in sems if 1 <= int(s) <= 4]
+            if not sems:
+                return
+        else:
+            sems = [int(s) for s in sems if 1 <= int(s) <= 8]
+            if not sems:
+                return
+
+        yr_num = int(ac_obj.year_number or ((min(sems) - 1) // 2 + 1))
+        if eff_lvl == "PG" and yr_num > 2:
+            return
+        key = (ac_obj.academic_year_id, yr_num)
+        entry = target_dict.setdefault(key, {
+            "academic_year": ac_obj.academic_year,
             "year_number": yr_num,
+            "academic_level": eff_lvl,
             "semesters": set(),
             "current_semesters": set(),
         })
         entry["semesters"].update(int(s) for s in sems)
-        if ac.active_semester and int(ac.active_semester) in sems:
-            entry["current_semesters"].add(int(ac.active_semester))
+        if ac_obj.active_semester and int(ac_obj.active_semester) in sems:
+            entry["current_semesters"].add(int(ac_obj.active_semester))
 
-    # Fallback for departments (such as Second Language) with no direct AcademicClass rows
-    if not grouped and department_id:
+    grouped = {}
+    for ac in dept_classes:
+        _add_class_to_grouped(ac, grouped, expected_level=selected_dept_level)
+
+    # Fallback for departments (such as Second Language) with no direct AcademicClass rows,
+    # strictly bounded to matching academic_level so PG never falls back into UG semesters.
+    fallback_allowed = bool(selected_dept_obj) and (
+        level_filter == "ALL" or selected_dept_level == level_filter
+    )
+    if not grouped and department_id and fallback_allowed:
         for ac in base_classes:
-            sems = get_admin_enabled_semesters_for_class(ac, role_key="PRINCIPAL")
-            if not sems or not ac.academic_year:
+            ac_dept = getattr(getattr(ac, "course", None), "department", None)
+            ac_lvl = (
+                "PG"
+                if (
+                    getattr(ac, "academic_level", None) == "PG"
+                    or (ac_dept and resolve_department_academic_level(ac_dept) == "PG")
+                )
+                else "UG"
+            )
+            if selected_dept_level and ac_lvl != selected_dept_level:
                 continue
-            yr_num = int(ac.year_number or ((min(sems) - 1) // 2 + 1))
-            key = (ac.academic_year_id, yr_num)
-            entry = grouped.setdefault(key, {
-                "academic_year": ac.academic_year,
-                "year_number": yr_num,
-                "semesters": set(),
-                "current_semesters": set(),
-            })
-            entry["semesters"].update(int(s) for s in sems)
-            if ac.active_semester and int(ac.active_semester) in sems:
-                entry["current_semesters"].add(int(ac.active_semester))
+            _add_class_to_grouped(ac, grouped, expected_level=selected_dept_level)
 
     any_explicit_current_ay = any(bool(v["academic_year"].is_current) for v in grouped.values())
     current_ay_id = None
@@ -1445,6 +1941,7 @@ def build_principal_faculty_filter_options(department_id=None):
             "academic_year_id": ay.id,
             "academic_year_name": ay.name,
             "year_number": yr_num,
+            "academic_level": info.get("academic_level", "UG"),
             "is_current": is_cur_year,
             "label": f"{base_year_label} (Current)" if is_cur_year else base_year_label,
             "short_label": base_year_label,
@@ -1453,6 +1950,7 @@ def build_principal_faculty_filter_options(department_id=None):
 
     years_out.sort(key=lambda y: (0 if y["is_current"] else 1, y["year_number"], -y["academic_year_id"]))
     return {
+        "academic_level": level_filter,
         "departments": departments_out,
         "years": years_out,
         "current_year_key": next((y["key"] for y in years_out if y["is_current"]), years_out[0]["key"] if years_out else ""),

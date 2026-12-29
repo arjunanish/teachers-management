@@ -93,6 +93,18 @@ class ExternalOutgoingStudentsView(APIView):
         ]:
             raise PermissionDenied("You are not authorized to view External outgoing student records.")
 
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+        raw_lvl = request.query_params.get('academic_level') or request.query_params.get('level')
+        level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl else 'ALL'
+        if level_param == '__INVALID__':
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         managed_dept_ids = set()
         scoped_course = None
         ct_class = None
@@ -145,7 +157,26 @@ class ExternalOutgoingStudentsView(APIView):
                     managed_dept_ids = {scoped_dept.id}
                     dept_meta = {"id": scoped_dept.id, "code": scoped_dept.code, "name": scoped_dept.name}
 
-        # Base queryset of active registered subject enrollments in non-archived cohorts
+        # Minor/MDC External Inter-Department tracking is strictly UG-only.
+        is_pg_dept = False
+        if managed_dept_ids:
+            scoped_depts = list(Department.objects.filter(id__in=managed_dept_ids))
+            if scoped_depts and all(resolve_department_academic_level(d) == 'PG' for d in scoped_depts):
+                is_pg_dept = True
+        elif ct_class and (
+            getattr(ct_class, 'academic_level', None) == 'PG'
+            or (ct_class.course and ct_class.course.department and resolve_department_academic_level(ct_class.course.department) == 'PG')
+        ):
+            is_pg_dept = True
+
+        if level_param == 'PG' or is_pg_dept:
+            empty = self._empty_payload(dept_meta, role)
+            empty["academic_level"] = "PG"
+            empty["ug_only"] = True
+            empty["detail"] = "External / Inter-Department Minor & MDC tracking applies only to UG programmes."
+            return Response(empty, status=status.HTTP_200_OK)
+
+        # Base queryset of active registered subject enrollments in non-archived UG cohorts only
         base_qs = (
             StudentSubjectEnrollment.objects.filter(
                 status__in=[StudentSubjectEnrollment.Status.REGISTERED, 'ENROLLED', 'APPROVED'],
@@ -158,6 +189,11 @@ class ExternalOutgoingStudentsView(APIView):
                 student_academic_enrollment__academic_class__is_active=True,
                 student_academic_enrollment__academic_class__academic_year__is_archived=False,
             )
+            .exclude(student_academic_enrollment__academic_class__academic_level='PG')
+            .exclude(student_academic_enrollment__student__department__academic_level='PG')
+            .exclude(student_academic_enrollment__academic_class__course__department__academic_level='PG')
+            .exclude(course_basket_item__course_basket__academic_class__academic_level='PG')
+            .exclude(course_basket_item__subject__course__department__academic_level='PG')
             .exclude(course_basket_item__paper_type__in=list(EXCLUDED_EXTERNAL_PAPER_TYPES))
             .select_related(
                 'student_academic_enrollment__student__user',

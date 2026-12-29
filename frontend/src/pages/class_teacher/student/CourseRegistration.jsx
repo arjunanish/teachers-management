@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense, lazy } from 'react';
 import {
   ArrowLeft,
   Search,
@@ -11,30 +11,32 @@ import {
   Check,
   AlertCircle,
   Download,
-  Printer,
   ChevronRight,
   Clock,
-  GraduationCap,
   Layers,
-  Filter,
-  Lock,
-  Languages,
-  Sparkles
+  Sparkles,
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
+import { useAuth } from '../../../context/AuthContext';
+import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
+import { isMcaPgContext } from '../../pg/shared/isMcaPgScope';
 import SecondLanguageSelector, {
   buildDynamicLanguageOptions,
   resolveLanguageGroupForPaper,
 } from '../../../components/common/SecondLanguageSelector';
 
-export default function CourseRegistration({
+const MbaStudentSelection = lazy(() => import('../../pg/mba/class-teacher/MbaStudentSelection'));
+const McaCourseRegistration = lazy(() => import('../../pg/mca/class-teacher/McaCourseRegistration'));
+
+function CourseRegistrationContent({
   onBack,
   onSelectStudentProfile,
   classId,
   initialSemester,
-  cohortName
+  cohortName,
 }) {
+  const { user } = useAuth();
   const [viewMode, setViewMode] = useState('list'); // 'list' | 'detail'
 
   // Master Data
@@ -98,7 +100,7 @@ export default function CourseRegistration({
   const loadInitialData = useCallback(async (targetSem, targetClassId) => {
     try {
       setLoading(true);
-      const semToFetch = targetSem !== undefined ? targetSem : (selectedSemester || initialSemester);
+      const semToFetch = targetSem !== undefined ? targetSem : selectedSemester || initialSemester;
       const classToFetch = targetClassId || classId;
 
       const params = {};
@@ -114,15 +116,21 @@ export default function CourseRegistration({
       } else if (Array.isArray(auditRes?.semesters_available) && auditRes.semesters_available.length > 0) {
         semList = auditRes.semesters_available.map(Number).filter(Boolean);
       } else if (Array.isArray(auditRes?.baskets) && auditRes.baskets.length > 0) {
-        semList = auditRes.baskets.map(b => Number(b.semester_number)).filter(Boolean);
+        semList = auditRes.baskets.map((b) => Number(b.semester_number)).filter(Boolean);
       }
       const uniqueSems = Array.from(new Set(semList)).sort((a, b) => a - b);
 
       const activeSem = auditRes?.active_semester
         ? String(auditRes.active_semester)
-        : (semToFetch ? String(semToFetch) : (uniqueSems.length > 0 ? String(uniqueSems[0]) : (initialSemester ? String(initialSemester) : '')));
+        : semToFetch
+        ? String(semToFetch)
+        : uniqueSems.length > 0
+        ? String(uniqueSems[0])
+        : initialSemester
+        ? String(initialSemester)
+        : '';
 
-      setAvailableSemesters(uniqueSems.length > 0 ? uniqueSems : (activeSem ? [Number(activeSem)] : []));
+      setAvailableSemesters(uniqueSems.length > 0 ? uniqueSems : activeSem ? [Number(activeSem)] : []);
       setSelectedSemester(activeSem);
 
       if (auditRes?.students?.length > 0) {
@@ -137,40 +145,69 @@ export default function CourseRegistration({
 
   useEffect(() => {
     loadInitialData(initialSemester, classId);
-  }, [classId, initialSemester]);
+  }, [classId, initialSemester, loadInitialData]);
 
   // 2. Fetch live basket subjects for selected semester
   useEffect(() => {
     if (!selectedSemester) return;
 
     const matchedBasket = auditData?.baskets?.find(
-      b => String(b.semester_number) === String(selectedSemester)
+      (b) => String(b.semester_number) === String(selectedSemester)
     );
 
     if (matchedBasket?.available_papers && matchedBasket.available_papers.length > 0) {
       setBasketSubjects(matchedBasket.available_papers);
     } else {
-      apiClient.get('/academics/course-baskets/by-context/', {
-        params: {
-          semester: selectedSemester,
-          academic_class_id: auditData?.academic_class_id || classId
-        }
-      }).then(res => {
-        const subs = res.data?.subjects || res.data?.allocated_subjects || [];
-        setBasketSubjects(subs.map(s => ({
-          item_id: s.basket_item_id || s.id,
-          subject_code: s.code || s.subject_code,
-          subject_name: s.name || s.subject_name,
-          paper_type: s.paper_type || 'CORE',
-          credits: s.credits || 4
-        })));
-      }).catch(() => {
-        setBasketSubjects([]);
-      });
+      apiClient
+        .get('/academics/course-baskets/by-context/', {
+          params: {
+            semester: selectedSemester,
+            academic_class_id: auditData?.academic_class_id || classId,
+          },
+        })
+        .then((res) => {
+          const subs = res.data?.subjects || res.data?.allocated_subjects || [];
+          setBasketSubjects(
+            subs.map((s) => ({
+              item_id: s.basket_item_id || s.id,
+              subject_code: s.code || s.subject_code,
+              subject_name: s.name || s.subject_name,
+              paper_type: s.paper_type || 'CORE',
+              credits: s.credits || 4,
+            }))
+          );
+        })
+        .catch(() => {
+          setBasketSubjects([]);
+        });
     }
   }, [selectedSemester, auditData, classId]);
 
-  // 3. Load Student Dossier (Detail View)
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        contextData: {
+          academic_level: auditData?.academic_level || auditData?.program_level,
+          department_code: auditData?.department_code || auditData?.program_code,
+          department_name: auditData?.department_name || auditData?.class_name || cohortName,
+        },
+      }),
+    [user, auditData, cohortName]
+  );
+  const isMcaPg = useMemo(
+    () =>
+      isMcaPgContext({
+        user,
+        contextData: {
+          academic_level: auditData?.academic_level || auditData?.program_level,
+          department_code: auditData?.department_code || auditData?.program_code,
+          department_name: auditData?.department_name || auditData?.class_name || cohortName,
+        },
+      }),
+    [user, auditData, cohortName]
+  );
+
   const loadStudentDossier = async (student) => {
     if (!student) return;
     try {
@@ -189,41 +226,42 @@ export default function CourseRegistration({
     }
   };
 
-  // 4. Filter logic with accurate registration status check
   const filteredStudents = useMemo(() => {
-    return (auditData?.students || []).map(s => {
-      const hasRegisteredSubjects = Array.isArray(s.registered_package) && s.registered_package.length > 0;
-      const actualStatus = hasRegisteredSubjects ? 'Registered' : 'Pending';
+    return (auditData?.students || [])
+      .map((s) => {
+        const hasRegisteredSubjects =
+          Array.isArray(s.registered_package) && s.registered_package.length > 0;
+        const actualStatus = hasRegisteredSubjects ? 'Registered' : 'Pending';
+        return { ...s, calculatedStatus: actualStatus };
+      })
+      .filter((s) => {
+        const q = searchQuery.toLowerCase().trim();
+        const matchSearch =
+          !q ||
+          s.full_name?.toLowerCase().includes(q) ||
+          s.student_name?.toLowerCase().includes(q) ||
+          s.username?.toLowerCase().includes(q) ||
+          s.email?.toLowerCase().includes(q) ||
+          String(s.admission_number || '').toLowerCase().includes(q) ||
+          String(s.roll_number || '').toLowerCase().includes(q);
 
-      return {
-        ...s,
-        calculatedStatus: actualStatus
-      };
-    }).filter((s) => {
-      const q = searchQuery.toLowerCase().trim();
-      const matchSearch =
-        !q ||
-        s.full_name?.toLowerCase().includes(q) ||
-        s.student_name?.toLowerCase().includes(q) ||
-        s.username?.toLowerCase().includes(q) ||
-        s.email?.toLowerCase().includes(q) ||
-        String(s.admission_number || '').toLowerCase().includes(q) ||
-        String(s.roll_number || '').toLowerCase().includes(q);
+        const matchStatus = statusFilter === 'ALL' || s.calculatedStatus === statusFilter;
 
-      const matchStatus = statusFilter === 'ALL' || s.calculatedStatus === statusFilter;
+        let matchSubject = true;
+        if (selectedSubjectFilter !== 'ALL') {
+          const regPack = (s.registered_package || []).map((p) => p.toLowerCase());
+          const targetSub = basketSubjects.find(
+            (b) =>
+              String(b.item_id) === String(selectedSubjectFilter) ||
+              b.subject_code === selectedSubjectFilter
+          );
+          const subName = targetSub?.subject_name?.toLowerCase() || '';
+          const subCode = targetSub?.subject_code?.toLowerCase() || '';
+          matchSubject = regPack.some((p) => p.includes(subName) || p.includes(subCode));
+        }
 
-      let matchSubject = true;
-      if (selectedSubjectFilter !== 'ALL') {
-        const regPack = (s.registered_package || []).map(p => p.toLowerCase());
-        const targetSub = basketSubjects.find(b => String(b.item_id) === String(selectedSubjectFilter) || b.subject_code === selectedSubjectFilter);
-        const subName = targetSub?.subject_name?.toLowerCase() || '';
-        const subCode = targetSub?.subject_code?.toLowerCase() || '';
-
-        matchSubject = regPack.some(p => p.includes(subName) || p.includes(subCode));
-      }
-
-      return matchSearch && matchStatus && matchSubject;
-    });
+        return matchSearch && matchStatus && matchSubject;
+      });
   }, [auditData?.students, searchQuery, statusFilter, selectedSubjectFilter, basketSubjects]);
 
   const totalPages = Math.ceil(filteredStudents.length / pageSize) || 1;
@@ -234,15 +272,17 @@ export default function CourseRegistration({
 
   const selectedRowStudent = useMemo(() => {
     if (!selectedRowStudentId) return filteredStudents[0] || null;
-    return filteredStudents.find(
-      s => String(s.student_id || s.id) === String(selectedRowStudentId)
-    ) || filteredStudents[0] || null;
+    return (
+      filteredStudents.find((s) => String(s.student_id || s.id) === String(selectedRowStudentId)) ||
+      filteredStudents[0] ||
+      null
+    );
   }, [selectedRowStudentId, filteredStudents]);
 
   const activeStudentIndex = useMemo(() => {
     if (!activeStudent) return -1;
     return filteredStudents.findIndex(
-      s => String(s.student_id || s.id) === String(activeStudent.student_id || activeStudent.id)
+      (s) => String(s.student_id || s.id) === String(activeStudent.student_id || activeStudent.id)
     );
   }, [filteredStudents, activeStudent]);
 
@@ -254,13 +294,14 @@ export default function CourseRegistration({
     loadStudentDossier(filteredStudents[nextIdx]);
   };
 
-  // Stream-specific Department lists with eligible fallback
   const allAvailableDepartments = useMemo(() => {
-    return modalConfig?.eligible_departments ||
-           modalConfig?.minor_1_departments ||
-           modalConfig?.minor_2_departments ||
-           modalConfig?.mdc_departments ||
-           [];
+    return (
+      modalConfig?.eligible_departments ||
+      modalConfig?.minor_1_departments ||
+      modalConfig?.minor_2_departments ||
+      modalConfig?.mdc_departments ||
+      []
+    );
   }, [modalConfig]);
   const minor1Depts = useMemo(
     () => modalConfig?.minor_1_departments || allAvailableDepartments,
@@ -275,21 +316,18 @@ export default function CourseRegistration({
     [modalConfig, allAvailableDepartments]
   );
 
-  // Semester determination
   const currentModalSem = Number(modalConfig?.semester || selectedSemester || 1);
   const isSem1or2 = currentModalSem <= 2;
   const isSem3 = currentModalSem === 3;
   const isJuniorModal = currentModalSem <= 3;
 
-  // Separate Pure Department Cores
   const pureCorePapers = useMemo(() => {
-    return (modalConfig?.core_papers || []).filter(p => {
+    return (modalConfig?.core_papers || []).filter((p) => {
       const type = String(p.paper_type || '').toUpperCase();
       return type !== 'AEC' && type !== 'SECOND_LANG' && type !== 'LANGUAGE';
     });
   }, [modalConfig]);
 
-  // English Paper Selection Options (Sem 1 & 2) - combine explicit english_papers and core AEC items
   const englishPapersList = useMemo(() => {
     const seen = new Set();
     const merged = [];
@@ -301,15 +339,11 @@ export default function CourseRegistration({
     };
     (modalConfig?.english_papers || []).forEach(pushUnique);
     (modalConfig?.core_papers || []).forEach((p) => {
-      const type = String(p.paper_type || '').toUpperCase();
-      if (type === 'AEC') {
-        pushUnique(p);
-      }
+      if (String(p.paper_type || '').toUpperCase() === 'AEC') pushUnique(p);
     });
     return merged;
   }, [modalConfig]);
 
-  // Second Language Options (Sem 1 & 2, dynamic across active language departments)
   const languageOptions = useMemo(() => {
     return buildDynamicLanguageOptions(
       modalConfig?.second_language_groups,
@@ -317,18 +351,11 @@ export default function CourseRegistration({
     );
   }, [modalConfig]);
 
-  const activeLanguagePapers = useMemo(() => {
-    if (!selectedLanguageDept) return [];
-    const opt = languageOptions.find(o => o.id === selectedLanguageDept);
-    return opt?.papers || [];
-  }, [selectedLanguageDept, languageOptions]);
-
   const deriveSem3Streams = (cfg) => {
     if (Array.isArray(cfg?.sem3_language_mdc_streams) && cfg.sem3_language_mdc_streams.length > 0) {
       return cfg.sem3_language_mdc_streams;
     }
-    const mdcList = cfg?.mdc_papers || [];
-    const combined = [...mdcList];
+    const combined = [...(cfg?.mdc_papers || [])];
     const matchStream = (p, streamKey) => {
       if (p.stream_id && p.stream_id === streamKey) return true;
       const code = (p.code || '').toUpperCase();
@@ -342,51 +369,29 @@ export default function CourseRegistration({
     };
 
     return [
-      {
-        id: 'COMM_ENG',
-        name: 'Communicative English MDC',
-        department_code: 'BA_CE',
-        papers: combined.filter(p => matchStream(p, 'COMM_ENG'))
-      },
-      {
-        id: 'LIT_ENG',
-        name: 'English Literature MDC',
-        department_code: 'BA_LIT',
-        papers: combined.filter(p => matchStream(p, 'LIT_ENG'))
-      },
-      {
-        id: 'MAL_MDC',
-        name: 'Malayalam MDC',
-        department_code: 'MAL',
-        papers: combined.filter(p => matchStream(p, 'MAL_MDC'))
-      },
-      {
-        id: 'HIN_MDC',
-        name: 'Hindi MDC',
-        department_code: 'HIN',
-        papers: combined.filter(p => matchStream(p, 'HIN_MDC'))
-      },
-      {
-        id: 'ARB_MDC',
-        name: 'Arabic MDC',
-        department_code: 'ARB',
-        papers: combined.filter(p => matchStream(p, 'ARB_MDC'))
-      }
-    ].filter(s => (s.papers || []).length > 0);
+      { id: 'COMM_ENG', name: 'Communicative English MDC', department_code: 'BA_CE', papers: combined.filter((p) => matchStream(p, 'COMM_ENG')) },
+      { id: 'LIT_ENG', name: 'English Literature MDC', department_code: 'BA_LIT', papers: combined.filter((p) => matchStream(p, 'LIT_ENG')) },
+      { id: 'MAL_MDC', name: 'Malayalam MDC', department_code: 'MAL', papers: combined.filter((p) => matchStream(p, 'MAL_MDC')) },
+      { id: 'HIN_MDC', name: 'Hindi MDC', department_code: 'HIN', papers: combined.filter((p) => matchStream(p, 'HIN_MDC')) },
+      { id: 'ARB_MDC', name: 'Arabic MDC', department_code: 'ARB', papers: combined.filter((p) => matchStream(p, 'ARB_MDC')) },
+    ].filter((s) => (s.papers || []).length > 0);
   };
 
-  // Semester 3 Language MDC Streams (Communicative English, Literature, Malayalam, Hindi, Arabic)
   const sem3LanguageMdcStreams = useMemo(() => {
     if (!isSem3) return [];
     return deriveSem3Streams(modalConfig);
   }, [isSem3, modalConfig]);
 
-  // Open Allocation Modal
   const handleOpenAssignModal = async (student) => {
     const reqId = ++assignModalReqRef.current;
+    if (isMbaPg) {
+      setModalStudent(student);
+      setModalConfig(null);
+      setIsModalOpen(true);
+      return;
+    }
     try {
       setModalStudent(student);
-      // Reset modal state synchronously so stale Second Language / paper selections never persist across opens
       setModalConfig(null);
       setSelectedEnglishId('');
       setSelectedLanguageDept('');
@@ -421,7 +426,6 @@ export default function CourseRegistration({
       const sem = Number(cfg?.semester || selectedSemester);
 
       if (isJunior) {
-        // Resolve English paper for Sem 1 & 2 from english_papers + core AEC papers
         if (sem <= 2) {
           const engSeen = new Set();
           const engList = [];
@@ -433,53 +437,28 @@ export default function CourseRegistration({
           };
           (cfg?.english_papers || []).forEach(addEng);
           (cfg?.core_papers || []).forEach((p) => {
-            const type = String(p.paper_type || '').toUpperCase();
-            if (type === 'AEC') {
-              addEng(p);
-            }
+            if (String(p.paper_type || '').toUpperCase() === 'AEC') addEng(p);
           });
-          const hitEng = engList.find(p => registeredIds.includes(String(p.item_id || p.id)));
-          if (hitEng) {
-            setSelectedEnglishId(String(hitEng.item_id || hitEng.id));
-          } else if (engList.length === 1) {
-            setSelectedEnglishId(String(engList[0].item_id || engList[0].id));
-          } else {
-            setSelectedEnglishId('');
-          }
+          const hitEng = engList.find((p) => registeredIds.includes(String(p.item_id || p.id)));
+          setSelectedEnglishId(hitEng ? String(hitEng.item_id || hitEng.id) : engList.length === 1 ? String(engList[0].item_id || engList[0].id) : '');
 
-          // Resolve Second Language dynamically across all active language departments for Sem 1 & 2
-          const dynLangGroups = buildDynamicLanguageOptions(
-            cfg?.second_language_groups,
-            cfg?.second_language_papers || []
-          );
-          const secLangs = [
-            ...(cfg?.second_language_papers || []),
-            ...dynLangGroups.flatMap(g => g.papers || []),
-          ];
-          const existingLang = secLangs.find(l => registeredIds.includes(String(l.item_id || l.id)));
+          const dynLangGroups = buildDynamicLanguageOptions(cfg?.second_language_groups, cfg?.second_language_papers || []);
+          const secLangs = [...(cfg?.second_language_papers || []), ...dynLangGroups.flatMap((g) => g.papers || [])];
+          const existingLang = secLangs.find((l) => registeredIds.includes(String(l.item_id || l.id)));
           if (existingLang) {
-            const matchedDept = resolveLanguageGroupForPaper(dynLangGroups, existingLang);
-            setSelectedLanguageDept(matchedDept);
+            setSelectedLanguageDept(resolveLanguageGroupForPaper(dynLangGroups, existingLang));
             setSelectedSecondLangId(String(existingLang.item_id || existingLang.id));
           } else {
-            const groupsWithPapers = dynLangGroups.filter(g => (g.papers || []).length > 0);
+            const groupsWithPapers = dynLangGroups.filter((g) => (g.papers || []).length > 0);
             if (groupsWithPapers.length === 1) {
               setSelectedLanguageDept(groupsWithPapers[0].id);
-              if (groupsWithPapers[0].papers.length === 1) {
-                setSelectedSecondLangId(String(groupsWithPapers[0].papers[0].item_id || groupsWithPapers[0].papers[0].id));
-              } else {
-                setSelectedSecondLangId('');
-              }
-            } else {
-              setSelectedLanguageDept('');
-              setSelectedSecondLangId('');
+              setSelectedSecondLangId(
+                groupsWithPapers[0].papers.length === 1
+                  ? String(groupsWithPapers[0].papers[0].item_id || groupsWithPapers[0].papers[0].id)
+                  : ''
+              );
             }
           }
-        } else {
-          // Reset Sem 1 & 2 language states when opening Sem 3
-          setSelectedEnglishId('');
-          setSelectedSecondLangId('');
-          setSelectedLanguageDept('');
         }
 
         const m1Depts = cfg?.minor_1_departments || cfg?.eligible_departments || [];
@@ -492,7 +471,7 @@ export default function CourseRegistration({
 
         if (registeredIds.length > 0) {
           for (const d of m1Depts) {
-            const hit = (d.papers || []).find(p => registeredIds.includes(String(p.item_id || p.id)));
+            const hit = (d.papers || []).find((p) => registeredIds.includes(String(p.item_id || p.id)));
             if (hit) {
               m1Dept = String(d.department_id);
               m1Val = String(hit.item_id || hit.id);
@@ -501,7 +480,9 @@ export default function CourseRegistration({
             }
           }
           for (const d of m2Depts) {
-            const hit = (d.papers || []).find(p => registeredIds.includes(String(p.item_id || p.id)) && String(p.item_id || p.id) !== m1Val);
+            const hit = (d.papers || []).find(
+              (p) => registeredIds.includes(String(p.item_id || p.id)) && String(p.item_id || p.id) !== m1Val
+            );
             if (hit) {
               m2Dept = String(d.department_id);
               m2Val = String(hit.item_id || hit.id);
@@ -509,22 +490,22 @@ export default function CourseRegistration({
               break;
             }
           }
-
-          // MDC match
-          const freshSem3Streams = sem === 3 ? deriveSem3Streams(cfg) : [];
           if (sem === 3) {
-            const matchedStream = freshSem3Streams.find(st =>
-              (st.papers || []).some(p => registeredIds.includes(String(p.item_id || p.id)))
+            const freshSem3Streams = deriveSem3Streams(cfg);
+            const matchedStream = freshSem3Streams.find((st) =>
+              (st.papers || []).some((p) => registeredIds.includes(String(p.item_id || p.id)))
             );
             if (matchedStream) {
-              const hitPaper = (matchedStream.papers || []).find(p => registeredIds.includes(String(p.item_id || p.id)));
+              const hitPaper = (matchedStream.papers || []).find((p) =>
+                registeredIds.includes(String(p.item_id || p.id))
+              );
               mdcDept = matchedStream.id;
               mdcVal = hitPaper ? String(hitPaper.item_id || hitPaper.id) : '';
               mdcInitialPapers = matchedStream.papers || [];
             }
           } else {
             for (const d of mdcDepts) {
-              const hit = (d.papers || []).find(p => registeredIds.includes(String(p.item_id || p.id)));
+              const hit = (d.papers || []).find((p) => registeredIds.includes(String(p.item_id || p.id)));
               if (hit) {
                 mdcDept = String(d.department_id);
                 mdcVal = String(hit.item_id || hit.id);
@@ -538,112 +519,51 @@ export default function CourseRegistration({
         setSelectedMinor1DeptId(m1Dept);
         setSelectedMinor1Id(m1Val);
         setMinor1Papers(m1InitialPapers);
-
         setSelectedMinor2DeptId(m2Dept);
         setSelectedMinor2Id(m2Val);
         setMinor2Papers(m2InitialPapers);
-
         setSelectedMdcDeptId(mdcDept);
         setSelectedMdcId(mdcVal);
-        setMdcPapers(sem === 3 ? mdcInitialPapers : (mdcInitialPapers.length > 0 ? mdcInitialPapers : (cfg?.mdc_papers || [])));
-
-        const mergeSavedPaper = (freshList, initialList, savedVal) => {
-          const seen = new Set(freshList.map(p => String(p.item_id || p.id)));
-          const savedHit = (initialList || []).find(p => String(p.item_id || p.id) === String(savedVal));
-          if (savedHit && !seen.has(String(savedVal))) {
-            return [savedHit, ...freshList];
-          }
-          return freshList;
-        };
-
-        if (m1Dept) {
-          teacherService.getDepartmentPapers({ department_id: m1Dept, semester: sem, stream: 'MINOR_1' })
-            .then(res => {
-              const list = Array.isArray(res) ? res : res?.papers || [];
-              if (list.length > 0) setMinor1Papers(mergeSavedPaper(list, m1InitialPapers, m1Val));
-            })
-            .catch(() => {});
-        }
-
-        if (m2Dept) {
-          teacherService.getDepartmentPapers({ department_id: m2Dept, semester: sem, stream: 'MINOR_2' })
-            .then(res => {
-              const list = Array.isArray(res) ? res : res?.papers || [];
-              if (list.length > 0) setMinor2Papers(mergeSavedPaper(list, m2InitialPapers, m2Val));
-            })
-            .catch(() => {});
-        }
-
-        if (sem !== 3 && mdcDept) {
-          teacherService.getDepartmentPapers({ department_id: mdcDept, semester: sem, stream: 'MDC' })
-            .then(res => {
-              const list = Array.isArray(res) ? res : res?.papers || [];
-              if (list.length > 0) setMdcPapers(mergeSavedPaper(list, mdcInitialPapers, mdcVal));
-            })
-            .catch(() => {});
-        }
+        setMdcPapers(sem === 3 ? mdcInitialPapers : mdcInitialPapers.length > 0 ? mdcInitialPapers : cfg?.mdc_papers || []);
       } else {
-        if (registeredIds.length > 0) {
-          setSeniorSelectedIds(new Set(registeredIds));
-        } else {
-          const allItemIds = (cfg?.available_papers || []).map(p => String(p.item_id));
-          setSeniorSelectedIds(new Set(allItemIds));
-        }
+        setSeniorSelectedIds(
+          new Set(
+            registeredIds.length > 0
+              ? registeredIds
+              : (cfg?.available_papers || []).map((p) => String(p.item_id))
+          )
+        );
       }
-
     } catch (err) {
       if (assignModalReqRef.current !== reqId) return;
       console.error('Failed to fetch registration config:', err);
     } finally {
-      if (assignModalReqRef.current === reqId) {
-        setModalLoading(false);
-      }
+      if (assignModalReqRef.current === reqId) setModalLoading(false);
     }
   };
 
   const handleLanguageStreamChange = (langCode) => {
     setSelectedLanguageDept(langCode);
-    const opt = languageOptions.find(o => o.id === langCode);
-    if (opt?.papers?.length > 0) {
-      setSelectedSecondLangId(String(opt.papers[0].item_id));
-    } else {
-      setSelectedSecondLangId('');
-    }
+    const opt = languageOptions.find((o) => o.id === langCode);
+    setSelectedSecondLangId(opt?.papers?.length > 0 ? String(opt.papers[0].item_id) : '');
   };
 
   const handleMinor1DeptChange = async (deptId) => {
     setSelectedMinor1DeptId(deptId);
     setSelectedMinor1Id('');
-    if (!deptId) {
-      setMinor1Papers([]);
-      return;
-    }
+    if (!deptId) return setMinor1Papers([]);
     try {
       setLoadingM1Papers(true);
-      const res = await teacherService.getDepartmentPapers({
-        department_id: deptId,
-        semester: currentModalSem,
-        stream: 'MINOR_1'
-      });
+      const res = await teacherService.getDepartmentPapers({ department_id: deptId, semester: currentModalSem, stream: 'MINOR_1' });
       const list = Array.isArray(res) ? res : res?.papers || [];
       setMinor1Papers(list);
       if (list.length === 1) {
         const onlyId = String(list[0].item_id || list[0].id);
-        if (onlyId !== selectedMinor2Id && onlyId !== selectedMdcId) {
-          setSelectedMinor1Id(onlyId);
-        }
+        if (onlyId !== selectedMinor2Id && onlyId !== selectedMdcId) setSelectedMinor1Id(onlyId);
       }
-    } catch (err) {
-      console.error('Failed to fetch Minor 1 papers:', err);
-      const dept = minor1Depts.find(d => String(d.department_id) === String(deptId));
-      const fallback = dept?.papers || [];
+    } catch {
+      const fallback = minor1Depts.find((d) => String(d.department_id) === String(deptId))?.papers || [];
       setMinor1Papers(fallback);
-      if (fallback.length === 1) {
-        const onlyId = String(fallback[0].item_id || fallback[0].id);
-        if (onlyId !== selectedMinor2Id && onlyId !== selectedMdcId) {
-          setSelectedMinor1Id(onlyId);
-        }
-      }
     } finally {
       setLoadingM1Papers(false);
     }
@@ -652,36 +572,19 @@ export default function CourseRegistration({
   const handleMinor2DeptChange = async (deptId) => {
     setSelectedMinor2DeptId(deptId);
     setSelectedMinor2Id('');
-    if (!deptId) {
-      setMinor2Papers([]);
-      return;
-    }
+    if (!deptId) return setMinor2Papers([]);
     try {
       setLoadingM2Papers(true);
-      const res = await teacherService.getDepartmentPapers({
-        department_id: deptId,
-        semester: currentModalSem,
-        stream: 'MINOR_2'
-      });
+      const res = await teacherService.getDepartmentPapers({ department_id: deptId, semester: currentModalSem, stream: 'MINOR_2' });
       const list = Array.isArray(res) ? res : res?.papers || [];
       setMinor2Papers(list);
       if (list.length === 1) {
         const onlyId = String(list[0].item_id || list[0].id);
-        if (onlyId !== selectedMinor1Id && onlyId !== selectedMdcId) {
-          setSelectedMinor2Id(onlyId);
-        }
+        if (onlyId !== selectedMinor1Id && onlyId !== selectedMdcId) setSelectedMinor2Id(onlyId);
       }
-    } catch (err) {
-      console.error('Failed to fetch Minor 2 papers:', err);
-      const dept = minor2Depts.find(d => String(d.department_id) === String(deptId));
-      const fallback = dept?.papers || [];
+    } catch {
+      const fallback = minor2Depts.find((d) => String(d.department_id) === String(deptId))?.papers || [];
       setMinor2Papers(fallback);
-      if (fallback.length === 1) {
-        const onlyId = String(fallback[0].item_id || fallback[0].id);
-        if (onlyId !== selectedMinor1Id && onlyId !== selectedMdcId) {
-          setSelectedMinor2Id(onlyId);
-        }
-      }
     } finally {
       setLoadingM2Papers(false);
     }
@@ -690,116 +593,63 @@ export default function CourseRegistration({
   const handleMdcDeptChange = async (deptId) => {
     setSelectedMdcDeptId(deptId);
     setSelectedMdcId('');
-    if (!deptId) {
-      setMdcPapers([]);
-      return;
-    }
-
+    if (!deptId) return setMdcPapers([]);
     if (isSem3) {
-      // Find from dedicated Language MDC Streams
-      const stream = sem3LanguageMdcStreams.find(s => s.id === deptId);
-      const papers = stream?.papers || [];
+      const papers = sem3LanguageMdcStreams.find((s) => s.id === deptId)?.papers || [];
       setMdcPapers(papers);
-      if (papers.length === 1) {
-        setSelectedMdcId(String(papers[0].item_id || papers[0].id));
-      }
+      if (papers.length === 1) setSelectedMdcId(String(papers[0].item_id || papers[0].id));
       return;
     }
-
     try {
       setLoadingMdcPapers(true);
-      const res = await teacherService.getDepartmentPapers({
-        department_id: deptId,
-        semester: currentModalSem,
-        stream: 'MDC'
-      });
+      const res = await teacherService.getDepartmentPapers({ department_id: deptId, semester: currentModalSem, stream: 'MDC' });
       const list = Array.isArray(res) ? res : res?.papers || [];
       setMdcPapers(list);
       if (list.length === 1) {
         const onlyId = String(list[0].item_id || list[0].id);
-        if (onlyId !== selectedMinor1Id && onlyId !== selectedMinor2Id) {
-          setSelectedMdcId(onlyId);
-        }
+        if (onlyId !== selectedMinor1Id && onlyId !== selectedMinor2Id) setSelectedMdcId(onlyId);
       }
-    } catch (err) {
-      console.error('Failed to fetch MDC papers:', err);
-      const dept = mdcDepts.find(d => String(d.department_id) === String(deptId));
-      const fallback = dept?.papers || modalConfig?.mdc_papers || [];
+    } catch {
+      const fallback = mdcDepts.find((d) => String(d.department_id) === String(deptId))?.papers || modalConfig?.mdc_papers || [];
       setMdcPapers(fallback);
-      if (fallback.length === 1) {
-        const onlyId = String(fallback[0].item_id || fallback[0].id);
-        if (onlyId !== selectedMinor1Id && onlyId !== selectedMinor2Id) {
-          setSelectedMdcId(onlyId);
-        }
-      }
     } finally {
       setLoadingMdcPapers(false);
     }
   };
 
-  // 6. Save Course Registration Package
   const handleSaveModalRegistration = async () => {
     if (!modalStudent || !modalConfig) return;
-
     let finalIds = [];
 
     if (isJuniorModal) {
-      // 1. Mandatory Core Papers
-      pureCorePapers.forEach(p => finalIds.push(String(p.item_id)));
-
+      pureCorePapers.forEach((p) => finalIds.push(String(p.item_id)));
       if (isSem1or2) {
-        // 2. English AEC Subject (Sem 1 & 2, required when offerings exist)
-        if (selectedEnglishId) {
-          finalIds.push(selectedEnglishId);
-        } else if (englishPapersList.length > 0) {
-          alert("Please select the General English (AEC) course.");
-          return;
-        }
+        if (selectedEnglishId) finalIds.push(selectedEnglishId);
+        else if (englishPapersList.length > 0) return alert('Please select the General English (AEC) course.');
 
-        // 3. Second Language Subject (Sem 1 & 2, required when offerings exist)
         const hasAnyLangPapers = languageOptions.some((opt) => (opt.papers || []).length > 0);
-        if (selectedSecondLangId) {
-          finalIds.push(selectedSecondLangId);
-        } else if (hasAnyLangPapers) {
-          alert("Please select a Second Language paper.");
-          return;
-        }
+        if (selectedSecondLangId) finalIds.push(selectedSecondLangId);
+        else if (hasAnyLangPapers) return alert('Please select a Second Language paper.');
       }
-
-      // 4. Minor 1
-      if (!selectedMinor1Id) {
-        alert("Please select Minor 1 subject.");
-        return;
-      }
+      if (!selectedMinor1Id) return alert('Please select Minor 1 subject.');
       finalIds.push(selectedMinor1Id);
-
-      // 5. Minor 2
-      if (!selectedMinor2Id) {
-        alert("Please select Minor 2 subject.");
-        return;
-      }
+      if (!selectedMinor2Id) return alert('Please select Minor 2 subject.');
       finalIds.push(selectedMinor2Id);
-
-      // 6. MDC Subject (Language MDC in S3)
       if (!selectedMdcId) {
-        alert(isSem3 ? "Please select Language MDC course (Communicative English / Literature / Second Language)." : "Please select Multidisciplinary Course (MDC) subject.");
-        return;
+        return alert(
+          isSem3
+            ? 'Please select Language MDC course (Communicative English / Literature / Second Language).'
+            : 'Please select Multidisciplinary Course (MDC) subject.'
+        );
       }
       finalIds.push(selectedMdcId);
 
-      // Prevent exact duplicate subject paper selections
-      const uniqueChecker = new Set(finalIds);
-      if (uniqueChecker.size !== finalIds.length) {
-        alert("Policy Violation: Two or more selected courses are identical. Each course must be unique.");
-        return;
+      if (new Set(finalIds).size !== finalIds.length) {
+        return alert('Policy Violation: Two or more selected courses are identical. Each course must be unique.');
       }
-
     } else {
       finalIds = Array.from(seniorSelectedIds);
-      if (finalIds.length === 0) {
-        alert("Please select courses to allocate for this student.");
-        return;
-      }
+      if (finalIds.length === 0) return alert('Please select courses to allocate for this student.');
     }
 
     try {
@@ -808,14 +658,12 @@ export default function CourseRegistration({
         enrollment_id: modalStudent.enrollment_id,
         student_id: modalStudent.student_id || modalStudent.id,
         semester: currentModalSem,
-        selected_item_ids: finalIds.map(id => parseInt(id, 10))
+        selected_item_ids: finalIds.map((id) => parseInt(id, 10)),
       });
 
       setIsModalOpen(false);
       await loadInitialData(selectedSemester, auditData?.academic_class_id || classId);
-      if (viewMode === 'detail' && activeStudent) {
-        await loadStudentDossier(activeStudent);
-      }
+      if (viewMode === 'detail' && activeStudent) await loadStudentDossier(activeStudent);
     } catch (err) {
       alert('Failed to save registration: ' + (err?.response?.data?.detail || err?.response?.data?.course_basket_item_id || err.message));
     } finally {
@@ -825,33 +673,27 @@ export default function CourseRegistration({
 
   const handleExportCSV = () => {
     if (filteredStudents.length === 0) return;
-
     const headers = ['Student Name', 'Admission No', 'Roll No', 'Semester', 'Registered Courses', 'Status'];
-    const rows = filteredStudents.map(s => [
+    const rows = filteredStudents.map((s) => [
       `"${s.full_name || s.student_name}"`,
       s.admission_number || s.student_id,
       s.roll_number || '—',
       `Semester ${selectedSemester}`,
       `"${(s.registered_package || []).join(', ')}"`,
-      s.calculatedStatus
+      s.calculatedStatus,
     ]);
-
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.setAttribute('href', encodeURI(csvContent));
     link.setAttribute('download', `Course_Registration_Sem_${selectedSemester}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
-  const registeredCount = filteredStudents.filter(s => s.calculatedStatus === 'Registered').length;
-  const pendingCount = filteredStudents.filter(s => s.calculatedStatus === 'Pending').length;
+  const registeredCount = filteredStudents.filter((s) => s.calculatedStatus === 'Registered').length;
+  const pendingCount = filteredStudents.filter((s) => s.calculatedStatus === 'Pending').length;
 
-  // Exact target subject calculation:
-  // In Sem 1 & 2: 1 Core + 1 English + 1 Second Lang + 1 M1 + 1 M2 + 1 MDC = 6
-  // In Sem 3: Cores (e.g., 2) + 1 M1 + 1 M2 + 1 Language MDC = 5 or 6 (Dynamic based on Cores)
   const juniorSelectedCount =
     (pureCorePapers.length || 0) +
     (isSem1or2 && selectedEnglishId ? 1 : 0) +
@@ -860,13 +702,32 @@ export default function CourseRegistration({
     (selectedMinor2Id ? 1 : 0) +
     (selectedMdcId ? 1 : 0);
 
-  const targetCount = isSem1or2 
-    ? 6 
-    : isSem3 
-      ? (pureCorePapers.length + 3) // Cores + M1 + M2 + Language MDC
-      : (modalConfig?.available_papers?.length || 6);
+  const targetCount = isSem1or2
+    ? 6
+    : isSem3
+    ? pureCorePapers.length + 3
+    : modalConfig?.available_papers?.length || 6;
 
   const isFormComplete = isJuniorModal ? juniorSelectedCount === targetCount : seniorSelectedIds.size > 0;
+
+  if (isMcaPg) {
+    return (
+      <Suspense
+        fallback={
+          <div className="p-10 text-center text-xs font-semibold text-slate-500">
+            Loading PG MCA Direct Course Registration...
+          </div>
+        }
+      >
+        <McaCourseRegistration
+          mode="CLASS_TEACHER"
+          batch={auditData?.academic_year || auditData?.batch_name || cohortName || ''}
+          initialSemester={selectedSemester || initialSemester || 1}
+          onBack={onBack}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="space-y-5 max-w-[1600px] mx-auto pb-16 font-sans text-slate-800 animate-fadeIn">
@@ -891,16 +752,13 @@ export default function CourseRegistration({
                 View registered courses and academic history for the selected student
               </p>
             </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 text-slate-500" /> Download registration slip
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 shadow-2xs transition cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-500" /> Download registration slip
+            </button>
           </div>
 
           <div className="flex items-center justify-between pt-1">
@@ -911,7 +769,6 @@ export default function CourseRegistration({
             >
               <ArrowLeft className="w-3.5 h-3.5" /> Back to batch students
             </button>
-
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -944,16 +801,13 @@ export default function CourseRegistration({
                 </p>
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-6">
-              <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl flex items-center gap-2.5">
-                <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-                <div>
-                  <span className="block text-xs font-black text-amber-900">Semester {selectedSemester} Status</span>
-                  <span className="block text-[10.5px] text-amber-800 font-medium">
-                    {activeStudent.calculatedStatus === 'Registered' ? 'Registration completed · Verified' : 'Pending course registration'}
-                  </span>
-                </div>
+            <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl flex items-center gap-2.5">
+              <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+              <div>
+                <span className="block text-xs font-black text-amber-900">Semester {selectedSemester} Status</span>
+                <span className="block text-[10.5px] text-amber-800 font-medium">
+                  {activeStudent.calculatedStatus === 'Registered' ? 'Registration completed · Verified' : 'Pending course registration'}
+                </span>
               </div>
             </div>
           </div>
@@ -965,30 +819,29 @@ export default function CourseRegistration({
             </div>
           ) : (
             <div className="space-y-4">
-              {(dossierData?.progression_history || [
-                {
-                  sem_number: selectedSemester,
-                  is_current: true,
-                  courses: basketSubjects.map(b => ({
-                    code: b.subject_code,
-                    name: b.subject_name,
-                    type: b.paper_type || 'Core',
-                    credits: b.credits || 4,
-                    status: activeStudent.calculatedStatus === 'Registered' ? 'Verified' : 'Pending'
-                  }))
-                }
-              ]).map((semProg, idx) => {
-                const semNum = semProg.sem_number || (idx + 1);
+              {(
+                dossierData?.progression_history || [
+                  {
+                    sem_number: selectedSemester,
+                    is_current: true,
+                    courses: basketSubjects.map((b) => ({
+                      code: b.subject_code,
+                      name: b.subject_name,
+                      type: b.paper_type || 'Core',
+                      credits: b.credits || 4,
+                      status: activeStudent.calculatedStatus === 'Registered' ? 'Verified' : 'Pending',
+                    })),
+                  },
+                ]
+              ).map((semProg, idx) => {
+                const semNum = semProg.sem_number || idx + 1;
                 const semCourses = semProg.courses || [];
                 const totalCreds = semCourses.reduce((sum, c) => sum + (c.credits || 4), 0);
-
                 return (
                   <div key={idx} className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
                     <div className="p-4 border-b border-slate-100 flex items-center justify-between">
                       <div className="flex items-center gap-2.5">
-                        <h3 className="text-sm font-black text-slate-900">
-                          Semester {semNum}
-                        </h3>
+                        <h3 className="text-sm font-black text-slate-900">Semester {semNum}</h3>
                         {activeStudent.calculatedStatus === 'Registered' ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1">
                             <Check className="w-3 h-3 text-emerald-600" /> Verified
@@ -1003,7 +856,6 @@ export default function CourseRegistration({
                         {semCourses.length} courses registered | {totalCreds} credits
                       </span>
                     </div>
-
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
                         <thead className="bg-slate-50/70 border-b border-slate-100 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
@@ -1023,9 +875,11 @@ export default function CourseRegistration({
                               <td className="py-2.5 px-4 text-slate-600">{c.type || c.paper_type || 'Core'}</td>
                               <td className="py-2.5 px-4 text-center font-mono text-slate-700">{c.credits || 4}</td>
                               <td className="py-2.5 px-4 text-right pr-4">
-                                <span className={`text-[11px] font-bold ${
-                                  c.status === 'Verified' ? 'text-emerald-700' : 'text-amber-700'
-                                }`}>
+                                <span
+                                  className={`text-[11px] font-bold ${
+                                    c.status === 'Verified' ? 'text-emerald-700' : 'text-amber-700'
+                                  }`}
+                                >
                                   {c.status || (activeStudent.calculatedStatus === 'Registered' ? 'Verified' : 'Pending')}
                                 </span>
                               </td>
@@ -1041,7 +895,6 @@ export default function CourseRegistration({
           )}
         </div>
       ) : (
-
         /* LIST VIEW */
         <div className="space-y-4">
           <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
@@ -1084,46 +937,38 @@ export default function CourseRegistration({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleExportCSV}
-                className="flex items-center gap-1.5 px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" /> Export enrollments
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleExportCSV}
+              className="flex items-center gap-1.5 px-4 py-2 bg-[#085447] hover:bg-[#064237] text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" /> Export enrollments
+            </button>
           </div>
 
           {/* Metric Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1">
               <span className="text-[11px] font-medium text-slate-400 block">Students registered</span>
-              <div className="flex items-baseline justify-between">
-                <span className="text-3xl font-black text-slate-900 leading-none">
-                  {registeredCount} / {filteredStudents.length}
-                </span>
-              </div>
+              <span className="text-3xl font-black text-slate-900 leading-none block">
+                {registeredCount} / {filteredStudents.length}
+              </span>
               <p className="text-[10px] text-slate-400">Total verified registrations</p>
             </div>
 
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1">
               <span className="text-[11px] font-medium text-slate-400 block">Semester credit load</span>
-              <div className="flex items-baseline justify-between">
-                <span className="text-3xl font-black text-slate-900 leading-none">
-                  {basketSubjects.reduce((sum, b) => sum + (b.credits || 4), 0)}
-                </span>
-              </div>
+              <span className="text-3xl font-black text-slate-900 leading-none block">
+                {basketSubjects.reduce((sum, b) => sum + (b.credits || 4), 0)}
+              </span>
               <p className="text-[10px] text-slate-400">{basketSubjects.length} courses configured in basket</p>
             </div>
 
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-1">
               <span className="text-[11px] font-medium text-slate-400 block">Outstanding registrations</span>
-              <div className="flex items-baseline justify-between">
-                <span className="text-3xl font-black text-amber-600 leading-none">
-                  {String(pendingCount).padStart(2, '0')}
-                </span>
-              </div>
+              <span className="text-3xl font-black text-amber-600 leading-none block">
+                {String(pendingCount).padStart(2, '0')}
+              </span>
               <p className="text-[10px] text-slate-400">Awaiting course package assignment</p>
             </div>
           </div>
@@ -1137,7 +982,10 @@ export default function CourseRegistration({
                   type="text"
                   placeholder="Search student name or admission no."
                   value={searchQuery}
-                  onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setCurrentPage(1);
+                  }}
                   className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:border-[#085447] font-medium"
                 />
               </div>
@@ -1152,7 +1000,7 @@ export default function CourseRegistration({
                 }}
                 className="px-3 py-1.5 bg-slate-50 border border-teal-300 rounded-xl text-xs font-bold text-[#085447] outline-none cursor-pointer"
               >
-                {availableSemesters.map(sNum => (
+                {availableSemesters.map((sNum) => (
                   <option key={sNum} value={sNum}>
                     Semester {sNum}
                   </option>
@@ -1161,7 +1009,10 @@ export default function CourseRegistration({
 
               <select
                 value={selectedSubjectFilter}
-                onChange={(e) => { setSelectedSubjectFilter(e.target.value); setCurrentPage(1); }}
+                onChange={(e) => {
+                  setSelectedSubjectFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
                 className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer max-w-[220px]"
               >
                 <option value="ALL">All Courses ({basketSubjects.length})</option>
@@ -1174,7 +1025,10 @@ export default function CourseRegistration({
 
               <select
                 value={statusFilter}
-                onChange={(e) => { setStatusFilter(e.target.value); setCurrentPage(1); }}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
                 className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 outline-none cursor-pointer"
               >
                 <option value="ALL">All Status</option>
@@ -1183,9 +1037,7 @@ export default function CourseRegistration({
               </select>
             </div>
 
-            <span className="text-xs text-slate-400 font-bold px-2">
-              {filteredStudents.length} students
-            </span>
+            <span className="text-xs text-slate-400 font-bold px-2">{filteredStudents.length} students</span>
           </div>
 
           {/* Roster Table */}
@@ -1222,7 +1074,6 @@ export default function CourseRegistration({
                       const isSelectedRow = String(s.student_id || s.id) === String(selectedRowStudentId);
                       const isRegistered = s.calculatedStatus === 'Registered';
                       const regCoursesText = (s.registered_package || []).join(', ');
-
                       return (
                         <tr
                           key={s.student_id || s.enrollment_id}
@@ -1240,15 +1091,10 @@ export default function CourseRegistration({
                               )}
                             </div>
                           </td>
-
                           <td className="py-3 px-4 text-center font-mono font-bold text-slate-700">
                             {s.roll_number || String(idx + 1).padStart(2, '0')}
                           </td>
-
-                          <td className="py-3 px-4 text-slate-600 font-bold">
-                            Semester {selectedSemester}
-                          </td>
-
+                          <td className="py-3 px-4 text-slate-600 font-bold">Semester {selectedSemester}</td>
                           <td className="py-3 px-4 max-w-xs">
                             <div className="font-bold text-slate-800 text-[11px] truncate">
                               {regCoursesText || 'No courses registered'}
@@ -1257,19 +1103,20 @@ export default function CourseRegistration({
                               {s.registered_package?.length || 0} papers registered
                             </div>
                           </td>
-
                           <td className="py-3 px-4 text-center">
-                            <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                              isRegistered
-                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                : 'bg-amber-50 text-amber-800 border border-amber-200'
-                            }`}>
+                            <span
+                              className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                isRegistered
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+                              }`}
+                            >
                               {s.calculatedStatus}
                             </span>
                           </td>
-
                           <td className="py-3 px-4 text-center" onClick={(e) => e.stopPropagation()}>
                             <button
+                              type="button"
                               onClick={() => handleOpenAssignModal(s)}
                               className={`px-3 py-1 rounded-xl text-xs font-bold transition shadow-xs cursor-pointer inline-flex items-center gap-1.5 ${
                                 isRegistered
@@ -1283,11 +1130,10 @@ export default function CourseRegistration({
                                   <span>Edit Package</span>
                                 </>
                               ) : (
-                                <span>Assign Package</span>
+                                <span>{isMbaPg ? 'Register' : 'Assign Package'}</span>
                               )}
                             </button>
                           </td>
-
                           <td className="py-3 px-4 text-right pr-4">
                             <button
                               type="button"
@@ -1309,13 +1155,12 @@ export default function CourseRegistration({
               </table>
             </div>
 
-            {/* Pagination Controls */}
+            {/* Pagination */}
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 border-t border-slate-200 text-xs text-slate-500">
               <span>
                 Showing {filteredStudents.length > 0 ? (currentPage - 1) * pageSize + 1 : 0}–
                 {Math.min(currentPage * pageSize, filteredStudents.length)} of {filteredStudents.length} students
               </span>
-
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -1325,7 +1170,6 @@ export default function CourseRegistration({
                 >
                   Previous
                 </button>
-
                 <div className="flex items-center gap-1">
                   {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
                     <button
@@ -1342,7 +1186,6 @@ export default function CourseRegistration({
                     </button>
                   ))}
                 </div>
-
                 <button
                   type="button"
                   onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
@@ -1367,19 +1210,19 @@ export default function CourseRegistration({
                     Semester {selectedSemester} · {selectedRowStudent.admission_number || selectedRowStudent.student_id} · Roll {selectedRowStudent.roll_number || '—'}
                   </p>
                 </div>
-
-                <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
-                  (selectedRowStudent.registered_package || []).length > 0
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border-amber-200'
-                }`}>
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                    (selectedRowStudent.registered_package || []).length > 0
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
                   {(selectedRowStudent.registered_package || []).length > 0
                     ? `${selectedRowStudent.registered_package.length} Courses Allocated`
                     : 'Registration Pending'}
                 </span>
               </div>
-
-              {(!selectedRowStudent.registered_package || selectedRowStudent.registered_package.length === 0) ? (
+              {!selectedRowStudent.registered_package || selectedRowStudent.registered_package.length === 0 ? (
                 <div className="py-8 px-4 rounded-xl border border-dashed border-amber-200 bg-amber-50/40 text-center space-y-2">
                   <AlertCircle className="w-6 h-6 text-amber-600 mx-auto" />
                   <p className="text-xs font-bold text-slate-700">No courses allocated for this student yet.</p>
@@ -1397,7 +1240,7 @@ export default function CourseRegistration({
                         </div>
                         <div>
                           <h4 className="font-bold text-xs text-slate-900">{pkgName}</h4>
-                          <p className="text-[10px] text-slate-400">Allocated & Active</p>
+                          <p className="text-[10px] text-slate-400">Allocated &amp; Active</p>
                         </div>
                       </div>
                       <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100/70 px-2 py-0.5 rounded-md">
@@ -1409,18 +1252,40 @@ export default function CourseRegistration({
               )}
             </div>
           )}
-
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* ALLOCATION MODAL: ADAPTIVE JUNIOR (S1-S3) vs SENIOR (S4+)                 */}
-      {/* ========================================================================= */}
-      {isModalOpen && modalConfig && (
+      {/* PG MBA MODAL */}
+      {isModalOpen && isMbaPg && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="w-full max-w-4xl my-auto">
+            <Suspense
+              fallback={
+                <div className="bg-white rounded-3xl p-12 text-center text-xs font-semibold text-slate-500 shadow-2xl">
+                  Loading MBA Course Package Allocation...
+                </div>
+              }
+            >
+              <MbaStudentSelection
+                batch={auditData?.academic_year || auditData?.batch_name || cohortName || ''}
+                semester={Number(selectedSemester || initialSemester || 3)}
+                studentId={modalStudent?.student_id || modalStudent?.id || null}
+                students={auditData?.students || []}
+                isClassTeacher={true}
+                onClose={() => setIsModalOpen(false)}
+                onSelectionSaved={async () => {
+                  await loadInitialData(selectedSemester, auditData?.academic_class_id || classId);
+                }}
+              />
+            </Suspense>
+          </div>
+        </div>
+      )}
+
+      {/* ALLOCATION MODAL (UG / Non-MBA) */}
+      {isModalOpen && !isMbaPg && modalConfig && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
-
-            {/* Header */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h2 className="text-base font-black text-slate-900">
@@ -1431,11 +1296,12 @@ export default function CourseRegistration({
                   {isSem1or2
                     ? ' · FYUGP Sem 1/2 Foundation Package'
                     : isSem3
-                      ? ' · FYUGP Sem 3 Language MDC Package'
-                      : ` · College Basket (${modalConfig.available_papers?.length || 0} Courses)`}
+                    ? ' · FYUGP Sem 3 Language MDC Package'
+                    : ` · College Basket (${modalConfig.available_papers?.length || 0} Courses)`}
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setIsModalOpen(false)}
                 className="text-slate-400 hover:text-slate-600 cursor-pointer p-1 rounded-lg hover:bg-slate-100 transition"
               >
@@ -1443,23 +1309,18 @@ export default function CourseRegistration({
               </button>
             </div>
 
-            {/* CONDITIONAL BODY: JUNIOR (S1, S2, S3) vs SENIOR (S4+) */}
             {isJuniorModal ? (
-              /* ================= JUNIOR WORKFLOW (SEM 1, 2, 3) ================= */
               <div className="space-y-4">
-
-                {/* 1. Compulsory Department Core / Elective Subject */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-teal-600"></span>
+                      <span className="w-2 h-2 rounded-full bg-teal-600" />
                       1. Department Core / Major Papers
                     </label>
                     <span className="text-[11px] font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-200">
                       Auto-Enrolled ({pureCorePapers.length})
                     </span>
                   </div>
-
                   <div className="space-y-2">
                     {pureCorePapers.map((paper) => (
                       <div
@@ -1485,10 +1346,8 @@ export default function CourseRegistration({
                   </div>
                 </div>
 
-                {/* 2 & 3: ONLY VISIBLE IN SEMESTERS 1 & 2 (General English & Second Language) */}
                 {isSem1or2 && (
                   <>
-                    {/* General English / AEC Dropdown */}
                     <div className="p-4 bg-slate-50/90 rounded-2xl border border-slate-200 space-y-3">
                       <div className="flex items-center justify-between">
                         <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
@@ -1501,32 +1360,26 @@ export default function CourseRegistration({
                           </span>
                         )}
                       </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                          Choose English Subject
-                        </label>
-                        {englishPapersList.length === 0 ? (
-                          <p className="text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
-                            No shared English / AEC subjects available for this department in this semester yet.
-                          </p>
-                        ) : (
-                          <select
-                            className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
-                            value={selectedEnglishId}
-                            onChange={(e) => setSelectedEnglishId(e.target.value)}
-                          >
-                            <option value="">-- Select English Subject --</option>
-                            {englishPapersList.map((p) => (
-                              <option key={`eng-${p.item_id || p.id}`} value={p.item_id || p.id}>
-                                {p.code} - {p.name} ({p.credits || 3} Cr{p.faculty_name ? ` · ${p.faculty_name}` : ''})
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
+                      {englishPapersList.length === 0 ? (
+                        <p className="text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                          No shared English / AEC subjects available for this department in this semester yet.
+                        </p>
+                      ) : (
+                        <select
+                          className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
+                          value={selectedEnglishId}
+                          onChange={(e) => setSelectedEnglishId(e.target.value)}
+                        >
+                          <option value="">-- Select English Subject --</option>
+                          {englishPapersList.map((p) => (
+                            <option key={`eng-${p.item_id || p.id}`} value={p.item_id || p.id}>
+                              {p.code} - {p.name} ({p.credits || 3} Cr{p.faculty_name ? ` · ${p.faculty_name}` : ''})
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
 
-                    {/* Cascading Second Language */}
                     <SecondLanguageSelector
                       languageOptions={languageOptions}
                       selectedLanguageDept={selectedLanguageDept}
@@ -1537,11 +1390,10 @@ export default function CourseRegistration({
                   </>
                 )}
 
-                {/* Minors & MDC Streams */}
                 <div className="space-y-4 pt-3 border-t border-slate-100">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-indigo-600"></span>
+                      <span className="w-2 h-2 rounded-full bg-indigo-600" />
                       {isSem1or2 ? '4. External Streams (Minor 1, Minor 2 & MDC)' : '2. External Streams (Minor 1, Minor 2 & Language MDC)'}
                     </label>
                     <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200">
@@ -1549,209 +1401,143 @@ export default function CourseRegistration({
                     </span>
                   </div>
 
-                  {/* STREAM 1: MINOR 1 */}
+                  {/* Minor 1 */}
                   <div className="p-4 bg-slate-50/80 rounded-2xl border border-slate-200 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
-                        Minor 1 Stream
-                      </h4>
-                      {selectedMinor1Id && (
-                        <span className="text-[10px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                          Selected ✓
-                        </span>
-                      )}
-                    </div>
+                    <h4 className="text-xs font-black text-slate-800">Minor 1 Stream</h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                          Step 1: Offering Department
-                        </label>
-                        <select
-                          className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
-                          value={selectedMinor1DeptId}
-                          onChange={(e) => handleMinor1DeptChange(e.target.value)}
-                        >
-                          <option value="">-- Select Department --</option>
-                          {minor1Depts.map((dept) => (
-                            <option key={`m1-dept-${dept.department_id}`} value={dept.department_id}>
-                              {dept.department_name} ({dept.department_code})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                          Step 2: Minor 1 Subject
-                        </label>
-                        <select
-                          className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer disabled:bg-slate-100 disabled:cursor-not-allowed"
-                          disabled={!selectedMinor1DeptId || loadingM1Papers}
-                          value={selectedMinor1Id}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            if (val && (val === selectedMinor2Id || val === selectedMdcId)) {
-                              alert("This course is already selected in another stream. Please pick a distinct subject.");
-                              return;
-                            }
-                            setSelectedMinor1Id(val);
-                          }}
-                        >
-                          <option value="">
-                            {loadingM1Papers ? "Loading papers..." : !selectedMinor1DeptId ? "-- Choose Department First --" : "-- Select Minor 1 Subject --"}
+                      <select
+                        className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
+                        value={selectedMinor1DeptId}
+                        onChange={(e) => handleMinor1DeptChange(e.target.value)}
+                      >
+                        <option value="">-- Select Department --</option>
+                        {minor1Depts.map((dept) => (
+                          <option key={`m1-dept-${dept.department_id}`} value={dept.department_id}>
+                            {dept.department_name} ({dept.department_code})
                           </option>
-                          {minor1Papers.map((p) => (
-                            <option key={`m1-sub-${p.item_id || p.id}`} value={p.item_id || p.id}>
-                              {p.code} - {p.name} ({p.credits} Cr)
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                        ))}
+                      </select>
+                      <select
+                        className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer disabled:bg-slate-100"
+                        disabled={!selectedMinor1DeptId || loadingM1Papers}
+                        value={selectedMinor1Id}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val && (val === selectedMinor2Id || val === selectedMdcId)) {
+                            return alert('This course is already selected in another stream. Please pick a distinct subject.');
+                          }
+                          setSelectedMinor1Id(val);
+                        }}
+                      >
+                        <option value="">
+                          {loadingM1Papers ? 'Loading papers...' : !selectedMinor1DeptId ? '-- Choose Department First --' : '-- Select Minor 1 Subject --'}
+                        </option>
+                        {minor1Papers.map((p) => (
+                          <option key={`m1-sub-${p.item_id || p.id}`} value={p.item_id || p.id}>
+                            {p.code} - {p.name} ({p.credits} Cr)
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
 
-                  {/* STREAM 2: MINOR 2 */}
+                  {/* Minor 2 */}
                   <div className="p-4 bg-slate-50/80 rounded-2xl border border-slate-200 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-violet-500"></span>
-                        Minor 2 Stream
-                      </h4>
-                      {selectedMinor2Id && (
-                        <span className="text-[10px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                          Selected ✓
-                        </span>
-                      )}
-                    </div>
+                    <h4 className="text-xs font-black text-slate-800">Minor 2 Stream</h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                          Step 1: Offering Department (BBA / Electronics / Others)
-                        </label>
-                        <select
-                          className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
-                          value={selectedMinor2DeptId}
-                          onChange={(e) => handleMinor2DeptChange(e.target.value)}
-                        >
-                          <option value="">-- Select Department --</option>
-                          {minor2Depts.map((dept) => (
-                            <option key={`m2-dept-${dept.department_id}`} value={dept.department_id}>
-                              {dept.department_name} ({dept.department_code})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                          Step 2: Minor 2 Subject
-                        </label>
-                        <select
-                          className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer disabled:bg-slate-100 disabled:cursor-not-allowed"
-                          disabled={!selectedMinor2DeptId || loadingM2Papers}
-                          value={selectedMinor2Id}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            if (val && (val === selectedMinor1Id || val === selectedMdcId)) {
-                              alert("This course is already selected in another stream. Please pick a distinct subject.");
-                              return;
-                            }
-                            setSelectedMinor2Id(val);
-                          }}
-                        >
-                          <option value="">
-                            {loadingM2Papers ? "Loading papers..." : !selectedMinor2DeptId ? "-- Choose Department First --" : "-- Select Minor 2 Subject --"}
+                      <select
+                        className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
+                        value={selectedMinor2DeptId}
+                        onChange={(e) => handleMinor2DeptChange(e.target.value)}
+                      >
+                        <option value="">-- Select Department --</option>
+                        {minor2Depts.map((dept) => (
+                          <option key={`m2-dept-${dept.department_id}`} value={dept.department_id}>
+                            {dept.department_name} ({dept.department_code})
                           </option>
-                          {minor2Papers.map((p) => (
-                            <option key={`m2-sub-${p.item_id || p.id}`} value={p.item_id || p.id}>
-                              {p.code} - {p.name} ({p.credits} Cr)
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                        ))}
+                      </select>
+                      <select
+                        className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer disabled:bg-slate-100"
+                        disabled={!selectedMinor2DeptId || loadingM2Papers}
+                        value={selectedMinor2Id}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val && (val === selectedMinor1Id || val === selectedMdcId)) {
+                            return alert('This course is already selected in another stream. Please pick a distinct subject.');
+                          }
+                          setSelectedMinor2Id(val);
+                        }}
+                      >
+                        <option value="">
+                          {loadingM2Papers ? 'Loading papers...' : !selectedMinor2DeptId ? '-- Choose Department First --' : '-- Select Minor 2 Subject --'}
+                        </option>
+                        {minor2Papers.map((p) => (
+                          <option key={`m2-sub-${p.item_id || p.id}`} value={p.item_id || p.id}>
+                            {p.code} - {p.name} ({p.credits} Cr)
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
 
-                  {/* STREAM 3: MDC / SEMESTER 3 LANGUAGE MDC STREAM */}
+                  {/* MDC */}
                   <div className="p-4 bg-slate-50/80 rounded-2xl border border-slate-200 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
-                        {isSem3 ? (
-                          <>
-                            <Sparkles className="w-4 h-4 text-purple-600" />
-                            Semester 3 Language MDC Stream (Choice of 1)
-                          </>
-                        ) : (
-                          <>
-                            <span className="w-1.5 h-1.5 rounded-full bg-blue-500"></span>
-                            Multidisciplinary Course (MDC) Stream
-                          </>
-                        )}
-                      </h4>
-                      {selectedMdcId && (
-                        <span className="text-[10px] text-blue-600 font-bold bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
-                          Selected ✓
-                        </span>
+                    <h4 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                      {isSem3 ? (
+                        <>
+                          <Sparkles className="w-4 h-4 text-purple-600" />
+                          Semester 3 Language MDC Stream (Choice of 1)
+                        </>
+                      ) : (
+                        'Multidisciplinary Course (MDC) Stream'
                       )}
-                    </div>
+                    </h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                          {isSem3 ? "Step 1: Choose Language MDC Stream" : "Step 1: Offering Stream / Department"}
-                        </label>
-                        <select
-                          className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
-                          value={selectedMdcDeptId}
-                          onChange={(e) => handleMdcDeptChange(e.target.value)}
-                        >
-                          <option value="">{isSem3 ? "-- Select Language Stream --" : "-- Select Department --"}</option>
-                          {isSem3
-                            ? sem3LanguageMdcStreams.map((st) => (
-                                <option key={`mdc-stream-${st.id}`} value={st.id}>
-                                  {st.name} ({st.papers.length} Papers)
-                                </option>
-                              ))
-                            : mdcDepts.map((dept) => (
-                                <option key={`mdc-dept-${dept.department_id}`} value={dept.department_id}>
-                                  {dept.department_name} ({dept.department_code})
-                                </option>
-                              ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                          {isSem3 ? "Step 2: Language MDC Paper" : "Step 2: Course / MDC Subject"}
-                        </label>
-                        <select
-                          className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer disabled:bg-slate-100 disabled:cursor-not-allowed"
-                          disabled={!selectedMdcDeptId || loadingMdcPapers}
-                          value={selectedMdcId}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            if (val && (val === selectedMinor1Id || val === selectedMinor2Id)) {
-                              alert("This course is already selected in another stream. Please pick a distinct subject.");
-                              return;
-                            }
-                            setSelectedMdcId(val);
-                          }}
-                        >
-                          <option value="">
-                            {loadingMdcPapers ? "Loading papers..." : !selectedMdcDeptId ? "-- Choose Stream First --" : "-- Select Subject --"}
+                      <select
+                        className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
+                        value={selectedMdcDeptId}
+                        onChange={(e) => handleMdcDeptChange(e.target.value)}
+                      >
+                        <option value="">{isSem3 ? '-- Select Language Stream --' : '-- Select Department --'}</option>
+                        {isSem3
+                          ? sem3LanguageMdcStreams.map((st) => (
+                              <option key={`mdc-stream-${st.id}`} value={st.id}>
+                                {st.name} ({st.papers.length} Papers)
+                              </option>
+                            ))
+                          : mdcDepts.map((dept) => (
+                              <option key={`mdc-dept-${dept.department_id}`} value={dept.department_id}>
+                                {dept.department_name} ({dept.department_code})
+                              </option>
+                            ))}
+                      </select>
+                      <select
+                        className="w-full p-2.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:border-[#085447] cursor-pointer disabled:bg-slate-100"
+                        disabled={!selectedMdcDeptId || loadingMdcPapers}
+                        value={selectedMdcId}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val && (val === selectedMinor1Id || val === selectedMinor2Id)) {
+                            return alert('This course is already selected in another stream. Please pick a distinct subject.');
+                          }
+                          setSelectedMdcId(val);
+                        }}
+                      >
+                        <option value="">
+                          {loadingMdcPapers ? 'Loading papers...' : !selectedMdcDeptId ? '-- Choose Stream First --' : '-- Select Subject --'}
+                        </option>
+                        {mdcPapers.map((p) => (
+                          <option key={`mdc-sub-${p.item_id || p.id}`} value={p.item_id || p.id}>
+                            {p.code} - {p.name} ({p.credits} Cr)
                           </option>
-                          {mdcPapers.map((p) => (
-                            <option key={`mdc-sub-${p.item_id || p.id}`} value={p.item_id || p.id}>
-                              {p.code} - {p.name} ({p.credits} Cr)
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                        ))}
+                      </select>
                     </div>
                   </div>
-
                 </div>
-
               </div>
             ) : (
-              /* ================= SENIOR WORKFLOW (SEM 4, 5, 6, 7, 8) ================= */
               <div className="space-y-3">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                   <div>
@@ -1766,7 +1552,6 @@ export default function CourseRegistration({
                     College Basket
                   </span>
                 </div>
-
                 <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
                   {(modalConfig.available_papers || []).map((paper) => {
                     const isChecked = seniorSelectedIds.has(String(paper.item_id));
@@ -1785,9 +1570,11 @@ export default function CourseRegistration({
                         }`}
                       >
                         <div className="flex items-center gap-3">
-                          <div className={`w-5 h-5 rounded-md flex items-center justify-center text-xs font-bold ${
-                            isChecked ? 'bg-[#085447] text-white' : 'bg-white border border-slate-300'
-                          }`}>
+                          <div
+                            className={`w-5 h-5 rounded-md flex items-center justify-center text-xs font-bold ${
+                              isChecked ? 'bg-[#085447] text-white' : 'bg-white border border-slate-300'
+                            }`}
+                          >
                             {isChecked ? '✓' : ''}
                           </div>
                           <div>
@@ -1807,14 +1594,12 @@ export default function CourseRegistration({
               </div>
             )}
 
-            {/* Modal Footer */}
             <div className="flex items-center justify-between pt-4 border-t border-slate-100">
               <span className={`text-xs font-bold ${isFormComplete ? 'text-emerald-600' : 'text-amber-600'}`}>
                 {isJuniorModal
                   ? `Selected: ${juniorSelectedCount} of ${targetCount} Required Subjects ${isFormComplete ? '✓ (Ready)' : ''}`
                   : `Selected: ${seniorSelectedIds.size} of ${modalConfig.available_papers?.length || 0} Subjects`}
               </span>
-
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1838,11 +1623,13 @@ export default function CourseRegistration({
                 </button>
               </div>
             </div>
-
           </div>
         </div>
       )}
-
     </div>
   );
+}
+
+export default function CourseRegistration(props) {
+  return <CourseRegistrationContent {...props} />;
 }

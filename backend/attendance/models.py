@@ -298,6 +298,12 @@ class MovementRequest(models.Model):
         blank=True,
         related_name='movement_requests'
     )
+    academic_level = models.CharField(
+        max_length=5,
+        choices=[('UG', 'Undergraduate'), ('PG', 'Postgraduate')],
+        default='UG',
+        db_index=True,
+    )
     semester_number = models.PositiveSmallIntegerField(null=True, blank=True)
     movement_date = models.DateField()
     exit_time = models.TimeField()
@@ -339,6 +345,26 @@ class MovementRequest(models.Model):
         ordering = ['-movement_date', '-exit_time', '-id']
         verbose_name = 'Movement Request'
         verbose_name_plural = 'Movement Requests'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(academic_level__in=['UG', 'PG']),
+                name='check_mv_academic_level',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['academic_level', '-movement_date', 'status'], name='mv_lvl_dt_st_idx'),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and self.academic_level == 'UG':
+            inferred = None
+            if self.academic_class_id and getattr(self, 'academic_class', None):
+                inferred = getattr(self.academic_class, 'academic_level', None)
+            elif self.department_id and getattr(self, 'department', None):
+                inferred = getattr(self.department, 'academic_level', None)
+            if inferred == 'PG':
+                self.academic_level = 'PG'
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"Movement #{self.id} | {self.student_id} | {self.movement_date} ({self.status})"
@@ -383,6 +409,12 @@ class LateRecord(models.Model):
         blank=True,
         related_name='late_records'
     )
+    academic_level = models.CharField(
+        max_length=5,
+        choices=[('UG', 'Undergraduate'), ('PG', 'Postgraduate')],
+        default='UG',
+        db_index=True,
+    )
     semester_number = models.PositiveSmallIntegerField(null=True, blank=True)
     late_date = models.DateField()
     arrival_time = models.TimeField(null=True, blank=True)
@@ -415,6 +447,26 @@ class LateRecord(models.Model):
         ordering = ['-late_date', '-arrival_time', '-id']
         verbose_name = 'Late Record'
         verbose_name_plural = 'Late Records'
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(academic_level__in=['UG', 'PG']),
+                name='check_late_academic_level',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['academic_level', '-late_date', 'department'], name='late_lvl_dt_dept_idx'),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and self.academic_level == 'UG':
+            inferred = None
+            if self.academic_class_id and getattr(self, 'academic_class', None):
+                inferred = getattr(self.academic_class, 'academic_level', None)
+            elif self.department_id and getattr(self, 'department', None):
+                inferred = getattr(self.department, 'academic_level', None)
+            if inferred == 'PG':
+                self.academic_level = 'PG'
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"Late #{self.id} | {self.student_id} | {self.late_date}"

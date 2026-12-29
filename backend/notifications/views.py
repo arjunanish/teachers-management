@@ -121,7 +121,12 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 Notification.objects.filter(
                     Q(recipient=u, status='PUBLISHED') & ~Q(sender=u)
                     | (
-                        Q(sender__role__in=[CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN], target_audience='COLLEGE_ALL', status='PUBLISHED')
+                        Q(
+                            sender__role__in=[CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN],
+                            target_audience='COLLEGE_ALL',
+                            academic_level__isnull=True,
+                            status='PUBLISHED',
+                        )
                         & ~Exists(direct_copy)
                     )
                 )
@@ -139,7 +144,12 @@ class NotificationViewSet(viewsets.ModelViewSet):
                     Q(recipient=u, status='PUBLISHED')
                     | Q(sender=u, recipient=u)
                     | (
-                        Q(sender__role__in=[CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN], target_audience='COLLEGE_ALL', status='PUBLISHED')
+                        Q(
+                            sender__role__in=[CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN],
+                            target_audience='COLLEGE_ALL',
+                            academic_level__isnull=True,
+                            status='PUBLISHED',
+                        )
                         & ~Exists(direct_copy)
                     )
                 )
@@ -159,6 +169,18 @@ class NotificationViewSet(viewsets.ModelViewSet):
             qs = qs.filter(
                 Q(title__icontains=search) | Q(message__icontains=search) | Q(target_summary__icontains=search)
             )
+
+        # Scope list view by academic_level ('UG' | 'PG') when requested without breaking PK retrieve
+        if self.action == 'list':
+            from accounts.principal_portal_helpers import normalize_academic_level_param
+            req_lvl = normalize_academic_level_param(
+                self.request.query_params.get('academic_level') or self.request.query_params.get('level'),
+                allow_all=True,
+            )
+            if req_lvl == '__INVALID__':
+                raise exceptions.ValidationError({'academic_level': ["academic_level must be 'UG', 'PG', or 'ALL'."]})
+            if req_lvl in ('UG', 'PG'):
+                qs = qs.filter(Q(academic_level=req_lvl) | Q(academic_level__isnull=True, target_audience='COLLEGE_ALL'))
 
         # Exclude expired system alerts on read (without mutating DB state globally inside get_queryset)
         today = timezone.localdate()
@@ -181,19 +203,48 @@ class NotificationViewSet(viewsets.ModelViewSet):
         if role in ('STUDENT', 'PARENT') or (role not in ('ADMIN', 'PRINCIPAL', 'HOD', 'TEACHER') and not u.is_superuser):
             raise PermissionDenied("You do not have permission to create announcements.")
 
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+
         classes_qs, ct_ids, dept = self._get_authorized_classes_for_user(u)
         req_dept_id = request.query_params.get('department_id')
+        req_lvl = normalize_academic_level_param(
+            request.query_params.get('academic_level') or request.query_params.get('level'),
+            allow_all=True,
+        )
+        if req_lvl == '__INVALID__':
+            raise exceptions.ValidationError({'academic_level': ["academic_level must be 'UG', 'PG', or 'ALL'."]})
+
         departments_list = []
         if role in ['ADMIN', 'PRINCIPAL'] or u.is_superuser:
-            departments_list = list(
-                Department.objects.filter(is_active=True)
-                .order_by('name')
-                .values('id', 'code', 'name', 'is_language_department')
-            )
+            all_active_depts = list(Department.objects.filter(is_active=True).order_by('name'))
+            for d in all_active_depts:
+                d_lvl = resolve_department_academic_level(d)
+                if req_lvl in ('UG', 'PG') and d_lvl != req_lvl:
+                    continue
+                departments_list.append({
+                    'id': d.id,
+                    'code': d.code,
+                    'name': d.name,
+                    'academic_level': d_lvl,
+                    'is_language_department': d.is_language_department,
+                })
             if req_dept_id not in [None, '', 'ALL'] and str(req_dept_id).isdigit():
                 dept = Department.objects.filter(id=int(req_dept_id), is_active=True).first()
-                if dept:
-                    classes_qs = classes_qs.filter(course__department=dept)
+                if not dept:
+                    return Response({'detail': 'Selected department not found.'}, status=status.HTTP_404_NOT_FOUND)
+                if req_lvl in ('UG', 'PG') and resolve_department_academic_level(dept) != req_lvl:
+                    raise exceptions.ValidationError({
+                        'department_id': [f"Selected department '{dept.code}' does not belong to the {req_lvl} track."]
+                    })
+                classes_qs = classes_qs.filter(course__department=dept)
+            elif req_lvl in ('UG', 'PG'):
+                lvl_dept_ids = [d['id'] for d in departments_list]
+                classes_qs = classes_qs.filter(
+                    Q(academic_level=req_lvl) | Q(course__department_id__in=lvl_dept_ids)
+                )
         classes_list = list(classes_qs)
 
         class_options = []
@@ -421,14 +472,40 @@ class NotificationViewSet(viewsets.ModelViewSet):
             if user_role not in ['ADMIN', 'PRINCIPAL'] and not u.is_superuser:
                 raise PermissionDenied("Only Principal or Admin can send college-wide announcements.")
 
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+
+        req_lvl_norm = normalize_academic_level_param(
+            request.data.get('academic_level') or request.data.get('level'),
+            allow_all=True,
+        )
+        if req_lvl_norm == '__INVALID__':
+            return Response({'detail': "academic_level must be 'UG', 'PG', or 'ALL'."}, status=status.HTTP_400_BAD_REQUEST)
+        explicit_lvl = req_lvl_norm if req_lvl_norm in ('UG', 'PG') else None
+
         classes_qs, _, user_dept = self._get_authorized_classes_for_user(u)
         req_dept_id = request.data.get('department_id')
         if (user_role in ['ADMIN', 'PRINCIPAL'] or u.is_superuser) and req_dept_id not in [None, '', 'ALL'] and str(req_dept_id).isdigit():
             picked_dept = Department.objects.filter(id=int(req_dept_id), is_active=True).first()
             if not picked_dept:
                 return Response({'detail': 'Selected department not found.'}, status=status.HTTP_404_NOT_FOUND)
+            if explicit_lvl and resolve_department_academic_level(picked_dept) != explicit_lvl:
+                return Response(
+                    {'detail': f"Selected department '{picked_dept.code}' does not belong to {explicit_lvl}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             user_dept = picked_dept
             classes_qs = classes_qs.filter(course__department=picked_dept)
+        elif explicit_lvl:
+            lvl_dept_ids_pre = [
+                d.id for d in Department.objects.filter(is_active=True)
+                if resolve_department_academic_level(d) == explicit_lvl
+            ]
+            classes_qs = classes_qs.filter(
+                Q(academic_level=explicit_lvl) | Q(course__department_id__in=lvl_dept_ids_pre)
+            )
 
         req_class_id = request.data.get('academic_class_id') or request.data.get('academic_class')
         req_year = request.data.get('year_number')
@@ -442,6 +519,16 @@ class NotificationViewSet(viewsets.ModelViewSet):
             target_class = classes_qs.filter(id=req_class_id).first()
             if not target_class:
                 raise PermissionDenied("You do not have permission to target the selected academic class.")
+            if explicit_lvl:
+                cls_lvl = (
+                    getattr(target_class, 'academic_level', None)
+                    or (resolve_department_academic_level(target_class.course.department) if (target_class.course and target_class.course.department) else None)
+                )
+                if cls_lvl and cls_lvl != explicit_lvl:
+                    return Response(
+                        {'detail': f"Selected class does not belong to {explicit_lvl}."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
             user_dept = target_class.course.department if target_class.course else user_dept
             if year_val is None:
                 year_val = target_class.year_number
@@ -511,6 +598,26 @@ class NotificationViewSet(viewsets.ModelViewSet):
                         seen_v_uids.add(stu_user.id)
                         verified_student_users.append(stu_user)
 
+        if explicit_lvl in ('UG', 'PG'):
+            notice_level = explicit_lvl
+        elif target_class is not None:
+            notice_level = getattr(target_class, 'academic_level', None) or getattr(
+                getattr(target_class, 'course', None), 'academic_level', None
+            )
+        elif user_dept is not None:
+            notice_level = resolve_department_academic_level(user_dept)
+        elif any(g in ['COLLEGE_ALL', 'ALL_FACULTY', 'ALL_HODS'] for g in recipient_groups):
+            notice_level = None
+        else:
+            notice_level = None
+
+        scoped_lvl_dept_ids = None
+        if notice_level in ('UG', 'PG'):
+            scoped_lvl_dept_ids = [
+                d.id for d in Department.objects.filter(is_active=True)
+                if resolve_department_academic_level(d) == notice_level
+            ]
+
         recipients = set()
         summary_parts = []
 
@@ -562,10 +669,18 @@ class NotificationViewSet(viewsets.ModelViewSet):
                             recipients.add(hu)
                     summary_parts.append(f"{dept_to_notify.code} HOD")
                 else:
-                    for hu in User.objects.filter(role='HOD', is_active=True):
+                    hod_qs = User.objects.filter(role='HOD', is_active=True)
+                    if scoped_lvl_dept_ids is not None:
+                        hod_qs = hod_qs.filter(
+                            Q(hod_department_assignments__department_id__in=scoped_lvl_dept_ids, hod_department_assignments__is_active=True)
+                            | Q(requested_department_id__in=scoped_lvl_dept_ids)
+                            | Q(teacher_profile__department_id__in=scoped_lvl_dept_ids)
+                            | Q(requested_department__isnull=True, academic_level=notice_level)
+                        ).distinct()
+                    for hu in hod_qs:
                         if hu != u:
                             recipients.add(hu)
-                    summary_parts.append("HODs")
+                    summary_parts.append(f"{notice_level} HODs" if notice_level else "HODs")
 
             elif grp in ['DEPT_FACULTY', 'FACULTY']:
                 dept_to_notify = user_dept
@@ -643,22 +758,52 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 summary_parts.append("Principal")
 
             elif grp == 'ALL_HODS':
-                for hu in User.objects.filter(role='HOD', is_active=True):
+                hod_qs = User.objects.filter(role='HOD', is_active=True)
+                if scoped_lvl_dept_ids is not None:
+                    hod_qs = hod_qs.filter(
+                        Q(hod_department_assignments__department_id__in=scoped_lvl_dept_ids, hod_department_assignments__is_active=True)
+                        | Q(requested_department_id__in=scoped_lvl_dept_ids)
+                        | Q(teacher_profile__department_id__in=scoped_lvl_dept_ids)
+                        | Q(requested_department__isnull=True, academic_level=notice_level)
+                    ).distinct()
+                for hu in hod_qs:
                     if hu != u:
                         recipients.add(hu)
-                summary_parts.append("All HODs")
+                summary_parts.append(f"All {notice_level} HODs" if notice_level else "All HODs")
 
             elif grp == 'ALL_FACULTY':
-                for fu in User.objects.filter(role__in=['TEACHER', 'HOD'], is_active=True):
+                fac_qs = User.objects.filter(role__in=['TEACHER', 'HOD'], is_active=True)
+                if scoped_lvl_dept_ids is not None:
+                    fac_qs = fac_qs.filter(
+                        Q(teacher_profile__department_id__in=scoped_lvl_dept_ids)
+                        | Q(teacher_profile__department__isnull=True, teacher_profile__academic_level=notice_level)
+                        | Q(hod_department_assignments__department_id__in=scoped_lvl_dept_ids, hod_department_assignments__is_active=True)
+                        | Q(requested_department_id__in=scoped_lvl_dept_ids)
+                        | Q(requested_department__isnull=True, teacher_profile__isnull=True, academic_level=notice_level)
+                    ).distinct()
+                for fu in fac_qs:
                     if fu != u:
                         recipients.add(fu)
-                summary_parts.append("All Faculty")
+                summary_parts.append(f"All {notice_level} Faculty" if notice_level else "All Faculty")
 
             elif grp == 'COLLEGE_ALL':
-                for au in User.objects.filter(is_active=True):
+                if scoped_lvl_dept_ids is not None:
+                    lvl_users = User.objects.filter(is_active=True).filter(
+                        Q(role__in=['PRINCIPAL', 'ADMIN'])
+                        | Q(student_profile__department_id__in=scoped_lvl_dept_ids)
+                        | Q(student_profile__enrollments__academic_class__course__department_id__in=scoped_lvl_dept_ids, student_profile__enrollments__status__in=['ENROLLED', 'ACTIVE'])
+                        | Q(teacher_profile__department_id__in=scoped_lvl_dept_ids)
+                        | Q(teacher_profile__department__isnull=True, teacher_profile__academic_level=notice_level)
+                        | Q(hod_department_assignments__department_id__in=scoped_lvl_dept_ids, hod_department_assignments__is_active=True)
+                        | Q(requested_department_id__in=scoped_lvl_dept_ids)
+                        | Q(requested_department__isnull=True, student_profile__isnull=True, teacher_profile__isnull=True, academic_level=notice_level)
+                    ).distinct()
+                else:
+                    lvl_users = User.objects.filter(is_active=True)
+                for au in lvl_users:
                     if au != u:
                         recipients.add(au)
-                summary_parts.append("Entire Institution")
+                summary_parts.append(f"Entire {notice_level} Wing" if notice_level else "Entire Institution")
 
         target_summary = str(request.data.get('target_summary') or '').strip()
         if not target_summary:
@@ -692,6 +837,7 @@ class NotificationViewSet(viewsets.ModelViewSet):
             semester_number=sem_val,
             academic_class=target_class,
             department=user_dept,
+            academic_level=notice_level,
             scheduled_at=scheduled_at,
         )
 
@@ -716,6 +862,7 @@ class NotificationViewSet(viewsets.ModelViewSet):
                 semester_number=sem_val,
                 academic_class=target_class,
                 department=user_dept,
+                academic_level=notice_level,
                 scheduled_at=scheduled_at,
             )
             for target_user in recipients
@@ -786,6 +933,9 @@ class NotificationViewSet(viewsets.ModelViewSet):
             Notification.objects.filter(
                 sender=user,
                 title=notice.title,
+                target_audience=notice.target_audience,
+                department_id=notice.department_id,
+                academic_level=notice.academic_level,
                 created_at__date=notice.created_at.date(),
             ).delete()
         else:

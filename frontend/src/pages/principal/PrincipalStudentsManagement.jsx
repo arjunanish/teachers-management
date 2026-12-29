@@ -33,79 +33,116 @@ import TeacherFine from '../class_teacher/TeacherFine';
 import HodStudentDisciplinary from '../hod/students/HodStudentDisciplinary';
 import ProgressReportExplorer from '../../components/progress/ProgressReportExplorer';
 import InterDepartmentStudentsExplorer from '../../components/students/InterDepartmentStudentsExplorer';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import MbaProgressReportExplorer from '../pg/mba/principal/MbaProgressReportExplorer';
+import { isMcaPgContext } from '../pg/shared/isMcaPgScope';
+import McaProgressReportExplorer from '../pg/mca/principal/McaProgressReportExplorer';
+
+const PG_DEPT_CODES = new Set(['MCA', 'MBA', 'MSW', 'MCOM', 'MA']);
+
+function normalizeLevel(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+}
+
+function inferDeptLevel(dept) {
+  const explicit = normalizeLevel(dept?.academic_level || dept?.level || dept?.track);
+  if (explicit) return explicit;
+  const code = String(dept?.code || dept?.department_code || '').trim().toUpperCase();
+  if (PG_DEPT_CODES.has(code) || [...PG_DEPT_CODES].some((p) => code.startsWith(p))) {
+    return 'PG';
+  }
+  return 'UG';
+}
 
 const STUDENT_MODULE_CARDS = [
-  
   {
     key: 'attendance',
     title: 'Attendance',
     description: 'View daily registers, subject-wise, and period-wise student attendance.',
+    pgDescription: 'View daily registers, subject-wise, and period-wise student attendance (6 Periods/Day).',
     icon: CalendarCheck,
+    levels: ['UG', 'PG'],
   },
   {
     key: 'profile',
     title: 'Student Profile',
     description: 'Inspect student dossiers, guardian contacts, and academic enrollment.',
     icon: Users,
+    levels: ['UG', 'PG'],
   },
   {
     key: 'results',
     title: 'Result',
     description: 'Review semester results, GPA, provisional marks, and pass/fail status.',
+    pgDescription: 'Review semester results, GPA, provisional marks, and PG-150 Marks Scheme.',
     icon: Award,
+    levels: ['UG', 'PG'],
   },
   {
     key: 'course-registration',
     title: 'Course Registration',
     description: 'Audit Core, Minor, MDC, Language, and Elective paper enrollments.',
+    pgDescription: 'Audit Core, Elective, and Specialization paper enrollments.',
     icon: BookOpen,
+    levels: ['UG', 'PG'],
   },
   {
     key: 'internals',
     title: 'Internal',
     description: 'Inspect CCA component marks and internal assessment publication status.',
+    pgDescription: 'Inspect internal marks components and continuous assessment status.',
     icon: FileSpreadsheet,
+    levels: ['UG', 'PG'],
   },
   {
     key: 'progress-report',
     title: 'Progress Report',
     description: 'View semester-wise timetable-style square boxes of internal marks per student.',
+    pgDescription: 'View semester-wise timetable-style square boxes of internal marks per student (PG Scheme).',
     icon: TrendingUp,
+    levels: ['UG', 'PG'],
   },
   {
     key: 'notes',
     title: 'Notes',
     description: 'Browse study materials and PDFs uploaded for the selected semester.',
     icon: FileText,
+    levels: ['UG', 'PG'],
   },
   {
     key: 'fine',
     title: 'Fine',
     description: 'Track student fines issued, paid receipts, and outstanding dues.',
     icon: Banknote,
+    levels: ['UG', 'PG'],
   },
   {
     key: 'disciplinary',
     title: 'Disciplinary',
     description: 'View documented student conduct records, severity, and resolutions.',
     icon: ShieldAlert,
+    levels: ['UG', 'PG'],
   },
   {
     key: 'external-inter-dept',
     title: 'External / Inter-Department',
     description: 'Track incoming and outgoing Minor & MDC cross-department students.',
     icon: ArrowLeftRight,
+    levels: ['UG'],
   },
 ];
 
-export default function PrincipalStudentsManagement() {
-  const [departments, setDepartments] = useState([]);
+export default function PrincipalStudentsManagement({ academicYear = '2026-27' }) {
+  const [academicLevel, setAcademicLevel] = useState('UG');
+  const [allDepartments, setAllDepartments] = useState([]);
   const [years, setYears] = useState([]);
 
   const [selectedDeptId, setSelectedDeptId] = useState('');
   const [selectedYearKey, setSelectedYearKey] = useState('');
   const [selectedSemester, setSelectedSemester] = useState('');
-  // Cards-first drilldown: null displays the HOD-style module cards grid
   const [activeModule, setActiveModule] = useState(null);
 
   const [initialLoading, setInitialLoading] = useState(true);
@@ -113,9 +150,23 @@ export default function PrincipalStudentsManagement() {
   const [error, setError] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
 
-  // Cache per-department years/semesters to avoid redundant reloads on dept switches
   const deptYearsCacheRef = useRef({});
+  const selectedDeptIdRef = useRef('');
   const activeDeptRequestRef = useRef(0);
+
+  useEffect(() => {
+    selectedDeptIdRef.current = selectedDeptId;
+  }, [selectedDeptId]);
+
+  const visibleModuleCards = useMemo(
+    () => STUDENT_MODULE_CARDS.filter((card) => card.levels.includes(academicLevel)),
+    [academicLevel]
+  );
+
+  const departments = useMemo(
+    () => allDepartments.filter((d) => inferDeptLevel(d) === academicLevel),
+    [allDepartments, academicLevel]
+  );
 
   const applyYearAndSemesterSelection = useCallback((yearList, preferredCurrentKey = '') => {
     setYears(yearList);
@@ -145,9 +196,14 @@ export default function PrincipalStudentsManagement() {
   }, []);
 
   const loadDepartmentOptions = useCallback(
-    async (deptId, { force = false } = {}) => {
-      if (!deptId) return;
-      const cacheKey = String(deptId);
+    async (deptId, level, { force = false } = {}) => {
+      if (!deptId) {
+        setYears([]);
+        setSelectedYearKey('');
+        setSelectedSemester('');
+        return;
+      }
+      const cacheKey = `${academicYear}:${level}:${deptId}`;
       if (!force && deptYearsCacheRef.current[cacheKey]) {
         const cached = deptYearsCacheRef.current[cacheKey];
         applyYearAndSemesterSelection(cached.years, cached.current_year_key);
@@ -158,9 +214,15 @@ export default function PrincipalStudentsManagement() {
       try {
         setLoadingYears(true);
         setError('');
-        const scopedData = await principalService.getFacultyFilterOptions({
-          department_id: deptId,
-        });
+        const scopedData = await principalService
+          .getFacultyFilterOptions({
+            department_id: deptId,
+            academic_level: level,
+            academic_year: academicYear,
+          })
+          .catch(() =>
+            principalService.getFacultyFilterOptions({ department_id: deptId })
+          );
         if (reqId !== activeDeptRequestRef.current) return;
 
         const scopedYears = Array.isArray(scopedData?.years) ? scopedData.years : [];
@@ -180,7 +242,7 @@ export default function PrincipalStudentsManagement() {
         }
       }
     },
-    [applyYearAndSemesterSelection]
+    [applyYearAndSemesterSelection, academicYear]
   );
 
   useEffect(() => {
@@ -189,20 +251,13 @@ export default function PrincipalStudentsManagement() {
       try {
         setInitialLoading(true);
         setError('');
-        const data = await principalService.getFacultyFilterOptions();
+        const data = await principalService
+          .getFacultyFilterOptions({ academic_year: academicYear })
+          .catch(() => principalService.getFacultyFilterOptions());
         if (!mounted) return;
 
         const deptList = Array.isArray(data?.departments) ? data.departments : [];
-        setDepartments(deptList);
-
-        if (deptList.length > 0) {
-          const defaultDept =
-            deptList.find((d) => !d.is_second_language_department && !d.class_teacher_disabled) ||
-            deptList[0];
-          const nextDeptId = String(defaultDept.id);
-          setSelectedDeptId(nextDeptId);
-          await loadDepartmentOptions(nextDeptId);
-        }
+        setAllDepartments(deptList);
       } catch (err) {
         if (!mounted) return;
         console.error('Failed to load Principal students filter options:', err);
@@ -217,11 +272,39 @@ export default function PrincipalStudentsManagement() {
     return () => {
       mounted = false;
     };
-  }, [loadDepartmentOptions]);
+  }, [academicYear]);
+
+  useEffect(() => {
+    if (activeModule === 'external-inter-dept' && academicLevel === 'PG') {
+      setActiveModule(null);
+    }
+    if (departments.length === 0) {
+      setSelectedDeptId('');
+      setYears([]);
+      setSelectedYearKey('');
+      setSelectedSemester('');
+      return;
+    }
+    const currentDeptId = selectedDeptIdRef.current;
+    const stillValid = departments.some((d) => String(d.id) === String(currentDeptId));
+    const defaultDept = stillValid
+      ? departments.find((d) => String(d.id) === String(currentDeptId))
+      : departments.find((d) => !d.is_second_language_department && !d.class_teacher_disabled) ||
+        departments[0];
+    const nextDeptId = String(defaultDept.id);
+    if (nextDeptId !== currentDeptId) {
+      setSelectedDeptId(nextDeptId);
+      setSelectedYearKey('');
+      setSelectedSemester('');
+    }
+    loadDepartmentOptions(nextDeptId, academicLevel);
+  }, [academicLevel, departments, activeModule, loadDepartmentOptions]);
 
   const handleDepartmentChange = (newDeptId) => {
     setSelectedDeptId(newDeptId);
-    loadDepartmentOptions(newDeptId);
+    setSelectedYearKey('');
+    setSelectedSemester('');
+    loadDepartmentOptions(newDeptId, academicLevel);
   };
 
   const handleYearChange = (newYearKey) => {
@@ -238,7 +321,7 @@ export default function PrincipalStudentsManagement() {
 
   const handleRefresh = () => {
     if (selectedDeptId) {
-      loadDepartmentOptions(selectedDeptId, { force: true });
+      loadDepartmentOptions(selectedDeptId, academicLevel, { force: true });
     }
     if (activeModule) {
       setRefreshTick((t) => t + 1);
@@ -254,8 +337,9 @@ export default function PrincipalStudentsManagement() {
       department_id: found.id,
       department_name: found.name,
       department_code: found.code,
+      academic_level: academicLevel,
     };
-  }, [departments, selectedDeptId]);
+  }, [departments, selectedDeptId, academicLevel]);
 
   const selectedYearObj = useMemo(() => {
     if (!selectedYearKey) return null;
@@ -276,7 +360,10 @@ export default function PrincipalStudentsManagement() {
   const studentFilterContext = useMemo(() => {
     if (!selectedDepartmentObj?.id) return null;
     return {
+      academic_level: academicLevel,
+      academic_year: academicYear,
       department_id: selectedDepartmentObj.id,
+      department_code: selectedDepartmentObj.code,
       department_name: selectedDepartmentObj.name,
       academic_year_id: selectedYearObj?.academic_year_id ?? '',
       academic_year_name: selectedYearObj?.academic_year_name ?? '',
@@ -287,23 +374,21 @@ export default function PrincipalStudentsManagement() {
       semester_label: selectedSemesterObj?.label ?? '',
       is_current_semester: Boolean(selectedSemesterObj?.is_current),
     };
-  }, [selectedDepartmentObj, selectedYearObj, selectedSemesterObj]);
+  }, [academicLevel, academicYear, selectedDepartmentObj, selectedYearObj, selectedSemesterObj]);
 
-  const handleNavigateStudentModule = (targetId) => {
-    if (targetId === null || targetId === 'hub') {
-      setActiveModule(null);
-      return;
-    }
-    const valid = STUDENT_MODULE_CARDS.some((c) => c.key === targetId);
-    if (valid) setActiveModule(targetId);
+  const childModuleKey = `${activeModule || 'hub'}-${academicYear}-${academicLevel}-${selectedDeptId}-${refreshTick}`;
+
+  const embeddedChildProps = {
+    readOnly: true,
+    isPrincipalReadOnly: true,
+    isPrincipalView: true,
+    embedded: true,
+    filterContext: studentFilterContext,
   };
-
-  // Key child by module + dept + manual refresh only so year/sem changes sync in-place via filterContext
-  const childModuleKey = `${activeModule || 'hub'}-${selectedDeptId}-${refreshTick}`;
 
   return (
     <div className="max-w-[1600px] mx-auto space-y-3.5 pb-6 animate-fadeIn">
-      {/* Persistent Top Navigation & Filter Bar (Always visible across Cards & Sub-Views) */}
+      {/* Persistent Top Navigation & Filter Bar */}
       <div className="sticky top-0 z-20 bg-white/95 backdrop-blur-xs rounded-2xl border border-slate-200/90 shadow-2xs p-3.5 sm:p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="min-w-0">
@@ -317,13 +402,38 @@ export default function PrincipalStudentsManagement() {
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5 truncate">
-              {selectedDepartmentObj ? selectedDepartmentObj.name : 'Select Department'}
+              {selectedDepartmentObj
+                ? `${selectedDepartmentObj.name} (${selectedDepartmentObj.code})`
+                : `Select ${academicLevel} Department`}
               {selectedYearObj ? ` · ${selectedYearObj.label}` : ''}
               {selectedSemesterObj ? ` · ${selectedSemesterObj.label}` : ''}
+              {academicLevel === 'PG'
+                ? ' · 6 Periods/Day · PG-150 Marks Scheme'
+                : ' · FYUGP · 5 Periods/Day'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80">
+              {[
+                { id: 'UG', label: 'UG (FYUGP)' },
+                { id: 'PG', label: 'PG (Postgraduate)' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setAcademicLevel(tab.id)}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    academicLevel === tab.id
+                      ? 'bg-[#085447] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
             {activeModule && (
               <button
                 type="button"
@@ -350,11 +460,10 @@ export default function PrincipalStudentsManagement() {
 
         {/* 1. Department -> 2. Year/Batch -> 3. Semester Dropdowns */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-          {/* Department Dropdown */}
           <div className="bg-slate-50/70 border border-slate-200/80 rounded-xl px-3 py-2">
             <label className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
               <Building2 className="w-3 h-3 text-[#085447]" />
-              <span>Department</span>
+              <span>{academicLevel} Department</span>
             </label>
             <select
               aria-label="Filter by Department"
@@ -364,7 +473,7 @@ export default function PrincipalStudentsManagement() {
               className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-800 outline-none focus:border-[#085447] cursor-pointer"
             >
               {departments.length === 0 ? (
-                <option value="">No departments available</option>
+                <option value="">No {academicLevel} departments available</option>
               ) : (
                 departments.map((dept) => (
                   <option key={dept.id} value={String(dept.id)}>
@@ -375,7 +484,6 @@ export default function PrincipalStudentsManagement() {
             </select>
           </div>
 
-          {/* Year / Batch Dropdown */}
           <div className="bg-slate-50/70 border border-slate-200/80 rounded-xl px-3 py-2">
             <div className="flex items-center justify-between gap-2 mb-1">
               <label className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -407,7 +515,6 @@ export default function PrincipalStudentsManagement() {
             </select>
           </div>
 
-          {/* Semester Dropdown */}
           <div className="bg-slate-50/70 border border-slate-200/80 rounded-xl px-3 py-2">
             <div className="flex items-center justify-between gap-2 mb-1">
               <label className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -440,7 +547,7 @@ export default function PrincipalStudentsManagement() {
           </div>
         </div>
 
-        {/* Direct Sub-View Navigation Pills (Persistent when a module is open) */}
+        {/* Direct Sub-View Navigation Pills */}
         {activeModule && (
           <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">
             <button
@@ -451,7 +558,7 @@ export default function PrincipalStudentsManagement() {
               <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
               <span>Modules</span>
             </button>
-            {STUDENT_MODULE_CARDS.map((card) => {
+            {visibleModuleCards.map((card) => {
               const Icon = card.icon;
               const isActive = activeModule === card.key;
               return (
@@ -481,7 +588,7 @@ export default function PrincipalStudentsManagement() {
         </div>
       )}
 
-      {/* Main Content Area: HOD-Style Module Cards First -> Selected View-Only Sub-Module */}
+      {/* Main Content Area */}
       {initialLoading && !selectedDepartmentObj ? (
         <div className="bg-white rounded-2xl border border-slate-200/80 p-10 flex flex-col items-center justify-center gap-2 text-slate-500">
           <Loader2 className="w-6 h-6 animate-spin text-[#085447]" />
@@ -489,14 +596,18 @@ export default function PrincipalStudentsManagement() {
         </div>
       ) : !selectedDepartmentObj ? (
         <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center text-xs font-bold text-slate-500">
-          Select a department to explore student records.
+          No {academicLevel} department available. Select another track or add a {academicLevel} department.
         </div>
       ) : (
-        <PrincipalHodScopeProvider key={selectedDeptId} department={selectedDepartmentObj}>
+        <PrincipalHodScopeProvider key={`${academicLevel}-${selectedDeptId}`} department={selectedDepartmentObj}>
           {!activeModule ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5">
-              {STUDENT_MODULE_CARDS.map((card) => {
+              {visibleModuleCards.map((card) => {
                 const Icon = card.icon;
+                const copy =
+                  academicLevel === 'PG' && card.pgDescription
+                    ? card.pgDescription
+                    : card.description;
                 return (
                   <button
                     key={card.key}
@@ -511,7 +622,7 @@ export default function PrincipalStudentsManagement() {
                       <div className="flex items-center gap-1.5">
                         {selectedSemesterObj && (
                           <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-[10.5px] font-bold">
-                            Sem {selectedSemesterObj.semester_number}
+                            Sem {selectedSemesterObj.semester_number} · {academicLevel}
                           </span>
                         )}
                         <span className="w-6.5 h-6.5 rounded-full bg-slate-100 text-[#085447] group-hover:bg-[#085447] group-hover:text-white flex items-center justify-center transition-colors">
@@ -524,65 +635,48 @@ export default function PrincipalStudentsManagement() {
                       <h3 className="text-sm font-black text-slate-900 group-hover:text-[#085447] transition">
                         {card.title}
                       </h3>
-                      <p className="text-[11px] text-slate-500 leading-relaxed">
-                        {card.description}
-                      </p>
+                      <p className="text-[11px] text-slate-500 leading-relaxed">{copy}</p>
                     </div>
                   </button>
                 );
               })}
             </div>
           ) : activeModule === 'progress-report' ? (
-            <ProgressReportExplorer
-              key={`pr-exp-${selectedDeptId}-${refreshTick}`}
-              role="PRINCIPAL"
-              externalDepartmentId={selectedDeptId}
-            />
+            isMbaPgContext({ contextData: selectedDepartmentObj }) ? (
+              <MbaProgressReportExplorer
+                key={`mba-pr-exp-${selectedDeptId}-${refreshTick}`}
+                role="PRINCIPAL"
+                initialBatch={selectedYearObj?.academic_year_name || ''}
+              />
+            ) : isMcaPgContext({ contextData: selectedDepartmentObj }) ? (
+              <McaProgressReportExplorer
+                key={`mca-pr-exp-${selectedDeptId}-${refreshTick}`}
+                role="PRINCIPAL"
+                initialBatch={selectedYearObj?.academic_year_name || ''}
+              />
+            ) : (
+              <ProgressReportExplorer
+                key={`pr-exp-${academicLevel}-${selectedDeptId}-${refreshTick}`}
+                role="PRINCIPAL"
+                externalDepartmentId={selectedDeptId}
+                academicLevel={academicLevel}
+              />
+            )
           ) : activeModule === 'attendance' ? (
-            <HodStudentAttendance
-              key={childModuleKey}
-              readOnly
-              filterContext={studentFilterContext}
-              onBackToStudents={() => setActiveModule(null)}
-              onNavigateStudentModule={handleNavigateStudentModule}
-            />
+            <HodStudentAttendance key={childModuleKey} {...embeddedChildProps} />
           ) : activeModule === 'course-registration' ? (
-            <HodStudentCourseRegistration
-              key={childModuleKey}
-              readOnly
-              filterContext={studentFilterContext}
-            />
+            <HodStudentCourseRegistration key={childModuleKey} {...embeddedChildProps} />
           ) : activeModule === 'profile' ? (
-            <HodStudentProfile
-              key={childModuleKey}
-              readOnly
-              filterContext={studentFilterContext}
-            />
+            <HodStudentProfile key={childModuleKey} {...embeddedChildProps} />
           ) : activeModule === 'results' ? (
-            <HodStudentResults
-              key={childModuleKey}
-              readOnly
-              filterContext={studentFilterContext}
-            />
+            <HodStudentResults key={childModuleKey} {...embeddedChildProps} />
           ) : activeModule === 'internals' ? (
-            <HodStudentInternals
-              key={childModuleKey}
-              readOnly
-              filterContext={studentFilterContext}
-            />
+            <HodStudentInternals key={childModuleKey} {...embeddedChildProps} />
           ) : activeModule === 'notes' ? (
-            <HodStudentNotes
-              key={childModuleKey}
-              readOnly
-              filterContext={studentFilterContext}
-            />
+            <HodStudentNotes key={childModuleKey} {...embeddedChildProps} />
           ) : activeModule === 'fine' ? (
-            <TeacherFine
-              key={childModuleKey}
-              readOnly
-              filterContext={studentFilterContext}
-            />
-          ) : activeModule === 'external-inter-dept' ? (
+            <TeacherFine key={childModuleKey} {...embeddedChildProps} />
+          ) : activeModule === 'external-inter-dept' && academicLevel === 'UG' ? (
             <InterDepartmentStudentsExplorer
               key={`ext-inter-${selectedDeptId}-${selectedYearObj?.academic_year_name || ''}-${selectedSemester}-${refreshTick}`}
               role="PRINCIPAL"
@@ -596,11 +690,7 @@ export default function PrincipalStudentsManagement() {
               onBack={() => setActiveModule(null)}
             />
           ) : (
-            <HodStudentDisciplinary
-              key={childModuleKey}
-              readOnly
-              filterContext={studentFilterContext}
-            />
+            <HodStudentDisciplinary key={childModuleKey} {...embeddedChildProps} />
           )}
         </PrincipalHodScopeProvider>
       )}

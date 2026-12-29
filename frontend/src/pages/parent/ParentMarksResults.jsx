@@ -16,6 +16,12 @@ import { parentService } from '../../api/parentService';
 import MarksResultSheet from '../../components/marks/MarksResultSheet';
 import InternalMarksDetailSheet from '../../components/marks/InternalMarksDetailSheet';
 import StudentProgressReportBoxes from '../../components/progress/StudentProgressReportBoxes';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import MbaMarksSheet from '../pg/mba/parent/MbaMarksSheet';
+import MbaProgressReport from '../pg/mba/parent/MbaProgressReport';
+import { isMcaPgContext } from '../pg/shared/isMcaPgScope';
+import McaSemesterMemorandum from '../pg/mca/parent/McaSemesterMemorandum';
+import McaProgressReport from '../pg/mca/parent/McaProgressReport';
 
 const fmtNum = (val) => {
   if (val === null || val === undefined || val === '' || Number.isNaN(Number(val))) {
@@ -136,6 +142,29 @@ export default function ParentMarksResults() {
     marksData?.selected_semester ??
     1;
 
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        contextData: {
+          academic_level: activeChild?.academic_level || marksData?.academic_level,
+          department_code: activeChild?.department_code || marksData?.department_code,
+          department_name: activeChild?.department_name || marksData?.department_name,
+        },
+      }),
+    [activeChild, marksData]
+  );
+  const isMcaPg = useMemo(
+    () =>
+      isMcaPgContext({
+        contextData: {
+          academic_level: activeChild?.academic_level || marksData?.academic_level,
+          department_code: activeChild?.department_code || marksData?.department_code,
+          department_name: activeChild?.department_name || marksData?.department_name,
+        },
+      }),
+    [activeChild, marksData]
+  );
+
   if (!activeChildId && !loading) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
@@ -251,13 +280,25 @@ export default function ParentMarksResults() {
       )}
 
       {activeTab === 'PROGRESS_REPORT' ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
-          <StudentProgressReportBoxes
-            key={`progress-${activeChildId}`}
+        isMbaPg ? (
+          <MbaProgressReport
+            key={`mba-progress-${activeChildId}`}
             studentId={activeChildId}
-            readOnly
           />
-        </div>
+        ) : isMcaPg ? (
+          <McaProgressReport
+            key={`mca-progress-${activeChildId}`}
+            studentId={activeChildId}
+          />
+        ) : (
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
+            <StudentProgressReportBoxes
+              key={`progress-${activeChildId}`}
+              studentId={activeChildId}
+              readOnly
+            />
+          </div>
+        )
       ) : loading && !marksData ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 flex flex-col items-center justify-center gap-2">
           <Loader2 className="w-7 h-7 animate-spin text-[#085447]" />
@@ -507,14 +548,29 @@ export default function ParentMarksResults() {
 
               {/* Reusable Official Marks Result Sheet Component */}
               <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
-                <MarksResultSheet
-                  key={`result-sheet-${activeChildId}-${effectiveResultSem}`}
-                  studentId={activeChildId}
-                  initialSemester={effectiveResultSem}
-                  allowSubjectFilter
-                  allowAllSemesters
-                  title="Official Semester Marks & Result Sheet"
-                />
+                {isMbaPg ? (
+                  <MbaMarksSheet
+                    key={`mba-result-sheet-${activeChildId}-${effectiveResultSem}`}
+                    studentId={activeChildId}
+                    initialSemester={effectiveResultSem ? String(effectiveResultSem) : 'ALL'}
+                    title="PG MBA 4-Semester Marks & MOOC Clearance Sheet"
+                  />
+                ) : isMcaPg ? (
+                  <McaSemesterMemorandum
+                    key={`mca-result-sheet-${activeChildId}-${effectiveResultSem}`}
+                    studentId={activeChildId}
+                    initialSemester={effectiveResultSem || 1}
+                  />
+                ) : (
+                  <MarksResultSheet
+                    key={`result-sheet-${activeChildId}-${effectiveResultSem}`}
+                    studentId={activeChildId}
+                    initialSemester={effectiveResultSem}
+                    allowSubjectFilter
+                    allowAllSemesters
+                    title="Official Semester Marks & Result Sheet"
+                  />
+                )}
               </div>
             </div>
           )}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   ClipboardCheck,
   CheckCircle2,
@@ -18,7 +18,33 @@ import {
 import principalService from '../../api/principalService';
 import { subjectTeacherService } from '../../api/subjectTeacher';
 
+const PG_DEPT_CODES = new Set(['MCA', 'MBA', 'MSW', 'MCOM', 'MA']);
+
+function normalizeLevel(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+}
+
+function inferRowLevel(row) {
+  const explicit = normalizeLevel(
+    row?.academic_level || row?.level || row?.programme_level || row?.track
+  );
+  if (explicit) return explicit;
+  const code = String(row?.department_code || row?.code || '').trim().toUpperCase();
+  if (PG_DEPT_CODES.has(code) || [...PG_DEPT_CODES].some((p) => code.startsWith(p))) {
+    return 'PG';
+  }
+  const deptName = String(row?.department_name || row?.title || row?.subtitle || '').toUpperCase();
+  if (/\b(MCA|MBA|MSW|MCOM|M\.COM|PG-150|POSTGRADUATE)\b/.test(deptName)) {
+    return 'PG';
+  }
+  return 'UG';
+}
+
 export default function PrincipalPendingApprovals() {
+  const [levelFilter, setLevelFilter] = useState('ALL'); // 'ALL' | 'UG' | 'PG'
   const [activeTab, setActiveTab] = useState('actionable'); // 'actionable' | 'leave_history' | 'hod_queue'
   const [queueItems, setQueueItems] = useState([]);
   const [leaveRecords, setLeaveRecords] = useState([]);
@@ -32,18 +58,26 @@ export default function PrincipalPendingApprovals() {
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const loadData = useCallback(async (isBg = false) => {
+  const requestSeqRef = useRef(0);
+
+  const loadData = useCallback(async (isBg = false, targetLevel = levelFilter) => {
+    const reqId = ++requestSeqRef.current;
     try {
       if (isBg) setRefreshing(true);
       else setLoading(true);
       setError('');
 
+      const query =
+        targetLevel && targetLevel !== 'ALL' ? { academic_level: targetLevel } : {};
+
       const [pendingRes, leaveHistoryRes] = await Promise.all([
-        principalService.getPendingApprovals().catch((err) => {
+        principalService.getPendingApprovals(query).catch((err) => {
           throw err;
         }),
-        subjectTeacherService.getPrincipalLeaveRequests().catch(() => []),
+        subjectTeacherService.getPrincipalLeaveRequests(query).catch(() => []),
       ]);
+
+      if (reqId !== requestSeqRef.current) return;
 
       const pendingArr = Array.isArray(pendingRes)
         ? pendingRes
@@ -51,20 +85,29 @@ export default function PrincipalPendingApprovals() {
       setQueueItems(pendingArr);
       setLeaveRecords(Array.isArray(leaveHistoryRes) ? leaveHistoryRes : []);
     } catch (err) {
+      if (reqId !== requestSeqRef.current) return;
       setError(
         err?.response?.data?.detail ||
           err?.message ||
           'Failed to load Principal approval queues from PostgreSQL.'
       );
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, []);
+  }, [levelFilter]);
 
   useEffect(() => {
-    loadData(false);
-  }, [loadData]);
+    loadData(false, levelFilter);
+  }, [loadData, levelFilter]);
+
+  const handleSwitchLevel = (nextLevel) => {
+    if (nextLevel === levelFilter) return;
+    setLevelFilter(nextLevel);
+    setSelectedDept('ALL');
+  };
 
   const handleDecision = async (itemId, decision, titleLabel = '') => {
     try {
@@ -75,9 +118,11 @@ export default function PrincipalPendingApprovals() {
         type: 'success',
         text:
           res?.message ||
-          `${titleLabel || 'Request'} ${decision === 'approve' ? 'approved' : 'rejected'} and saved.`,
+          `${titleLabel || 'Request'} ${
+            decision === 'approve' ? 'approved' : 'rejected'
+          } and saved.`,
       });
-      await loadData(true);
+      await loadData(true, levelFilter);
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -90,34 +135,47 @@ export default function PrincipalPendingApprovals() {
     }
   };
 
+  const levelScopedQueue = useMemo(() => {
+    if (levelFilter === 'ALL') return queueItems;
+    return queueItems.filter((item) => inferRowLevel(item) === levelFilter);
+  }, [queueItems, levelFilter]);
+
+  const levelScopedLeaves = useMemo(() => {
+    if (levelFilter === 'ALL') return leaveRecords;
+    return leaveRecords.filter((lr) => inferRowLevel(lr) === levelFilter);
+  }, [leaveRecords, levelFilter]);
+
   const actionableItems = useMemo(
     () =>
-      queueItems.filter(
+      levelScopedQueue.filter(
         (item) =>
           item.principal_actionable !== false &&
           (item.item_type === 'FACULTY_LEAVE' || item.item_type === 'HOD_APPLICATION')
       ),
-    [queueItems]
+    [levelScopedQueue]
   );
 
   const hodQueueItems = useMemo(
     () =>
-      queueItems.filter(
+      levelScopedQueue.filter(
         (item) =>
           item.principal_actionable === false ||
           (item.item_type !== 'FACULTY_LEAVE' && item.item_type !== 'HOD_APPLICATION')
       ),
-    [queueItems]
+    [levelScopedQueue]
   );
 
   const reviewedLeaves = useMemo(
-    () => leaveRecords.filter((lr) => lr.principal_status && lr.principal_status !== 'PENDING'),
-    [leaveRecords]
+    () =>
+      levelScopedLeaves.filter(
+        (lr) => lr.principal_status && lr.principal_status !== 'PENDING'
+      ),
+    [levelScopedLeaves]
   );
 
   const departmentOptions = useMemo(() => {
     const map = new Map();
-    [...queueItems, ...leaveRecords].forEach((row) => {
+    [...levelScopedQueue, ...levelScopedLeaves].forEach((row) => {
       const id = row.department_id;
       const name = row.department_name;
       if (id && name && !map.has(String(id))) {
@@ -125,21 +183,32 @@ export default function PrincipalPendingApprovals() {
       }
     });
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [queueItems, leaveRecords]);
+  }, [levelScopedQueue, levelScopedLeaves]);
 
   const filterRow = useCallback(
     (row, { isLeaveRecord = false } = {}) => {
-      if (selectedDept !== 'ALL' && String(row.department_id || '') !== String(selectedDept)) {
+      if (
+        selectedDept !== 'ALL' &&
+        String(row.department_id || '') !== String(selectedDept)
+      ) {
         return false;
       }
-      if (!isLeaveRecord && selectedCategory !== 'ALL' && row.category !== selectedCategory) {
+      if (
+        !isLeaveRecord &&
+        selectedCategory !== 'ALL' &&
+        row.category !== selectedCategory
+      ) {
         return false;
       }
       const q = searchQuery.trim().toLowerCase();
       if (q) {
         const hay = isLeaveRecord
-          ? `${row.requester_name || ''} ${row.department_name || ''} ${row.leave_type_label || row.leave_type || ''} ${row.reason || ''}`
-          : `${row.requester_name || ''} ${row.title || ''} ${row.subtitle || ''} ${row.department_name || ''} ${row.reason || ''}`;
+          ? `${row.requester_name || ''} ${row.department_name || ''} ${
+              row.leave_type_label || row.leave_type || ''
+            } ${row.reason || ''}`
+          : `${row.requester_name || ''} ${row.title || ''} ${row.subtitle || ''} ${
+              row.department_name || ''
+            } ${row.reason || ''}`;
         if (!hay.toLowerCase().includes(q)) return false;
       }
       return true;
@@ -160,59 +229,122 @@ export default function PrincipalPendingApprovals() {
     [hodQueueItems, filterRow]
   );
 
-  const leaveActionCount = actionableItems.filter((i) => i.item_type === 'FACULTY_LEAVE').length;
-  const hodAppActionCount = actionableItems.filter((i) => i.item_type === 'HOD_APPLICATION').length;
+  const leaveActionCount = actionableItems.filter(
+    (i) => i.item_type === 'FACULTY_LEAVE'
+  ).length;
+  const hodAppActionCount = actionableItems.filter(
+    (i) => i.item_type === 'HOD_APPLICATION'
+  ).length;
 
   return (
     <div className="max-w-[1600px] mx-auto space-y-4 pb-10 animate-fadeIn">
       {/* Header & Summary Strip */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
-            <p className="text-[10.5px] font-bold text-[#085447] uppercase tracking-wider flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>HOD Approved → Principal Final Approval</span>
-            </p>
+            <div className="flex items-center gap-2 flex-wrap">
+              <p className="text-[10.5px] font-bold text-[#085447] uppercase tracking-wider flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>HOD Approved → Principal Final Approval</span>
+              </p>
+              <span className="px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-[10px] font-extrabold uppercase tracking-wider text-[#085447]">
+                Principal Action Required
+              </span>
+            </div>
             <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight mt-0.5">
               Pending &amp; Approvals
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Review HOD-approved faculty leave requests and pending HOD registrations awaiting Principal decision.
+              {levelFilter === 'PG'
+                ? 'PG Pending Approvals Queue · MCA, MBA, MSW, MCom · HOD-approved leaves & registrations awaiting Principal action.'
+                : levelFilter === 'UG'
+                ? 'UG (FYUGP) Pending Approvals Queue · HOD-approved leaves & registrations awaiting Principal action.'
+                : 'Review HOD-approved faculty leave requests and pending HOD registrations awaiting Principal decision.'}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => loadData(true)}
-            disabled={refreshing || loading}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-2xs cursor-pointer self-start sm:self-center disabled:opacity-60"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start lg:self-center">
+            {/* All | UG (FYUGP) | PG (Postgraduate) Switcher */}
+            <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+              {[
+                { id: 'ALL', label: 'All' },
+                { id: 'UG', label: 'UG (FYUGP)' },
+                { id: 'PG', label: 'PG (Postgraduate)' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => handleSwitchLevel(tab.id)}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    levelFilter === tab.id
+                      ? 'bg-[#085447] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => loadData(true, levelFilter)}
+              disabled={refreshing || loading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-2xs cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
+              />
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
 
         {/* KPI Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="rounded-xl bg-teal-50/70 border border-teal-200/70 p-3">
-            <p className="text-[10.5px] font-bold uppercase text-teal-800">Awaiting Principal</p>
-            <p className="text-2xl font-black text-slate-900 mt-0.5">{actionableItems.length}</p>
-            <p className="text-[11px] text-teal-700 font-semibold">Actionable items</p>
+            <p className="text-[10.5px] font-bold uppercase text-teal-800">
+              Awaiting Principal
+            </p>
+            <p className="text-2xl font-black text-slate-900 mt-0.5">
+              {actionableItems.length}
+            </p>
+            <p className="text-[11px] text-teal-700 font-semibold">
+              {levelFilter === 'ALL' ? 'All tracks' : `${levelFilter} actionable items`}
+            </p>
           </div>
           <div className="rounded-xl bg-amber-50/70 border border-amber-200/70 p-3">
-            <p className="text-[10.5px] font-bold uppercase text-amber-800">HOD-Approved Leaves</p>
-            <p className="text-2xl font-black text-amber-900 mt-0.5">{leaveActionCount}</p>
-            <p className="text-[11px] text-amber-700 font-semibold">Ready for final approval</p>
+            <p className="text-[10.5px] font-bold uppercase text-amber-800">
+              HOD-Approved Leaves
+            </p>
+            <p className="text-2xl font-black text-amber-900 mt-0.5">
+              {leaveActionCount}
+            </p>
+            <p className="text-[11px] text-amber-700 font-semibold">
+              Ready for final approval
+            </p>
           </div>
           <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
-            <p className="text-[10.5px] font-bold uppercase text-slate-500">HOD Applications</p>
-            <p className="text-2xl font-black text-slate-900 mt-0.5">{hodAppActionCount}</p>
-            <p className="text-[11px] text-slate-500 font-semibold">Pending registration</p>
+            <p className="text-[10.5px] font-bold uppercase text-slate-500">
+              HOD Applications
+            </p>
+            <p className="text-2xl font-black text-slate-900 mt-0.5">
+              {hodAppActionCount}
+            </p>
+            <p className="text-[11px] text-slate-500 font-semibold">
+              Pending registration
+            </p>
           </div>
           <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/70 p-3">
-            <p className="text-[10.5px] font-bold uppercase text-emerald-800">Reviewed Leaves</p>
-            <p className="text-2xl font-black text-emerald-900 mt-0.5">{reviewedLeaves.length}</p>
-            <p className="text-[11px] text-emerald-700 font-semibold">Principal finalized</p>
+            <p className="text-[10.5px] font-bold uppercase text-emerald-800">
+              Reviewed Leaves
+            </p>
+            <p className="text-2xl font-black text-emerald-900 mt-0.5">
+              {reviewedLeaves.length}
+            </p>
+            <p className="text-[11px] text-emerald-700 font-semibold">
+              Principal finalized
+            </p>
           </div>
         </div>
 
@@ -272,7 +404,11 @@ export default function PrincipalPendingApprovals() {
               onChange={(e) => setSelectedDept(e.target.value)}
               className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800 outline-none focus:border-[#085447]"
             >
-              <option value="ALL">All Departments</option>
+              <option value="ALL">
+                {levelFilter === 'ALL'
+                  ? 'All Departments'
+                  : `All ${levelFilter} Departments`}
+              </option>
               {departmentOptions.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name}
@@ -289,7 +425,9 @@ export default function PrincipalPendingApprovals() {
                 <option value="ALL">All Categories</option>
                 <option value="Faculty Leave">Faculty Leave</option>
                 <option value="HOD Registration">HOD Registration</option>
-                <option value="Cross-Dept Subject Allocation">Cross-Dept Allocation</option>
+                <option value="Cross-Dept Subject Allocation">
+                  Cross-Dept Allocation
+                </option>
                 <option value="Faculty Registration">Faculty Registration</option>
               </select>
             )}
@@ -329,100 +467,111 @@ export default function PrincipalPendingApprovals() {
         filteredActionable.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-2">
             <ClipboardCheck className="w-9 h-9 text-slate-300 mx-auto" />
-            <h3 className="text-sm font-bold text-slate-800">No Requests Awaiting Principal Approval</h3>
+            <h3 className="text-sm font-bold text-slate-800">
+              No Requests Awaiting Principal Approval
+            </h3>
             <p className="text-xs text-slate-500">
-              Faculty leaves approved by HODs and pending HOD registrations appear here automatically.
+              Faculty leaves approved by HODs and pending HOD registrations appear here
+              automatically.
             </p>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
             {filteredActionable.map((item) => {
               const isBusy = actionLoadingId === item.id;
               const isLeave = item.item_type === 'FACULTY_LEAVE';
+              const itemLevel = inferRowLevel(item);
               return (
                 <div
                   key={item.id}
-                  className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs space-y-3"
+                  className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs flex flex-col justify-between gap-3.5"
                 >
-                  <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-teal-50 text-[#085447] border border-teal-200">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-teal-50 text-[#085447] border border-teal-200">
                           {item.category}
                         </span>
                         {item.department_name && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-[10.5px] font-bold">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-[10px] font-bold">
                             <Building2 className="w-3 h-3" />
                             <span>{item.department_name}</span>
                           </span>
                         )}
-                        {isLeave && (
-                          <span className="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-bold">
-                            HOD Approved · Awaiting Principal
-                          </span>
-                        )}
                       </div>
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold">
+                        {itemLevel}
+                        {item.department_code ? ` · ${item.department_code}` : ''}
+                      </span>
+                    </div>
 
-                      <h3 className="text-base font-black text-slate-900">
-                        {item.title}
-                      </h3>
-                      <p className="text-xs text-slate-600 font-medium">{item.subtitle}</p>
-                      {item.reason && (
-                        <p className="text-xs text-slate-700">
-                          <strong className="text-slate-900">Reason:</strong> {item.reason}
-                        </p>
+                    <h3 className="text-base font-black text-slate-900">
+                      {item.title}
+                    </h3>
+                    <p className="text-xs text-slate-600 font-medium">
+                      {item.subtitle}
+                    </p>
+                    {item.reason && (
+                      <p className="text-xs text-slate-700">
+                        <strong className="text-slate-900">Reason:</strong>{' '}
+                        {item.reason}
+                      </p>
+                    )}
+
+                    {isLeave &&
+                      Array.isArray(item.substitutions) &&
+                      item.substitutions.length > 0 && (
+                        <div className="pt-2 border-t border-slate-100">
+                          <p className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5 mb-1.5">
+                            <Repeat className="w-3.5 h-3.5 text-[#085447]" />
+                            <span>
+                              Substitution Coverage ({item.substitutions.length})
+                            </span>
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {item.substitutions.map((s) => (
+                              <span
+                                key={s.id}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-50 border border-slate-200 text-[10.5px] font-semibold text-slate-700"
+                              >
+                                <Calendar className="w-3 h-3 text-slate-400" />
+                                <span>{s.date}</span>
+                                <span>· P{s.period}</span>
+                                <span>→</span>
+                                <strong className="text-[#085447]">
+                                  {s.substitute_teacher_name}
+                                </strong>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
                       )}
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleDecision(item.id, 'reject', item.title)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold transition cursor-pointer disabled:opacity-50"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        <span>Reject</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleDecision(item.id, 'approve', item.title)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-50"
-                      >
-                        {isBusy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                        )}
-                        <span>Approve</span>
-                      </button>
-                    </div>
                   </div>
 
-                  {isLeave && Array.isArray(item.substitutions) && item.substitutions.length > 0 && (
-                    <div className="pt-2.5 border-t border-slate-100">
-                      <p className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5 mb-1.5">
-                        <Repeat className="w-3.5 h-3.5 text-[#085447]" />
-                        <span>Substitution Coverage Arranged ({item.substitutions.length})</span>
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {item.substitutions.map((s) => (
-                          <span
-                            key={s.id}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-semibold text-slate-700"
-                          >
-                            <Calendar className="w-3 h-3 text-slate-400" />
-                            <span>{s.date}</span>
-                            <span>· P{s.period}</span>
-                            <span>({s.subject_name || s.class_name})</span>
-                            <span>→</span>
-                            <strong className="text-[#085447]">{s.substitute_teacher_name}</strong>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleDecision(item.id, 'reject', item.title)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Reject / Review</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleDecision(item.id, 'approve', item.title)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-50"
+                    >
+                      {isBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>Approve</span>
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -432,7 +581,9 @@ export default function PrincipalPendingApprovals() {
         filteredReviewedLeaves.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-2">
             <UserCheck className="w-9 h-9 text-slate-300 mx-auto" />
-            <h3 className="text-sm font-bold text-slate-800">No Finalized Leave History</h3>
+            <h3 className="text-sm font-bold text-slate-800">
+              No Finalized Leave History
+            </h3>
             <p className="text-xs text-slate-500">
               Approved and rejected HOD-forwarded leaves will appear here.
             </p>
@@ -454,16 +605,24 @@ export default function PrincipalPendingApprovals() {
                   {filteredReviewedLeaves.map((lr) => (
                     <tr key={lr.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4">
-                        <div className="font-bold text-slate-900">{lr.requester_name}</div>
-                        <div className="text-[11px] text-slate-500">{lr.department_name || '—'}</div>
+                        <div className="font-bold text-slate-900">
+                          {lr.requester_name}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {lr.department_name || '—'} · {inferRowLevel(lr)}
+                        </div>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="font-semibold text-slate-800">{lr.leave_type_label || lr.leave_type}</div>
+                        <div className="font-semibold text-slate-800">
+                          {lr.leave_type_label || lr.leave_type}
+                        </div>
                         <div className="text-[11px] text-slate-500">
                           {lr.from_date} to {lr.to_date} ({lr.days}d)
                         </div>
                       </td>
-                      <td className="py-3 px-4 max-w-md text-slate-700">{lr.reason}</td>
+                      <td className="py-3 px-4 max-w-md text-slate-700">
+                        {lr.reason}
+                      </td>
                       <td className="py-3 px-4">
                         <span className="px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                           {lr.hod_status}
@@ -490,9 +649,12 @@ export default function PrincipalPendingApprovals() {
       ) : filteredHodQueue.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-2">
           <Clock className="w-9 h-9 text-slate-300 mx-auto" />
-          <h3 className="text-sm font-bold text-slate-800">No Pending HOD-Level Items</h3>
+          <h3 className="text-sm font-bold text-slate-800">
+            No Pending HOD-Level Items
+          </h3>
           <p className="text-xs text-slate-500">
-            Cross-department subject allocations and faculty registrations awaiting HOD decision appear here.
+            Cross-department subject allocations and faculty registrations awaiting
+            HOD decision appear here.
           </p>
         </div>
       ) : (
@@ -508,7 +670,9 @@ export default function PrincipalPendingApprovals() {
                     {item.category}
                   </span>
                   {item.department_name && (
-                    <span className="text-[11px] font-bold text-[#085447]">{item.department_name}</span>
+                    <span className="text-[11px] font-bold text-[#085447]">
+                      {item.department_name} · {inferRowLevel(item)}
+                    </span>
                   )}
                 </div>
                 <p className="text-sm font-bold text-slate-900">{item.title}</p>

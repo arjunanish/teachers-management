@@ -21,6 +21,7 @@ import { principalService } from '../../api/principalService';
 import SquareTimetableGrid, {
   formatSubjectTypeLabel,
 } from '../../components/timetable/SquareTimetableGrid';
+import PgTimetableView from '../pg/shared/PgTimetableView';
 
 const DAYS_OF_WEEK = [
   { code: 'MON', label: 'Monday' },
@@ -43,6 +44,7 @@ const readSavedSelection = () => {
 
 export default function PrincipalTimetable() {
   const initialSaved = readSavedSelection();
+  const [timetableScopeTab, setTimetableScopeTab] = useState('UG'); // 'UG' | 'MBA' | 'MCA'
   const [departments, setDepartments] = useState([]);
   const [academicYears, setAcademicYears] = useState([]);
   const [cohorts, setCohorts] = useState([]);
@@ -659,6 +661,39 @@ export default function PrincipalTimetable() {
     }
   };
 
+  if (timetableScopeTab === 'MBA' || timetableScopeTab === 'MCA') {
+    return (
+      <div className="space-y-4 max-w-[1440px] mx-auto pb-12">
+        <div className="bg-white rounded-2xl border border-slate-200 p-2 flex flex-wrap items-center gap-1.5 shadow-2xs">
+          {[
+            { key: 'UG', label: 'UG Master Timetable (FYUGP)' },
+            { key: 'MBA', label: 'PG MBA Timetable' },
+            { key: 'MCA', label: 'PG MCA Timetable' },
+          ].map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setTimetableScopeTab(tab.key)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                timetableScopeTab === tab.key
+                  ? 'bg-[#085447] text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <PgTimetableView
+          key={`principal-pg-tt-${timetableScopeTab}`}
+          programme={timetableScopeTab}
+          role="PRINCIPAL"
+          readOnly
+        />
+      </div>
+    );
+  }
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[55vh] gap-3">
@@ -670,6 +705,27 @@ export default function PrincipalTimetable() {
 
   return (
     <div className="space-y-5 max-w-[1400px] mx-auto pb-12">
+      <div className="bg-white rounded-2xl border border-slate-200 p-2 flex flex-wrap items-center gap-1.5 shadow-2xs">
+        {[
+          { key: 'UG', label: 'UG Master Timetable (FYUGP)' },
+          { key: 'MBA', label: 'PG MBA Timetable' },
+          { key: 'MCA', label: 'PG MCA Timetable' },
+        ].map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            onClick={() => setTimetableScopeTab(tab.key)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+              timetableScopeTab === tab.key
+                ? 'bg-[#085447] text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       {/* Header Banner */}
       <div className="bg-gradient-to-r from-[#085447] via-[#0c695a] to-[#107b70] rounded-2xl p-6 text-white shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>

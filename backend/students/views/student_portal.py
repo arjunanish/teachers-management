@@ -813,6 +813,8 @@ class StudentSelfMarksView(APIView):
                 "cgpa": cumulative_cgpa
             })
 
+        from academics.models import is_mba_pg_department, is_mca_pg_department
+        stu_dept = getattr(student, 'department', None)
         return Response({
             "student": {
                 "name": user.get_full_name() or user.username,
@@ -820,6 +822,11 @@ class StudentSelfMarksView(APIView):
                 "admission_number": student.admission_number,
                 "roll_number": enrollment.roll_number if enrollment else "",
                 "department": dept_name,
+                "department_name": getattr(stu_dept, 'name', None) or dept_name,
+                "department_code": getattr(stu_dept, 'code', None) or "",
+                "academic_level": getattr(stu_dept, 'academic_level', None) or "UG",
+                "is_mba_pg": bool(stu_dept and is_mba_pg_department(stu_dept)),
+                "is_mca_pg": bool(stu_dept and is_mca_pg_department(stu_dept)),
                 "photo": getattr(student, 'photo', None) or ""
             },
             "current_semester": current_sem,
@@ -1497,6 +1504,8 @@ class StudentSelfCourseRegistrationView(APIView):
         all_regs = []
         already_registered_ids = []
         now = timezone.now()
+        from academics.models import MbaSchemeConfig, MbaStudentEnrollment, is_mba_pg_department
+        is_mba_pg = bool(department and is_mba_pg_department(department))
 
         if enrollment:
             raw_regs = list(StudentSubjectEnrollment.objects.filter(
@@ -1522,7 +1531,7 @@ class StudentSelfCourseRegistrationView(APIView):
                 )
 
                 is_invalid_own_elective = False
-                if item_sem <= 3 and is_elective and off_dept:
+                if not is_mba_pg and item_sem <= 3 and is_elective and off_dept:
                     off_code = (off_dept.code or '').upper().strip()
                     off_name = (off_dept.name or '').upper().strip()
                     if (department and off_dept.id == department.id) or off_code in excluded_dept_terms or off_name in excluded_dept_terms:
@@ -1584,7 +1593,99 @@ class StudentSelfCourseRegistrationView(APIView):
                 if r.status == 'REGISTERED':
                     current_sem_regs.append(d)
 
-        is_registered = any(r['status'] == 'REGISTERED' for r in current_sem_regs)
+        if is_mba_pg and department and current_sem:
+            mba_scheme_qs = (
+                MbaSchemeConfig.objects.filter(
+                    department=department,
+                    semester=int(current_sem),
+                    is_active=True,
+                )
+                .prefetch_related(
+                    'core_subjects',
+                    'tracks__major_pool_subjects',
+                    'tracks__minor_pool_subjects',
+                )
+                .order_by('-id')
+            )
+            if batch_year:
+                mba_scheme_qs = mba_scheme_qs.filter(academic_year=batch_year)
+            mba_scheme = mba_scheme_qs.first()
+
+            def _mba_faculty_name(sub_obj):
+                if academic_class and sub_obj:
+                    ta = (
+                        TeacherAssignment.objects.filter(
+                            academic_class=academic_class,
+                            subject=sub_obj,
+                            is_active=True,
+                            approval_status='APPROVED',
+                        )
+                        .select_related('teacher__user')
+                        .order_by('-is_primary', 'id')
+                        .first()
+                    )
+                    if ta and ta.teacher and ta.teacher.user:
+                        u = ta.teacher.user
+                        return f"{u.first_name} {u.last_name}".strip() or u.username
+                return "Faculty Assigned"
+
+            if mba_scheme:
+                mba_enr = (
+                    MbaStudentEnrollment.objects.filter(student=student, scheme=mba_scheme)
+                    .exclude(status=MbaStudentEnrollment.Status.WITHDRAWN)
+                    .select_related('major_track')
+                    .prefetch_related('major_track__major_pool_subjects', 'selected_minor_subjects')
+                    .first()
+                )
+                mba_opted = []
+                if mba_scheme.is_common_flow or (mba_enr and mba_enr.major_track):
+                    seen_mba_subs = set()
+
+                    def _add_mba_course(sub_obj, cat_label, type_code, status_txt='Registered'):
+                        if not sub_obj or not getattr(sub_obj, 'is_active', True) or sub_obj.id in seen_mba_subs:
+                            return
+                        seen_mba_subs.add(sub_obj.id)
+                        mba_opted.append({
+                            "id": f"mba-{mba_scheme.id}-{sub_obj.id}",
+                            "item_id": str(sub_obj.id),
+                            "course_id": sub_obj.id,
+                            "code": sub_obj.code,
+                            "name": sub_obj.name,
+                            "course_code": sub_obj.code,
+                            "course_name": sub_obj.name,
+                            "course_type": cat_label,
+                            "category": type_code,
+                            "credits": getattr(sub_obj, 'credits', 4) or 4,
+                            "status": status_txt,
+                            "semester": int(current_sem),
+                            "offering_department_id": department.id,
+                            "offering_department_name": department.name,
+                            "faculty_name": _mba_faculty_name(sub_obj),
+                        })
+
+                    for s in mba_scheme.core_subjects.filter(is_active=True):
+                        _add_mba_course(s, "Common Core", "CORE", "Registered")
+
+                    if not mba_scheme.is_common_flow and mba_enr and mba_enr.major_track:
+                        maj_t = mba_enr.major_track
+                        for s in maj_t.major_pool_subjects.filter(is_active=True):
+                            _add_mba_course(s, f"{maj_t.name} Major", "MAJOR", "Registered")
+
+                        tracks_by_minor = {}
+                        for tr in mba_scheme.tracks.all():
+                            if tr.is_active:
+                                for ms in tr.minor_pool_subjects.all():
+                                    tracks_by_minor.setdefault(ms.id, []).append(tr)
+                        for s in mba_enr.selected_minor_subjects.filter(is_active=True):
+                            cands = tracks_by_minor.get(s.id, [])
+                            src_t = next((t for t in cands if t.id != maj_t.id), cands[0] if cands else None)
+                            lbl = f"{src_t.name} Minor" if src_t else "Minor Elective"
+                            _add_mba_course(s, lbl, "MINOR", "Registered")
+
+                current_sem_regs = mba_opted
+                is_sem_open_for_student = True
+
+        is_registered = len(current_sem_regs) > 0
         total_credits = sum(c['credits'] for c in current_sem_regs)
 
         class_ta_item_ids = set(TeacherAssignment.objects.filter(
@@ -1989,7 +2090,9 @@ class StudentSelfCourseRegistrationView(APIView):
                 "roll_number": enrollment.roll_number if enrollment else "",
                 "department": department_name,
                 "department_name": department_name,
+                "department_code": department.code if department else "",
                 "department_id": department.id if department else None,
+                "academic_level": getattr(department, "academic_level", "UG") if department else "UG",
                 "course": course.name if course else "Course",
                 "class_name": str(academic_class) if academic_class else "",
                 "class_teacher_name": class_teacher_name,

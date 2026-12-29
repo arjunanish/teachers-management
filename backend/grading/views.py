@@ -1107,15 +1107,19 @@ def _resolve_marks_context(assignment):
     so each shared teacher has full marks access for their mapped cohort unless two teachers
     share the exact same `(academic_class, subject, target_department)`.
     """
+    ac_id = getattr(assignment, 'academic_class_id', None)
+    sub_id = getattr(assignment, 'subject_id', None)
+    if not isinstance(ac_id, int) or not isinstance(sub_id, int):
+        return assignment, bool(getattr(assignment, 'is_primary', True)), False, ""
+
     siblings = list(
         TeacherAssignment.objects.filter(
-            academic_class_id=assignment.academic_class_id,
-            subject_id=assignment.subject_id,
+            academic_class_id=ac_id,
+            subject_id=sub_id,
             target_department_id=getattr(assignment, 'target_department_id', None),
             is_active=True,
         ).select_related('teacher__user').order_by('-is_primary', 'id')
     )
-    is_shared = len(siblings) > 1
     is_sharing_mode = bool(getattr(assignment, 'is_sharing', False))
     if is_sharing_mode:
         t_name = (
@@ -1126,8 +1130,23 @@ def _resolve_marks_context(assignment):
         return assignment, True, False, t_name
 
     primary_ta = next((st for st in siblings if getattr(st, 'is_primary', True)), None)
-    if not primary_ta:
-        primary_ta = siblings[0] if siblings else assignment
+    pending_primary = None
+    if primary_ta is None:
+        pending_primary = (
+            TeacherAssignment.objects.filter(
+                academic_class_id=assignment.academic_class_id,
+                subject_id=assignment.subject_id,
+                target_department_id=getattr(assignment, 'target_department_id', None),
+                approval_status='PENDING',
+                is_primary=True,
+            )
+            .select_related('teacher__user')
+            .order_by('id')
+            .first()
+        )
+        primary_ta = pending_primary or (siblings[0] if siblings else assignment)
+
+    is_shared = (len(siblings) > 1) or bool(pending_primary)
     is_primary = bool(getattr(assignment, 'is_primary', True)) and (
         not is_shared or primary_ta.id == assignment.id
     )
@@ -1366,6 +1385,8 @@ class InternalMarksViewSet(viewsets.ViewSet):
     def bulk_save(self, request):
         assignment_id = request.data.get('assignment_id')
         assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
+        target_ta, _is_primary, _is_shared, _primary_name = _resolve_marks_context(assignment)
+        assignment = target_ta
 
         mode = str(request.data.get('status') or 'DRAFT').upper().strip()
         if mode not in ['DRAFT', 'SUBMITTED', 'LOCKED']:
@@ -1597,6 +1618,8 @@ class InternalMarksViewSet(viewsets.ViewSet):
         """
         assignment_id = request.data.get('assignment_id')
         assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
+        target_ta, _is_primary, _is_shared, _primary_name = _resolve_marks_context(assignment)
+        assignment = target_ta
 
         with transaction.atomic():
             records = list(FYUGPMarkRecord.objects.select_for_update().filter(assignment=assignment))
@@ -1753,6 +1776,8 @@ class TermResultsViewSet(viewsets.ViewSet):
     def bulk_save(self, request):
         assignment_id = request.data.get('assignment_id')
         assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
+        target_ta, _is_primary, _is_shared, _primary_name = _resolve_marks_context(assignment)
+        assignment = target_ta
         eligible_ids = _eligible_enrollment_ids(assignment)
 
         exam_type = str(request.data.get('exam_type') or '').upper().strip()
@@ -2324,6 +2349,8 @@ class SubjectAssignmentViewSet(viewsets.ViewSet):
     def create(self, request):
         assignment_id = request.data.get('assignment_id')
         assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
+        target_ta, _is_primary, _is_shared, _primary_name = _resolve_marks_context(assignment)
+        assignment = target_ta
         eligible_ids = _eligible_enrollment_ids(assignment)
 
         mode = str(request.data.get('save_mode') or request.data.get('status') or 'DRAFT').upper().strip()
@@ -2407,6 +2434,8 @@ class SubjectAssignmentViewSet(viewsets.ViewSet):
     def clear_all(self, request):
         assignment_id = request.data.get('assignment_id')
         assignment = _resolve_authorized_assignment(request.user, assignment_id, require_primary_for_teacher=True)
+        target_ta, _is_primary, _is_shared, _primary_name = _resolve_marks_context(assignment)
+        assignment = target_ta
 
         with transaction.atomic():
             deleted, _ = StudentMark.objects.filter(

@@ -43,53 +43,43 @@ def resolve_principal_scoped_department(user, request=None):
     return None
 
 
+def _extract_hod_scoped_department_id(request=None):
+    """Reads explicit workspace X-Department-Id header for multi-department HOD switching."""
+    req = request or get_current_request()
+    if not req:
+        return None
+    raw_id = None
+    if hasattr(req, 'headers'):
+        raw_id = req.headers.get('X-Department-Id') or req.headers.get('x-department-id')
+    if not raw_id and hasattr(req, 'META'):
+        raw_id = req.META.get('HTTP_X_DEPARTMENT_ID')
+    if raw_id and str(raw_id).strip().isdigit():
+        return int(str(raw_id).strip())
+    return None
+
+
 def get_active_hod_department(user, raise_exception=True, request=None):
     """
     Returns the active Department instance for the given HOD user (or Principal scoped via X-Department-Id).
-    Authoritative Source for HOD: DepartmentHODAssignment where is_active=True.
+    For an HOD managing multiple PG programmes (e.g., MBA + MCA), honors valid X-Department-Id
+    strictly within that HOD's own active managed departments.
     """
-    if not user or not user.is_authenticated:
-        if raise_exception:
-            raise PermissionDenied("Authentication credentials were not provided.")
+    depts = get_hod_managed_departments(
+        user,
+        raise_exception=raise_exception,
+        request=request,
+        ignore_scoped_header=False,
+    )
+    if not depts:
         return None
-
-    role = getattr(user, 'role', None)
-    if role in ('PRINCIPAL', 'ADMIN') or getattr(user, 'is_superuser', False):
-        scoped = resolve_principal_scoped_department(user, request=request)
-        if scoped:
-            return scoped
-        if raise_exception:
-            raise PermissionDenied("Target department could not be resolved for Principal oversight.")
-        return None
-
-    if role != 'HOD':
-        if raise_exception:
-            raise PermissionDenied("User does not have HOD role privileges.")
-        return None
-
-    if getattr(user, 'account_status', None) != 'ACTIVE':
-        if raise_exception:
-            raise PermissionDenied("HOD account is not in ACTIVE status.")
-        return None
-
-    assignment = DepartmentHODAssignment.objects.filter(
-        hod=user,
-        is_active=True,
-        department__is_active=True
-    ).select_related('department').first()
-
-    if not assignment or not assignment.department:
-        if raise_exception:
-            raise PermissionDenied("No active department assignment found for this HOD. Contact the Principal.")
-        return None
-
-    return assignment.department
+    return depts[0]
 
 
-def get_hod_managed_departments(user, raise_exception=False, request=None):
+def get_hod_managed_departments(user, raise_exception=False, request=None, ignore_scoped_header=False):
     """
-    Returns all active Department instances actively managed by an HOD user,
-    or the clicked Department when a Principal/Admin is scoped via X-Department-Id.
+    Returns active Department instances managed by an HOD user (narrowed to X-Department-Id
+    when a multi-department HOD switches active programme/workspace), or the clicked
+    Department when a Principal/Admin is scoped via X-Department-Id.
     """
     if not user or not getattr(user, 'is_authenticated', False):
         if raise_exception:
@@ -119,8 +109,21 @@ def get_hod_managed_departments(user, raise_exception=False, request=None):
         .distinct()
         .order_by('id')
     )
-    if not depts and raise_exception:
-        raise PermissionDenied("No active department assignment found for this HOD. Contact the Principal.")
+    if not depts:
+        if raise_exception:
+            raise PermissionDenied("No active department assignment found for this HOD. Contact the Principal.")
+        return []
+
+    if not ignore_scoped_header:
+        requested_dept_id = _extract_hod_scoped_department_id(request=request)
+        if requested_dept_id is not None:
+            matched = next((d for d in depts if d.id == requested_dept_id), None)
+            if not matched:
+                if raise_exception:
+                    raise PermissionDenied("You are not authorized to access the requested department.")
+                return []
+            return [matched]
+
     return depts
 
 
@@ -536,12 +539,14 @@ def ensure_hod_teacher_profile(user, department):
     if not user or not department:
         return None
     from faculty.models import TeacherProfile
+    dept_level = getattr(department, 'academic_level', None) or 'UG'
     profile = TeacherProfile.objects.filter(user=user).first()
     if not profile:
         try:
             profile = TeacherProfile.objects.create(
                 user=user,
                 department=department,
+                academic_level=dept_level,
                 employee_id=getattr(user, 'username', f"HOD_{user.id}"),
                 is_active=True
             )
@@ -555,9 +560,12 @@ def ensure_hod_teacher_profile(user, department):
         if profile.department_id != department.id:
             profile.department = department
             changed = True
+        if getattr(profile, 'academic_level', None) != dept_level:
+            profile.academic_level = dept_level
+            changed = True
         if changed:
             try:
-                profile.save(update_fields=['is_active', 'department', 'updated_at'])
+                profile.save(update_fields=['is_active', 'department', 'academic_level', 'updated_at'])
             except Exception:
                 pass
     return profile

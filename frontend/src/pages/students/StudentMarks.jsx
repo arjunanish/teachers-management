@@ -1,10 +1,16 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Download, Info, BookOpen, AlertCircle, FileSpreadsheet, Award } from 'lucide-react';
 import studentService from '../../api/studentService';
+import { useAuth } from '../../context/AuthContext';
 import MarksResultSheet from '../../components/marks/MarksResultSheet';
 import InternalMarksDetailSheet from '../../components/marks/InternalMarksDetailSheet';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import MbaMarksSheet from '../pg/mba/student/MbaMarksSheet';
+import { isMcaPgContext } from '../pg/shared/isMcaPgScope';
+import McaSemesterMemorandum from '../pg/mca/student/McaSemesterMemorandum';
 
 const StudentMarks = () => {
+  const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('RESULTS'); // 'INTERNAL' | 'RESULTS'
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -38,6 +44,30 @@ const StudentMarks = () => {
   }, []);
 
   const student = marksData?.student || {};
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        contextData: {
+          academic_level: student?.academic_level || user?.academic_level,
+          department_code: student?.department_code || user?.department_code,
+          department_name: student?.department_name || user?.department_name,
+        },
+      }),
+    [user, student]
+  );
+  const isMcaPg = useMemo(
+    () =>
+      isMcaPgContext({
+        user,
+        contextData: {
+          academic_level: student?.academic_level || user?.academic_level,
+          department_code: student?.department_code || user?.department_code,
+          department_name: student?.department_name || user?.department_name,
+        },
+      }),
+    [user, student]
+  );
   const summary = marksData?.summary || {};
   const semesterStatements = marksData?.semester_statements || [];
   const semestersDetail = marksData?.semesters || [];
@@ -111,11 +141,19 @@ const StudentMarks = () => {
         >
           <div>
             <p className={`text-[11px] font-bold ${activeTab === 'RESULTS' ? 'text-emerald-100' : 'text-slate-500'}`}>
-              University &amp; FYUGP Statement
+              {isMbaPg
+                ? 'PG MBA 4-Semester Scheme'
+                : isMcaPg
+                ? 'PG MCA Semester Grade Memorandum'
+                : 'University & FYUGP Statement'}
             </p>
             <h2 className="text-sm font-black mt-0.5">Results</h2>
             <p className={`text-[11px] mt-0.5 ${activeTab === 'RESULTS' ? 'text-white/80' : 'text-slate-400'}`}>
-              All Semesters (Year-wise) · Subject-wise CCA &amp; ESE marksheet
+              {isMbaPg
+                ? 'S1 (700) · S2 (800+MOOC1) · S3 (Core+Elec+Intern+MOOC2) · S4 (Project/Viva)'
+                : isMcaPg
+                ? 'SGPA, Course Grades, S4 Dissertation & MCA-SE Pass Status'
+                : 'All Semesters (Year-wise) · Subject-wise CCA & ESE marksheet'}
             </p>
           </div>
           <Award className={`w-6 h-6 shrink-0 ${activeTab === 'RESULTS' ? 'text-emerald-200' : 'text-[#085447]'}`} />
@@ -144,13 +182,22 @@ const StudentMarks = () => {
       </div>
 
       {activeTab === 'RESULTS' ? (
-        <MarksResultSheet
-          initialSemester="ALL"
-          initialSubjectId="ALL"
-          allowSubjectFilter={true}
-          allowAllSemesters={true}
-          title="Semester & Year-wise Results (CCA & ESE)"
-        />
+        isMbaPg ? (
+          <MbaMarksSheet
+            initialSemester="ALL"
+            title="PG MBA 4-Semester Marks Sheet"
+          />
+        ) : isMcaPg ? (
+          <McaSemesterMemorandum initialSemester={selectedSem || 1} />
+        ) : (
+          <MarksResultSheet
+            initialSemester="ALL"
+            initialSubjectId="ALL"
+            allowSubjectFilter={true}
+            allowAllSemesters={true}
+            title="Semester & Year-wise Results (CCA & ESE)"
+          />
+        )
       ) : (
         <>
           <InternalMarksDetailSheet

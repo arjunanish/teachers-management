@@ -11,9 +11,15 @@ import {
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
+import { useAuth } from '../../../context/AuthContext';
 import MarksResultSheet from '../../../components/marks/MarksResultSheet';
+import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
+import MbaMarksSheet from '../../pg/mba/class-teacher/MbaMarksSheet';
+import { isMcaPgContext } from '../../pg/shared/isMcaPgScope';
+import McaSemesterMemorandum from '../../pg/mca/class-teacher/McaSemesterMemorandum';
 
 export default function TeacherResults({ classId, initialStudents = [], initialSemester = '', onBack }) {
+  const { user } = useAuth();
   const [viewMode, setViewMode] = useState('list'); // 'list' | 'drilldown'
   const [selectedClassId, setSelectedClassId] = useState(classId || '');
   const [selectedSemester, setSelectedSemester] = useState(initialSemester ? String(initialSemester) : '');
@@ -235,6 +241,47 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
   // ==============================================================
   if (viewMode === 'drilldown' && selectedStudent) {
     const studentName = drillDossier?.full_name || selectedStudent.name;
+    const targetStuId =
+      selectedStudent.student_id ||
+      selectedStudent.id ||
+      selectedStudent.admission_number;
+    const isMbaPg = isMbaPgContext({
+      user,
+      contextData: {
+        academic_level:
+          drillDossier?.academic_level ||
+          selectedStudent?.academic_level ||
+          user?.academic_level,
+        department_code:
+          drillDossier?.department_code ||
+          selectedStudent?.department_code ||
+          (/\bMBA\b/i.test(classNameLabel || '') ? 'MBA' : user?.department_code),
+        department_name:
+          drillDossier?.department_name ||
+          selectedStudent?.department_name ||
+          classNameLabel ||
+          user?.department_name,
+      },
+    });
+
+    const isMcaPg = isMcaPgContext({
+      user,
+      contextData: {
+        academic_level:
+          drillDossier?.academic_level ||
+          selectedStudent?.academic_level ||
+          user?.academic_level,
+        department_code:
+          drillDossier?.department_code ||
+          selectedStudent?.department_code ||
+          (/\bMCA\b/i.test(classNameLabel || '') ? 'MCA' : user?.department_code),
+        department_name:
+          drillDossier?.department_name ||
+          selectedStudent?.department_name ||
+          classNameLabel ||
+          user?.department_name,
+      },
+    });
 
     return (
       <div className="space-y-6 max-w-[1600px] mx-auto pb-16 font-sans text-slate-800 animate-fadeIn">
@@ -248,7 +295,12 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
               <span>Back to Results Register</span>
             </button>
             <h1 className="text-2xl font-black text-slate-900 tracking-tight">
-              {studentName}'s Complete FYUGP Result Sheet
+              {studentName}'s{' '}
+              {isMbaPg
+                ? 'PG MBA Result Sheet'
+                : isMcaPg
+                ? 'PG MCA Semester Grade Memorandum'
+                : 'Complete FYUGP Result Sheet'}
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
               Roll No: {selectedStudent.roll_number} · Admission: {selectedStudent.admission_number}
@@ -271,18 +323,27 @@ export default function TeacherResults({ classId, initialStudents = [], initialS
           </div>
         )}
 
-        <MarksResultSheet
-          studentId={
-            selectedStudent.student_id ||
-            selectedStudent.id ||
-            selectedStudent.admission_number
-          }
-          initialSemester={selectedSemester || 'ALL'}
-          initialSubjectId="ALL"
-          allowSubjectFilter={true}
-          allowAllSemesters={true}
-          title="Official FYUGP Result Sheet (CCA & ESE)"
-        />
+        {isMbaPg ? (
+          <MbaMarksSheet
+            studentId={targetStuId}
+            initialSemester={selectedSemester || 'ALL'}
+            title={`${studentName}'s PG MBA 4-Semester Marks Sheet`}
+          />
+        ) : isMcaPg ? (
+          <McaSemesterMemorandum
+            studentId={targetStuId}
+            initialSemester={selectedSemester || 1}
+          />
+        ) : (
+          <MarksResultSheet
+            studentId={targetStuId}
+            initialSemester={selectedSemester || 'ALL'}
+            initialSubjectId="ALL"
+            allowSubjectFilter={true}
+            allowAllSemesters={true}
+            title="Official FYUGP Result Sheet (CCA & ESE)"
+          />
+        )}
       </div>
     );
   }

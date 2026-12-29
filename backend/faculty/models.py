@@ -3,7 +3,7 @@ from django.conf import settings
 from django.db import models
 from django.core.exceptions import ValidationError
 from django.utils import timezone
-from academics.models import Department, AcademicClass, Subject
+from academics.models import AcademicClass, AcademicLevel, Department, Subject
 
 
 class LeaveTypeChoices(models.TextChoices):
@@ -42,6 +42,12 @@ class TeacherProfile(models.Model):
         on_delete=models.PROTECT,
         related_name='teachers'
     )
+    academic_level = models.CharField(
+        max_length=5,
+        choices=AcademicLevel.choices,
+        default=AcademicLevel.UG,
+        db_index=True,
+    )
     employee_id = models.CharField(max_length=50, unique=True, null=True, blank=True)
     designation = models.CharField(max_length=100, blank=True, default='')
     qualification = models.CharField(max_length=150, blank=True)
@@ -58,9 +64,26 @@ class TeacherProfile(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(academic_level__in=['UG', 'PG']),
+                name='check_tp_academic_level'
+            ),
+        ]
         indexes = [
             models.Index(fields=['is_active', 'department'], name='tp_act_dept_idx'),
+            models.Index(fields=['academic_level', 'is_active', 'department'], name='tp_lvl_act_dept_idx'),
         ]
+
+    def save(self, *args, **kwargs):
+        if (
+            self._state.adding
+            and self.department_id
+            and self.academic_level == AcademicLevel.UG
+            and getattr(self.department, 'academic_level', AcademicLevel.UG) == AcademicLevel.PG
+        ):
+            self.academic_level = AcademicLevel.PG
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.user.get_full_name() or self.user.username} - {self.department.code}"
@@ -306,6 +329,12 @@ class FacultyLeaveRequest(models.Model):
         on_delete=models.CASCADE,
         related_name='leave_requests',
     )
+    academic_level = models.CharField(
+        max_length=5,
+        choices=AcademicLevel.choices,
+        default=AcademicLevel.UG,
+        db_index=True,
+    )
     from_date = models.DateField()
     to_date = models.DateField()
     days = models.DecimalField(max_digits=5, decimal_places=1, default=Decimal("1.0"))
@@ -361,6 +390,15 @@ class FacultyLeaveRequest(models.Model):
     class Meta:
         db_table = 'faculty_leave_request'
         ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(academic_level__in=['UG', 'PG']),
+                name='check_flr_academic_level'
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['academic_level', 'hod_status', 'principal_status', '-created_at'], name='flr_lvl_st_idx'),
+        ]
 
     def clean(self):
         super().clean()
@@ -375,6 +413,12 @@ class FacultyLeaveRequest(models.Model):
                 raise ValidationError({'end_time': 'End time must be after start time.'})
 
     def save(self, *args, **kwargs):
+        if self._state.adding and self.requester_id and self.academic_level == AcademicLevel.UG:
+            req_lvl = getattr(self.requester, 'academic_level', None) or (
+                self.requester.department.academic_level if getattr(self.requester, 'department', None) else AcademicLevel.UG
+            )
+            if req_lvl == AcademicLevel.PG:
+                self.academic_level = AcademicLevel.PG
         self.full_clean()
         super().save(*args, **kwargs)
 

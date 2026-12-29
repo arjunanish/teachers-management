@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, Suspense, lazy } from 'react';
 import {
   Download,
   Info,
@@ -19,12 +19,19 @@ import {
   GraduationCap
 } from 'lucide-react';
 import studentService from '../../api/studentService';
+import { useAuth } from '../../context/AuthContext';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import { isMcaPgContext } from '../pg/shared/isMcaPgScope';
 import SecondLanguageSelector, {
   buildDynamicLanguageOptions,
   resolveLanguageGroupForPaper,
 } from '../../components/common/SecondLanguageSelector';
 
+const MbaStudentSelection = lazy(() => import('../pg/mba/student/MbaStudentSelection'));
+const McaCourseRegistration = lazy(() => import('../pg/mca/student/McaCourseRegistration'));
+
 const StudentCourseRegistration = () => {
+  const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -90,6 +97,31 @@ const StudentCourseRegistration = () => {
   const pastRegistrations = regData?.past_registrations || [];
   const basketOptions = regData?.available_baskets || {};
 
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        contextData: {
+          academic_level: student?.academic_level || user?.academic_level,
+          department_code: student?.department_code || user?.department_code,
+          department_name: student?.department_name || user?.department_name,
+        },
+      }),
+    [user, student]
+  );
+  const isMcaPg = useMemo(
+    () =>
+      isMcaPgContext({
+        user,
+        contextData: {
+          academic_level: student?.academic_level || user?.academic_level,
+          department_code: student?.department_code || user?.department_code,
+          department_name: student?.department_name || user?.department_name,
+        },
+      }),
+    [user, student]
+  );
+
   const isJuniorModal = currentSem <= 3;
   const isSem1or2 = currentSem === 1 || currentSem === 2;
   const isSem3 = currentSem === 3;
@@ -136,6 +168,10 @@ const StudentCourseRegistration = () => {
   const handleOpenModal = () => {
     setError('');
     setSuccessMsg('');
+    if (isMbaPg) {
+      setShowSelectModal(true);
+      return;
+    }
 
     const existingOpted = activeReg.opted_courses || [];
     const registeredIds = (basketOptions.already_registered_ids || []).map(String);
@@ -538,7 +574,7 @@ const StudentCourseRegistration = () => {
     if (!selectedSem || selectedSem === currentSem) {
       // Exclude any mistaken own-department Minor/MDC from display
       const filteredCurrentCourses = (activeReg.opted_courses || []).filter(c => {
-        if (currentSem <= 3) {
+        if (!isMbaPg && currentSem <= 3) {
           const cat = (c.category || c.course_type || '').toUpperCase();
           const isElective = cat.includes('MINOR') || cat.includes('MDC') || cat.includes('MULTI');
           const codeUp = (c.code || c.course_code || '').toUpperCase();
@@ -581,7 +617,7 @@ const StudentCourseRegistration = () => {
       totalCredits: credits,
       courses: pastCourses,
     };
-  }, [selectedSem, currentSem, activeReg, pastRegistrations, student.admission_number, student.department_id]);
+  }, [selectedSem, currentSem, activeReg, pastRegistrations, student.admission_number, student.department_id, isMbaPg]);
 
   const renderStatusBadge = (status) => {
     const normalized = (status || '').toLowerCase();
@@ -630,6 +666,24 @@ const StudentCourseRegistration = () => {
     );
   }
 
+  if (isMcaPg) {
+    return (
+      <Suspense
+        fallback={
+          <div className="p-10 text-center text-xs font-semibold text-slate-500">
+            Loading PG MCA Direct Course Registration...
+          </div>
+        }
+      >
+        <McaCourseRegistration
+          mode="STUDENT"
+          batch={student?.batch_name || ''}
+          initialSemester={selectedSem || currentSem || 1}
+        />
+      </Suspense>
+    );
+  }
+
   const isLocked = Boolean(activeReg.is_locked || (activeReg.status || '').toLowerCase() === 'verified');
 
   return (
@@ -651,7 +705,13 @@ const StudentCourseRegistration = () => {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0b5c4d] rounded-xl hover:bg-[#094a3e] transition shadow-xs cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              {activeReg.opted_courses?.length ? 'Modify course selection' : `Register Semester ${currentSem} courses`}
+              {activeReg.opted_courses?.length
+                ? isMbaPg
+                  ? 'Modify'
+                  : 'Modify course selection'
+                : isMbaPg
+                ? 'Register courses'
+                : `Register Semester ${currentSem} courses`}
             </button>
           )}
           <button
@@ -822,7 +882,7 @@ const StudentCourseRegistration = () => {
                 onClick={handleOpenModal}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-[#0b5c4d] rounded-lg hover:bg-[#094a3e] transition cursor-pointer"
               >
-                Select Semester {currentSem} courses
+                {isMbaPg ? 'Register courses' : `Select Semester ${currentSem} courses`}
               </button>
             )}
           </div>
@@ -963,9 +1023,37 @@ const StudentCourseRegistration = () => {
       )}
 
       {/* =========================================================================
+          PG MBA COURSE SELECTION MODAL
+      ========================================================================= */}
+      {showSelectModal && isMbaPg && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="w-full max-w-4xl my-auto">
+            <Suspense
+              fallback={
+                <div className="bg-white rounded-3xl p-12 text-center text-xs font-semibold text-slate-500 shadow-2xl">
+                  Loading MBA Course Selection...
+                </div>
+              }
+            >
+              <MbaStudentSelection
+                batch={student?.batch_name || ''}
+                semester={Number(selectedSem || currentSem || 3)}
+                onClose={() => setShowSelectModal(false)}
+                onSelectionSaved={async () => {
+                  const targetSem = Number(selectedSem || currentSem || 3);
+                  await fetchCourseRegistration(targetSem);
+                  setSuccessMsg(`Semester ${targetSem} MBA course package registered successfully.`);
+                }}
+              />
+            </Suspense>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
           COURSE SELECTION MODAL (EXACT REPLICATION OF CLASS TEACHER ALLOCATION)
       ========================================================================= */}
-      {showSelectModal && (
+      {showSelectModal && !isMbaPg && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl max-w-2xl w-full p-4 sm:p-6 shadow-2xl space-y-4 my-auto max-h-[92vh] overflow-y-auto">
 

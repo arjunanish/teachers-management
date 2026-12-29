@@ -27,9 +27,9 @@ const principalService = {
     return res.data;
   },
 
-  // HOD Directory (returns { departments, pending_hod_applications } cleanly)
-  getHODs: async () => {
-    const res = await apiClient.get('/principal/hods/');
+  // HOD Directory (returns { departments, pending_hod_applications, hod_directory, assignable_candidates })
+  getHODs: async (params = {}) => {
+    const res = await apiClient.get('/principal/hods/', { params });
     if (res.data && !Array.isArray(res.data) && Array.isArray(res.data.departments)) {
       return res.data;
     }
@@ -37,8 +37,8 @@ const principalService = {
   },
 
   // Pending HOD registrations
-  getPendingHODs: async () => {
-    const res = await apiClient.get('/principal/pending-hods/');
+  getPendingHODs: async (params = {}) => {
+    const res = await apiClient.get('/principal/pending-hods/', { params });
     return Array.isArray(res.data) ? res.data : res.data?.results || [];
   },
 
@@ -58,8 +58,8 @@ const principalService = {
     return res.data;
   },
 
-  getLanguageDepartments: async () => {
-    const res = await apiClient.get('/principal/departments/languages/');
+  getLanguageDepartments: async (params = {}) => {
+    const res = await apiClient.get('/principal/departments/languages/', { params });
     return res.data;
   },
 
@@ -87,19 +87,19 @@ const principalService = {
   },
 
   // Department Master APIs
-  getDepartments: async () => {
-    const res = await apiClient.get('/academics/departments/');
+  getDepartments: async (params = {}) => {
+    const res = await apiClient.get('/academics/departments/', { params });
     return Array.isArray(res.data) ? res.data : res.data.results || [];
   },
 
-  getActiveDepartments: async () => {
-    const res = await apiClient.get('/academics/departments/');
+  getActiveDepartments: async (params = {}) => {
+    const res = await apiClient.get('/academics/departments/', { params });
     const list = Array.isArray(res.data) ? res.data : res.data.results || [];
     return list.filter((d) => d.is_active !== false);
   },
 
-  getPrincipalDepartments: async () => {
-    const res = await apiClient.get('/principal/departments/');
+  getPrincipalDepartments: async (params = {}) => {
+    const res = await apiClient.get('/principal/departments/', { params });
     return Array.isArray(res.data) ? res.data : res.data.results || [];
   },
 
@@ -224,8 +224,10 @@ const principalService = {
     return res.data;
   },
 
-  getMessagingThread: async (facultyId) => {
-    const res = await apiClient.get(`/notifications/principal-messages/thread/${facultyId}/`);
+  getMessagingThread: async (facultyId, params = {}) => {
+    const res = await apiClient.get(`/notifications/principal-messages/thread/${facultyId}/`, {
+      params,
+    });
     return res.data;
   },
 
@@ -233,6 +235,7 @@ const principalService = {
     if (payload.attachment) {
       const fd = new FormData();
       if (payload.faculty_id) fd.append('faculty_id', payload.faculty_id);
+      if (payload.academic_level) fd.append('academic_level', String(payload.academic_level));
       if (payload.department_id) fd.append('department_id', String(payload.department_id));
       if (payload.message) fd.append('message', payload.message);
       fd.append('attachment', payload.attachment);

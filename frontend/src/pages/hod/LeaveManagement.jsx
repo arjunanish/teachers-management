@@ -11,15 +11,36 @@ import {
   Repeat,
   Save,
   AlertCircle,
-  Users,
   Clock,
   Sliders,
   Pencil,
   X,
+  Eye,
 } from 'lucide-react';
 import { subjectTeacherService } from '../../api/subjectTeacher';
 import { principalService } from '../../api/principalService';
 import { useHodStream, useResolvedReadOnly } from '../../context/HodStreamContext';
+
+const PG_DEPT_CODES = new Set(['MCA', 'MBA', 'MSW', 'MCOM', 'MA']);
+
+function normalizeLevel(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+}
+
+function inferDeptLevel(dept) {
+  const explicit = normalizeLevel(
+    dept?.academic_level || dept?.level || dept?.track || dept?.programme_level
+  );
+  if (explicit) return explicit;
+  const code = String(dept?.code || dept?.department_code || '').trim().toUpperCase();
+  if (PG_DEPT_CODES.has(code) || [...PG_DEPT_CODES].some((p) => code.startsWith(p))) {
+    return 'PG';
+  }
+  return 'UG';
+}
 
 export default function LeaveManagement({
   isPrincipalView = false,
@@ -36,6 +57,10 @@ export default function LeaveManagement({
   const isReadOnlyMode =
     useResolvedReadOnly({ readOnly, isPrincipalReadOnly, isPrincipalView, canEdit }) ||
     Boolean(isPrincipalLeaveConsole);
+
+  // UG/PG switcher is strictly limited to Principal views/consoles — never shown in HOD
+  const showLevelSwitcher = Boolean(isPrincipalLeaveConsole || isEmbeddedView);
+
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const highlightedLeaveId = Number(searchParams.get('leaveId')) || null;
@@ -45,6 +70,9 @@ export default function LeaveManagement({
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }, []);
 
+  const [academicLevel, setAcademicLevel] = useState(
+    normalizeLevel(filterContext?.academic_level) || 'UG'
+  );
   const [requests, setRequests] = useState([]);
   const [summaryData, setSummaryData] = useState(null);
   const [statusFilter, setStatusFilter] = useState('');
@@ -65,10 +93,17 @@ export default function LeaveManagement({
   const [loadingCrossSub, setLoadingCrossSub] = useState({});
   const [feedback, setFeedback] = useState({ type: '', message: '' });
 
-  // Leave quota modal state
+  // Leave quota modal state (HOD only)
   const [quotaModalOpen, setQuotaModalOpen] = useState(false);
   const [quotaRows, setQuotaRows] = useState([]);
   const [savingQuotas, setSavingQuotas] = useState(false);
+
+  useEffect(() => {
+    const ctxLvl = normalizeLevel(filterContext?.academic_level);
+    if (showLevelSwitcher && ctxLvl) {
+      setAcademicLevel(ctxLvl);
+    }
+  }, [filterContext?.academic_level, showLevelSwitcher]);
 
   useEffect(() => {
     if (!isPrincipalLeaveConsole) return;
@@ -80,27 +115,59 @@ export default function LeaveManagement({
       .catch(() => {});
   }, [isPrincipalLeaveConsole]);
 
+  const scopedPrincipalDepts = useMemo(() => {
+    if (!isPrincipalLeaveConsole) return [];
+    return principalDepts.filter((d) => inferDeptLevel(d) === academicLevel);
+  }, [isPrincipalLeaveConsole, principalDepts, academicLevel]);
+
+  const deptLevelMap = useMemo(() => {
+    const map = new Map();
+    principalDepts.forEach((d) => {
+      if (d?.id !== undefined && d?.id !== null) {
+        map.set(String(d.id), inferDeptLevel(d));
+      }
+    });
+    return map;
+  }, [principalDepts]);
+
   const loadLeaveData = useCallback(async () => {
     setLoading(true);
     setFeedback({ type: '', message: '' });
     try {
-      const ctxParams = filterContext && typeof filterContext === 'object' ? { ...filterContext } : {};
+      const ctxParams =
+        filterContext && typeof filterContext === 'object' ? { ...filterContext } : {};
       if (isPrincipalLeaveConsole && selectedDeptId) {
         ctxParams.department_id = selectedDeptId;
       }
+      if (showLevelSwitcher) {
+        ctxParams.academic_level = academicLevel;
+      }
+
       const reqParams = { ...ctxParams };
       if (statusFilter) reqParams.status = statusFilter;
       if (selectedMonth && selectedMonth !== 'ALL') reqParams.month = selectedMonth;
       if (selectedFacultyId) reqParams.faculty_id = selectedFacultyId;
 
-      const summaryMonth = selectedMonth && selectedMonth !== 'ALL' ? selectedMonth : currentMonthStr;
+      const summaryMonth =
+        selectedMonth && selectedMonth !== 'ALL' ? selectedMonth : currentMonthStr;
 
       const [list, summaryRes] = await Promise.all([
         subjectTeacherService.getHodLeaveRequests(reqParams),
-        subjectTeacherService.getHodLeaveSummary({ month: summaryMonth, ...ctxParams }).catch(() => null),
+        subjectTeacherService
+          .getHodLeaveSummary({ month: summaryMonth, ...ctxParams })
+          .catch(() => null),
       ]);
 
-      const safeList = Array.isArray(list) ? list : [];
+      const rawList = Array.isArray(list) ? list : [];
+      const safeList = showLevelSwitcher
+        ? rawList.filter((lr) => {
+            const lrLvl =
+              normalizeLevel(lr?.academic_level || lr?.level || lr?.programme_level) ||
+              (lr?.department_id ? deptLevelMap.get(String(lr.department_id)) : null);
+            return !lrLvl || lrLvl === academicLevel;
+          })
+        : rawList;
+
       setRequests(safeList);
       setSummaryData(summaryRes);
 
@@ -129,11 +196,11 @@ export default function LeaveManagement({
     selectedFacultyId,
     selectedDeptId,
     isPrincipalLeaveConsole,
+    showLevelSwitcher,
+    academicLevel,
+    deptLevelMap,
     currentMonthStr,
-    filterContext?.department_id,
-    filterContext?.academic_year_id,
-    filterContext?.year_number,
-    filterContext?.semester,
+    filterContext,
   ]);
 
   useEffect(() => {
@@ -141,7 +208,10 @@ export default function LeaveManagement({
   }, [loadLeaveData]);
 
   const facultySummaries = useMemo(() => {
-    if (Array.isArray(summaryData?.faculty_summaries) && summaryData.faculty_summaries.length > 0) {
+    if (
+      Array.isArray(summaryData?.faculty_summaries) &&
+      summaryData.faculty_summaries.length > 0
+    ) {
       return summaryData.faculty_summaries;
     }
     const map = new Map();
@@ -163,7 +233,8 @@ export default function LeaveManagement({
       }
       const entry = map.get(reqId);
       entry.total_requests += 1;
-      const isRejected = lr.hod_status === 'REJECTED' || lr.principal_status === 'REJECTED';
+      const isRejected =
+        lr.hod_status === 'REJECTED' || lr.principal_status === 'REJECTED';
       if (!isRejected) {
         entry.leave_taken += Number(lr.days || 0);
       }
@@ -173,11 +244,24 @@ export default function LeaveManagement({
 
   const selectedFacultySummary = useMemo(
     () =>
-      facultySummaries.find((f) => String(f.requester_id) === String(selectedFacultyId)) || null,
+      facultySummaries.find(
+        (f) => String(f.requester_id) === String(selectedFacultyId)
+      ) || null,
     [facultySummaries, selectedFacultyId]
   );
 
   const deptTotals = summaryData?.department_totals || {};
+
+  const principalSubstitutionsCovered = useMemo(() => {
+    let total = 0;
+    requests.forEach((lr) => {
+      if (lr.hod_status === 'REJECTED') return;
+      (lr.substitutes || []).forEach((sub) => {
+        if (sub.substitute_teacher_id || sub.teacher_name) total += 1;
+      });
+    });
+    return total;
+  }, [requests]);
 
   const handleOpenQuotaModal = async () => {
     try {
@@ -194,7 +278,8 @@ export default function LeaveManagement({
     } catch (err) {
       setFeedback({
         type: 'error',
-        message: err?.response?.data?.detail || 'Failed to load leave quota settings.',
+        message:
+          err?.response?.data?.detail || 'Failed to load leave quota settings.',
       });
     }
   };
@@ -205,7 +290,10 @@ export default function LeaveManagement({
       setSavingQuotas(true);
       await subjectTeacherService.saveLeaveQuotas(quotaRows);
       setQuotaModalOpen(false);
-      setFeedback({ type: 'success', message: 'Department leave quota policies updated.' });
+      setFeedback({
+        type: 'success',
+        message: 'Department leave quota policies updated.',
+      });
       await loadLeaveData();
     } catch (err) {
       setFeedback({
@@ -277,7 +365,10 @@ export default function LeaveManagement({
       id: sub.id,
       date: sub.date,
       period: sub.period,
-      substitute_teacher_id: Object.prototype.hasOwnProperty.call(leaveDraft, sub.id)
+      substitute_teacher_id: Object.prototype.hasOwnProperty.call(
+        leaveDraft,
+        sub.id
+      )
         ? leaveDraft[sub.id]
         : sub.substitute_teacher_id,
     }));
@@ -289,7 +380,9 @@ export default function LeaveManagement({
     setFeedback({ type: '', message: '' });
     try {
       const updated = await persistSubstitutions(lr);
-      setRequests((prev) => prev.map((item) => (item.id === lr.id ? updated : item)));
+      setRequests((prev) =>
+        prev.map((item) => (item.id === lr.id ? updated : item))
+      );
       setSavedLeaveSubs((prev) => {
         const next = new Set(prev);
         next.add(lr.id);
@@ -355,10 +448,7 @@ export default function LeaveManagement({
       await subjectTeacherService.principalReviewLeave(lr.id, decision);
       setFeedback({
         type: 'success',
-        message:
-          decision === 'APPROVED'
-            ? `Final leave approval recorded for ${lr.requester_name}.`
-            : `Leave request for ${lr.requester_name} rejected by Principal.`,
+        message: `Final leave approval recorded for ${lr.requester_name}.`,
       });
       await loadLeaveData();
     } catch (err) {
@@ -388,20 +478,57 @@ export default function LeaveManagement({
               <ArrowLeft className="w-3.5 h-3.5" /> Back to Faculty Hub
             </button>
           )}
-          <h2 className="text-xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-            <UserCheck className="w-5 h-5 text-teal-700" />
-            {isPrincipalLeaveConsole
-              ? 'Institution Leave Management'
-              : 'Department Leave & Substitution Management'}
-          </h2>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-xl font-black text-slate-900 tracking-tight flex items-center gap-2">
+              <UserCheck className="w-5 h-5 text-teal-700" />
+              {isPrincipalLeaveConsole
+                ? 'Leave Management & Substitutions'
+                : 'Department Leave & Substitution Management'}
+            </h2>
+            {showLevelSwitcher && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 text-[#085447] border border-teal-200 text-[10px] font-extrabold uppercase tracking-wider">
+                <Eye className="w-3 h-3" />
+                Principal View-Only
+              </span>
+            )}
+          </div>
           <p className="text-xs text-slate-500 mt-0.5">
             {isPrincipalLeaveConsole
-              ? 'Monitor faculty leave requests across departments and perform final Principal approval for HOD-approved requests.'
+              ? academicLevel === 'PG'
+                ? 'Postgraduate (PG) Faculty Leaves, Duty Permissions & Period Substitutions (6 Periods/Day)'
+                : 'Undergraduate (UG · FYUGP) Faculty Leaves, Duty Permissions & Period Substitutions (5 Periods/Day)'
               : 'Review leave quotas, monthly leave analytics, assign/override free substitute faculty, and approve requests.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* UG / PG Switcher — Principal only */}
+          {showLevelSwitcher && (
+            <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+              {[
+                { id: 'UG', label: 'UG (FYUGP)' },
+                { id: 'PG', label: 'PG (Postgraduate)' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setAcademicLevel(tab.id);
+                    setSelectedDeptId('');
+                    setSelectedFacultyId('');
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    academicLevel === tab.id
+                      ? 'bg-[#085447] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() =>
@@ -457,62 +584,114 @@ export default function LeaveManagement({
         </div>
       )}
 
-      {/* Department Leave Stats Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <div className="bg-white rounded-2xl border border-slate-200 p-4">
-          <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Total Leave Quota</p>
-          <p className="text-2xl font-black text-slate-900 mt-1">
-            {selectedFacultySummary
-              ? selectedFacultySummary.total_quota ?? 'Not Set'
-              : deptTotals.total_quota ?? 'Not Set'}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            {selectedFacultySummary ? selectedFacultySummary.full_name : 'Department total quota'}
-          </p>
-        </div>
+      {/* Summary Stats Strip */}
+      {isPrincipalLeaveConsole ? (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4">
+            <p className="text-xs font-bold text-slate-600">
+              {academicLevel} Faculty on Leave Today
+            </p>
+            <p className="text-2xl font-black text-slate-900 mt-1">
+              {deptTotals.active_leaves_today ?? requests.length}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Active {academicLevel} Leave Tracking
+            </p>
+          </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200 p-4">
-          <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Leave Taken</p>
-          <p className="text-2xl font-black text-slate-900 mt-1">
-            {selectedFacultySummary
-              ? selectedFacultySummary.leave_taken ?? 0
-              : deptTotals.total_leave_taken ?? 0}{' '}
-            <span className="text-xs font-bold text-slate-500">days</span>
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">Approved &amp; active pending</p>
-        </div>
+          <div className="bg-white rounded-2xl border border-slate-200 p-4">
+            <p className="text-xs font-bold text-slate-600">Substitutions Assigned</p>
+            <p className="text-2xl font-black text-[#085447] mt-1">
+              {deptTotals.substitutions_covered ?? principalSubstitutionsCovered} Periods Covered
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Synced to {academicLevel} timetable
+            </p>
+          </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200 p-4">
-          <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Remaining Leave</p>
-          <p className="text-2xl font-black text-[#085447] mt-1">
-            {selectedFacultySummary
-              ? selectedFacultySummary.remaining_leave ?? '—'
-              : deptTotals.remaining_leave ?? '—'}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">Annual balance remaining</p>
+          <div className="bg-white rounded-2xl border border-slate-200 p-4">
+            <p className="text-xs font-bold text-slate-600">Pending Leave Requests</p>
+            <p className="text-2xl font-black text-amber-700 mt-1">
+              {deptTotals.pending_count ??
+                requests.filter((r) => r.principal_status === 'PENDING').length}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">Requires Principal action</p>
+          </div>
         </div>
+      ) : (
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4">
+            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+              Total Leave Quota
+            </p>
+            <p className="text-2xl font-black text-slate-900 mt-1">
+              {selectedFacultySummary
+                ? selectedFacultySummary.total_quota ?? 'Not Set'
+                : deptTotals.total_quota ?? 'Not Set'}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {selectedFacultySummary
+                ? selectedFacultySummary.full_name
+                : 'Department total quota'}
+            </p>
+          </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200 p-4">
-          <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Monthly Leaves</p>
-          <p className="text-2xl font-black text-slate-900 mt-1">
-            {selectedFacultySummary
-              ? selectedFacultySummary.monthly_leave_days ?? 0
-              : deptTotals.monthly_leave_days ?? 0}{' '}
-            <span className="text-xs font-bold text-slate-500">days</span>
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Month: {summaryData?.month || currentMonthStr}
-          </p>
-        </div>
+          <div className="bg-white rounded-2xl border border-slate-200 p-4">
+            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+              Leave Taken
+            </p>
+            <p className="text-2xl font-black text-slate-900 mt-1">
+              {selectedFacultySummary
+                ? selectedFacultySummary.leave_taken ?? 0
+                : deptTotals.total_leave_taken ?? 0}{' '}
+              <span className="text-xs font-bold text-slate-500">days</span>
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Approved &amp; active pending
+            </p>
+          </div>
 
-        <div className="bg-white rounded-2xl border border-slate-200 p-4">
-          <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Pending Approvals</p>
-          <p className="text-2xl font-black text-amber-700 mt-1">
-            {deptTotals.pending_count ?? requests.filter((r) => r.hod_status === 'PENDING').length}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">Awaiting HOD decision</p>
+          <div className="bg-white rounded-2xl border border-slate-200 p-4">
+            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+              Remaining Leave
+            </p>
+            <p className="text-2xl font-black text-[#085447] mt-1">
+              {selectedFacultySummary
+                ? selectedFacultySummary.remaining_leave ?? '—'
+                : deptTotals.remaining_leave ?? '—'}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Annual balance remaining
+            </p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-4">
+            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+              Monthly Leaves
+            </p>
+            <p className="text-2xl font-black text-slate-900 mt-1">
+              {selectedFacultySummary
+                ? selectedFacultySummary.monthly_leave_days ?? 0
+                : deptTotals.monthly_leave_days ?? 0}{' '}
+              <span className="text-xs font-bold text-slate-500">days</span>
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Month: {summaryData?.month || currentMonthStr}
+            </p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-4">
+            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+              Pending Approvals
+            </p>
+            <p className="text-2xl font-black text-amber-700 mt-1">
+              {deptTotals.pending_count ??
+                requests.filter((r) => r.hod_status === 'PENDING').length}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-0.5">Awaiting HOD decision</p>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Compact Filter Toolbar */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs flex flex-wrap items-center justify-between gap-3">
@@ -549,8 +728,8 @@ export default function LeaveManagement({
               aria-label="Filter Leave Requests by Department"
               className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:border-teal-600"
             >
-              <option value="">All Departments</option>
-              {principalDepts.map((d) => (
+              <option value="">All {academicLevel} Departments</option>
+              {scopedPrincipalDepts.map((d) => (
                 <option key={d.id} value={String(d.id)}>
                   {d.name} ({d.code})
                 </option>
@@ -598,11 +777,13 @@ export default function LeaveManagement({
       {loading ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-xs text-slate-500 flex flex-col items-center gap-2">
           <Loader2 className="w-6 h-6 animate-spin text-teal-700" />
-          <span>Loading department leave requests...</span>
+          <span>Loading leave requests...</span>
         </div>
       ) : requests.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
-          <p className="text-sm font-bold text-slate-800">No leave requests matched the current filters</p>
+          <p className="text-sm font-bold text-slate-800">
+            No {showLevelSwitcher ? `${academicLevel} ` : ''}leave requests matched the current filters
+          </p>
           <p className="text-xs text-slate-500">
             Submitted faculty leave requests and substitution arrangements will appear here.
           </p>
@@ -632,9 +813,15 @@ export default function LeaveManagement({
                       <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
                         {lr.leave_type_label || lr.leave_type}
                       </span>
+                      {showLevelSwitcher && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-slate-100 text-slate-700">
+                          {academicLevel}
+                        </span>
+                      )}
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600">
                         <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                        {lr.from_date} to {lr.to_date} ({lr.days} {lr.days === 1 ? 'day' : 'days'})
+                        {lr.from_date} to {lr.to_date} ({lr.days}{' '}
+                        {lr.days === 1 ? 'day' : 'days'})
                       </span>
                     </div>
                     <p className="text-xs text-slate-600 mt-1.5">
@@ -660,253 +847,289 @@ export default function LeaveManagement({
                   </div>
                 </div>
 
-                {Array.isArray(lr.substitutes) && lr.substitutes.length > 0 && (() => {
-                  const hasSavedSubs =
-                    savedLeaveSubs.has(lr.id) ||
-                    lr.substitutes.some((s) => Boolean(s.substitute_teacher_id));
-                  const isEditingSubs = editingLeaveSubs.has(lr.id);
-                  const isSubsLocked = hasSavedSubs && !isEditingSubs;
+                {Array.isArray(lr.substitutes) &&
+                  lr.substitutes.length > 0 &&
+                  (() => {
+                    const hasSavedSubs =
+                      savedLeaveSubs.has(lr.id) ||
+                      lr.substitutes.some((s) => Boolean(s.substitute_teacher_id));
+                    const isEditingSubs = editingLeaveSubs.has(lr.id);
+                    const isSubsLocked = hasSavedSubs && !isEditingSubs;
 
-                  return (
-                  <div className="pt-3 border-t border-slate-100 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                        <Repeat className="w-3.5 h-3.5 text-teal-700" />
-                        Assigned Timetable &amp; Substitute Teachers
-                      </span>
-                      {!isReadOnlyMode && lr.hod_status !== 'REJECTED' && (
-                        <div className="inline-flex items-center gap-1.5">
-                          {isSubsLocked ? (
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() =>
-                                setEditingLeaveSubs((prev) => {
-                                  const next = new Set(prev);
-                                  next.add(lr.id);
-                                  return next;
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-                            >
-                              <Pencil className="w-3 h-3" />
-                              <span>Edit</span>
-                            </button>
-                          ) : (
-                            hasSavedSubs && (
+                    return (
+                      <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                            <Repeat className="w-3.5 h-3.5 text-teal-700" />
+                            Assigned Timetable &amp; Substitute Teachers
+                          </span>
+                          {!isReadOnlyMode && lr.hod_status !== 'REJECTED' && (
+                            <div className="inline-flex items-center gap-1.5">
+                              {isSubsLocked ? (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    setEditingLeaveSubs((prev) => {
+                                      const next = new Set(prev);
+                                      next.add(lr.id);
+                                      return next;
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  <span>Edit</span>
+                                </button>
+                              ) : (
+                                hasSavedSubs && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      const resetMap = {};
+                                      lr.substitutes.forEach((s) => {
+                                        resetMap[s.id] = s.substitute_teacher_id ?? '';
+                                      });
+                                      setDraftSubs((prev) => ({
+                                        ...prev,
+                                        [lr.id]: resetMap,
+                                      }));
+                                      setEditingLeaveSubs((prev) => {
+                                        const next = new Set(prev);
+                                        next.delete(lr.id);
+                                        return next;
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" />
+                                    <span>Cancel</span>
+                                  </button>
+                                )
+                              )}
                               <button
                                 type="button"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  const resetMap = {};
-                                  lr.substitutes.forEach((s) => {
-                                    resetMap[s.id] = s.substitute_teacher_id ?? '';
-                                  });
-                                  setDraftSubs((prev) => ({ ...prev, [lr.id]: resetMap }));
-                                  setEditingLeaveSubs((prev) => {
-                                    const next = new Set(prev);
-                                    next.delete(lr.id);
-                                    return next;
-                                  });
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 cursor-pointer"
+                                disabled={isBusy || isSubsLocked}
+                                onClick={() => handleSaveSubstitutionsOnly(lr)}
+                                className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold border transition ${
+                                  isSubsLocked
+                                    ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                                    : 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100 cursor-pointer disabled:opacity-50'
+                                }`}
                               >
-                                <X className="w-3 h-3" />
-                                <span>Cancel</span>
+                                {savingSubsId === lr.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Save className="w-3 h-3" />
+                                )}
+                                <span>{isSubsLocked ? 'Saved' : 'Save Substitutes'}</span>
                               </button>
-                            )
+                            </div>
                           )}
-                          <button
-                            type="button"
-                            disabled={isBusy || isSubsLocked}
-                            onClick={() => handleSaveSubstitutionsOnly(lr)}
-                            className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold border transition ${
-                              isSubsLocked
-                                ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
-                                : 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100 cursor-pointer disabled:opacity-50'
-                            }`}
-                          >
-                            {savingSubsId === lr.id ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Save className="w-3 h-3" />
-                            )}
-                            <span>{isSubsLocked ? 'Saved' : 'Save Substitutes'}</span>
-                          </button>
                         </div>
-                      )}
-                    </div>
 
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs border-collapse">
-                        <thead>
-                          <tr className="bg-slate-50 text-slate-500 uppercase text-[10px]">
-                            <th className="py-2 px-3">Date / Day</th>
-                            <th className="py-2 px-3">Period</th>
-                            <th className="py-2 px-3">Assigned Timetable</th>
-                            <th className="py-2 px-3">Substitute Teacher (Free Only)</th>
-                            <th className="py-2 px-3">Sync Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {lr.substitutes.map((sub) => {
-                            const selectedVal =
-                              Object.prototype.hasOwnProperty.call(draftSubs[lr.id] || {}, sub.id)
-                                ? draftSubs[lr.id][sub.id] ?? ''
-                                : sub.substitute_teacher_id ?? '';
-
-                            const isCrossActive = Boolean(crossModeSubs[sub.id]);
-                            const optionsMap = new Map();
-                            if (sub.substitute_teacher_id && sub.teacher_name) {
-                              optionsMap.set(sub.substitute_teacher_id, {
-                                id: sub.substitute_teacher_id,
-                                full_name: sub.substitute_department_name && sub.is_cross_department
-                                  ? `${sub.teacher_name} (${sub.substitute_department_name})`
-                                  : sub.teacher_name,
-                                context_subjects_label: '',
-                              });
-                            }
-                            const poolList = isCrossActive
-                              ? crossFreeBySub[sub.id] || []
-                              : sub.free_teachers || [];
-                            poolList.forEach((ft) => {
-                              optionsMap.set(ft.id, ft);
-                            });
-                            const teacherOptions = Array.from(optionsMap.values());
-                            const chosenTeacher = teacherOptions.find(
-                              (t) => String(t.id) === String(selectedVal)
-                            );
-
-                            return (
-                              <tr key={sub.id} className="align-top">
-                                <td className="py-2.5 px-3 font-semibold text-slate-800 whitespace-nowrap">
-                                  {sub.date}{sub.day_name ? ` (${sub.day_name})` : ''}
-                                </td>
-                                <td className="py-2.5 px-3 font-mono font-bold text-slate-700 whitespace-nowrap">
-                                  P{sub.period}
-                                </td>
-                                <td className="py-2.5 px-3 text-slate-700">
-                                  <p className="font-semibold text-slate-800">
-                                    {sub.subject_name || 'Class'}
-                                    {sub.subject_code ? ` (${sub.subject_code})` : ''}
-                                  </p>
-                                  <p className="text-[10.5px] text-slate-400">
-                                    {[sub.year_semester_label, sub.class_name].filter(Boolean).join(' · ') || '—'}
-                                  </p>
-                                </td>
-                                <td className="py-2.5 px-3">
-                                  {lr.hod_status !== 'REJECTED' ? (
-                                    isReadOnlyMode ? (
-                                      <span className="font-semibold text-slate-900">
-                                        {sub.teacher_name || 'Unassigned'}
-                                        {sub.substitute_department_name && sub.is_cross_department
-                                          ? ` (${sub.substitute_department_name})`
-                                          : ''}
-                                      </span>
-                                    ) : (
-                                    <div className="space-y-1 max-w-[280px]">
-                                      {!isSubsLocked && (
-                                        <div className="flex items-center justify-between gap-1.5">
-                                          <span className="text-[10px] font-bold text-slate-400 uppercase">
-                                            {isCrossActive ? 'Other Department' : 'Own Department'}
-                                          </span>
-                                          <button
-                                            type="button"
-                                            disabled={isBusy}
-                                            onClick={() => handleToggleOtherDeptSub(lr, sub)}
-                                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md border cursor-pointer ${
-                                              isCrossActive
-                                                ? 'bg-teal-50 text-[#085447] border-teal-200'
-                                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:text-[#085447]'
-                                            }`}
-                                          >
-                                            {isCrossActive ? 'Own Dept' : 'Choose Another Department'}
-                                          </button>
-                                        </div>
-                                      )}
-
-                                      {!isSubsLocked && isCrossActive && (
-                                        <select
-                                          value={crossDeptBySub[sub.id] || ''}
-                                          disabled={isBusy}
-                                          onChange={(e) => handlePickOtherDeptForSub(lr, sub, e.target.value)}
-                                          className="w-full px-2.5 py-1.5 rounded-lg border border-teal-200 bg-teal-50/40 text-xs font-semibold text-slate-800 focus:outline-none focus:border-teal-600"
-                                        >
-                                          <option value="">— Select Department —</option>
-                                          {otherDeptsList.map((d) => (
-                                            <option key={d.id} value={String(d.id)}>
-                                              {d.name} ({d.code})
-                                            </option>
-                                          ))}
-                                        </select>
-                                      )}
-
-                                      <select
-                                        value={selectedVal}
-                                        disabled={
-                                          isSubsLocked ||
-                                          isBusy ||
-                                          (isCrossActive && (!crossDeptBySub[sub.id] || Boolean(loadingCrossSub[sub.id])))
-                                        }
-                                        onChange={(e) =>
-                                          handleSubChange(lr.id, sub.id, e.target.value)
-                                        }
-                                        className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-semibold focus:outline-none ${
-                                          isSubsLocked
-                                            ? 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
-                                            : 'border-slate-300 bg-white text-slate-800 focus:border-teal-600'
-                                        }`}
-                                      >
-                                        <option value="">
-                                          {loadingCrossSub[sub.id] ? 'Loading free faculty...' : '— Select Free Teacher —'}
-                                        </option>
-                                        {teacherOptions.map((t) => (
-                                          <option key={t.id} value={t.id}>
-                                            {t.full_name}
-                                            {t.context_subjects_label
-                                              ? ` — ${t.context_subjects_label}`
-                                              : ''}
-                                          </option>
-                                        ))}
-                                      </select>
-                                      {chosenTeacher?.context_subjects_label && (
-                                        <p className="text-[10px] font-medium text-teal-800">
-                                          {sub.semester_number ? `Sem ${sub.semester_number}` : 'Context'} subjects:{' '}
-                                          {chosenTeacher.context_subjects_label}
-                                        </p>
-                                      )}
-                                    </div>
-                                    )
-                                  ) : (
-                                    <span className="font-semibold text-slate-900">
-                                      {sub.teacher_name || 'Unassigned'}
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="py-2.5 px-3 whitespace-nowrap">
-                                  {sub.is_cross_department && sub.substitution_status === 'DRAFT' ? (
-                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                                      Draft · Pending {sub.target_department_name || 'Target'} HOD
-                                    </span>
-                                  ) : sub.is_cross_department && sub.substitution_status === 'REJECTED' ? (
-                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
-                                      Declined by Target HOD
-                                    </span>
-                                  ) : sub.timetable_synced ? (
-                                    <span className="text-emerald-700 font-bold">Synced</span>
-                                  ) : (
-                                    <span className="text-slate-400">Pending</span>
-                                  )}
-                                </td>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs border-collapse">
+                            <thead>
+                              <tr className="bg-slate-50 text-slate-500 uppercase text-[10px]">
+                                <th className="py-2 px-3">Date / Day</th>
+                                <th className="py-2 px-3">Period</th>
+                                <th className="py-2 px-3">Assigned Timetable</th>
+                                <th className="py-2 px-3">Substitute Teacher (Free Only)</th>
+                                <th className="py-2 px-3">Sync Status</th>
                               </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                  );
-                })()}
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {lr.substitutes.map((sub) => {
+                                const selectedVal = Object.prototype.hasOwnProperty.call(
+                                  draftSubs[lr.id] || {},
+                                  sub.id
+                                )
+                                  ? draftSubs[lr.id][sub.id] ?? ''
+                                  : sub.substitute_teacher_id ?? '';
+
+                                const isCrossActive = Boolean(crossModeSubs[sub.id]);
+                                const optionsMap = new Map();
+                                if (sub.substitute_teacher_id && sub.teacher_name) {
+                                  optionsMap.set(sub.substitute_teacher_id, {
+                                    id: sub.substitute_teacher_id,
+                                    full_name:
+                                      sub.substitute_department_name &&
+                                      sub.is_cross_department
+                                        ? `${sub.teacher_name} (${sub.substitute_department_name})`
+                                        : sub.teacher_name,
+                                    context_subjects_label: '',
+                                  });
+                                }
+                                const poolList = isCrossActive
+                                  ? crossFreeBySub[sub.id] || []
+                                  : sub.free_teachers || [];
+                                poolList.forEach((ft) => {
+                                  optionsMap.set(ft.id, ft);
+                                });
+                                const teacherOptions = Array.from(optionsMap.values());
+                                const chosenTeacher = teacherOptions.find(
+                                  (t) => String(t.id) === String(selectedVal)
+                                );
+
+                                return (
+                                  <tr key={sub.id} className="align-top">
+                                    <td className="py-2.5 px-3 font-semibold text-slate-800 whitespace-nowrap">
+                                      {sub.date}
+                                      {sub.day_name ? ` (${sub.day_name})` : ''}
+                                    </td>
+                                    <td className="py-2.5 px-3 font-mono font-bold text-slate-700 whitespace-nowrap">
+                                      P{sub.period}
+                                    </td>
+                                    <td className="py-2.5 px-3 text-slate-700">
+                                      <p className="font-semibold text-slate-800">
+                                        {sub.subject_name || 'Class'}
+                                        {sub.subject_code ? ` (${sub.subject_code})` : ''}
+                                      </p>
+                                      <p className="text-[10.5px] text-slate-400">
+                                        {[sub.year_semester_label, sub.class_name]
+                                          .filter(Boolean)
+                                          .join(' · ') || '—'}
+                                      </p>
+                                    </td>
+                                    <td className="py-2.5 px-3">
+                                      {lr.hod_status !== 'REJECTED' ? (
+                                        isReadOnlyMode ? (
+                                          <span className="font-semibold text-slate-900">
+                                            {sub.teacher_name || 'Unassigned'}
+                                            {sub.substitute_department_name &&
+                                            sub.is_cross_department
+                                              ? ` (${sub.substitute_department_name})`
+                                              : ''}
+                                          </span>
+                                        ) : (
+                                          <div className="space-y-1 max-w-[280px]">
+                                            {!isSubsLocked && (
+                                              <div className="flex items-center justify-between gap-1.5">
+                                                <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                                  {isCrossActive
+                                                    ? 'Other Department'
+                                                    : 'Own Department'}
+                                                </span>
+                                                <button
+                                                  type="button"
+                                                  disabled={isBusy}
+                                                  onClick={() =>
+                                                    handleToggleOtherDeptSub(lr, sub)
+                                                  }
+                                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-md border cursor-pointer ${
+                                                    isCrossActive
+                                                      ? 'bg-teal-50 text-[#085447] border-teal-200'
+                                                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:text-[#085447]'
+                                                  }`}
+                                                >
+                                                  {isCrossActive
+                                                    ? 'Own Dept'
+                                                    : 'Choose Another Department'}
+                                                </button>
+                                              </div>
+                                            )}
+
+                                            {!isSubsLocked && isCrossActive && (
+                                              <select
+                                                value={crossDeptBySub[sub.id] || ''}
+                                                disabled={isBusy}
+                                                onChange={(e) =>
+                                                  handlePickOtherDeptForSub(
+                                                    lr,
+                                                    sub,
+                                                    e.target.value
+                                                  )
+                                                }
+                                                className="w-full px-2.5 py-1.5 rounded-lg border border-teal-200 bg-teal-50/40 text-xs font-semibold text-slate-800 focus:outline-none focus:border-teal-600"
+                                              >
+                                                <option value="">— Select Department —</option>
+                                                {otherDeptsList.map((d) => (
+                                                  <option key={d.id} value={String(d.id)}>
+                                                    {d.name} ({d.code})
+                                                  </option>
+                                                ))}
+                                              </select>
+                                            )}
+
+                                            <select
+                                              value={selectedVal}
+                                              disabled={
+                                                isSubsLocked ||
+                                                isBusy ||
+                                                (isCrossActive &&
+                                                  (!crossDeptBySub[sub.id] ||
+                                                    Boolean(loadingCrossSub[sub.id])))
+                                              }
+                                              onChange={(e) =>
+                                                handleSubChange(lr.id, sub.id, e.target.value)
+                                              }
+                                              className={`w-full px-2.5 py-1.5 rounded-lg border text-xs font-semibold focus:outline-none ${
+                                                isSubsLocked
+                                                  ? 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
+                                                  : 'border-slate-300 bg-white text-slate-800 focus:border-teal-600'
+                                              }`}
+                                            >
+                                              <option value="">
+                                                {loadingCrossSub[sub.id]
+                                                  ? 'Loading free faculty...'
+                                                  : '— Select Free Teacher —'}
+                                              </option>
+                                              {teacherOptions.map((t) => (
+                                                <option key={t.id} value={t.id}>
+                                                  {t.full_name}
+                                                  {t.context_subjects_label
+                                                    ? ` — ${t.context_subjects_label}`
+                                                    : ''}
+                                                </option>
+                                              ))}
+                                            </select>
+                                            {chosenTeacher?.context_subjects_label && (
+                                              <p className="text-[10px] font-medium text-teal-800">
+                                                {sub.semester_number
+                                                  ? `Sem ${sub.semester_number}`
+                                                  : 'Context'}{' '}
+                                                subjects: {chosenTeacher.context_subjects_label}
+                                              </p>
+                                            )}
+                                          </div>
+                                        )
+                                      ) : (
+                                        <span className="font-semibold text-slate-900">
+                                          {sub.teacher_name || 'Unassigned'}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                      {sub.is_cross_department &&
+                                      sub.substitution_status === 'DRAFT' ? (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                          Draft · Pending{' '}
+                                          {sub.target_department_name || 'Target'} HOD
+                                        </span>
+                                      ) : sub.is_cross_department &&
+                                        sub.substitution_status === 'REJECTED' ? (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                                          Declined by Target HOD
+                                        </span>
+                                      ) : sub.timetable_synced ? (
+                                        <span className="text-emerald-700 font-bold">
+                                          Synced
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-400">Pending</span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                 {isPrincipalLeaveConsole &&
                   lr.hod_status === 'APPROVED' &&

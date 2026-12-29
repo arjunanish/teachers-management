@@ -62,6 +62,13 @@ class CustomUser(AbstractUser):
     )
     email = models.EmailField(unique=True)
     phone_number = models.CharField(max_length=15, blank=True, null=True)
+    academic_level = models.CharField(
+        max_length=4,
+        choices=[('UG', 'UG (FYUGP)'), ('PG', 'PG (Postgraduate)')],
+        default='UG',
+        db_index=True,
+        help_text="Institutional track chosen or assigned for this account (UG vs PG)",
+    )
 
     # Multi-tier approval tracking
     requested_department = models.ForeignKey(
@@ -86,6 +93,14 @@ class CustomUser(AbstractUser):
     updated_at = models.DateTimeField(auto_now=True)
 
     objects = CustomUserManager()
+
+    class Meta(AbstractUser.Meta):
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(academic_level__in=['UG', 'PG']),
+                name='check_user_academic_level',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.username} ({self.get_role_display()}) - [{self.get_account_status_display()}]"

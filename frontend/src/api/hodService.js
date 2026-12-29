@@ -190,8 +190,8 @@ export const hodService = {
     return res.data?.results || res.data || [];
   },
 
-  getClasses: async () => {
-    const res = await apiClient.get('/academics/classes/');
+  getClasses: async (params = {}) => {
+    const res = await apiClient.get('/academics/classes/', { params });
     return res.data?.results || res.data || [];
   },
 
@@ -619,9 +619,9 @@ export const hodService = {
     return res.data;
   },
   // Admin-Enabled Batches & Semesters for HOD Governance
-  getHodEnabledGovernance: async () => {
+  getHodEnabledGovernance: async (params = {}) => {
     try {
-      const res = await apiClient.get('/academics/course-baskets/hod-enabled-governance/');
+      const res = await apiClient.get('/academics/course-baskets/hod-enabled-governance/', { params });
       return Array.isArray(res.data?.batches) ? res.data.batches : [];
     } catch {
       return [];

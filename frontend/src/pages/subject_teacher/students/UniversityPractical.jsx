@@ -23,6 +23,10 @@ import {
 import { subjectTeacherService } from '../../../api/subjectTeacher';
 import MarksResultSheet from '../../../components/marks/MarksResultSheet';
 import ConfirmClearMarksModal from '../../../components/marks/ConfirmClearMarksModal';
+import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
+import MbaTeacherMarksEntry from '../../pg/mba/subject-teacher/MbaTeacherMarksEntry';
+import { isMcaPgContext } from '../../pg/shared/isMcaPgScope';
+import McaTeacherMarksEntry from '../../pg/mca/subject-teacher/McaTeacherMarksEntry';
 import DepartmentFilterTabs, {
   extractRosterDepartments,
   filterAndSortRosterByDepartment,
@@ -762,6 +766,54 @@ export default function UniversityPractical() {
           Retry
         </button>
       </div>
+    );
+  }
+
+  if (
+    activeSubject &&
+    (activeSubject.is_mba_pg || isMbaPgContext({ contextData: activeSubject }))
+  ) {
+    return (
+      <MbaTeacherMarksEntry
+        mode="ESA"
+        years={years}
+        semesters={semesters}
+        subjects={subjects}
+        selectedYear={selectedYear}
+        selectedSemester={selectedSemester}
+        selectedAssignmentId={selectedAssignmentId}
+        activeSubject={activeSubject}
+        onYearChange={handleYearChange}
+        onSemesterChange={handleSemesterChange}
+        onSubjectChange={(id) => {
+          setSelectedAssignmentId(id);
+          setStatusMessage({ type: '', text: '' });
+        }}
+      />
+    );
+  }
+
+  if (
+    activeSubject &&
+    (activeSubject.is_mca_pg || isMcaPgContext({ contextData: activeSubject }))
+  ) {
+    return (
+      <McaTeacherMarksEntry
+        mode="ESA"
+        years={years}
+        semesters={semesters}
+        subjects={subjects}
+        selectedYear={selectedYear}
+        selectedSemester={selectedSemester}
+        selectedAssignmentId={selectedAssignmentId}
+        activeSubject={activeSubject}
+        onYearChange={handleYearChange}
+        onSemesterChange={handleSemesterChange}
+        onSubjectChange={(id) => {
+          setSelectedAssignmentId(id);
+          setStatusMessage({ type: '', text: '' });
+        }}
+      />
     );
   }
 

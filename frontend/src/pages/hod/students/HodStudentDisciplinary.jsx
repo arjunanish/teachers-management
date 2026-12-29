@@ -79,10 +79,13 @@ export default function HodStudentDisciplinary({
     const fetchAdminCohorts = async () => {
       try {
         setLoading(true);
+        const levelParams = filterContext?.academic_level
+          ? { academic_level: filterContext.academic_level }
+          : {};
         const [govRes, basketRes, classRes] = await Promise.all([
-          hodService.getHodEnabledGovernance().catch(() => []),
-          hodService.getCourseBaskets({ is_active: true }).catch(() => []),
-          hodService.getClasses().catch(() => []),
+          hodService.getHodEnabledGovernance(levelParams).catch(() => []),
+          hodService.getCourseBaskets({ is_active: true, ...levelParams }).catch(() => []),
+          hodService.getClasses(levelParams).catch(() => []),
         ]);
 
         if (!isMounted) return;
@@ -250,11 +253,15 @@ export default function HodStudentDisciplinary({
       if (typeof hodService.getDisciplinaryRecords === 'function') {
         data = await hodService.getDisciplinaryRecords({
           academic_class: selectedClassId,
+          ...(filterContext?.academic_level ? { academic_level: filterContext.academic_level } : {}),
         });
       } else {
         const res = await apiClient
           .get('/students/disciplinary/', {
-            params: { academic_class: selectedClassId },
+            params: {
+              academic_class: selectedClassId,
+              ...(filterContext?.academic_level ? { academic_level: filterContext.academic_level } : {}),
+            },
           })
           .catch(() => ({ data: null }));
         data = res.data;
@@ -292,7 +299,7 @@ export default function HodStudentDisciplinary({
       setLoading(false);
       setRecordsLoading(false);
     }
-  }, [selectedClassId, activeCohort]);
+  }, [selectedClassId, activeCohort, filterContext?.academic_level]);
 
   useEffect(() => {
     fetchRecords();

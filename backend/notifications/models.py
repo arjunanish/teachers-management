@@ -37,11 +37,25 @@ class Notification(models.Model):
         blank=True,
         related_name='notifications',
     )
+    academic_level = models.CharField(
+        max_length=5,
+        choices=[('UG', 'Undergraduate'), ('PG', 'Postgraduate')],
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Optional UG/PG track scope (null applies across tracks)"
+    )
     scheduled_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(academic_level__isnull=True) | models.Q(academic_level__in=['UG', 'PG']),
+                name='check_notif_academic_level',
+            ),
+        ]
         indexes = [
             models.Index(
                 fields=['recipient', 'status', 'is_read', '-is_pinned', '-created_at'],
@@ -51,6 +65,10 @@ class Notification(models.Model):
                 fields=['due_date'],
                 condition=models.Q(notification_type='SYSTEM', is_read=False),
                 name='ntf_sys_unrd_due_idx',
+            ),
+            models.Index(
+                fields=['academic_level', 'status', '-created_at'],
+                name='ntf_lvl_st_crt_idx',
             ),
         ]
 
@@ -80,6 +98,12 @@ class PrincipalFacultyConversation(models.Model):
         on_delete=models.CASCADE,
         related_name='faculty_principal_conversations',
     )
+    academic_level = models.CharField(
+        max_length=4,
+        choices=[('UG', 'UG (FYUGP)'), ('PG', 'PG (Postgraduate)')],
+        default='UG',
+        db_index=True,
+    )
     last_message_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -88,9 +112,19 @@ class PrincipalFacultyConversation(models.Model):
         ordering = ['-last_message_at', '-updated_at']
         constraints = [
             models.UniqueConstraint(
-                fields=['principal', 'faculty_user'],
-                name='unique_principal_faculty_thread',
-            )
+                fields=['principal', 'faculty_user', 'academic_level'],
+                name='unique_principal_faculty_level_thread',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(academic_level__in=['UG', 'PG']),
+                name='check_pfc_academic_level',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['principal', 'academic_level', '-last_message_at'],
+                name='pfc_prin_lvl_last_idx',
+            ),
         ]
 
     def __str__(self):

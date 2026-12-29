@@ -18,11 +18,13 @@ import {
 import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
 import { useHodStream } from '../../../context/HodStreamContext';
+import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
 
 export default function HodStudents({ department = null, onSelectModule = null }) {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { isEnglishDept, activeCourse, activeStream, streamLabel } = useHodStream();
+  const hodStream = useHodStream();
+  const { isEnglishDept, activeCourse, activeStream, streamLabel } = hodStream || {};
 
   const [governanceBatches, setGovernanceBatches] = useState([]);
   const [courseBaskets, setCourseBaskets] = useState([]);
@@ -31,7 +33,29 @@ export default function HodStudents({ department = null, onSelectModule = null }
   const [loading, setLoading] = useState(true);
 
   const deptCode =
-    department?.department_code || user?.department_code || user?.department?.code || 'DEPT';
+    department?.department_code ||
+    hodStream?.departmentCode ||
+    user?.department_code ||
+    user?.department?.code ||
+    'DEPT';
+  const deptName =
+    department?.department_name ||
+    hodStream?.departmentName ||
+    user?.department_name ||
+    '';
+  const hodAcademicLevel = String(
+    department?.academic_level || hodStream?.academicLevel || user?.academic_level || 'UG'
+  ).toUpperCase();
+  const isPgHod = hodAcademicLevel === 'PG';
+  const isMbaPg = isMbaPgContext({
+    user,
+    stream: hodStream,
+    contextData: {
+      academic_level: hodAcademicLevel,
+      department_code: deptCode,
+      department_name: deptName,
+    },
+  });
 
   useEffect(() => {
     let isMounted = true;
@@ -249,13 +273,27 @@ export default function HodStudents({ department = null, onSelectModule = null }
       icon: TrendingUp,
       path: '/hod/students/progress-report',
     },
-    {
-      id: 'external-inter-dept',
-      title: 'External / Inter-Department',
-      description: 'Track incoming and outgoing Minor & MDC cross-department students.',
-      icon: ArrowLeftRight,
-      path: '/hod/students/external-inter-dept',
-    },
+    ...(isMbaPg
+      ? [
+          {
+            id: 'mba-track-roster',
+            title: 'Inter-Dept. Track & Minor Roster',
+            description: 'View specialization track student lists and cross-track Minor allocations.',
+            icon: ArrowLeftRight,
+            path: '/hod/inter-dept-students',
+          },
+        ]
+      : isPgHod
+      ? []
+      : [
+          {
+            id: 'external-inter-dept',
+            title: 'External / Inter-Department',
+            description: 'Track incoming and outgoing Minor & MDC cross-department students.',
+            icon: ArrowLeftRight,
+            path: '/hod/students/external-inter-dept',
+          },
+        ]),
   ];
 
   return (

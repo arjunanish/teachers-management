@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Repeat,
@@ -16,10 +16,32 @@ import {
   X,
   Building2,
   BookOpen,
+  Eye,
 } from 'lucide-react';
 import { subjectTeacherService } from '../../api/subjectTeacher';
 import { hodService } from '../../api/hodService';
 import { useResolvedReadOnly } from '../../context/HodStreamContext';
+
+const PG_DEPT_CODES = new Set(['MCA', 'MBA', 'MSW', 'MCOM', 'MA']);
+
+function normalizeLevel(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+}
+
+function inferDeptLevel(dept) {
+  const explicit = normalizeLevel(
+    dept?.academic_level || dept?.level || dept?.track || dept?.programme_level
+  );
+  if (explicit) return explicit;
+  const code = String(dept?.code || dept?.department_code || '').trim().toUpperCase();
+  if (PG_DEPT_CODES.has(code) || [...PG_DEPT_CODES].some((p) => code.startsWith(p))) {
+    return 'PG';
+  }
+  return 'UG';
+}
 
 const ROLE_CONFIG = {
   SUBJECT_TEACHER: {
@@ -92,6 +114,8 @@ export default function SubstitutionsView({
   const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const navigate = useNavigate();
   const normalizedRole = ROLE_CONFIG[role] ? role : 'SUBJECT_TEACHER';
+  const isPrincipalMode = normalizedRole === 'PRINCIPAL';
+
   const cfg = useMemo(
     () => ({
       ...ROLE_CONFIG[normalizedRole],
@@ -99,6 +123,11 @@ export default function SubstitutionsView({
       ...(isReadOnlyMode ? { showHodActions: false } : {}),
     }),
     [normalizedRole, config, isReadOnlyMode]
+  );
+
+  // Principal-only UG/PG level state
+  const [principalLevel, setPrincipalLevel] = useState(
+    normalizeLevel(filterContext?.academic_level) || 'UG'
   );
 
   // Direction state for Subject Teacher ('RECEIVED' | 'SENT')
@@ -128,6 +157,9 @@ export default function SubstitutionsView({
   const [departments, setDepartments] = useState([]);
   const [classTeacherClasses, setClassTeacherClasses] = useState([]);
 
+  // Keep latest dept-level lookup in a ref so loadSubstitutions does NOT recreate on state updates
+  const deptLevelMapRef = useRef(new Map());
+
   // Draft substitute selections, explicit edit-lock state, and row action states for HOD
   const [draftSubs, setDraftSubs] = useState({});
   const [editingRowIds, setEditingRowIds] = useState(() => new Set());
@@ -141,6 +173,23 @@ export default function SubstitutionsView({
 
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState({ type: '', message: '' });
+
+  const ctxDeptId = filterContext?.department_id ?? '';
+  const ctxYearId = filterContext?.academic_year_id ?? '';
+  const ctxYearNum = filterContext?.year_number ?? '';
+  const ctxSemester = filterContext?.semester ?? '';
+  const ctxLevel = normalizeLevel(filterContext?.academic_level);
+
+  useEffect(() => {
+    if (isPrincipalMode && ctxLevel) {
+      setPrincipalLevel((prev) => (prev === ctxLevel ? prev : ctxLevel));
+    }
+  }, [isPrincipalMode, ctxLevel]);
+
+  const scopedDepartments = useMemo(() => {
+    if (!isPrincipalMode) return departments;
+    return departments.filter((d) => inferDeptLevel(d) === principalLevel);
+  }, [isPrincipalMode, departments, principalLevel]);
 
   const loadSubstitutions = useCallback(async () => {
     setLoading(true);
@@ -156,11 +205,15 @@ export default function SubstitutionsView({
       } else if (selectedYearSemester) {
         params.year_semester = selectedYearSemester;
       }
-      if (filterContext && typeof filterContext === 'object') {
-        if (filterContext.department_id) params.department_id = filterContext.department_id;
-        if (filterContext.academic_year_id) params.academic_year_id = filterContext.academic_year_id;
-        if (filterContext.year_number) params.year_number = filterContext.year_number;
-        if (filterContext.semester) params.semester_number = filterContext.semester;
+      if (ctxDeptId) params.department_id = ctxDeptId;
+      if (ctxYearId) params.academic_year_id = ctxYearId;
+      if (ctxYearNum) params.year_number = ctxYearNum;
+      if (ctxSemester) params.semester_number = ctxSemester;
+
+      if (isPrincipalMode) {
+        params.academic_level = principalLevel;
+      } else if (ctxLevel) {
+        params.academic_level = ctxLevel;
       }
       if (cfg.showFacultyFilter && selectedFacultyId) {
         params.faculty_id = selectedFacultyId;
@@ -184,7 +237,6 @@ export default function SubstitutionsView({
       const data = await subjectTeacherService.getSubstitutions(params);
       const rawList = Array.isArray(data?.items) ? data.items : [];
 
-      // Deduplicate defensively by substitution id
       const seenIds = new Set();
       const deduped = rawList.filter((it) => {
         if (!it || seenIds.has(it.id)) return false;
@@ -192,10 +244,33 @@ export default function SubstitutionsView({
         return true;
       });
 
-      setItems(deduped);
+      const nextDeptList = Array.isArray(data?.departments) ? data.departments : null;
+      if (nextDeptList) {
+        const nextMap = new Map();
+        nextDeptList.forEach((d) => {
+          if (d?.id !== undefined && d?.id !== null) {
+            nextMap.set(String(d.id), inferDeptLevel(d));
+          }
+        });
+        deptLevelMapRef.current = nextMap;
+        setDepartments(nextDeptList);
+      }
+
+      const finalItems = isPrincipalMode
+        ? deduped.filter((it) => {
+            const itLvl =
+              normalizeLevel(it?.academic_level || it?.level || it?.programme_level) ||
+              (it?.department_id
+                ? deptLevelMapRef.current.get(String(it.department_id))
+                : null);
+            return !itLvl || itLvl === principalLevel;
+          })
+        : deduped;
+
+      setItems(finalItems);
       setCounts(
         data?.counts || {
-          total: deduped.length,
+          total: finalItems.length,
           received: 0,
           sent: 0,
           approved: 0,
@@ -209,15 +284,12 @@ export default function SubstitutionsView({
       if (Array.isArray(data?.faculty_options)) {
         setFacultyOptions(data.faculty_options);
       }
-      if (Array.isArray(data?.departments)) {
-        setDepartments(data.departments);
-      }
       if (Array.isArray(data?.class_teacher_classes)) {
         setClassTeacherClasses(data.class_teacher_classes);
       }
 
       const nextDrafts = {};
-      deduped.forEach((it) => {
+      finalItems.forEach((it) => {
         nextDrafts[it.id] = it.substitute_teacher_id ?? '';
       });
       setDraftSubs(nextDrafts);
@@ -235,6 +307,8 @@ export default function SubstitutionsView({
     }
   }, [
     normalizedRole,
+    isPrincipalMode,
+    principalLevel,
     cfg.showDirectionCards,
     cfg.showFacultyFilter,
     cfg.showDepartmentFilter,
@@ -244,10 +318,10 @@ export default function SubstitutionsView({
     activeDirection,
     selectedYearSemester,
     forcedYearSemester,
-    filterContext?.department_id,
-    filterContext?.academic_year_id,
-    filterContext?.year_number,
-    filterContext?.semester,
+    ctxDeptId,
+    ctxYearId,
+    ctxYearNum,
+    ctxSemester,
     selectedFacultyId,
     selectedDepartmentId,
     selectedClassId,
@@ -260,7 +334,6 @@ export default function SubstitutionsView({
     loadSubstitutions();
   }, [loadSubstitutions]);
 
-  // Selected faculty member's assigned subjects filtered strictly to the selected Year & Semester context
   const selectedFilterFaculty = useMemo(() => {
     if (!selectedFacultyId) return null;
     return facultyOptions.find((f) => String(f.id) === String(selectedFacultyId)) || null;
@@ -326,7 +399,6 @@ export default function SubstitutionsView({
           substitute_teacher_id: chosen === '' || chosen === null ? null : Number(chosen),
         },
       ]);
-      // Lock dropdown and disable Save button after saving until HOD explicitly clicks Edit
       setSavedLockIds((prev) => {
         const next = new Set(prev);
         next.add(item.id);
@@ -509,7 +581,8 @@ export default function SubstitutionsView({
     );
   };
 
-  const isSubjectReceived = normalizedRole === 'SUBJECT_TEACHER' && activeDirection === 'RECEIVED';
+  const isSubjectReceived =
+    normalizedRole === 'SUBJECT_TEACHER' && activeDirection === 'RECEIVED';
   const isSubjectSent = normalizedRole === 'SUBJECT_TEACHER' && activeDirection === 'SENT';
 
   return (
@@ -527,13 +600,54 @@ export default function SubstitutionsView({
               ? 'Department Administration'
               : 'Principal Oversight'}
           </p>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight mt-0.5">
-            {cfg.title}
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">{cfg.subtitle}</p>
+          <div className="flex items-center gap-2 flex-wrap mt-0.5">
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+              {cfg.title}
+            </h1>
+            {isPrincipalMode && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 text-[#085447] border border-teal-200 text-[10px] font-extrabold uppercase tracking-wider">
+                <Eye className="w-3 h-3" />
+                Principal View-Only
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {isPrincipalMode
+              ? principalLevel === 'PG'
+                ? 'Postgraduate (PG) substitution oversight · 6 Periods/Day · PG-150 Scheme.'
+                : 'Undergraduate (UG · FYUGP) substitution oversight · 5 Periods/Day.'
+              : cfg.subtitle}
+          </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {/* UG / PG Switcher — Strictly Principal only */}
+          {isPrincipalMode && (
+            <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+              {[
+                { id: 'UG', label: 'UG (FYUGP)' },
+                { id: 'PG', label: 'PG (Postgraduate)' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setPrincipalLevel(tab.id);
+                    setSelectedDepartmentId('');
+                    setSelectedYearSemester('');
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    principalLevel === tab.id
+                      ? 'bg-[#085447] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {normalizedRole === 'SUBJECT_TEACHER' && (
             <button
               type="button"
@@ -654,7 +768,6 @@ export default function SubstitutionsView({
       {/* Filter Bar + Table Card */}
       <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-2xs space-y-4">
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Search */}
           <div className="relative flex-1 min-w-[200px]">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
@@ -666,7 +779,6 @@ export default function SubstitutionsView({
             />
           </div>
 
-          {/* Class Teacher Class Selector */}
           {cfg.showClassFilter && classTeacherClasses.length > 1 && (
             <select
               value={selectedClassId}
@@ -682,7 +794,6 @@ export default function SubstitutionsView({
             </select>
           )}
 
-          {/* Principal Department Filter */}
           {cfg.showDepartmentFilter && (
             <select
               value={selectedDepartmentId}
@@ -692,8 +803,10 @@ export default function SubstitutionsView({
               }}
               className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-teal-600 cursor-pointer"
             >
-              <option value="">All Departments</option>
-              {departments.map((d) => (
+              <option value="">
+                All {isPrincipalMode ? `${principalLevel} ` : ''}Departments
+              </option>
+              {scopedDepartments.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name} ({d.code})
                 </option>
@@ -701,7 +814,6 @@ export default function SubstitutionsView({
             </select>
           )}
 
-          {/* HOD Faculty Filter */}
           {cfg.showFacultyFilter && (
             <select
               value={selectedFacultyId}
@@ -717,7 +829,6 @@ export default function SubstitutionsView({
             </select>
           )}
 
-          {/* Admin-Enabled Year & Semester Filter */}
           {cfg.showYearSemesterFilter && (
             <select
               value={selectedYearSemester}
@@ -733,7 +844,6 @@ export default function SubstitutionsView({
             </select>
           )}
 
-          {/* Date Filter */}
           {cfg.showDateFilter && (
             <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
               <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -746,7 +856,6 @@ export default function SubstitutionsView({
             </div>
           )}
 
-          {/* Status Filter */}
           {cfg.showStatusFilter && (
             <select
               value={selectedStatus}
@@ -777,7 +886,6 @@ export default function SubstitutionsView({
           )}
         </div>
 
-        {/* Context Subjects Panel when HOD selects a faculty member */}
         {cfg.showFacultyFilter && selectedFilterFaculty && (
           <div className="rounded-2xl border border-teal-200 bg-teal-50/60 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 flex-wrap">
@@ -815,7 +923,6 @@ export default function SubstitutionsView({
           </div>
         )}
 
-        {/* Table Content */}
         <div className="overflow-x-auto w-full">
           <table className="w-full text-left text-xs min-w-[820px]">
             <thead>
@@ -848,6 +955,8 @@ export default function SubstitutionsView({
                         ? isSubjectReceived
                           ? 'No substitution duties have been assigned to you.'
                           : 'You have not arranged any substitutions via leave requests yet.'
+                        : isPrincipalMode
+                        ? `No ${principalLevel} substitution records matched the selected filters.`
                         : 'No substitution records matched the selected filters.'}
                     </p>
                   </td>
@@ -863,9 +972,10 @@ export default function SubstitutionsView({
                   if (item.substitute_teacher_id && item.substitute_teacher_name) {
                     teacherOptionsMap.set(item.substitute_teacher_id, {
                       id: item.substitute_teacher_id,
-                      full_name: item.is_cross_department && item.substitute_department_name
-                        ? `${item.substitute_teacher_name} (${item.substitute_department_name})`
-                        : item.substitute_teacher_name,
+                      full_name:
+                        item.is_cross_department && item.substitute_department_name
+                          ? `${item.substitute_teacher_name} (${item.substitute_department_name})`
+                          : item.substitute_teacher_name,
                       context_subjects_label: '',
                     });
                   }
@@ -880,7 +990,8 @@ export default function SubstitutionsView({
                     (t) => String(t.id) === String(selectedDraftVal)
                   );
 
-                  const isBusy = savingRowId === item.id || reviewingLeaveId === item.leave_request_id;
+                  const isBusy =
+                    savingRowId === item.id || reviewingLeaveId === item.leave_request_id;
                   const canHodModify =
                     cfg.showHodActions &&
                     (item.can_modify !== undefined ? item.can_modify : item.hod_status !== 'REJECTED');
@@ -892,8 +1003,10 @@ export default function SubstitutionsView({
                     String(selectedDraftVal ?? '') !== String(item.substitute_teacher_id ?? '');
 
                   return (
-                    <tr key={`sub-row-${item.id}`} className="hover:bg-slate-50/70 transition align-top">
-                      {/* Date / From-To Dates */}
+                    <tr
+                      key={`sub-row-${item.id}`}
+                      className="hover:bg-slate-50/70 transition align-top"
+                    >
                       <td className="py-3 px-3 whitespace-nowrap">
                         {isSubjectSent ? (
                           <div>
@@ -903,7 +1016,8 @@ export default function SubstitutionsView({
                                 : `${item.from_date} to ${item.to_date}`}
                             </p>
                             <p className="text-[10.5px] text-slate-400">
-                              Slot: {item.date}{item.day_name ? ` (${item.day_name})` : ''}
+                              Slot: {item.date}
+                              {item.day_name ? ` (${item.day_name})` : ''}
                             </p>
                           </div>
                         ) : (
@@ -916,12 +1030,10 @@ export default function SubstitutionsView({
                         )}
                       </td>
 
-                      {/* Period */}
                       <td className="py-3 px-3 font-mono font-bold text-teal-800 whitespace-nowrap">
                         P{item.period}
                       </td>
 
-                      {/* Principal Department Column */}
                       {cfg.showDepartmentColumn && (
                         <td className="py-3 px-3 whitespace-nowrap">
                           <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
@@ -931,7 +1043,6 @@ export default function SubstitutionsView({
                         </td>
                       )}
 
-                      {/* Year & Semester */}
                       <td className="py-3 px-3">
                         <p className="font-semibold text-slate-800 whitespace-nowrap">
                           {item.year_semester_label || '—'}
@@ -943,14 +1054,12 @@ export default function SubstitutionsView({
                         )}
                       </td>
 
-                      {/* Absent Faculty */}
                       {!isSubjectSent && (
                         <td className="py-3 px-3 font-bold text-slate-900 whitespace-nowrap">
                           {item.absent_faculty_name || '—'}
                         </td>
                       )}
 
-                      {/* Substitute Faculty (with Save Lock & Context Subjects Display) */}
                       {!isSubjectReceived && (
                         <td className="py-3 px-3">
                           {canHodModify ? (
@@ -994,7 +1103,9 @@ export default function SubstitutionsView({
                                 disabled={
                                   isLocked ||
                                   isBusy ||
-                                  (isCrossRowMode && (!crossDeptByRow[item.id] || Boolean(loadingCrossRow[item.id])))
+                                  (isCrossRowMode &&
+                                    (!crossDeptByRow[item.id] ||
+                                      Boolean(loadingCrossRow[item.id])))
                                 }
                                 onChange={(e) =>
                                   setDraftSubs((prev) => ({
@@ -1009,12 +1120,16 @@ export default function SubstitutionsView({
                                 }`}
                               >
                                 <option value="">
-                                  {loadingCrossRow[item.id] ? 'Loading free faculty...' : '— Select Substitute —'}
+                                  {loadingCrossRow[item.id]
+                                    ? 'Loading free faculty...'
+                                    : '— Select Substitute —'}
                                 </option>
                                 {teacherOptions.map((t) => (
                                   <option key={t.id} value={t.id}>
                                     {t.full_name}
-                                    {t.context_subjects_label ? ` — ${t.context_subjects_label}` : ''}
+                                    {t.context_subjects_label
+                                      ? ` — ${t.context_subjects_label}`
+                                      : ''}
                                   </option>
                                 ))}
                               </select>
@@ -1040,7 +1155,6 @@ export default function SubstitutionsView({
                         </td>
                       )}
 
-                      {/* Subject */}
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <BookOpen className="w-3.5 h-3.5 text-teal-700 shrink-0" />
@@ -1051,7 +1165,6 @@ export default function SubstitutionsView({
                         </div>
                       </td>
 
-                      {/* Status */}
                       <td className="py-3 px-3">
                         <div className="space-y-1">
                           {getStatusBadge(item)}
@@ -1063,7 +1176,6 @@ export default function SubstitutionsView({
                         </div>
                       </td>
 
-                      {/* HOD Actions: Save Lock + Explicit Edit Toggle + Approve/Reject */}
                       {cfg.showHodActions && (
                         <td className="py-3 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">

@@ -19,6 +19,8 @@ import {
   X,
 } from 'lucide-react';
 import { subjectTeacherService } from '../../../api/subjectTeacher';
+import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
+import { isMcaPgContext } from '../../pg/shared/isMcaPgScope';
 
 const SUB_NAV_TABS = [
   { key: 'STUDENTS', label: 'Students', icon: Users, route: '/subject-teacher/students/class-list' },
@@ -141,6 +143,13 @@ export default function CourseNotes() {
       navState.subject ||
       null,
     [subjects, selectedAssignmentId, navState.subject]
+  );
+
+  const isMbaPg = Boolean(
+    activeSubject && (activeSubject.is_mba_pg || isMbaPgContext({ contextData: activeSubject }))
+  );
+  const isMcaPg = Boolean(
+    activeSubject && (activeSubject.is_mca_pg || isMcaPgContext({ contextData: activeSubject }))
   );
 
   const handleYearChange = (yr) => {
@@ -453,6 +462,12 @@ export default function CourseNotes() {
           {SUB_NAV_TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = tab.key === 'NOTES';
+            const tabLabel =
+              (isMbaPg || isMcaPg) && tab.key === 'INTERNAL_MARKS'
+                ? 'CA Marks'
+                : (isMbaPg || isMcaPg) && tab.key === 'UNIVERSITY_PRACTICAL'
+                ? 'ESA Marks'
+                : tab.label;
             return (
               <button
                 key={tab.key}
@@ -465,7 +480,7 @@ export default function CourseNotes() {
                 }`}
               >
                 <Icon className="w-3 h-3 shrink-0" />
-                <span>{tab.label}</span>
+                <span>{tabLabel}</span>
               </button>
             );
           })}

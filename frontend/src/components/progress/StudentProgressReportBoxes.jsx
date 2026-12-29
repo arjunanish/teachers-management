@@ -46,14 +46,21 @@ const fmtFraction = (obt, max) => {
   return max ? `${fmtScore(obt)} / ${fmtScore(max)}` : fmtScore(obt);
 };
 
+function normalizeLevel(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+}
+
 /**
  * Unified Student Progress Report Component.
- * Displays the Top Student Profile + Personal/Parent Information card and the
- * Academic Details card (semester filter pills + semester-wise subject tables
- * with an optional square-box view) strictly from real PostgreSQL records.
+ * Supports UG (FYUGP) and PG (PG-150 Marks Scheme) view-only inspection
+ * strictly from real PostgreSQL records.
  */
 export default function StudentProgressReportBoxes({
   studentId = null,
+  academicLevel = null,
   report: externalReport = null,
   readOnly = true,
   onBack = null,
@@ -64,6 +71,8 @@ export default function StudentProgressReportBoxes({
   const [report, setReport] = useState(externalReport);
   const [selectedSemFilter, setSelectedSemFilter] = useState('ALL');
   const [layoutMode, setLayoutMode] = useState('TABLE'); // 'TABLE' | 'BOXES'
+
+  const normalizedPropLevel = normalizeLevel(academicLevel);
 
   useEffect(() => {
     if (externalReport) {
@@ -81,6 +90,7 @@ export default function StudentProgressReportBoxes({
         setError('');
         const params = {};
         if (studentId) params.student_id = studentId;
+        if (normalizedPropLevel) params.academic_level = normalizedPropLevel;
         const res = await apiClient.get('/students/progress-report/', { params });
         if (!isMounted) return;
         setReport(res.data || null);
@@ -98,7 +108,16 @@ export default function StudentProgressReportBoxes({
     return () => {
       isMounted = false;
     };
-  }, [studentId, externalReport]);
+  }, [studentId, normalizedPropLevel, externalReport]);
+
+  const student = report?.student || {};
+  const summary = report?.summary || {};
+  const cgpaVal = student.overall_cgpa ?? summary.cumulative_cgpa ?? null;
+
+  const resolvedLevel =
+    normalizedPropLevel ||
+    normalizeLevel(report?.academic_level || student?.academic_level || student?.level) ||
+    null;
 
   const semestersBoxes = useMemo(() => {
     const raw = Array.isArray(report?.semesters_boxes) ? report.semesters_boxes : [];
@@ -140,11 +159,6 @@ export default function StudentProgressReportBoxes({
     );
   }
 
-  const student = report?.student || {};
-  const summary = report?.summary || {};
-  const cgpaVal =
-    student.overall_cgpa ?? summary.cumulative_cgpa ?? null;
-
   return (
     <div className="space-y-4 text-slate-800 animate-fadeIn">
       {/* Top Action & Breadcrumb Header */}
@@ -161,10 +175,15 @@ export default function StudentProgressReportBoxes({
             </button>
           )}
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
                 Academic Progress Report
               </h2>
+              {resolvedLevel && (
+                <span className="px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] font-extrabold text-[#085447]">
+                  {resolvedLevel === 'PG' ? 'PG · 150 Marks Scheme' : 'UG · FYUGP'}
+                </span>
+              )}
               {readOnly && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-600">
                   <Eye className="w-3 h-3 text-[#085447]" />
@@ -174,6 +193,7 @@ export default function StudentProgressReportBoxes({
             </div>
             <p className="text-[11px] text-slate-500 font-medium">
               Consolidated academic record across reached semesters
+              {resolvedLevel === 'PG' ? ' · 80 Internal + 100 Written · 6 Periods/Day' : ''}
               {report?.generated_date ? ` · Generated ${report.generated_date}` : ''}
             </p>
           </div>
@@ -214,14 +234,12 @@ export default function StudentProgressReportBoxes({
                 {student.current_semester && (
                   <span className="px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25 text-[10.5px] font-extrabold text-white shrink-0">
                     Semester {student.current_semester}
+                    {resolvedLevel ? ` · ${resolvedLevel}` : ''}
                   </span>
                 )}
               </div>
               <p className="text-xs text-emerald-100/90 font-medium mt-0.5 truncate">
-                {[
-                  student.course_name || student.programme_name,
-                  student.department_name,
-                ]
+                {[student.course_name || student.programme_name, student.department_name]
                   .filter(Boolean)
                   .join(' · ') || '—'}
               </p>
@@ -405,7 +423,6 @@ export default function StudentProgressReportBoxes({
 
       {/* 2. Academic Details Card */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs space-y-4">
-        {/* Interactive Semester Filter Pills + Table/Boxes View Switcher */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 mr-1">
@@ -482,7 +499,6 @@ export default function StudentProgressReportBoxes({
                 key={`sem-block-${semBox.semester}`}
                 className="rounded-2xl border border-slate-200/80 p-4 space-y-3 bg-[#FCFEFD]"
               >
-                {/* Semester Section Header */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span
@@ -564,8 +580,12 @@ export default function StudentProgressReportBoxes({
                       <tbody className="divide-y divide-slate-100">
                         {semBox.subjects.map((subj, idx) => {
                           const resText = String(subj.result_status || 'Pending');
-                          const isPass = resText.toUpperCase() === 'PASS' || resText.toUpperCase() === 'PASSED';
-                          const isFail = resText.toUpperCase() === 'FAIL' || resText.toUpperCase() === 'FAILED';
+                          const isPass =
+                            resText.toUpperCase() === 'PASS' ||
+                            resText.toUpperCase() === 'PASSED';
+                          const isFail =
+                            resText.toUpperCase() === 'FAIL' ||
+                            resText.toUpperCase() === 'FAILED';
                           return (
                             <tr
                               key={`${semBox.semester}-${subj.subject_code || idx}`}
@@ -609,8 +629,8 @@ export default function StudentProgressReportBoxes({
                                     isPass
                                       ? 'bg-emerald-100 text-emerald-800'
                                       : isFail
-                                        ? 'bg-rose-100 text-rose-800'
-                                        : 'bg-slate-100 text-slate-600'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-slate-100 text-slate-600'
                                   }`}
                                 >
                                   {resText}

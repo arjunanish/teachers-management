@@ -90,6 +90,8 @@ const clearSessionAndRedirect = () => {
   sessionStorage.removeItem('hod_active_mode');
   sessionStorage.removeItem('teacher_active_mode');
   sessionStorage.removeItem('hod_english_stream');
+  sessionStorage.removeItem('hod_pg_department_id');
+  sessionStorage.removeItem('hod_pg_programme');
   sessionStorage.removeItem('principal_scoped_department_id');
   sessionStorage.removeItem('principal_hod_english_stream');
   // Purge any legacy cross-tab auth/mode keys
@@ -269,6 +271,12 @@ apiClient.interceptors.request.use(
             const streamPref = sessionStorage.getItem('hod_english_stream');
             if (streamPref) {
               setRequestHeader(config.headers, 'X-HOD-Stream', streamPref);
+            }
+          }
+          if (inHodContext && !hasExplicitHeader(config.headers, 'X-Department-Id')) {
+            const pgDeptId = config.departmentId || sessionStorage.getItem('hod_pg_department_id');
+            if (pgDeptId) {
+              setRequestHeader(config.headers, 'X-Department-Id', String(pgDeptId));
             }
           }
         } else if (!isAuthRequest && role === 'PRINCIPAL') {

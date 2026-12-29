@@ -1131,6 +1131,29 @@ def _get_free_teachers_for_slot(
     elif not include_all_departments and req_dept_id:
         candidates = candidates.filter(department_id=req_dept_id)
 
+    # Prevent cross-level substitute leakage across UG and PG tracks
+    from accounts.principal_portal_helpers import resolve_department_academic_level
+    req_dept_obj = getattr(requester_profile, "department", None) if requester_profile else None
+    cls_dept_obj = academic_class.course.department if (academic_class and getattr(academic_class, "course", None)) else None
+    target_track = (
+        getattr(academic_class, "academic_level", None)
+        if (academic_class and getattr(academic_class, "academic_level", None) == "PG")
+        else (
+            resolve_department_academic_level(cls_dept_obj or req_dept_obj)
+            if (cls_dept_obj or req_dept_obj)
+            else (getattr(requester_profile, "academic_level", None) if requester_profile else None)
+        )
+    )
+    if target_track in ("UG", "PG"):
+        matching_dept_ids = [
+            d.id for d in Department.objects.filter(is_active=True)
+            if resolve_department_academic_level(d) == target_track
+        ]
+        candidates = candidates.filter(
+            Q(department_id__in=matching_dept_ids)
+            | Q(department__isnull=True, academic_level=target_track)
+        )
+
     slot_period = PeriodDefinition.objects.filter(day_of_week=day_code, period_number=period_num).first()
     active_leaves_on_date = (
         FacultyLeaveRequest.objects.filter(from_date__lte=target_date, to_date__gte=target_date)
@@ -1468,15 +1491,24 @@ def _serialize_leave_request(lr, include_free_teachers=False):
             )
         subs.append(sub_item)
 
+    from accounts.principal_portal_helpers import resolve_department_academic_level
+
     req_user = lr.requester.user if lr.requester else None
     dept = lr.requester.department if (lr.requester and lr.requester.department) else None
+    resolved_lvl = (
+        resolve_department_academic_level(dept)
+        if dept
+        else (getattr(lr, "academic_level", None) or getattr(lr.requester, "academic_level", None) or "UG")
+    )
     return {
         "id": lr.id,
         "requester_id": lr.requester_id,
         "requester_name": (req_user.get_full_name() or req_user.username) if req_user else "",
         "requester_employee_id": lr.requester.employee_id if lr.requester else "",
         "department_id": dept.id if dept else None,
+        "department_code": dept.code if dept else "",
         "department_name": dept.name if dept else "",
+        "academic_level": resolved_lvl,
         "from_date": lr.from_date.isoformat(),
         "to_date": lr.to_date.isoformat(),
         "days": float(lr.days),
@@ -2012,6 +2044,41 @@ class FacultyLeaveRequestsView(APIView):
         return Response(_serialize_leave_request(lr, include_free_teachers=True), status=status.HTTP_201_CREATED)
 
 
+class FacultyLeaveDetailView(APIView):
+    """
+    GET /api/v1/faculty/leaves/<int:pk>/
+    Strictly resolves a single FacultyLeaveRequest by primary key within authorized scope.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        lr = get_object_or_404(
+            FacultyLeaveRequest.objects.select_related(
+                "requester__user", "requester__department"
+            ).prefetch_related("substitutions__substitute_teacher__user"),
+            pk=pk,
+        )
+        role = str(getattr(request.user, "role", "") or "").upper()
+        is_admin = role == "ADMIN" or request.user.is_superuser
+        is_requester = bool(lr.requester and lr.requester.user_id == request.user.id)
+
+        if not (is_admin or role == "PRINCIPAL" or is_requester):
+            if role == "HOD":
+                hod_dept_ids = _resolve_user_hod_department_ids(request.user)
+                if not lr.requester.department_id or lr.requester.department_id not in hod_dept_ids:
+                    return Response(
+                        {"detail": "You can only view leave requests within your department."},
+                        status=status.HTTP_403_FORBIDDEN,
+                    )
+            else:
+                return Response(
+                    {"detail": "You are not authorized to inspect this leave request."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+        return Response(_serialize_leave_request(lr, include_free_teachers=True), status=status.HTTP_200_OK)
+
+
 class FacultyLeaveHodActionView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -2120,6 +2187,19 @@ class FacultyLeaveHodListView(APIView):
         role = str(getattr(request.user, "role", "") or "").upper()
         is_admin = role == "ADMIN" or request.user.is_superuser
         from common.utils import resolve_principal_scoped_department
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+
+        raw_lvl = request.query_params.get("academic_level") or request.query_params.get("level")
+        level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl not in (None, "") else "ALL"
+        if level_param == "__INVALID__":
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         scoped_principal_dept = resolve_principal_scoped_department(request.user, request=request) if role == "PRINCIPAL" else None
         if role not in ("HOD", "PRINCIPAL") and not is_admin:
             return Response({"detail": "Only HOD or Principal can access department leave requests."}, status=status.HTTP_403_FORBIDDEN)
@@ -2170,14 +2250,38 @@ class FacultyLeaveHodListView(APIView):
         if faculty_id and str(faculty_id).isdigit():
             qs = qs.filter(requester_id=int(faculty_id))
 
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+
+        raw_lvl = request.query_params.get("academic_level") or request.query_params.get("level")
+        level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl not in (None, "") else "ALL"
+        if level_param == "__INVALID__":
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         month_param = request.query_params.get("month")
         year_param = request.query_params.get("year")
         if month_param and str(month_param).upper() != "ALL":
             month_start, month_end, _ = _parse_month_bounds(month_param, year_param)
             qs = qs.filter(from_date__lte=month_end, to_date__gte=month_start)
 
+        rows = list(qs)
+        if level_param in ("UG", "PG"):
+            rows = [
+                lr for lr in rows
+                if (
+                    resolve_department_academic_level(lr.requester.department)
+                    if (lr.requester and lr.requester.department)
+                    else (getattr(lr, "academic_level", None) or getattr(lr.requester, "academic_level", None) or "UG")
+                ) == level_param
+            ]
+
         return Response(
-            [_serialize_leave_request(lr, include_free_teachers=True) for lr in qs],
+            [_serialize_leave_request(lr, include_free_teachers=True) for lr in rows],
             status=status.HTTP_200_OK,
         )
 
@@ -2194,6 +2298,19 @@ class FacultyLeaveHodSummaryView(APIView):
         is_admin = role == "ADMIN" or request.user.is_superuser
         if role not in ("HOD", "PRINCIPAL") and not is_admin:
             return Response({"detail": "Only HOD, Principal, or Admin can access department leave analytics."}, status=status.HTTP_403_FORBIDDEN)
+
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+
+        raw_lvl = request.query_params.get("academic_level") or request.query_params.get("level")
+        level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl not in (None, "") else "ALL"
+        if level_param == "__INVALID__":
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         month_param = request.query_params.get("month")
         year_param = request.query_params.get("year")
@@ -2216,7 +2333,16 @@ class FacultyLeaveHodSummaryView(APIView):
                 teachers_qs = teachers_qs.filter(department_id=int(dept_filter))
                 dept_ids = {int(dept_filter)}
 
-        teachers_qs = teachers_qs.order_by("user__first_name", "user__last_name", "id")
+        teachers_list = list(teachers_qs.order_by("user__first_name", "user__last_name", "id"))
+        if level_param in ("UG", "PG"):
+            teachers_list = [
+                tp for tp in teachers_list
+                if (
+                    resolve_department_academic_level(tp.department)
+                    if tp.department
+                    else (getattr(tp, "academic_level", "UG") or "UG")
+                ) == level_param
+            ]
 
         faculty_summaries = []
         dept_total_requests = 0
@@ -2230,7 +2356,7 @@ class FacultyLeaveHodSummaryView(APIView):
 
         ay_id_ctx, yr_num_ctx, sem_num_ctx = _extract_academic_context_params(request)
 
-        for tp in teachers_qs:
+        for tp in teachers_list:
             lsum = compute_teacher_leave_summary(tp, month_start=month_start, month_end=month_end)
             wh = compute_teacher_working_hours(
                 tp,
@@ -2243,6 +2369,8 @@ class FacultyLeaveHodSummaryView(APIView):
             )
             user = tp.user
             full_name = (user.get_full_name() or user.username) if user else f"Faculty #{tp.id}"
+            tp_dept = getattr(tp, "department", None)
+            tp_lvl = resolve_department_academic_level(tp_dept) if tp_dept else (getattr(tp, "academic_level", "UG") or "UG")
 
             dept_total_requests += lsum["total_requests"]
             dept_pending += lsum["pending_count"]
@@ -2259,6 +2387,10 @@ class FacultyLeaveHodSummaryView(APIView):
                     "requester_id": tp.id,
                     "full_name": full_name,
                     "employee_id": tp.employee_id,
+                    "department_id": tp_dept.id if tp_dept else None,
+                    "department_name": tp_dept.name if tp_dept else "",
+                    "department_code": tp_dept.code if tp_dept else "",
+                    "academic_level": tp_lvl,
                     "designation": getattr(tp, "designation", "") or ("HOD" if user and user.role == "HOD" else "Faculty"),
                     **lsum,
                     "working_hours": wh,
@@ -2280,6 +2412,7 @@ class FacultyLeaveHodSummaryView(APIView):
 
         return Response(
             {
+                "academic_level": level_param,
                 "month": month_key,
                 "quotas": quotas,
                 "department_totals": {
@@ -2396,6 +2529,21 @@ class FacultyLeavePrincipalListView(APIView):
         ).prefetch_related("substitutions__substitute_teacher__user").order_by("-created_at", "-id")
 
         from common.utils import resolve_principal_scoped_department
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+
+        level_param = normalize_academic_level_param(
+            request.query_params.get("academic_level") or request.query_params.get("level"),
+            allow_all=True,
+        )
+        if level_param == "__INVALID__":
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         scoped_dept = resolve_principal_scoped_department(request.user, request=request) if role == "PRINCIPAL" else None
         if scoped_dept:
             qs = qs.filter(requester__department=scoped_dept)
@@ -2407,7 +2555,18 @@ class FacultyLeavePrincipalListView(APIView):
         if status_filter and status_filter.upper() != "ALL":
             qs = qs.filter(principal_status=status_filter.upper())
 
-        return Response([_serialize_leave_request(lr) for lr in qs], status=status.HTTP_200_OK)
+        rows = list(qs)
+        if level_param in ("UG", "PG"):
+            rows = [
+                lr for lr in rows
+                if (
+                    resolve_department_academic_level(lr.requester.department)
+                    if (lr.requester and lr.requester.department)
+                    else (getattr(lr, "academic_level", None) or getattr(lr.requester, "academic_level", None) or "UG")
+                ) == level_param
+            ]
+
+        return Response([_serialize_leave_request(lr) for lr in rows], status=status.HTTP_200_OK)
 
 
 class FacultyLeavePrincipalActionView(APIView):
@@ -2557,6 +2716,19 @@ class FacultySubstitutionListView(APIView):
             return Response({"detail": "Invalid substitution scope."}, status=status.HTTP_400_BAD_REQUEST)
 
         from common.utils import resolve_principal_scoped_department
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+
+        raw_lvl = request.query_params.get("academic_level") or request.query_params.get("level")
+        level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl not in (None, "") else "ALL"
+        if level_param == "__INVALID__":
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         scoped_principal_dept = resolve_principal_scoped_department(user, request=request) if role == "PRINCIPAL" else None
 
         # Enforce strict RBAC per requested scope
@@ -2636,6 +2808,20 @@ class FacultySubstitutionListView(APIView):
                 gov_classes = [c for c in all_classes if c.course and c.course.department_id == profile.department_id]
             else:
                 gov_classes = []
+
+        if level_param in ("UG", "PG"):
+            gov_classes = [
+                c for c in gov_classes
+                if (
+                    "PG"
+                    if getattr(c, "academic_level", None) == "PG"
+                    else (
+                        resolve_department_academic_level(c.course.department)
+                        if (c.course and c.course.department)
+                        else (getattr(c, "academic_level", "UG") or "UG")
+                    )
+                ) == level_param
+            ]
 
         year_sem_map = {}
         for ac in gov_classes:
@@ -2893,6 +3079,19 @@ class FacultySubstitutionListView(APIView):
                 status_label = "Pending"
 
             sub_dept = getattr(sub.substitute_teacher, "department", None) if sub.substitute_teacher else None
+            ac_dept = ac.course.department if (ac and getattr(ac, "course", None)) else None
+            item_level = (
+                "PG"
+                if (ac and getattr(ac, "academic_level", None) == "PG")
+                else (
+                    resolve_department_academic_level(ac_dept or req_dept)
+                    if (ac_dept or req_dept)
+                    else (getattr(lr, "academic_level", None) or getattr(lr.requester, "academic_level", None) or "UG")
+                )
+            )
+            if level_param in ("UG", "PG") and item_level != level_param:
+                continue
+
             can_modify_sub = bool(
                 req_scope == "HOD"
                 and (is_admin or (req_dept and req_dept.id in hod_dept_ids))
@@ -2901,6 +3100,7 @@ class FacultySubstitutionListView(APIView):
             item_dict = {
                 "id": sub.id,
                 "leave_request_id": lr.id,
+                "academic_level": item_level,
                 "date": sub.date.isoformat() if sub.date else None,
                 "from_date": lr.from_date.isoformat() if lr.from_date else None,
                 "to_date": lr.to_date.isoformat() if lr.to_date else None,
@@ -2976,6 +3176,7 @@ class FacultySubstitutionListView(APIView):
 
         payload = {
             "scope": req_scope,
+            "academic_level": level_param,
             "items": final_items,
             "counts": {
                 "total": len(final_items),
@@ -3008,10 +3209,27 @@ class FacultySubstitutionListView(APIView):
             dept_qs = Department.objects.filter(is_active=True).order_by("name")
             if req_scope == "HOD" and not is_admin:
                 dept_qs = dept_qs.exclude(id__in=hod_dept_ids)
-            payload["departments"] = [
-                {"id": d.id, "name": d.name, "code": d.code}
-                for d in dept_qs
-            ]
+                # Keep HOD cross-department substitute dropdown scoped to same academic track
+                hod_tracks = {
+                    resolve_department_academic_level(d)
+                    for d in Department.objects.filter(id__in=hod_dept_ids)
+                }
+            else:
+                hod_tracks = set()
+            dept_list = []
+            for d in dept_qs:
+                d_lvl = resolve_department_academic_level(d)
+                if level_param in ("UG", "PG") and d_lvl != level_param:
+                    continue
+                if hod_tracks and d_lvl not in hod_tracks:
+                    continue
+                dept_list.append({
+                    "id": d.id,
+                    "name": d.name,
+                    "code": d.code,
+                    "academic_level": d_lvl,
+                })
+            payload["departments"] = dept_list
 
         if req_scope == "CLASS_TEACHER":
             payload["class_teacher_classes"] = [

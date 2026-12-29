@@ -39,5 +39,7 @@ urlpatterns = [
     path('api/v1/hod-portal/', include(hod_router.urls)),
     path('api/v1/teacher-portal/', include(teacher_router.urls)),
     path('api/v1/timetable/', include('timetable.urls')),
+    path('api/pg/mba/', include('academics.pg_mba_urls')),
+    path('api/pg/mca/', include('academics.pg_mca_urls')),
     path('api/v1/', include(router.urls)),
 ]

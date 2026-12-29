@@ -68,7 +68,10 @@ export default function HodStudentNotes({
       try {
         setLoading(true);
         setError('');
-        const data = await hodService.getHodNotesOptions();
+        const levelParams = filterContext?.academic_level
+          ? { academic_level: filterContext.academic_level }
+          : {};
+        const data = await hodService.getHodNotesOptions(levelParams);
         if (!isMounted) return;
 
         const clsList = Array.isArray(data?.classes) ? data.classes : [];
@@ -201,6 +204,9 @@ export default function HodStudentNotes({
         academic_class_id: selectedClassId,
         semester_number: selectedSemester,
       };
+      if (filterContext?.academic_level) {
+        params.academic_level = filterContext.academic_level;
+      }
       if (selectedSubjectFilter && selectedSubjectFilter !== 'ALL') {
         params.subject_id = selectedSubjectFilter;
       }
@@ -212,7 +218,7 @@ export default function HodStudentNotes({
     } finally {
       setNotesLoading(false);
     }
-  }, [selectedClassId, selectedSemester, selectedSubjectFilter]);
+  }, [selectedClassId, selectedSemester, selectedSubjectFilter, filterContext?.academic_level]);
 
   useEffect(() => {
     loadNotes();

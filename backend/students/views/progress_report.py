@@ -16,6 +16,11 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied, ValidationError, NotFound
 
 from accounts.models import CustomUser
+from accounts.principal_portal_helpers import (
+    is_excluded_ug_hindi_department,
+    normalize_academic_level_param,
+    resolve_department_academic_level,
+)
 from academics.models import AcademicClass, CourseBasket, Department
 from attendance.models import AttendanceRecord
 from common.utils import (
@@ -39,6 +44,26 @@ from ..models import (
     StudentMaster,
     StudentSubjectEnrollment,
 )
+
+
+def _resolve_student_academic_level(student, primary_ac=None):
+    """Resolves authoritative 'UG' or 'PG' track for a student."""
+    dept = (
+        getattr(student, "department", None)
+        or (getattr(student.course, "department", None) if getattr(student, "course", None) else None)
+        or (
+            getattr(primary_ac.course, "department", None)
+            if (primary_ac and getattr(primary_ac, "course", None))
+            else None
+        )
+    )
+    if dept:
+        return resolve_department_academic_level(dept)
+    if primary_ac and getattr(primary_ac, "academic_level", None) in ("UG", "PG"):
+        return primary_ac.academic_level
+    if getattr(student, "course", None) and getattr(student.course, "academic_level", None) in ("UG", "PG"):
+        return student.course.academic_level
+    return "UG"
 
 
 def _to_float_or_none(val):
@@ -206,9 +231,12 @@ def _resolve_reached_semesters_and_context(student, enrollments):
     if not reached_set and primary_ac:
         reached_set.add(primary_ac.current_semester or 1)
 
-    max_reached_sem = max(reached_set) if reached_set else 1
-    # Cap semesters cleanly to 1..8 and ensure no unreached future semester beyond max_reached_sem
-    reached_semesters = sorted(s for s in reached_set if 1 <= s <= max_reached_sem)
+    student_level = _resolve_student_academic_level(student, primary_ac)
+    max_cap = 4 if student_level == "PG" else 8
+    bounded_reached = {int(s) for s in reached_set if 1 <= int(s) <= max_cap}
+    max_reached_sem = max(bounded_reached) if bounded_reached else 1
+    # Cap semesters strictly to programme ceiling and reached history (never show future unreached semesters)
+    reached_semesters = sorted(s for s in bounded_reached if 1 <= s <= max_reached_sem)
 
     if primary_ac and primary_ac.active_semester and int(primary_ac.active_semester) in reached_semesters:
         current_sem = int(primary_ac.active_semester)
@@ -269,6 +297,7 @@ def build_student_square_progress_report(student):
             else student.department
         )
     )
+    student_level = _resolve_student_academic_level(student, primary_ac)
 
     class_ids = [e.academic_class_id for e in enrollments if e.academic_class_id]
     reg_item_ids = [r.course_basket_item_id for r in ctx["reg_qs"] if r.course_basket_item_id]
@@ -725,6 +754,7 @@ def build_student_square_progress_report(student):
             "department_id": dept_obj.id if dept_obj else None,
             "department_name": dept_obj.name if dept_obj else "",
             "department_code": dept_obj.code if dept_obj else "",
+            "academic_level": student_level,
             "course_name": primary_ac.course.name if (primary_ac and primary_ac.course) else (student.course.name if student.course else ""),
             "course_code": primary_ac.course.code if (primary_ac and primary_ac.course) else (student.course.code if student.course else ""),
             "batch_name": primary_ac.academic_year.name if (primary_ac and primary_ac.academic_year) else "",
@@ -745,6 +775,7 @@ def build_student_square_progress_report(student):
             "guardian_email": guardian_email,
             "overall_cgpa": cumulative_cgpa,
         },
+        "academic_level": student_level,
         "generated_date": timezone.now().strftime("%d %B %Y"),
         "reached_semesters": reached_semesters,
         "semesters_boxes": semesters_boxes,
@@ -828,6 +859,19 @@ class StudentProgressReportView(APIView):
     def get(self, request):
         user = request.user
         req_student_id = request.query_params.get("student_id") or request.query_params.get("enrollment_id")
+        raw_lvl = request.query_params.get("academic_level") or request.query_params.get("level")
+        level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl else "ALL"
+        if level_param == "__INVALID__":
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        req_class_id = request.query_params.get("academic_class_id") or request.query_params.get("class_id")
+        if req_class_id and not str(req_class_id).isdigit():
+            return Response(
+                {"detail": "academic_class_id must be a valid integer ID."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         if user.role == CustomUser.Role.STUDENT:
             own_student = getattr(user, "student_profile", None)
@@ -860,6 +904,36 @@ class StudentProgressReportView(APIView):
                 raise NotFound("Student record not found.")
 
         _authorize_progress_report_access(user, target_student)
+
+        student_level = _resolve_student_academic_level(target_student)
+        if level_param in ("UG", "PG") and student_level != level_param:
+            raise ValidationError({
+                "detail": f"Selected student belongs to {student_level}, not {level_param}."
+            })
+
+        if req_class_id:
+            req_ac = AcademicClass.objects.select_related("course__department").filter(id=int(req_class_id)).first()
+            if not req_ac:
+                raise NotFound("Requested academic class not found.")
+            req_ac_dept = req_ac.course.department if req_ac.course else None
+            req_ac_lvl = (
+                "PG"
+                if (
+                    getattr(req_ac, "academic_level", None) == "PG"
+                    or (req_ac_dept and resolve_department_academic_level(req_ac_dept) == "PG")
+                )
+                else "UG"
+            )
+            if level_param in ("UG", "PG") and req_ac_lvl != level_param:
+                raise ValidationError({
+                    "detail": f"Academic class {req_class_id} belongs to {req_ac_lvl}, not {level_param}."
+                })
+            if not StudentAcademicEnrollment.objects.filter(
+                student=target_student,
+                academic_class_id=req_ac.id,
+            ).exists():
+                raise PermissionDenied("Selected student does not belong to the specified academic class.")
+
         payload = build_student_square_progress_report(target_student)
         return Response(payload, status=status.HTTP_200_OK)
 
@@ -884,7 +958,21 @@ class StudentProgressReportCohortsView(APIView):
             request.query_params.get("department_id")
             or request.headers.get("X-Department-Id")
         )
+        raw_lvl = request.query_params.get("academic_level") or request.query_params.get("level")
+        level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl else "ALL"
+        if level_param == "__INVALID__":
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         req_class_id = request.query_params.get("academic_class_id") or request.query_params.get("class_id")
+        if req_class_id and not str(req_class_id).isdigit():
+            return Response(
+                {"detail": "academic_class_id must be a valid integer ID."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         req_ay = str(request.query_params.get("academic_year") or "").strip()
         req_sem = str(request.query_params.get("semester") or "").strip()
         sort_by = str(request.query_params.get("sort_by") or "roll").strip().lower()
@@ -894,18 +982,49 @@ class StudentProgressReportCohortsView(APIView):
         selected_dept_id = None
 
         if role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN) or user.is_staff:
-            depts = list(Department.objects.filter(is_active=True).order_by("name"))
+            depts = []
+            for d in Department.objects.filter(is_active=True).order_by("name"):
+                if is_excluded_ug_hindi_department(d):
+                    continue
+                d_lvl = resolve_department_academic_level(d)
+                if level_param in ("UG", "PG") and d_lvl != level_param:
+                    continue
+                depts.append((d, d_lvl))
+
             departments_out = [
                 {
                     "id": d.id,
                     "name": d.name,
                     "code": d.code,
+                    "academic_level": d_lvl,
                     "is_language_department": bool(classify_language_department(d).get("is_language_department")),
                 }
-                for d in depts
+                for d, d_lvl in depts
             ]
-            if req_dept_id and str(req_dept_id).isdigit():
-                selected_dept_id = int(req_dept_id)
+            if req_dept_id:
+                if not str(req_dept_id).isdigit():
+                    return Response(
+                        {"detail": "department_id must be a valid integer ID."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                req_dept_obj = Department.objects.filter(id=int(req_dept_id), is_active=True).first()
+                if not req_dept_obj:
+                    return Response(
+                        {"detail": "Requested department not found."},
+                        status=status.HTTP_404_NOT_FOUND,
+                    )
+                req_dept_lvl = resolve_department_academic_level(req_dept_obj)
+                if level_param in ("UG", "PG") and req_dept_lvl != level_param:
+                    return Response(
+                        {
+                            "detail": (
+                                f"Department '{req_dept_obj.name}' belongs to {req_dept_lvl}, "
+                                f"not {level_param}."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                selected_dept_id = req_dept_obj.id
             elif departments_out:
                 selected_dept_id = departments_out[0]["id"]
 
@@ -996,13 +1115,68 @@ class StudentProgressReportCohortsView(APIView):
             for cta in ClassTeacherAssignment.objects.filter(academic_class_id__in=class_ids).select_related("faculty"):
                 ct_assign_map.setdefault(cta.academic_class_id, cta.faculty)
 
+        role_allowed_class_ids = {ac.id for ac in classes}
+        if req_class_id:
+            explicit_ac = (
+                AcademicClass.objects.select_related("course__department")
+                .filter(id=int(req_class_id), is_active=True)
+                .first()
+            )
+            if not explicit_ac:
+                return Response(
+                    {"detail": "Requested academic class not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            exp_dept = explicit_ac.course.department if explicit_ac.course else None
+            exp_lvl = (
+                "PG"
+                if (
+                    getattr(explicit_ac, "academic_level", None) == "PG"
+                    or (exp_dept and resolve_department_academic_level(exp_dept) == "PG")
+                )
+                else "UG"
+            )
+            if level_param in ("UG", "PG") and exp_lvl != level_param:
+                return Response(
+                    {
+                        "detail": (
+                            f"Requested academic class belongs to {exp_lvl}, "
+                            f"not {level_param}."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if explicit_ac.id not in role_allowed_class_ids:
+                return Response(
+                    {"detail": "Requested academic class does not belong to the selected scope."},
+                    status=status.HTTP_403_FORBIDDEN if role in (CustomUser.Role.HOD, CustomUser.Role.TEACHER) else status.HTTP_400_BAD_REQUEST,
+                )
+
+        class_level_map = {}
         for ac in classes:
+            ac_dept = ac.course.department if ac.course else None
+            ac_lvl = (
+                "PG"
+                if (
+                    getattr(ac, "academic_level", None) == "PG"
+                    or (ac_dept and resolve_department_academic_level(ac_dept) == "PG")
+                )
+                else "UG"
+            )
+            if level_param in ("UG", "PG") and ac_lvl != level_param:
+                continue
+            if ac_lvl == "PG" and ac.year_number and int(ac.year_number) > 2:
+                continue
+
             enabled_sems = get_admin_enabled_semesters_for_class(ac, role_key=role_filter)
             if not enabled_sems and role_filter:
                 enabled_sems = get_admin_enabled_semesters_for_class(ac)
+            if ac_lvl == "PG":
+                enabled_sems = [int(s) for s in (enabled_sems or []) if 1 <= int(s) <= 4]
             if not enabled_sems:
                 continue
 
+            class_level_map[ac.id] = ac_lvl
             ay_name = ac.academic_year.name if ac.academic_year else ""
             if ay_name:
                 ay_options_set.add(ay_name)
@@ -1033,6 +1207,7 @@ class StudentProgressReportCohortsView(APIView):
                 "course_code": ac.course.code,
                 "course_name": ac.course.name,
                 "academic_year": ay_name,
+                "academic_level": ac_lvl,
                 "year_number": ac.year_number,
                 "year_label": f"Year {ac.year_number}",
                 "active_semester": active_sem,
@@ -1042,10 +1217,10 @@ class StudentProgressReportCohortsView(APIView):
             })
 
         selected_class_id = None
-        if req_class_id and str(req_class_id).isdigit() and int(req_class_id) in valid_class_ids:
-            selected_class_id = int(req_class_id)
+        if req_class_id:
+            selected_class_id = int(req_class_id) if int(req_class_id) in valid_class_ids else None
         elif batches_out:
-            # Prefer a populated batch by default when listing
+            # Prefer a populated batch by default when no explicit academic_class_id was requested
             populated_batch = next((b for b in batches_out if b["students_count"] > 0), batches_out[0])
             selected_class_id = populated_batch["academic_class_id"]
 
@@ -1091,6 +1266,7 @@ class StudentProgressReportCohortsView(APIView):
                     "register_number": st.register_number or "",
                     "email": s_user.email if s_user else "",
                     "department_name": st.department.name if st.department else "",
+                    "academic_level": class_level_map.get(selected_class_id, "UG"),
                     "attendance_percentage": att_pct,
                 })
 
@@ -1106,6 +1282,7 @@ class StudentProgressReportCohortsView(APIView):
                 students_out.sort(key=lambda s: (str(s["roll_number"]).zfill(8), s["full_name"].lower()))
 
         return Response({
+            "academic_level": level_param,
             "departments": departments_out,
             "selected_department_id": selected_dept_id,
             "available_academic_years": sorted(ay_options_set, reverse=True),

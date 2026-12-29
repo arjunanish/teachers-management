@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   GraduationCap,
@@ -34,6 +34,7 @@ export default function Register() {
     date_of_birth: '',
     class_join_code: '',
     department_code: '',
+    academic_level: 'UG',
     password: '',
     confirm_password: '',
   });
@@ -128,6 +129,7 @@ export default function Register() {
           first_name: firstName || 'HOD',
           last_name: rest.join(' '),
           phone_number: formData.phone.trim(),
+          academic_level: formData.academic_level || 'UG',
           password: formData.password,
           confirm_password: formData.confirm_password,
         });
@@ -419,11 +421,41 @@ export default function Register() {
               )}
 
               {activeRole === 'HOD' && (
-                <div className="p-2.5 bg-emerald-50/70 border border-emerald-100 rounded-xl text-[11px] text-emerald-900 flex items-start gap-2">
-                  <Building2 className="w-3.5 h-3.5 text-[#0D5C46] shrink-0 mt-0.5" />
-                  <span>
-                    Your HOD registration will appear in the <strong>Principal&apos;s Pending Approvals</strong> queue. Once approved, the Principal will assign your department directly from Principal Departments.
-                  </span>
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Academic Track *
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        { id: 'UG', label: 'UG (FYUGP)' },
+                        { id: 'PG', label: 'PG (Postgraduate)' },
+                      ].map((lvl) => (
+                        <button
+                          key={lvl.id}
+                          type="button"
+                          onClick={() =>
+                            setFormData((prev) => ({ ...prev, academic_level: lvl.id }))
+                          }
+                          className={`py-2 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                            formData.academic_level === lvl.id
+                              ? 'bg-[#0D5C46] text-white border-[#0D5C46] shadow-sm'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-[#0D5C46]/40'
+                          }`}
+                        >
+                          {lvl.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="p-2.5 bg-emerald-50/70 border border-emerald-100 rounded-xl text-[11px] text-emerald-900 flex items-start gap-2">
+                    <Building2 className="w-3.5 h-3.5 text-[#0D5C46] shrink-0 mt-0.5" />
+                    <span>
+                      Your HOD registration ({formData.academic_level}) will appear in the{' '}
+                      <strong>Principal&apos;s Pending Approvals</strong> queue. Once approved, the
+                      Principal will assign a matching {formData.academic_level} department.
+                    </span>
+                  </div>
                 </div>
               )}
 

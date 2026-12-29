@@ -251,7 +251,7 @@ class PublicDepartmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Department
         fields = [
-            'id', 'name', 'code', 'is_language_department',
+            'id', 'name', 'code', 'academic_level', 'is_language_department',
             'is_english_department', 'is_second_language_department', 'language_code', 'is_active',
         ]
         read_only_fields = fields
@@ -281,7 +281,7 @@ class DepartmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Department
         fields = [
-            'id', 'name', 'code', 'is_language_department',
+            'id', 'name', 'code', 'academic_level', 'is_language_department',
             'is_english_department', 'is_second_language_department', 'language_code',
             'current_hod', 'total_teachers', 'total_students',
             'is_active', 'created_at', 'updated_at',
@@ -351,7 +351,7 @@ class CourseSerializer(serializers.ModelSerializer):
     class Meta:
         model = Course
         fields = [
-            'id', 'department', 'department_name', 'department_code',
+            'id', 'department', 'department_name', 'department_code', 'academic_level',
             'name', 'code', 'total_semesters', 'is_active',
             'created_at', 'updated_at'
         ]
@@ -361,7 +361,10 @@ class CourseSerializer(serializers.ModelSerializer):
 class AcademicYearSerializer(serializers.ModelSerializer):
     class Meta:
         model = AcademicYear
-        fields = ['id', 'name', 'start_date', 'end_date', 'is_current', 'created_at', 'updated_at']
+        fields = [
+            'id', 'name', 'academic_level', 'semester_count',
+            'start_date', 'end_date', 'is_current', 'created_at', 'updated_at',
+        ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
 
@@ -370,7 +373,7 @@ class SemesterSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Semester
-        fields = ['id', 'course', 'course_code', 'semester_number', 'is_active', 'created_at', 'updated_at']
+        fields = ['id', 'course', 'course_code', 'academic_level', 'semester_number', 'is_active', 'created_at', 'updated_at']
         read_only_fields = ['id', 'created_at', 'updated_at']
 
 
@@ -382,7 +385,7 @@ class SubjectSerializer(serializers.ModelSerializer):
         model = Subject
         fields = [
             'id', 'course', 'course_code', 'department_name', 'semester_number',
-            'name', 'code', 'subject_type', 'credits', 'is_active',
+            'name', 'code', 'subject_type', 'evaluation_type', 'credits', 'is_active',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -410,6 +413,7 @@ class AcademicClassSerializer(serializers.ModelSerializer):
             'academic_year_end_date',
             'year_number',
             'year_display',
+            'academic_level',
             'class_teacher',
             'class_teacher_name',
             'active_semester',
@@ -645,6 +649,11 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
     admission_batch = serializers.CharField(max_length=50)
     curriculum_scheme = serializers.CharField(max_length=100, required=False, default="2025 scheme")
     subject_type = serializers.CharField(max_length=100, required=False, default="Core")
+    evaluation_type = serializers.ChoiceField(
+        choices=Subject.EvaluationType.choices,
+        required=False,
+        default=Subject.EvaluationType.STANDARD_100,
+    )
     name = serializers.CharField(max_length=255, required=False, allow_blank=True)
     code = serializers.CharField(max_length=50, required=False, allow_blank=True)
     credits = serializers.IntegerField(min_value=1, max_value=20, required=False, default=4)
@@ -697,7 +706,10 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
         for v in variants:
             q_batch |= Q(name__iexact=v)
 
-        batch_obj = AcademicYear.objects.filter(q_batch).first()
+        dept_level = getattr(dept, 'academic_level', 'UG') if dept else 'UG'
+        batch_obj = AcademicYear.objects.filter(q_batch, academic_level=dept_level).first()
+        if not batch_obj:
+            batch_obj = AcademicYear.objects.filter(q_batch).first()
 
         if not batch_obj:
             if user and getattr(user, 'role', '') == CustomUser.Role.HOD:
@@ -706,9 +718,11 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
                 })
             digits = re.findall(r'\d{4}', clean_batch)
             start_yr = int(digits[0]) if digits else timezone.now().year
-            end_yr = int(digits[-1]) if len(digits) > 1 else start_yr + max(4, year_int)
+            end_yr = int(digits[-1]) if len(digits) > 1 else start_yr + max(2 if dept_level == 'PG' else 4, year_int)
             batch_obj = AcademicYear.objects.create(
                 name=clean_batch,
+                academic_level=dept_level,
+                semester_count=4 if dept_level == 'PG' else 8,
                 start_date=timezone.now().date().replace(year=start_yr, month=6, day=1),
                 end_date=timezone.now().date().replace(year=end_yr, month=5, day=31),
                 is_current=True
@@ -897,6 +911,10 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
 
             model_type = normalize_subject_type(raw_type)
             paper_type = normalize_paper_type(raw_type)
+            raw_eval = str(
+                it.get('evaluation_type') or self.validated_data.get('evaluation_type') or Subject.EvaluationType.STANDARD_100
+            ).strip().upper()
+            eval_type = raw_eval if raw_eval in Subject.EvaluationType.values else Subject.EvaluationType.STANDARD_100
 
             subject = Subject.objects.filter(
                 course=course, code__iexact=sub_code
@@ -918,6 +936,7 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
                 subject.course = course
                 subject.name = sub_name
                 subject.subject_type = model_type
+                subject.evaluation_type = eval_type
                 subject.semester_number = sem_int
                 subject.credits = sub_credits
                 subject.is_active = True
@@ -928,6 +947,7 @@ class ManualSubjectCreationSerializer(serializers.Serializer):
                     code=sub_code,
                     name=sub_name,
                     subject_type=model_type,
+                    evaluation_type=eval_type,
                     semester_number=sem_int,
                     credits=sub_credits,
                     is_active=True

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense, lazy } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Users,
@@ -23,9 +23,15 @@ import {
   Pencil,
 } from 'lucide-react';
 import { hodService } from '../../api/hodService';
+import { useAuth } from '../../context/AuthContext';
 import { useHodStream, useResolvedReadOnly } from '../../context/HodStreamContext';
 import SharingSubjectAllocation from './language_hod/SharingSubjectAllocation';
 import DepartmentPendingNotice from '../../components/hod/DepartmentPendingNotice';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import { isMcaPgContext } from '../pg/shared/isMcaPgScope';
+
+const MbaSubjectAllocation = lazy(() => import('../pg/mba/hod/MbaSubjectAllocation'));
+const McaSubjectAllocation = lazy(() => import('../pg/mca/hod/McaSubjectAllocation'));
 
 export default function HodSubjectAllocation({
   isPrincipalReadOnly = false,
@@ -33,6 +39,10 @@ export default function HodSubjectAllocation({
   canEdit = true,
 }) {
   const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
+  const { user } = useAuth();
+  const hodStream = useHodStream();
+  const [forceClassicMbaView, setForceClassicMbaView] = useState(false);
+  const [forceClassicMcaView, setForceClassicMcaView] = useState(false);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const {
@@ -45,7 +55,7 @@ export default function HodSubjectAllocation({
     hasAssignedDepartment,
     deptAssignmentChecked,
     isPrincipalScope,
-  } = useHodStream();
+  } = hodStream;
 
   const initialBatchParam = searchParams.get('batch') || '';
   const initialSemParam = searchParams.get('semester') ? Number(searchParams.get('semester')) : '';
@@ -917,8 +927,100 @@ export default function HodSubjectAllocation({
       }
     : null;
 
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        stream: hodStream,
+        contextData: {
+          academic_level: departmentInfo?.academic_level,
+          department_code: departmentInfo?.code,
+          department_name: departmentInfo?.name,
+        },
+      }),
+    [user, hodStream, departmentInfo]
+  );
+
+  const isMcaPg = useMemo(
+    () =>
+      isMcaPgContext({
+        user,
+        stream: hodStream,
+        contextData: {
+          academic_level: departmentInfo?.academic_level,
+          department_code: departmentInfo?.code,
+          department_name: departmentInfo?.name,
+        },
+      }),
+    [user, hodStream, departmentInfo]
+  );
+
   if (!isReadOnlyMode && deptAssignmentChecked && !hasAssignedDepartment && !isPrincipalScope) {
     return <DepartmentPendingNotice moduleName="Subject Allocation" />;
+  }
+
+  // Isolate PG MBA Subject Teacher Allocation without altering UG, MCA, MSW, or MCom flows
+  if (isMbaPg && !forceClassicMbaView) {
+    return (
+      <div className="space-y-3">
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setForceClassicMbaView(true)}
+            className="text-[11px] font-bold text-slate-600 hover:text-slate-900 underline cursor-pointer"
+          >
+            Open Classic Allocation View
+          </button>
+        </div>
+        <Suspense
+          fallback={
+            <div className="py-12 text-center text-xs font-semibold text-slate-500">
+              Loading MBA Subject Allocation...
+            </div>
+          }
+        >
+          <MbaSubjectAllocation
+            initialBatch={selectedBatch}
+            initialSemester={selectedSemester || 3}
+            facultyList={facultyList}
+            crossFacultyList={crossFacultyList}
+            readOnly={isReadOnlyMode}
+          />
+        </Suspense>
+      </div>
+    );
+  }
+
+  // Isolate PG MCA Subject Teacher Allocation without altering UG, MBA, MSW, or MCom flows
+  if (isMcaPg && !forceClassicMcaView) {
+    return (
+      <div className="space-y-3">
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setForceClassicMcaView(true)}
+            className="text-[11px] font-bold text-slate-600 hover:text-slate-900 underline cursor-pointer"
+          >
+            Open Classic Allocation View
+          </button>
+        </div>
+        <Suspense
+          fallback={
+            <div className="py-12 text-center text-xs font-semibold text-slate-500">
+              Loading MCA Subject Allocation...
+            </div>
+          }
+        >
+          <McaSubjectAllocation
+            initialBatch={selectedBatch}
+            initialSemester={selectedSemester || 1}
+            facultyList={facultyList}
+            crossFacultyList={crossFacultyList}
+            readOnly={isReadOnlyMode}
+          />
+        </Suspense>
+      </div>
+    );
   }
 
   if (

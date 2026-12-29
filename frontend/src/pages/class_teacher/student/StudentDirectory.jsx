@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Search,
   ChevronRight,
@@ -13,13 +13,20 @@ import { teacherService } from '../../../api/teacherService';
 import api from '../../../api/client';
 import StudentProfileDetail from './StudentProfileDetail';
 
+const getStudentKey = (st) => st?.student_id ?? st?.id ?? st?.enrollment_id;
+
 export default function StudentDirectory({
   data: initialData,
   initialSemester = '',
+  readOnly = false,
+  canEdit = true,
+  isPrincipalView = false,
   onBack,
   onSelectStudent,
   onOpenProfile,
 }) {
+  const isViewOnly = Boolean(readOnly || !canEdit || isPrincipalView);
+
   const [data, setData] = useState(initialData || null);
   const [selectedSemester, setSelectedSemester] = useState(
     initialSemester
@@ -28,23 +35,24 @@ export default function StudentDirectory({
       ? String(initialData.active_semester)
       : ''
   );
-  const [loading, setLoading] = useState(!initialData);
+  const [loading, setLoading] = useState(!initialData?.students);
   const [error, setError] = useState(null);
 
-  // Filters & Search
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 8;
 
-  // Direct navigation to full StudentProfileDetail page
   const [selectedStudentId, setSelectedStudentId] = useState(null);
 
-  // Delete Student State
   const [studentToDelete, setStudentToDelete] = useState(null);
+  const [deleteError, setDeleteError] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
+  const requestSeqRef = useRef(0);
+
   const fetchRoster = useCallback(async (semOverride = null) => {
+    const seq = ++requestSeqRef.current;
     try {
       setLoading(true);
       setError(null);
@@ -52,17 +60,21 @@ export default function StudentDirectory({
       if (semOverride) params.semester = semOverride;
 
       const res = await api.get('/students/class-roster/', { params });
+      if (seq !== requestSeqRef.current) return;
+
       const rosterData = res.data;
       setData(rosterData);
+      setCurrentPage(1);
 
       if (!semOverride && rosterData?.active_semester) {
         setSelectedSemester(String(rosterData.active_semester));
       }
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       console.error('Failed to load roster in StudentDirectory:', err);
       setError(err?.response?.data?.detail || 'Failed to load student directory.');
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -74,6 +86,8 @@ export default function StudentDirectory({
     }
     if (initialData?.students) {
       setData(initialData);
+      setLoading(false);
+      setError(null);
       if (initialData.active_semester) {
         setSelectedSemester(String(initialData.active_semester));
       }
@@ -112,42 +126,48 @@ export default function StudentDirectory({
   };
 
   const handleConfirmDelete = async () => {
-    if (!studentToDelete) return;
+    if (!studentToDelete || isViewOnly) return;
+    const targetStudentId = studentToDelete.student_id ?? studentToDelete.id;
+    const targetEnrollmentId = studentToDelete.enrollment_id ?? studentToDelete.id;
+
     try {
       setIsDeleting(true);
-      await teacherService.deleteStudentPermanently(
-        studentToDelete.student_id,
-        studentToDelete.enrollment_id || studentToDelete.id
-      );
+      setDeleteError(null);
+      await teacherService.deleteStudentPermanently(targetStudentId, targetEnrollmentId);
+
       setData((prev) => {
         if (!prev) return prev;
         return {
           ...prev,
           students: (prev.students || []).filter(
-            (s) => s.student_id !== studentToDelete.student_id && s.id !== studentToDelete.id
+            (s) => getStudentKey(s) !== getStudentKey(studentToDelete)
           ),
         };
       });
       setStudentToDelete(null);
     } catch (err) {
-      alert(err?.response?.data?.detail || err?.response?.data?.message || 'Failed to delete student.');
+      setDeleteError(
+        err?.response?.data?.detail ||
+          err?.response?.data?.message ||
+          'Failed to delete student.'
+      );
     } finally {
       setIsDeleting(false);
     }
   };
 
-  // Filtered students
   const filteredStudents = useMemo(() => {
     if (!data?.students) return [];
+    const q = searchQuery.trim().toLowerCase();
     return data.students.filter((st) => {
       const matchSearch =
-        (st.full_name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (st.roll_number || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (st.admission_number || '').toLowerCase().includes(searchQuery.toLowerCase());
+        !q ||
+        (st.full_name || '').toLowerCase().includes(q) ||
+        (st.roll_number || '').toLowerCase().includes(q) ||
+        (st.admission_number || '').toLowerCase().includes(q);
 
       const standing = getStudentStanding(st);
-      const matchStatus =
-        statusFilter === 'ALL' ? true : standing.code === statusFilter;
+      const matchStatus = statusFilter === 'ALL' ? true : standing.code === statusFilter;
 
       return matchSearch && matchStatus;
     });
@@ -159,6 +179,11 @@ export default function StudentDirectory({
 
   const totalStudents = filteredStudents.length;
   const totalPages = Math.ceil(totalStudents / pageSize) || 1;
+
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
+
   const paginatedStudents = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
     return filteredStudents.slice(start, start + pageSize);
@@ -208,12 +233,11 @@ export default function StudentDirectory({
         standing.label,
       ];
     });
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.href = url;
     link.setAttribute(
       'download',
       `Student_Directory_${data?.class_name || 'Class'}_Sem${activeSemDisplay || ''}.csv`
@@ -221,14 +245,16 @@ export default function StudentDirectory({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const handleOpenStudentDetail = (studentId) => {
-    if (onOpenProfile) {
+    if (!studentId) return;
+    if (typeof onOpenProfile === 'function') {
       onOpenProfile(studentId);
       return;
     }
-    if (onSelectStudent) {
+    if (typeof onSelectStudent === 'function') {
       onSelectStudent(studentId);
       return;
     }
@@ -239,6 +265,8 @@ export default function StudentDirectory({
     return (
       <StudentProfileDetail
         studentId={selectedStudentId}
+        readOnly={isViewOnly}
+        isPrincipalView={isPrincipalView}
         onBack={() => setSelectedStudentId(null)}
       />
     );
@@ -258,12 +286,24 @@ export default function StudentDirectory({
       <div className="max-w-xl mx-auto mt-12 p-6 bg-white rounded-2xl border border-slate-200 shadow-sm text-center">
         <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto mb-3" />
         <h3 className="text-base font-bold text-slate-800">{error || 'Unable to load directory'}</h3>
-        <button
-          onClick={onBack}
-          className="mt-4 px-4 py-2 bg-slate-800 text-white rounded-xl text-xs font-semibold cursor-pointer"
-        >
-          Back to Students Hub
-        </button>
+        <div className="mt-4 flex items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => fetchRoster(selectedSemester || null)}
+            className="px-4 py-2 bg-teal-700 text-white rounded-xl text-xs font-semibold cursor-pointer"
+          >
+            Retry
+          </button>
+          {typeof onBack === 'function' && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="px-4 py-2 bg-slate-800 text-white rounded-xl text-xs font-semibold cursor-pointer"
+            >
+              Back to Students Hub
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -275,13 +315,14 @@ export default function StudentDirectory({
         <div>
           <div className="flex items-center gap-2 text-xs text-slate-400 font-medium">
             <button
+              type="button"
               onClick={onBack}
               className="hover:text-teal-800 cursor-pointer flex items-center gap-1"
             >
               <ArrowLeft className="w-3 h-3" /> Class teacher
             </button>
             <span>&gt;</span>
-            <button onClick={onBack} className="hover:text-teal-800 cursor-pointer">
+            <button type="button" onClick={onBack} className="hover:text-teal-800 cursor-pointer">
               Students
             </button>
             <span>&gt;</span>
@@ -296,6 +337,7 @@ export default function StudentDirectory({
 
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <button
+            type="button"
             onClick={handleExportCSV}
             disabled={filteredStudents.length === 0}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold shadow-2xs transition cursor-pointer disabled:opacity-50"
@@ -357,7 +399,6 @@ export default function StudentDirectory({
             />
           </div>
 
-          {/* Admin-Enabled Semester Selector */}
           {enabledSemesters.length > 0 && (
             <div className="flex items-center gap-1.5 bg-teal-50/70 border border-teal-200 rounded-lg px-2.5 py-1.5">
               <span className="text-[11px] font-bold text-teal-800">Semester:</span>
@@ -417,13 +458,14 @@ export default function StudentDirectory({
                   </td>
                 </tr>
               ) : (
-                paginatedStudents.map((st) => {
+                paginatedStudents.map((st, idx) => {
                   const standing = getStudentStanding(st);
                   const hasAttendanceSessions = (st.total_sessions || 0) > 0;
+                  const studentId = st.student_id ?? st.id;
                   return (
                     <tr
-                      key={st.student_id}
-                      onClick={() => handleOpenStudentDetail(st.student_id)}
+                      key={getStudentKey(st) ?? idx}
+                      onClick={() => handleOpenStudentDetail(studentId)}
                       className="hover:bg-teal-50/40 cursor-pointer transition"
                     >
                       <td className="py-3.5 px-4">
@@ -434,7 +476,7 @@ export default function StudentDirectory({
                           </span>
                           {(st.username || st.email) && (
                             <span className="text-[10px] text-slate-400 font-mono">
-                              - {st.username || st.email}
+                              · {st.username || st.email}
                             </span>
                           )}
                           {st.apaar_id && (
@@ -480,20 +522,25 @@ export default function StudentDirectory({
                       </td>
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-1">
+                          {!isViewOnly && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeleteError(null);
+                                setStudentToDelete(st);
+                              }}
+                              className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg transition cursor-pointer"
+                              title="Permanently Delete Student"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setStudentToDelete(st);
-                            }}
-                            className="p-1.5 hover:bg-rose-50 text-slate-400 hover:text-rose-600 rounded-lg transition cursor-pointer"
-                            title="Permanently Delete Student"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenStudentDetail(st.student_id);
+                              handleOpenStudentDetail(studentId);
                             }}
                             className="p-1 hover:bg-slate-200 rounded-lg text-slate-400 hover:text-teal-800 transition cursor-pointer"
                             title="Open Full Student Profile"
@@ -519,6 +566,7 @@ export default function StudentDirectory({
           </div>
           <div className="flex items-center gap-1">
             <button
+              type="button"
               disabled={currentPage === 1}
               onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
               className="px-2.5 py-1 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
@@ -527,6 +575,7 @@ export default function StudentDirectory({
             </button>
             {Array.from({ length: totalPages }, (_, i) => i + 1).map((num) => (
               <button
+                type="button"
                 key={num}
                 onClick={() => setCurrentPage(num)}
                 className={`w-7 h-7 rounded-lg text-xs font-semibold cursor-pointer ${
@@ -539,6 +588,7 @@ export default function StudentDirectory({
               </button>
             ))}
             <button
+              type="button"
               disabled={currentPage === totalPages || totalPages === 0}
               onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
               className="px-2.5 py-1 border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
@@ -550,7 +600,7 @@ export default function StudentDirectory({
       </div>
 
       {/* Delete Student Confirmation Modal */}
-      {studentToDelete && (
+      {studentToDelete && !isViewOnly && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-md rounded-3xl shadow-2xl border border-slate-200 p-6 space-y-4 animate-scaleUp text-center">
             <div className="w-12 h-12 rounded-full bg-red-100 border border-red-200 text-red-600 flex items-center justify-center mx-auto">
@@ -575,12 +625,20 @@ export default function StudentDirectory({
                   This action cannot be undone.
                 </p>
               </div>
+              {deleteError && (
+                <p className="mt-2 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                  {deleteError}
+                </p>
+              )}
             </div>
 
             <div className="flex items-center justify-center gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setStudentToDelete(null)}
+                onClick={() => {
+                  setStudentToDelete(null);
+                  setDeleteError(null);
+                }}
                 className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700 transition cursor-pointer"
               >
                 Cancel

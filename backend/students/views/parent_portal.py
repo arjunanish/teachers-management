@@ -217,10 +217,89 @@ def _get_student_scoped_notifications(parent_user, student, academic_class, limi
 
 
 def _get_enrolled_subjects_for_semester(student, enrollment, academic_class, semester_num):
-    """Returns distinct registered subjects for the student and semester."""
+    """Returns distinct registered subjects for the student and semester (with PG MBA Core/Major/Minor support)."""
     enr_ids = list(
         StudentAcademicEnrollment.objects.filter(student=student).values_list('id', flat=True)
     )
+
+    from academics.models import MbaSchemeConfig, MbaStudentEnrollment, is_mba_pg_department
+
+    stu_dept = getattr(student, 'department', None)
+    if stu_dept and is_mba_pg_department(stu_dept) and semester_num is not None:
+        ay_id = academic_class.academic_year_id if academic_class else None
+        scheme_qs = (
+            MbaSchemeConfig.objects.filter(
+                department=stu_dept,
+                semester=int(semester_num),
+                is_active=True,
+            )
+            .prefetch_related(
+                'core_subjects',
+                'tracks__major_pool_subjects',
+                'tracks__minor_pool_subjects',
+            )
+            .order_by('-id')
+        )
+        if ay_id:
+            scheme_qs = scheme_qs.filter(academic_year_id=ay_id)
+        scheme = scheme_qs.first()
+        if scheme:
+            cbi_by_sub_id = {}
+            if academic_class:
+                for cbi in CourseBasketItem.objects.filter(
+                    course_basket__academic_class=academic_class,
+                    course_basket__semester_number=int(semester_num),
+                ).select_related('subject', 'course_basket'):
+                    cbi_by_sub_id[cbi.subject_id] = cbi
+
+            seen_sub_ids = set()
+            mba_items = []
+
+            def _append_mba(sub, paper_type, label):
+                if not sub or not getattr(sub, 'is_active', True) or sub.id in seen_sub_ids:
+                    return
+                seen_sub_ids.add(sub.id)
+                mba_items.append({
+                    "subject": sub,
+                    "basket_item": cbi_by_sub_id.get(sub.id),
+                    "paper_type": paper_type,
+                    "mba_label": label,
+                })
+
+            for sub in scheme.core_subjects.all():
+                _append_mba(sub, "CORE", "Common Core")
+
+            if not scheme.is_common_flow:
+                mba_enr = (
+                    MbaStudentEnrollment.objects.filter(student=student, scheme=scheme)
+                    .exclude(status=MbaStudentEnrollment.Status.WITHDRAWN)
+                    .select_related('major_track')
+                    .prefetch_related('major_track__major_pool_subjects', 'selected_minor_subjects')
+                    .first()
+                )
+                if mba_enr and mba_enr.major_track:
+                    maj_track = mba_enr.major_track
+                    for sub in maj_track.major_pool_subjects.all():
+                        _append_mba(sub, "MAJOR", f"{maj_track.name} Major")
+
+                    tracks_by_minor = {}
+                    for tr in scheme.tracks.all():
+                        if tr.is_active:
+                            for m_sub in tr.minor_pool_subjects.all():
+                                tracks_by_minor.setdefault(m_sub.id, []).append(tr)
+
+                    for sub in mba_enr.selected_minor_subjects.all():
+                        cand_tracks = tracks_by_minor.get(sub.id, [])
+                        src_tr = next(
+                            (t for t in cand_tracks if t.id != maj_track.id),
+                            cand_tracks[0] if cand_tracks else None,
+                        )
+                        min_lbl = f"{src_tr.name} Minor" if src_tr else "Minor Elective"
+                        _append_mba(sub, "MINOR", min_lbl)
+
+            if mba_items:
+                return mba_items
+
     if not enr_ids:
         return []
 
@@ -1586,10 +1665,17 @@ class ParentMarksResultsView(APIView):
             pass_status = "In Progress"
 
         stu_name = (s_user.get_full_name() or s_user.username) if s_user else student.admission_number
+        stu_dept = getattr(student, 'department', None)
+        from academics.models import is_mba_pg_department, is_mca_pg_department
 
         return Response({
             "student_id": str(student.id),
             "student_name": stu_name,
+            "department_code": getattr(stu_dept, 'code', None) or '',
+            "department_name": getattr(stu_dept, 'name', None) or '',
+            "academic_level": getattr(stu_dept, 'academic_level', None) or 'UG',
+            "is_mba_pg": bool(stu_dept and is_mba_pg_department(stu_dept)),
+            "is_mca_pg": bool(stu_dept and is_mca_pg_department(stu_dept)),
             "subtitle": f"Semester-wise continuous internal assessments and official results for {stu_name}.",
             "available_semesters": available_semesters,
             "selected_semester": selected_sem,

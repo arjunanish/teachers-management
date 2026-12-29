@@ -64,6 +64,7 @@ export default function InterDepartmentStudentsExplorer({
   const effDeptId = departmentId || filterContext?.department_id || '';
   const controlledBatch = batch || filterContext?.academic_year_name || '';
   const controlledSemester = semester || (filterContext?.semester ? String(filterContext.semester) : '');
+  const filterAcademicLevel = filterContext?.academic_level || '';
 
   const [direction, setDirection] = useState(initialDirection === 'outgoing' ? 'outgoing' : 'incoming');
   const [loading, setLoading] = useState(true);
@@ -113,6 +114,9 @@ export default function InterDepartmentStudentsExplorer({
         setError('');
 
         const baseParams = {};
+        if (filterAcademicLevel) {
+          baseParams.academic_level = filterAcademicLevel;
+        }
         if (role === 'PRINCIPAL' && effDeptId) {
           baseParams.department_id = effDeptId;
         }
@@ -159,6 +163,7 @@ export default function InterDepartmentStudentsExplorer({
     },
     [
       role,
+      filterAcademicLevel,
       effDeptId,
       effBatch,
       effSemester,

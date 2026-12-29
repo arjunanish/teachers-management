@@ -20,11 +20,13 @@ import {
   Repeat,
   ExternalLink,
   Clock,
-  TrendingUp,
   MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { HodStreamContext, resolveCourseForStream } from '../context/HodStreamContext';
+import { isMbaPgContext } from '../pages/pg/shared/isMbaPgScope';
+import { isMcaPgContext } from '../pages/pg/shared/isMcaPgScope';
+import PgProgrammeSwitcher from '../pages/pg/shared/PgProgrammeSwitcher';
 import { hodService } from '../api/hodService';
 import { subjectTeacherService } from '../api/subjectTeacher';
 import AdminSemesterPopup from '../components/AdminSemesterPopup';
@@ -42,6 +44,49 @@ export default function HodLayout() {
   const [hasTeachingSubjects, setHasTeachingSubjects] = useState(false);
   const [summaryLoaded, setSummaryLoaded] = useState(false);
   const [hasUnassignedDept, setHasUnassignedDept] = useState(false);
+  const [managedDepartments, setManagedDepartments] = useState(() =>
+    Array.isArray(user?.managed_departments) ? user.managed_departments : []
+  );
+  const [selectedPgDeptId, setSelectedPgDeptId] = useState(() => {
+    const saved = sessionStorage.getItem('hod_pg_department_id');
+    return saved ? String(saved) : '';
+  });
+
+  const pgProgrammes = useMemo(() => {
+    const rawList =
+      Array.isArray(managedDepartments) && managedDepartments.length > 0
+        ? managedDepartments
+        : Array.isArray(user?.managed_departments)
+        ? user.managed_departments
+        : [];
+    const list = [];
+    rawList.forEach((d) => {
+      if (isMbaPgContext({ contextData: d })) {
+        list.push({ ...d, programmeKey: 'MBA' });
+      } else if (isMcaPgContext({ contextData: d })) {
+        list.push({ ...d, programmeKey: 'MCA' });
+      }
+    });
+    return list.sort((a, b) => a.programmeKey.localeCompare(b.programmeKey));
+  }, [managedDepartments, user]);
+
+  const activePgProg = useMemo(() => {
+    if (pgProgrammes.length === 0) return null;
+    return (
+      pgProgrammes.find((p) => String(p.id) === String(selectedPgDeptId)) ||
+      pgProgrammes[0]
+    );
+  }, [pgProgrammes, selectedPgDeptId]);
+
+  if (typeof window !== 'undefined') {
+    if (activePgProg?.id) {
+      sessionStorage.setItem('hod_pg_department_id', String(activePgProg.id));
+      sessionStorage.setItem('hod_pg_programme', activePgProg.programmeKey);
+    } else {
+      sessionStorage.removeItem('hod_pg_department_id');
+      sessionStorage.removeItem('hod_pg_programme');
+    }
+  }
 
   const [activeStream, setActiveStreamState] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -52,15 +97,32 @@ export default function HodLayout() {
     return saved === 'LITERATURE' ? 'LITERATURE' : 'COMM_ENGLISH';
   });
 
-  const [deptInfo, setDeptInfo] = useState({
-    name: user?.department_name || '',
-    code: user?.department_code || '',
+  const [deptInfo, setDeptInfo] = useState(() => ({
+    id: activePgProg?.id || user?.department_id || null,
+    name: activePgProg?.name || user?.department_name || '',
+    code: activePgProg?.code || user?.department_code || '',
+    academicLevel: activePgProg?.academic_level || user?.academic_level || '',
     courses: Array.isArray(user?.courses) ? user.courses : [],
     isLanguageDept: Boolean(user?.is_language_department),
     isEnglishDept: Boolean(user?.is_english_department),
     isSecondLanguageDept: Boolean(user?.is_second_language_department),
     classTeacherDisabled: Boolean(user?.class_teacher_disabled),
-  });
+  }));
+
+  const handleSwitchPgProgramme = useCallback((prog) => {
+    if (!prog?.id) return;
+    const nextId = String(prog.id);
+    sessionStorage.setItem('hod_pg_department_id', nextId);
+    sessionStorage.setItem('hod_pg_programme', prog.programmeKey);
+    setSelectedPgDeptId(nextId);
+    setDeptInfo((prev) => ({
+      ...prev,
+      id: prog.id,
+      name: prog.name || prev.name,
+      code: prog.code || prev.code,
+      academicLevel: prog.academic_level || 'PG',
+    }));
+  }, []);
 
   const setActiveStream = useCallback(
     (nextStream) => {
@@ -78,14 +140,21 @@ export default function HodLayout() {
   );
 
   useEffect(() => {
+    let active = true;
+
     const loadLayoutData = async () => {
       try {
+        const levelParam = activePgProg?.academic_level || user?.academic_level || undefined;
         const [teachers, years, summary, subjectOpts] = await Promise.all([
-          hodService.getPendingTeachers().catch(() => []),
+          hodService.getPendingTeachers({ academic_level: levelParam }).catch(() => []),
           hodService.getAcademicYears().catch(() => []),
-          hodService.getDashboardSummary().catch(() => null),
+          hodService
+            .getDashboardSummary({ academic_year: selectedYear, academic_level: levelParam })
+            .catch(() => null),
           subjectTeacherService.getSubjectOptions().catch(() => null),
         ]);
+
+        if (!active) return;
 
         const subs = Array.isArray(subjectOpts?.subjects) ? subjectOpts.subjects : [];
         setHasTeachingSubjects(
@@ -98,9 +167,12 @@ export default function HodLayout() {
         );
 
         if (summary?.counts?.pending_approvals !== undefined) {
-          setPendingCount(summary.counts.pending_approvals);
+          setPendingCount(Number(summary.counts.pending_approvals) || 0);
         } else {
-          const crossReqs = await hodService.getCrossDeptFacultyRequests().catch(() => []);
+          const crossReqs = await hodService
+            .getCrossDeptFacultyRequests({ academic_level: levelParam })
+            .catch(() => []);
+          if (!active) return;
           const total =
             (Array.isArray(teachers) ? teachers.length : 0) +
             (Array.isArray(crossReqs) ? crossReqs.length : 0);
@@ -110,27 +182,35 @@ export default function HodLayout() {
         if (Array.isArray(years)) {
           setAcademicYears(years);
           const current = years.find((y) => y.is_current);
-          if (current) setSelectedYear(current.name);
+          if (current && selectedYear === '2026-27') setSelectedYear(current.name);
         }
 
         if (summary) {
           setHasUnassignedDept(false);
+          if (Array.isArray(summary.managed_departments) && summary.managed_departments.length > 0) {
+            setManagedDepartments(summary.managed_departments);
+          }
           const resolvedName =
-            summary.department?.name ||
-            summary.department_name ||
-            user?.department_name ||
-            '';
+            summary.department?.name || summary.department_name || user?.department_name || '';
           const resolvedCode =
             summary.department?.code || summary.department_code || user?.department_code || '';
           const isEng = Boolean(summary.department?.is_english_department);
+
           if (!isEng) {
             sessionStorage.removeItem('hod_english_stream');
           } else if (!sessionStorage.getItem('hod_english_stream')) {
             sessionStorage.setItem('hod_english_stream', activeStream);
           }
+
           setDeptInfo({
+            id: summary.department?.id ?? user?.department_id ?? null,
             name: resolvedName,
             code: resolvedCode,
+            academicLevel:
+              summary.department?.academic_level ||
+              summary.academic_level ||
+              user?.academic_level ||
+              '',
             courses: Array.isArray(summary.courses) ? summary.courses : [],
             isLanguageDept: Boolean(summary.department?.is_language_department),
             isEnglishDept: isEng,
@@ -138,9 +218,12 @@ export default function HodLayout() {
             classTeacherDisabled: Boolean(summary.department?.class_teacher_disabled),
           });
         } else {
-          setHasUnassignedDept(!user?.department_id);
-          if (!user?.department_id) {
-            setDeptInfo({
+          const noDept = !user?.department_id;
+          setHasUnassignedDept(noDept);
+          if (noDept) {
+            setDeptInfo((prev) => ({
+              ...prev,
+              id: null,
               name: '',
               code: '',
               courses: [],
@@ -148,13 +231,13 @@ export default function HodLayout() {
               isEnglishDept: false,
               isSecondLanguageDept: false,
               classTeacherDisabled: false,
-            });
+            }));
           }
         }
       } catch (err) {
         console.error('Layout initialization error:', err);
       } finally {
-        setSummaryLoaded(true);
+        if (active) setSummaryLoaded(true);
       }
     };
 
@@ -166,9 +249,10 @@ export default function HodLayout() {
 
     window.addEventListener('pending-approvals-changed', handleApprovalsChanged);
     return () => {
+      active = false;
       window.removeEventListener('pending-approvals-changed', handleApprovalsChanged);
     };
-  }, [user, location.pathname, activeStream]);
+  }, [user, selectedYear, activeStream, selectedPgDeptId, activePgProg?.academic_level]);
 
   const activeCourse = useMemo(
     () => (deptInfo.isEnglishDept ? resolveCourseForStream(deptInfo.courses, activeStream) : null),
@@ -177,11 +261,20 @@ export default function HodLayout() {
 
   const hodStreamValue = useMemo(
     () => ({
+      departmentId: deptInfo.id,
+      departmentCode: deptInfo.code || '',
+      departmentName: deptInfo.name || '',
+      academicLevel: deptInfo.academicLevel || '',
+      activePgProgramme: activePgProg?.programmeKey || '',
+      pgProgrammes,
+      setActivePgProgramme: handleSwitchPgProgramme,
+      academicYear: selectedYear,
       isLanguageDept: Boolean(deptInfo.isLanguageDept),
       isEnglishDept: Boolean(deptInfo.isEnglishDept),
       isSecondLanguageDept: Boolean(deptInfo.isSecondLanguageDept),
       classTeacherDisabled: Boolean(deptInfo.classTeacherDisabled),
-      hasAssignedDepartment: !hasUnassignedDept && Boolean(deptInfo.code || deptInfo.name || user?.department_id),
+      hasAssignedDepartment:
+        !hasUnassignedDept && Boolean(deptInfo.id || deptInfo.code || deptInfo.name || user?.department_id),
       deptAssignmentChecked: summaryLoaded,
       isPrincipalScope: false,
       courses: deptInfo.courses || [],
@@ -195,7 +288,19 @@ export default function HodLayout() {
           : 'BA Comm. English'
         : '',
     }),
-    [deptInfo, activeStream, setActiveStream, activeCourse, hasUnassignedDept, user?.department_id, summaryLoaded]
+    [
+      deptInfo,
+      activePgProg?.programmeKey,
+      pgProgrammes,
+      handleSwitchPgProgramme,
+      selectedYear,
+      activeStream,
+      setActiveStream,
+      activeCourse,
+      hasUnassignedDept,
+      user?.department_id,
+      summaryLoaded,
+    ]
   );
 
   useEffect(() => {
@@ -210,6 +315,9 @@ export default function HodLayout() {
     sessionStorage.removeItem('hod_active_mode');
     sessionStorage.removeItem('teacher_active_mode');
     sessionStorage.removeItem('hod_english_stream');
+    sessionStorage.removeItem('hod_pg_department_id');
+    sessionStorage.removeItem('hod_pg_programme');
+    sessionStorage.removeItem('hod_academic_level');
     localStorage.removeItem('hod_active_mode');
     localStorage.removeItem('teacher_active_mode');
     if (logout) logout();
@@ -221,6 +329,32 @@ export default function HodLayout() {
     sessionStorage.setItem('hod_active_mode', 'FACULTY');
     navigate('/subject-teacher/dashboard');
   };
+
+  const isMbaPgHod = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        contextData: {
+          academic_level: deptInfo.academicLevel,
+          department_code: deptInfo.code,
+          department_name: deptInfo.name,
+        },
+      }),
+    [user, deptInfo]
+  );
+
+  const isMcaPgHod = useMemo(
+    () =>
+      isMcaPgContext({
+        user,
+        contextData: {
+          academic_level: deptInfo.academicLevel,
+          department_code: deptInfo.code,
+          department_name: deptInfo.name,
+        },
+      }),
+    [user, deptInfo]
+  );
 
   const navItems = useMemo(() => {
     const items = [
@@ -236,9 +370,24 @@ export default function HodLayout() {
               icon: GraduationCap,
               exactMatch: true,
             },
-            
-            { name: 'Inter-Dept. Students', path: '/hod/inter-dept-students', icon: ArrowLeftRight },
-            { name: 'External Course Monitor', path: '/hod/external-students', icon: ExternalLink },
+            ...(isMcaPgHod
+              ? []
+              : [
+                  {
+                    name: 'Inter-Dept. Students',
+                    path: '/hod/inter-dept-students',
+                    icon: ArrowLeftRight,
+                  },
+                ]),
+            ...(isMbaPgHod || isMcaPgHod
+              ? []
+              : [
+                  {
+                    name: 'External Course Monitor',
+                    path: '/hod/external-students',
+                    icon: ExternalLink,
+                  },
+                ]),
             { name: 'Late & Movement', path: '/hod/late-movement', icon: Clock },
           ]),
       { name: 'Faculty', path: '/hod/faculty', icon: Users, exactMatch: true },
@@ -255,7 +404,7 @@ export default function HodLayout() {
       { name: 'Messages', path: '/hod/parent-messages', icon: MessageSquare },
     ];
     return items;
-  }, [deptInfo.isSecondLanguageDept, pendingCount]);
+  }, [deptInfo.isSecondLanguageDept, isMbaPgHod, isMcaPgHod, pendingCount]);
 
   const getHeaderTitle = () => {
     const path = location.pathname.toLowerCase();
@@ -307,7 +456,13 @@ export default function HodLayout() {
     ? `Department of ${deptInfo.name}`
     : 'Department Portal';
 
-  const badgeDisplay = deptInfo.code ? `HOD · ${deptInfo.code}` : 'HOD';
+  const badgeDisplay = [
+    'HOD',
+    deptInfo.code,
+    deptInfo.academicLevel ? deptInfo.academicLevel.toUpperCase() : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <div className="flex h-screen w-screen bg-[#f3f6f5] text-slate-800 font-sans overflow-hidden">
@@ -346,6 +501,7 @@ export default function HodLayout() {
           </div>
 
           <button
+            type="button"
             onClick={() => setSidebarOpen(false)}
             className="lg:hidden p-1 text-emerald-200/60 hover:text-white cursor-pointer"
           >
@@ -400,6 +556,7 @@ export default function HodLayout() {
                 <UserCircle className="w-3 h-3" /> View Profile
               </button>
               <button
+                type="button"
                 onClick={handleLogout}
                 className="w-full text-left px-2 py-1.5 text-rose-400 hover:bg-rose-500/10 rounded-lg flex items-center gap-2 font-medium text-[11px] cursor-pointer"
               >
@@ -432,6 +589,7 @@ export default function HodLayout() {
         <header className="h-14 px-4 sm:px-6 bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0 z-20">
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={() => setSidebarOpen(true)}
               className="lg:hidden p-1.5 text-slate-600 hover:bg-slate-100 rounded-lg border border-slate-200 transition"
               aria-label="Open sidebar"
@@ -450,6 +608,12 @@ export default function HodLayout() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap justify-end">
+            <PgProgrammeSwitcher
+              programmes={pgProgrammes}
+              activeDepartmentId={activePgProg?.id || deptInfo.id}
+              onSelectProgramme={handleSwitchPgProgramme}
+            />
+
             {deptInfo.isEnglishDept && (
               <div
                 className="flex items-center bg-slate-100 border border-slate-200 rounded-lg p-0.5 text-[11px] font-bold shrink-0"
@@ -512,6 +676,7 @@ export default function HodLayout() {
             </div>
 
             <button
+              type="button"
               onClick={() => navigate('/hod/pending-approvals')}
               className="p-1.5 text-slate-600 hover:text-slate-900 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 transition relative shrink-0"
               aria-label="Pending Approvals"
@@ -530,11 +695,13 @@ export default function HodLayout() {
         <main className="flex-1 min-h-0 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 pb-16">
           {summaryLoaded && hasUnassignedDept && !deptInfo.code && (
             <div className="mb-4 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
-              Your HOD account has been approved by the Principal. Waiting for your Department assignment inside Principal Departments to unlock full HOD portal &amp; College Basket access.
+              Your HOD account has been approved by the Principal. Waiting for your Department
+              assignment inside Principal Departments to unlock full HOD portal &amp; College Basket
+              access.
             </div>
           )}
           <HodStreamContext.Provider value={hodStreamValue}>
-            <Outlet key={deptInfo.isEnglishDept ? activeStream : 'default'} />
+            <Outlet key={`${deptInfo.id || 'none'}-${deptInfo.isEnglishDept ? activeStream : 'default'}-${deptInfo.academicLevel || 'all'}`} />
           </HodStreamContext.Provider>
         </main>
         <AdminSemesterPopup />

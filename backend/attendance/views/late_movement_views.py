@@ -276,6 +276,18 @@ def _serialize_movement(obj, viewer_user=None):
         else {"can_review": False, "ct_on_leave": False}
     )
 
+    from accounts.principal_portal_helpers import resolve_department_academic_level
+
+    mv_level = (
+        "PG"
+        if (ac and getattr(ac, "academic_level", None) == "PG")
+        else (
+            resolve_department_academic_level(dept or (ac.course.department if (ac and ac.course) else None))
+            if (dept or (ac and ac.course and ac.course.department))
+            else (getattr(obj, "academic_level", "UG") or "UG")
+        )
+    )
+
     return {
         "id": obj.id,
         "student_id": str(st.id) if st else None,
@@ -286,6 +298,7 @@ def _serialize_movement(obj, viewer_user=None):
         "department_id": dept.id if dept else None,
         "department_code": dept.code if dept else "",
         "department_name": dept.name if dept else "",
+        "academic_level": mv_level,
         "academic_class_id": ac.id if ac else None,
         "class_name": str(ac) if ac else "",
         "batch_name": batch_name,
@@ -335,6 +348,18 @@ def _serialize_late_record(obj):
         else:
             source_label = "Subject Lecture"
 
+    from accounts.principal_portal_helpers import resolve_department_academic_level
+
+    late_level = (
+        "PG"
+        if (ac and getattr(ac, "academic_level", None) == "PG")
+        else (
+            resolve_department_academic_level(dept or (ac.course.department if (ac and ac.course) else None))
+            if (dept or (ac and ac.course and ac.course.department))
+            else (getattr(obj, "academic_level", "UG") or "UG")
+        )
+    )
+
     return {
         "id": obj.id,
         "attendance_record_id": obj.attendance_record_id,
@@ -347,6 +372,7 @@ def _serialize_late_record(obj):
         "department_id": dept.id if dept else None,
         "department_code": dept.code if dept else "",
         "department_name": dept.name if dept else "",
+        "academic_level": late_level,
         "academic_class_id": ac.id if ac else None,
         "class_name": str(ac) if ac else "",
         "batch_name": ac.academic_year.name if (ac and ac.academic_year) else "",
@@ -481,8 +507,21 @@ class MovementRequestViewSet(viewsets.ViewSet):
         raise PermissionDenied("Not authorized to view movement requests.")
 
     def list(self, request):
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+
         user = request.user
         role = getattr(user, "role", "")
+        raw_lvl = request.query_params.get("academic_level") or request.query_params.get("level")
+        level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl not in (None, "") else "ALL"
+        if level_param == "__INVALID__":
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         qs = self._scoped_queryset(request)
 
         req_sem = (request.query_params.get("semester") or "").strip()
@@ -490,6 +529,17 @@ class MovementRequestViewSet(viewsets.ViewSet):
         req_status = (request.query_params.get("status") or "").upper().strip()
         req_dept = (request.query_params.get("department_id") or "").strip()
         req_search = (request.query_params.get("search") or "").strip()
+
+        if level_param in ("UG", "PG"):
+            lvl_dept_ids = [
+                d.id for d in Department.objects.filter(is_active=True)
+                if resolve_department_academic_level(d) == level_param
+            ]
+            qs = qs.filter(
+                Q(academic_class__academic_level=level_param)
+                | Q(department_id__in=lvl_dept_ids)
+                | Q(department__isnull=True, academic_level=level_param)
+            )
 
         if req_dept and req_dept.upper() != "ALL" and req_dept.isdigit():
             qs = qs.filter(department_id=int(req_dept))
@@ -550,21 +600,33 @@ class MovementRequestViewSet(viewsets.ViewSet):
 
         dept_options = []
         if role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN):
-            dept_options = list(
+            dept_qs = (
                 Department.objects.filter(is_active=True)
                 .filter(Q(is_language_department=False) | Q(students__isnull=False))
                 .distinct()
                 .order_by("name")
-                .values("id", "code", "name")
             )
+            for d in dept_qs:
+                d_lvl = resolve_department_academic_level(d)
+                if level_param in ("UG", "PG") and d_lvl != level_param:
+                    continue
+                dept_options.append({
+                    "id": d.id,
+                    "code": d.code,
+                    "name": d.name,
+                    "academic_level": d_lvl,
+                })
+
+        max_sem = 4 if level_param == "PG" else 8
 
         return Response({
             "role": role,
+            "academic_level": level_param,
             "can_create": can_create,
             "students_options": students_options,
             "filter_options": {
                 "departments": dept_options,
-                "semesters": list(range(1, 9)),
+                "semesters": list(range(1, max_sem + 1)),
             },
             "summary": {
                 "total": len(serialized),
@@ -697,6 +759,20 @@ class MovementRequestViewSet(viewsets.ViewSet):
         )
         return Response(_serialize_movement(mv, viewer_user=user), status=status.HTTP_201_CREATED)
 
+    def retrieve(self, request, pk=None):
+        """
+        GET /api/v1/attendance/movement-requests/<pk>/
+        Strictly resolves a single MovementRequest by database PK within the caller's authorized scope.
+        """
+        if pk is None or not str(pk).strip().isdigit():
+            return Response({"detail": "Movement request not found."}, status=status.HTTP_404_NOT_FOUND)
+        obj = self._base_queryset().filter(pk=int(pk)).first()
+        if not obj:
+            return Response({"detail": "Movement request not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not self._scoped_queryset(request).filter(pk=obj.pk).exists():
+            raise PermissionDenied("You are not authorized to inspect this movement request.")
+        return Response(_serialize_movement(obj, viewer_user=request.user), status=status.HTTP_200_OK)
+
     def _handle_review(self, request, pk, target_status):
         obj = self._base_queryset().filter(pk=pk).first()
         if not obj:
@@ -775,6 +851,11 @@ class LateRecordListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+
         ensure_late_records_backfilled()
 
         user = request.user
@@ -789,6 +870,14 @@ class LateRecordListView(APIView):
         ):
             raise PermissionDenied("Not authorized to view late records.")
 
+        raw_lvl = request.query_params.get("academic_level") or request.query_params.get("level")
+        level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl not in (None, "") else "ALL"
+        if level_param == "__INVALID__":
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         qs = LateRecord.objects.select_related(
             "student__user",
             "student__department",
@@ -800,6 +889,17 @@ class LateRecordListView(APIView):
             "logged_by",
         )
         qs = _scope_late_queryset(qs, user, request)
+
+        if level_param in ("UG", "PG"):
+            lvl_dept_ids = [
+                d.id for d in Department.objects.filter(is_active=True)
+                if resolve_department_academic_level(d) == level_param
+            ]
+            qs = qs.filter(
+                Q(academic_class__academic_level=level_param)
+                | Q(department_id__in=lvl_dept_ids)
+                | Q(department__isnull=True, academic_level=level_param)
+            )
 
         req_dept = (request.query_params.get("department_id") or "").strip()
         req_sem = (request.query_params.get("semester") or "").strip()
@@ -835,16 +935,28 @@ class LateRecordListView(APIView):
 
         dept_options = []
         if role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN):
-            dept_options = list(
+            dept_qs = (
                 Department.objects.filter(is_active=True)
                 .filter(Q(is_language_department=False) | Q(students__isnull=False))
                 .distinct()
                 .order_by("name")
-                .values("id", "code", "name")
             )
+            for d in dept_qs:
+                d_lvl = resolve_department_academic_level(d)
+                if level_param in ("UG", "PG") and d_lvl != level_param:
+                    continue
+                dept_options.append({
+                    "id": d.id,
+                    "code": d.code,
+                    "name": d.name,
+                    "academic_level": d_lvl,
+                })
+
+        max_sem = 4 if level_param == "PG" else 8
 
         return Response({
             "role": role,
+            "academic_level": level_param,
             "summary": {
                 "total_late_instances": len(serialized),
                 "total_late_duration_minutes": total_duration,
@@ -853,7 +965,7 @@ class LateRecordListView(APIView):
             },
             "filter_options": {
                 "departments": dept_options,
-                "semesters": list(range(1, 9)),
+                "semesters": list(range(1, max_sem + 1)),
             },
             "today_late": today_records,
             "results": serialized,

@@ -22,6 +22,8 @@ import {
 import apiClient from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useHodStream } from '../../context/HodStreamContext';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import MbaTrackMinorRoster from '../pg/mba/hod/MbaTrackMinorRoster';
 
 const CATEGORY_TABS = [
   { id: 'ALL', label: 'All' },
@@ -65,6 +67,21 @@ const getAttendanceStatusPill = (statusVal) => {
 export default function ExternalOutgoingStudents({ role = 'HOD' }) {
   const { user } = useAuth();
   const hodStream = useHodStream();
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        stream: hodStream,
+        contextData: payload?.department
+          ? {
+              academic_level: payload.department.academic_level,
+              department_code: payload.department.code,
+              department_name: payload.department.name,
+            }
+          : undefined,
+      }),
+    [user, hodStream, payload]
+  );
   const isEnglishDept = Boolean(hodStream?.isEnglishDept);
   const activeCourse = hodStream?.activeCourse || null;
   const activeStream = hodStream?.activeStream || '';
@@ -93,6 +110,10 @@ export default function ExternalOutgoingStudents({ role = 'HOD' }) {
 
   const fetchExternalData = useCallback(
     async (background = false) => {
+      if (isMbaPg) {
+        setLoading(false);
+        return;
+      }
       try {
         if (background) setRefreshing(true);
         else setLoading(true);
@@ -253,6 +274,10 @@ export default function ExternalOutgoingStudents({ role = 'HOD' }) {
     return `${dName} · Outgoing Students Enrolled in External Language, MDC, Minor 1 & Minor 2 Offerings`;
   }, [role, user, payload]);
 
+  if (isMbaPg) {
+    return <MbaTrackMinorRoster isClassTeacher={role === 'CLASS_TEACHER'} />;
+  }
+
   return (
     <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col gap-5 pb-16 font-sans">
       {/* Header Banner */}
@@ -263,7 +288,7 @@ export default function ExternalOutgoingStudents({ role = 'HOD' }) {
             <span>External Outgoing Courses · Read-Only Monitoring</span>
           </p>
           <h1 className="text-2xl sm:text-[28px] font-bold text-slate-900 tracking-tight leading-tight">
-            External
+            External Course Monitor
           </h1>
           <p className="text-xs text-slate-500 font-normal">{scopeLabel}</p>
         </div>

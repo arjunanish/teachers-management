@@ -24,6 +24,9 @@ import { useHodStream, useResolvedReadOnly } from '../../context/HodStreamContex
 import SquareTimetableGrid, {
   formatSubjectTypeLabel,
 } from '../../components/timetable/SquareTimetableGrid';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import { isMcaPgContext } from '../pg/shared/isMcaPgScope';
+import PgTimetableView from '../pg/shared/PgTimetableView';
 
 export default function HodTimetable({
   isPrincipalReadOnly = false,
@@ -32,7 +35,8 @@ export default function HodTimetable({
 }) {
   const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly, canEdit });
   const { user } = useAuth();
-  const { isEnglishDept, isSecondLanguageDept, activeCourse, activeStream } = useHodStream();
+  const hodStream = useHodStream();
+  const { isEnglishDept, isSecondLanguageDept, activeCourse, activeStream } = hodStream;
   const [viewMode, setViewMode] = useState('class');
 
   // Master Academic Datasets
@@ -158,9 +162,39 @@ export default function HodTimetable({
     }
   };
 
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        stream: hodStream,
+        contextData: {
+          academic_level: hodStream?.academicLevel || departmentInfo?.academic_level,
+          department_code: hodStream?.departmentCode || departmentInfo?.code,
+          department_name: hodStream?.departmentName || departmentInfo?.name,
+        },
+      }),
+    [user, hodStream, departmentInfo]
+  );
+
+  const isMcaPg = useMemo(
+    () =>
+      isMcaPgContext({
+        user,
+        stream: hodStream,
+        contextData: {
+          academic_level: hodStream?.academicLevel || departmentInfo?.academic_level,
+          department_code: hodStream?.departmentCode || departmentInfo?.code,
+          department_name: hodStream?.departmentName || departmentInfo?.name,
+        },
+      }),
+    [user, hodStream, departmentInfo]
+  );
+
   useEffect(() => {
-    fetchConfig();
-  }, [isEnglishDept, activeCourse?.id, activeStream]);
+    if (!isMbaPg && !isMcaPg) {
+      fetchConfig();
+    }
+  }, [isMbaPg, isMcaPg, isEnglishDept, activeCourse?.id, activeStream]);
 
   // 2. Year & Cohort Filtering (Strictly Admin-enabled years and cohorts)
   const availableYears = useMemo(() => {
@@ -630,6 +664,17 @@ export default function HodTimetable({
       setTimingSubmitting(false);
     }
   };
+
+  if (isMbaPg || isMcaPg) {
+    return (
+      <PgTimetableView
+        key={`hod-pg-tt-${isMbaPg ? 'MBA' : 'MCA'}-${isReadOnlyMode ? 'ro' : 'rw'}`}
+        programme={isMbaPg ? 'MBA' : 'MCA'}
+        role={isReadOnlyMode ? 'PRINCIPAL' : 'HOD'}
+        readOnly={isReadOnlyMode}
+      />
+    );
+  }
 
   if (loading) {
     return (

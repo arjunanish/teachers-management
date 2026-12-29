@@ -292,8 +292,13 @@ export const subjectTeacherService = {
     return res.data;
   },
 
-  getPrincipalLeaveRequests: async (status = '') => {
-    const params = status ? { status } : {};
+  getPrincipalLeaveRequests: async (statusOrParams = '') => {
+    const params =
+      statusOrParams && typeof statusOrParams === 'object'
+        ? { ...statusOrParams }
+        : statusOrParams
+        ? { status: statusOrParams }
+        : {};
     const res = await apiClient.get('/faculty/leaves/principal-requests/', { params });
     return normalizeList(res.data);
   },

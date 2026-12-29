@@ -65,6 +65,7 @@ export default function TeacherFine({
     try {
       setLoading(true);
       const params = {};
+      if (filterContext?.academic_level) params.academic_level = filterContext.academic_level;
       if (filterContext?.department_id) params.department_id = filterContext.department_id;
       if (filterContext?.academic_year_id) params.academic_year_id = filterContext.academic_year_id;
       if (filterContext?.year_number) params.year_number = filterContext.year_number;
@@ -94,6 +95,7 @@ export default function TeacherFine({
       setLoading(false);
     }
   }, [
+    filterContext?.academic_level,
     filterContext?.department_id,
     filterContext?.academic_year_id,
     filterContext?.year_number,

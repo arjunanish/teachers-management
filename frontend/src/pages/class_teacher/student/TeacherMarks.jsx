@@ -17,9 +17,15 @@ import {
 } from 'lucide-react';
 import { teacherService } from '../../../api/teacherService';
 import apiClient from '../../../api/client';
+import { useAuth } from '../../../context/AuthContext';
 import MarksResultSheet from '../../../components/marks/MarksResultSheet';
+import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
+import MbaMarksSheet from '../../pg/mba/class-teacher/MbaMarksSheet';
+import { isMcaPgContext } from '../../pg/shared/isMcaPgScope';
+import McaSemesterMemorandum from '../../pg/mca/class-teacher/McaSemesterMemorandum';
 
 export default function TeacherMarks({ classId, cohortName, initialStudents = [], initialSemester = '', onBack }) {
+  const { user } = useAuth();
   const [viewMode, setViewMode] = useState('list'); // 'list' | 'drilldown'
 
   // Master Academic Datasets
@@ -288,6 +294,46 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
     const studentName = drillDossier?.full_name || studentSheet?.student?.name || selectedStudent.name;
     const admissionNo = drillDossier?.admission_number || studentSheet?.student?.admission_number || selectedStudent.admission_number;
     const rollNo = studentSheet?.student?.roll_number || selectedStudent.roll_number;
+    const targetStuId =
+      selectedStudent.student_id ||
+      selectedStudent.id ||
+      selectedStudent.admission_number;
+    const isMbaPg = isMbaPgContext({
+      user,
+      contextData: {
+        academic_level:
+          drillDossier?.academic_level ||
+          selectedStudent?.academic_level ||
+          user?.academic_level,
+        department_code:
+          drillDossier?.department_code ||
+          selectedStudent?.department_code ||
+          (/\bMBA\b/i.test(cohortName || '') ? 'MBA' : user?.department_code),
+        department_name:
+          drillDossier?.department_name ||
+          selectedStudent?.department_name ||
+          cohortName ||
+          user?.department_name,
+      },
+    });
+    const isMcaPg = isMcaPgContext({
+      user,
+      contextData: {
+        academic_level:
+          drillDossier?.academic_level ||
+          selectedStudent?.academic_level ||
+          user?.academic_level,
+        department_code:
+          drillDossier?.department_code ||
+          selectedStudent?.department_code ||
+          (/\bMCA\b/i.test(cohortName || '') ? 'MCA' : user?.department_code),
+        department_name:
+          drillDossier?.department_name ||
+          selectedStudent?.department_name ||
+          cohortName ||
+          user?.department_name,
+      },
+    });
 
     return (
       <div className="space-y-6 max-w-[1600px] mx-auto pb-16 font-sans text-slate-800 animate-fadeIn">
@@ -325,18 +371,27 @@ export default function TeacherMarks({ classId, cohortName, initialStudents = []
           </div>
         )}
 
-        <MarksResultSheet
-          studentId={
-            selectedStudent.student_id ||
-            selectedStudent.id ||
-            selectedStudent.admission_number
-          }
-          initialSemester={selectedSemester || 'ALL'}
-          initialSubjectId="ALL"
-          allowSubjectFilter={true}
-          allowAllSemesters={true}
-          title="FYUGP Examination & Internal Result Sheet"
-        />
+        {isMbaPg ? (
+          <MbaMarksSheet
+            studentId={targetStuId}
+            initialSemester={selectedSemester || 'ALL'}
+            title={`${studentName}'s PG MBA 4-Semester Marks Sheet`}
+          />
+        ) : isMcaPg ? (
+          <McaSemesterMemorandum
+            studentId={targetStuId}
+            initialSemester={selectedSemester || 1}
+          />
+        ) : (
+          <MarksResultSheet
+            studentId={targetStuId}
+            initialSemester={selectedSemester || 'ALL'}
+            initialSubjectId="ALL"
+            allowSubjectFilter={true}
+            allowAllSemesters={true}
+            title="FYUGP Examination & Internal Result Sheet"
+          />
+        )}
       </div>
     );
   }

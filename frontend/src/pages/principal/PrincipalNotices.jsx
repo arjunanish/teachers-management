@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Building2,
@@ -16,10 +16,32 @@ import {
   Trash2,
   Users,
   X,
+  Eye,
 } from 'lucide-react';
 import apiClient from '../../api/client';
 
 const normalizeList = (data) => (Array.isArray(data) ? data : data?.results || []);
+
+const PG_DEPT_CODES = new Set(['MCA', 'MBA', 'MSW', 'MCOM', 'MA']);
+
+const normalizeLevel = (val) => {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+};
+
+const inferDeptLevel = (dept) => {
+  const explicit = normalizeLevel(
+    dept?.academic_level || dept?.level || dept?.track || dept?.programme_level
+  );
+  if (explicit) return explicit;
+  const code = String(dept?.code || dept?.department_code || '').trim().toUpperCase();
+  if (PG_DEPT_CODES.has(code) || [...PG_DEPT_CODES].some((p) => code.startsWith(p))) {
+    return 'PG';
+  }
+  return 'UG';
+};
 
 const PRIORITY_STYLES = {
   URGENT: 'bg-rose-50 text-rose-700 border-rose-200',
@@ -85,6 +107,7 @@ const EMPTY_FORM = {
   priority: 'NORMAL',
   due_date: '',
   is_pinned: false,
+  academic_level: 'UG',
   department_id: '',
   year_number: '',
   semester_number: '',
@@ -94,6 +117,7 @@ const EMPTY_FORM = {
 };
 
 export default function PrincipalNotices() {
+  const [academicLevel, setAcademicLevel] = useState('UG'); // 'UG' | 'PG'
   const [activeTab, setActiveTab] = useState('sent'); // 'sent' | 'inbox'
   const [sentNotices, setSentNotices] = useState([]);
   const [inboxNotices, setInboxNotices] = useState([]);
@@ -111,6 +135,8 @@ export default function PrincipalNotices() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [studentSearch, setStudentSearch] = useState('');
 
+  const targetSeqRef = useRef(0);
+
   const showToast = (type, text) => {
     setToast({ type, text });
     setTimeout(
@@ -119,14 +145,17 @@ export default function PrincipalNotices() {
     );
   };
 
-  const loadNotices = useCallback(async () => {
+  const loadNotices = useCallback(async (level = academicLevel) => {
     try {
       setLoading(true);
       setError('');
+      const paramsBase = { academic_level: level };
       const [sentRes, inboxRes, optRes] = await Promise.all([
-        apiClient.get('/notifications/', { params: { scope: 'manage' } }),
-        apiClient.get('/notifications/', { params: { scope: 'inbox' } }),
-        apiClient.get('/notifications/targeting-options/').catch(() => ({ data: null })),
+        apiClient.get('/notifications/', { params: { scope: 'manage', ...paramsBase } }),
+        apiClient.get('/notifications/', { params: { scope: 'inbox', ...paramsBase } }),
+        apiClient
+          .get('/notifications/targeting-options/', { params: paramsBase })
+          .catch(() => ({ data: null })),
       ]);
       setSentNotices(normalizeList(sentRes.data));
       setInboxNotices(normalizeList(inboxRes.data));
@@ -136,35 +165,36 @@ export default function PrincipalNotices() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [academicLevel]);
 
   useEffect(() => {
-    loadNotices();
-  }, [loadNotices]);
+    loadNotices(academicLevel);
+  }, [loadNotices, academicLevel]);
 
-  const fetchScopedTargetingOptions = useCallback(async (deptId) => {
+  const fetchScopedTargetingOptions = useCallback(async (deptId, level = academicLevel) => {
+    const seq = ++targetSeqRef.current;
     try {
       setLoadingTargets(true);
-      const params = deptId ? { department_id: deptId } : {};
+      const params = { academic_level: level };
+      if (deptId) params.department_id = deptId;
       const res = await apiClient.get('/notifications/targeting-options/', { params });
-      setTargetingOptions((prev) => ({
+      if (seq !== targetSeqRef.current) return;
+      setTargetingOptions({
         ...res.data,
-        departments:
-          Array.isArray(res.data?.departments) && res.data.departments.length > 0
-            ? res.data.departments
-            : prev?.departments || [],
-      }));
+        departments: Array.isArray(res.data?.departments) ? res.data.departments : [],
+      });
     } catch {
       // Keep prior targeting options cleanly
     } finally {
-      setLoadingTargets(false);
+      if (seq === targetSeqRef.current) setLoadingTargets(false);
     }
-  }, []);
+  }, [academicLevel]);
 
-  const departments = useMemo(
-    () => (Array.isArray(targetingOptions?.departments) ? targetingOptions.departments : []),
-    [targetingOptions]
-  );
+  const departments = useMemo(() => {
+    const raw = Array.isArray(targetingOptions?.departments) ? targetingOptions.departments : [];
+    const targetLvl = composerOpen ? form.academic_level || academicLevel : academicLevel;
+    return raw.filter((d) => inferDeptLevel(d) === targetLvl);
+  }, [targetingOptions, composerOpen, form.academic_level, academicLevel]);
 
   const availableYears = useMemo(
     () => (Array.isArray(targetingOptions?.years) ? targetingOptions.years : []),
@@ -201,22 +231,33 @@ export default function PrincipalNotices() {
       if (form.semester_number && Number(st.semester_number) !== Number(form.semester_number)) {
         return false;
       }
-      if (form.academic_class_id && String(st.academic_class_id) !== String(form.academic_class_id)) {
+      if (
+        form.academic_class_id &&
+        String(st.academic_class_id) !== String(form.academic_class_id)
+      ) {
         return false;
       }
       if (q) {
-        const hay = `${st.name || ''} ${st.admission_number || ''} ${st.roll_number || ''} ${st.class_name || ''}`;
+        const hay = `${st.name || ''} ${st.admission_number || ''} ${st.roll_number || ''} ${
+          st.class_name || ''
+        }`;
         if (!hay.toLowerCase().includes(q)) return false;
       }
       return true;
     });
-  }, [targetingOptions, form.year_number, form.semester_number, form.academic_class_id, studentSearch]);
+  }, [
+    targetingOptions,
+    form.year_number,
+    form.semester_number,
+    form.academic_class_id,
+    studentSearch,
+  ]);
 
   const openCreateModal = () => {
     setEditingNotice(null);
-    setForm(EMPTY_FORM);
+    setForm({ ...EMPTY_FORM, academic_level: academicLevel });
     setStudentSearch('');
-    fetchScopedTargetingOptions('');
+    fetchScopedTargetingOptions('', academicLevel);
     setComposerOpen(true);
   };
 
@@ -224,6 +265,7 @@ export default function PrincipalNotices() {
     setEditingNotice(notice);
     setForm({
       ...EMPTY_FORM,
+      academic_level: normalizeLevel(notice.academic_level) || academicLevel,
       title: notice.title || '',
       message: notice.message || '',
       priority: notice.priority || 'NORMAL',
@@ -242,7 +284,7 @@ export default function PrincipalNotices() {
       academic_class_id: '',
       selected_student_ids: [],
     }));
-    fetchScopedTargetingOptions(deptId);
+    fetchScopedTargetingOptions(deptId, form.academic_level || academicLevel);
   };
 
   const applyPreset = (preset) => {
@@ -250,7 +292,7 @@ export default function PrincipalNotices() {
     if (preset.needsDept && !nextDept && departments.length > 0) {
       const defDept = departments.find((d) => !d.is_language_department) || departments[0];
       nextDept = String(defDept.id);
-      fetchScopedTargetingOptions(nextDept);
+      fetchScopedTargetingOptions(nextDept, form.academic_level || academicLevel);
     }
     setForm((prev) => ({
       ...prev,
@@ -325,6 +367,7 @@ export default function PrincipalNotices() {
           priority: form.priority,
           due_date: form.due_date || null,
           is_pinned: form.is_pinned,
+          academic_level: form.academic_level || academicLevel,
           department_id: form.department_id ? Number(form.department_id) : null,
           year_number: form.year_number ? Number(form.year_number) : null,
           semester_number: form.semester_number ? Number(form.semester_number) : null,
@@ -343,7 +386,7 @@ export default function PrincipalNotices() {
         setActiveTab('sent');
       }
       setComposerOpen(false);
-      await loadNotices();
+      await loadNotices(academicLevel);
     } catch (err) {
       showToast('error', err?.response?.data?.detail || 'Failed to publish announcement.');
     } finally {
@@ -354,7 +397,7 @@ export default function PrincipalNotices() {
   const handleTogglePin = async (id) => {
     try {
       await apiClient.patch(`/notifications/${id}/toggle-pin/`);
-      await loadNotices();
+      await loadNotices(academicLevel);
     } catch {
       showToast('error', 'Could not update pin state.');
     }
@@ -365,7 +408,7 @@ export default function PrincipalNotices() {
     try {
       await apiClient.delete(`/notifications/${id}/`);
       showToast('success', 'Announcement deleted.');
-      await loadNotices();
+      await loadNotices(academicLevel);
     } catch {
       showToast('error', 'Could not delete announcement.');
     }
@@ -374,7 +417,9 @@ export default function PrincipalNotices() {
   const handleMarkRead = async (id) => {
     try {
       await apiClient.post(`/notifications/${id}/mark-read/`);
-      setInboxNotices((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
+      setInboxNotices((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, is_read: true } : n))
+      );
     } catch {
       // Ignore silent read error
     }
@@ -392,39 +437,74 @@ export default function PrincipalNotices() {
   const visibleList = useMemo(() => {
     const source = activeTab === 'sent' ? sentNotices : inboxNotices;
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return source;
-    return source.filter((n) =>
-      `${n.title || ''} ${n.message || ''} ${n.target_summary || ''}`.toLowerCase().includes(q)
-    );
-  }, [activeTab, sentNotices, inboxNotices, searchQuery]);
+    return source.filter((n) => {
+      const noticeLvl = normalizeLevel(n.academic_level);
+      if (noticeLvl && noticeLvl !== academicLevel) return false;
+      if (!q) return true;
+      return `${n.title || ''} ${n.message || ''} ${n.target_summary || ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [activeTab, sentNotices, inboxNotices, academicLevel, searchQuery]);
 
   const unreadInboxCount = inboxNotices.filter((n) => !n.is_read).length;
 
   return (
     <div className="max-w-[1600px] mx-auto space-y-4 pb-10 animate-fadeIn">
       {/* Header */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
-          <p className="text-[10.5px] font-bold text-[#085447] uppercase tracking-wider flex items-center gap-1.5">
-            <Megaphone className="w-3.5 h-3.5" />
-            <span>Institutional &amp; Targeted Communications</span>
-          </p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <p className="text-[10.5px] font-bold text-[#085447] uppercase tracking-wider flex items-center gap-1.5">
+              <Megaphone className="w-3.5 h-3.5" />
+              <span>Institutional &amp; Targeted Communications</span>
+            </p>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-[10px] font-extrabold uppercase tracking-wider text-[#085447]">
+              <Eye className="w-3 h-3" />
+              Principal View-Only
+            </span>
+          </div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight mt-0.5">
-            Announcements &amp; Notices
+            Announcements
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Publish announcements college-wide, to an entire department, department faculty, class teachers &amp; students (with Year/Semester), or custom combinations.
+            {academicLevel === 'PG'
+              ? 'Postgraduate (PG) Announcements & Campus-wide Broadcasts · MCA, MBA, MSW, MCom'
+              : 'Undergraduate (UG · FYUGP) Announcements & Campus-wide Broadcasts'}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold shadow-xs transition cursor-pointer self-start sm:self-center shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Announcement</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-center shrink-0">
+          {/* UG / PG Switcher */}
+          <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+            {[
+              { id: 'UG', label: 'UG (FYUGP)' },
+              { id: 'PG', label: 'PG (Postgraduate)' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setAcademicLevel(tab.id)}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  academicLevel === tab.id
+                    ? 'bg-[#085447] text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#085447] hover:bg-[#064237] text-white text-xs font-bold shadow-xs transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New {academicLevel} Announcement</span>
+          </button>
+        </div>
       </div>
 
       {toast.text && (
@@ -468,7 +548,7 @@ export default function PrincipalNotices() {
             }`}
           >
             <Send className="w-3.5 h-3.5" />
-            <span>Published Announcements ({sentNotices.length})</span>
+            <span>Published Announcements ({visibleList.length})</span>
           </button>
           <button
             type="button"
@@ -506,7 +586,7 @@ export default function PrincipalNotices() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search announcements..."
+              placeholder={`Search ${academicLevel} announcements...`}
               className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-medium text-slate-800 outline-none focus:border-[#085447]"
             />
           </div>
@@ -517,16 +597,19 @@ export default function PrincipalNotices() {
       {loading ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 flex flex-col items-center justify-center gap-2 text-xs font-semibold text-slate-500">
           <Loader2 className="w-5 h-5 animate-spin text-[#085447]" />
-          <span>Loading announcements...</span>
+          <span>Loading {academicLevel} announcements...</span>
         </div>
       ) : visibleList.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-2">
           <Bell className="w-9 h-9 text-slate-300 mx-auto" />
           <h3 className="text-sm font-bold text-slate-800">
-            {activeTab === 'sent' ? 'No Published Announcements Yet' : 'Your Inbox Is Empty'}
+            {activeTab === 'sent'
+              ? `No Published ${academicLevel} Announcements Yet`
+              : 'Your Inbox Is Empty'}
           </h3>
           <p className="text-xs text-slate-500">
-            Click &ldquo;New Announcement&rdquo; to send a notice college-wide or to specific departments, faculty, or students.
+            Click &ldquo;New {academicLevel} Announcement&rdquo; to send a notice college-wide or to
+            specific departments, faculty, or students.
           </p>
         </div>
       ) : (
@@ -538,7 +621,9 @@ export default function PrincipalNotices() {
                 if (activeTab === 'inbox' && !notice.is_read) handleMarkRead(notice.id);
               }}
               className={`bg-white rounded-2xl border p-4 sm:p-5 shadow-2xs space-y-2.5 ${
-                notice.is_pinned ? 'border-teal-300 ring-1 ring-teal-500/20' : 'border-slate-200/80'
+                notice.is_pinned
+                  ? 'border-teal-300 ring-1 ring-teal-500/20'
+                  : 'border-slate-200/80'
               }`}
             >
               <div className="flex flex-wrap items-start justify-between gap-2.5">
@@ -550,6 +635,9 @@ export default function PrincipalNotices() {
                       }`}
                     >
                       {notice.priority || 'NORMAL'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-extrabold">
+                      {normalizeLevel(notice.academic_level) || academicLevel}
                     </span>
                     {notice.is_pinned && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 text-[#085447] border border-teal-200 text-[10px] font-bold">
@@ -631,10 +719,13 @@ export default function PrincipalNotices() {
             <div className="px-6 py-4 bg-[#085447] text-white flex items-center justify-between">
               <div>
                 <h2 className="text-base font-bold">
-                  {editingNotice ? 'Edit Announcement' : 'Create Targeted Announcement'}
+                  {editingNotice
+                    ? 'Edit Announcement'
+                    : `Create ${form.academic_level} Announcement`}
                 </h2>
                 <p className="text-xs text-emerald-100/80">
-                  Target college-wide, full department, faculty, class teachers, HODs, or specified students.
+                  Target college-wide, full department, faculty, class teachers, HODs, or specified
+                  students.
                 </p>
               </div>
               <button
@@ -648,13 +739,19 @@ export default function PrincipalNotices() {
 
             <div className="p-5 sm:p-6 space-y-4 text-xs max-h-[80vh] overflow-y-auto">
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Announcement Title *</label>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Announcement Title *
+                </label>
                 <input
                   type="text"
                   required
                   value={form.title}
                   onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
-                  placeholder="e.g., Semester 6 Examination Schedule Notice"
+                  placeholder={
+                    form.academic_level === 'PG'
+                      ? 'e.g., PG Semester 1 Internal Mark Entry Deadline Extended'
+                      : 'e.g., Semester 6 Examination Schedule Notice'
+                  }
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-800 outline-none focus:border-[#085447]"
                 />
               </div>
@@ -671,7 +768,30 @@ export default function PrincipalNotices() {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Academic Track</label>
+                  <select
+                    value={form.academic_level}
+                    onChange={(e) => {
+                      const nextLvl = e.target.value;
+                      setForm((p) => ({
+                        ...p,
+                        academic_level: nextLvl,
+                        department_id: '',
+                        year_number: '',
+                        semester_number: '',
+                        academic_class_id: '',
+                        selected_student_ids: [],
+                      }));
+                      fetchScopedTargetingOptions('', nextLvl);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-800 outline-none"
+                  >
+                    <option value="UG">UG (FYUGP)</option>
+                    <option value="PG">PG (Postgraduate)</option>
+                  </select>
+                </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Priority</label>
                   <select
@@ -685,7 +805,9 @@ export default function PrincipalNotices() {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Due Date (Optional)</label>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Due Date (Optional)
+                  </label>
                   <input
                     type="date"
                     value={form.due_date}
@@ -701,14 +823,13 @@ export default function PrincipalNotices() {
                       onChange={(e) => setForm((p) => ({ ...p, is_pinned: e.target.checked }))}
                       className="rounded border-slate-300 text-[#085447]"
                     />
-                    <span>Pin announcement</span>
+                    <span>Pin notice</span>
                   </label>
                 </div>
               </div>
 
               {!editingNotice && (
                 <div className="space-y-3 pt-2 border-t border-slate-200">
-                  {/* Quick Presets */}
                   <div>
                     <label className="block font-bold text-slate-700 mb-1.5">
                       Quick Target Presets
@@ -721,13 +842,14 @@ export default function PrincipalNotices() {
                           onClick={() => applyPreset(preset)}
                           className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#085447] border border-teal-200 text-[11px] font-bold transition cursor-pointer"
                         >
-                          {preset.label}
+                          {preset.key === 'all_faculty'
+                            ? `All ${form.academic_level} Faculty`
+                            : preset.label}
                         </button>
                       ))}
                     </div>
                   </div>
 
-                  {/* Audience Checkboxes */}
                   <div>
                     <label className="block font-bold text-slate-700 mb-1.5">
                       Recipient Groups (Combine Multiple If Needed) *
@@ -757,12 +879,11 @@ export default function PrincipalNotices() {
                     </div>
                   </div>
 
-                  {/* Scope Filters (Department -> Year -> Semester -> Class) */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 bg-slate-50 p-3 rounded-2xl border border-slate-200">
                     <div>
                       <label className="flex items-center gap-1 text-[10px] font-bold uppercase text-slate-500 mb-1">
                         <Building2 className="w-3 h-3 text-[#085447]" />
-                        <span>Department</span>
+                        <span>{form.academic_level} Department</span>
                       </label>
                       <select
                         value={form.department_id}
@@ -851,7 +972,6 @@ export default function PrincipalNotices() {
                     </div>
                   </div>
 
-                  {/* Specific Students Selector */}
                   {form.recipient_groups.includes('SELECTED_STUDENTS') && (
                     <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -890,7 +1010,8 @@ export default function PrincipalNotices() {
                                   className="rounded text-[#085447]"
                                 />
                                 <span className="truncate">
-                                  {st.name} ({st.roll_number || st.admission_number || st.class_name})
+                                  {st.name} (
+                                  {st.roll_number || st.admission_number || st.class_name})
                                 </span>
                               </label>
                             );

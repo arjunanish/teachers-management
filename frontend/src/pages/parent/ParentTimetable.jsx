@@ -9,6 +9,9 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { parentService } from '../../api/parentService';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import { isMcaPgContext } from '../pg/shared/isMcaPgScope';
+import PgTimetableView from '../pg/shared/PgTimetableView';
 
 const DAYS_OF_WEEK = ['MON', 'TUE', 'WED', 'THU', 'FRI'];
 
@@ -62,8 +65,18 @@ function findSlot(period, dayCode, dayObj) {
 export default function ParentTimetable() {
   const navigate = useNavigate();
   const outletCtx = useOutletContext() || {};
-  const activeChildId = outletCtx?.activeChild?.id || null;
+  const activeChild = outletCtx?.activeChild || null;
+  const activeChildId = activeChild?.id || null;
   const academicYear = outletCtx?.academicYear || '';
+
+  const isMbaPg = useMemo(
+    () => isMbaPgContext({ contextData: activeChild }),
+    [activeChild]
+  );
+  const isMcaPg = useMemo(
+    () => isMcaPgContext({ contextData: activeChild }),
+    [activeChild]
+  );
 
   const [timetableData, setTimetableData] = useState(null);
   const [selectedSemester, setSelectedSemester] = useState('');
@@ -81,7 +94,7 @@ export default function ParentTimetable() {
   }, [activeChildId]);
 
   const fetchTimetable = useCallback(async () => {
-    if (!activeChildId) {
+    if (!activeChildId || isMbaPg || isMcaPg) {
       setLoading(false);
       setTimetableData(null);
       return;
@@ -191,6 +204,18 @@ export default function ParentTimetable() {
       window.print();
     }
   };
+
+  if (isMbaPg || isMcaPg) {
+    return (
+      <PgTimetableView
+        key={`parent-pg-tt-${activeChildId}-${isMbaPg ? 'MBA' : 'MCA'}`}
+        programme={isMbaPg ? 'MBA' : 'MCA'}
+        role="PARENT"
+        studentId={activeChildId}
+        readOnly
+      />
+    );
+  }
 
   if (loading) {
     return (

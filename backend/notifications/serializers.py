@@ -27,6 +27,7 @@ class NotificationSerializer(serializers.ModelSerializer):
             'academic_class_name',
             'department',
             'department_name',
+            'academic_level',
             'scheduled_at',
             'sender',
             'sender_name',
@@ -37,7 +38,7 @@ class NotificationSerializer(serializers.ModelSerializer):
             'id', 'created_at', 'sender', 'sender_name', 'sender_role',
             'academic_class_name', 'department_name',
             'is_read', 'status', 'target_audience', 'target_summary',
-            'year_number', 'semester_number', 'academic_class', 'department',
+            'year_number', 'semester_number', 'academic_class', 'department', 'academic_level',
             'scheduled_at',
         ]
 

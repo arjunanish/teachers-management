@@ -131,6 +131,26 @@ class ClassTeacherAssignmentView(APIView):
         else:
             sync_batch_class_teachers(dept=dept)
 
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+        raw_lvl = request.query_params.get('academic_level') or request.query_params.get('level')
+        level_filter = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl not in (None, '') else 'ALL'
+        if level_filter == '__INVALID__':
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        def _class_level(ac_obj):
+            if not ac_obj:
+                return 'UG'
+            if getattr(ac_obj, 'academic_level', None) == 'PG':
+                return 'PG'
+            c_dept = ac_obj.course.department if getattr(ac_obj, 'course', None) else None
+            return resolve_department_academic_level(c_dept) if c_dept else (getattr(ac_obj, 'academic_level', 'UG') or 'UG')
+
         view_mode = str(request.query_params.get('view') or '').strip().lower()
         archived_param = str(
             request.query_params.get('archived')
@@ -154,9 +174,13 @@ class ClassTeacherAssignmentView(APIView):
             elif role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
                 from common.utils import resolve_principal_scoped_department
                 scoped_d = resolve_principal_scoped_department(user, request=request)
-                dept_id = request.query_params.get('department') or (scoped_d.id if scoped_d else None)
-                if dept_id:
-                    class_qs = class_qs.filter(course__department_id=dept_id)
+                dept_id = (
+                    request.query_params.get('department')
+                    or request.query_params.get('department_id')
+                    or (scoped_d.id if scoped_d else None)
+                )
+                if dept_id and str(dept_id).isdigit():
+                    class_qs = class_qs.filter(course__department_id=int(dept_id))
 
             ay_id_param = str(request.query_params.get('academic_year_id') or '').strip()
             yr_num_param = str(request.query_params.get('year_number') or '').strip()
@@ -175,6 +199,8 @@ class ClassTeacherAssignmentView(APIView):
             all_class_ids = []
             for ac in class_qs:
                 if not ac.course_id or not ac.academic_year_id:
+                    continue
+                if level_filter in ('UG', 'PG') and _class_level(ac) != level_filter:
                     continue
                 key = (ac.course_id, ac.academic_year_id)
                 batch_groups.setdefault(key, []).append(ac)
@@ -289,6 +315,10 @@ class ClassTeacherAssignmentView(APIView):
                     "course_id": course.id,
                     "course_name": course.name,
                     "course_code": course.code,
+                    "department_id": course.department_id,
+                    "department_name": course.department.name if getattr(course, 'department', None) else '',
+                    "department_code": course.department.code if getattr(course, 'department', None) else '',
+                    "academic_level": _class_level(rep_cls),
                     "academic_year_id": ay.id,
                     "academic_year_name": ay.name,
                     "start_date": ay.start_date.isoformat() if ay.start_date else None,
@@ -340,9 +370,18 @@ class ClassTeacherAssignmentView(APIView):
             )
 
         if role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
-            assignments = qs.all()
+            from common.utils import resolve_principal_scoped_department
+            scoped_d = resolve_principal_scoped_department(user, request=request)
+            dept_id = (
+                request.query_params.get('department')
+                or request.query_params.get('department_id')
+                or (scoped_d.id if scoped_d else None)
+            )
+            if dept_id and str(dept_id).isdigit():
+                qs = qs.filter(academic_class__course__department_id=int(dept_id))
+            assignments = list(qs.all())
         elif role == CustomUser.Role.HOD:
-            assignments = qs.filter(academic_class__course__department_id__in=managed_dept_ids)
+            assignments = list(qs.filter(academic_class__course__department_id__in=managed_dept_ids))
         else:
             from common.utils import get_admin_enabled_semesters_for_class
             raw_assignments = list(qs.filter(faculty=user))
@@ -380,6 +419,12 @@ class ClassTeacherAssignmentView(APIView):
                     reverse=True,
                 )
                 assignments = filtered
+
+        if level_filter in ('UG', 'PG'):
+            assignments = [
+                a for a in assignments
+                if _class_level(getattr(a, 'academic_class', None)) == level_filter
+            ]
 
         serializer = ClassTeacherAssignmentSerializer(assignments, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -615,11 +660,20 @@ class HODDashboardSummaryView(APIView):
         user = request.user
         today = timezone.localdate()
 
-        managed_depts = get_hod_managed_departments(user, raise_exception=False)
-        dept = managed_depts[0] if managed_depts else resolve_safe_hod_department(user)
+        all_managed_depts = get_hod_managed_departments(
+            user,
+            raise_exception=False,
+            ignore_scoped_header=True,
+        )
+        scoped_depts = get_hod_managed_departments(
+            user,
+            raise_exception=True,
+            request=request,
+        )
+        dept = scoped_depts[0] if scoped_depts else resolve_safe_hod_department(user, request=request)
         if not dept:
             return Response({"detail": "Active HOD department could not be resolved."}, status=status.HTTP_403_FORBIDDEN)
-        target_depts = managed_depts if managed_depts else [dept]
+        target_depts = scoped_depts if scoped_depts else [dept]
 
         from academics.models import Course
         dept_courses_qs = Course.objects.filter(department__in=target_depts, is_active=True).order_by('code')
@@ -1637,9 +1691,20 @@ class HODDashboardSummaryView(APIView):
                 "id": dept.id,
                 "name": dept.name,
                 "code": dept.code,
+                "academic_level": getattr(dept, 'academic_level', 'UG') or 'UG',
                 **lang_meta,
                 "courses": dept_courses,
             },
+            "managed_departments": [
+                {
+                    "id": d.id,
+                    "name": d.name,
+                    "code": d.code,
+                    "academic_level": getattr(d, 'academic_level', 'UG') or 'UG',
+                    "is_language_department": bool(getattr(d, 'is_language_department', False)),
+                }
+                for d in (all_managed_depts if all_managed_depts else [dept])
+            ],
             "department_code": dept.code
         }, status=status.HTTP_200_OK)
 
@@ -2450,6 +2515,30 @@ class PendingTeacherApprovalViewSet(viewsets.ViewSet):
 
 class HODFacultyManagementViewSet(viewsets.ViewSet):
     permission_classes = [IsAuthenticated, IsHODOrPrincipalReadOnly]
+
+    def retrieve(self, request, pk=None):
+        """
+        GET /api/v1/faculty/hod/teachers/<pk>/
+        Strictly resolves a single TeacherProfile by database PK within the caller's authorized scope.
+        """
+        if pk is None or not str(pk).strip().isdigit():
+            return Response({"detail": "Faculty profile not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        teacher = TeacherProfile.objects.select_related('user', 'department').filter(pk=int(pk), is_active=True).first()
+        if not teacher:
+            return Response({"detail": "Faculty profile not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        user_role = str(getattr(request.user, 'role', '') or '').upper()
+        is_privileged = user_role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL] or request.user.is_superuser
+        if not is_privileged:
+            managed_depts = get_hod_managed_departments(request.user, raise_exception=False)
+            dept = managed_depts[0] if managed_depts else resolve_safe_hod_department(request.user)
+            allowed_dept_ids = {d.id for d in managed_depts if d} if managed_depts else ({dept.id} if dept else set())
+            if teacher.user_id != request.user.id and teacher.department_id not in allowed_dept_ids:
+                raise PermissionDenied("You are not authorized to view faculty profiles outside your department.")
+
+        from faculty.serializers import TeacherProfileSerializer
+        return Response(TeacherProfileSerializer(teacher, context={'request': request}).data, status=status.HTTP_200_OK)
 
     def list(self, request):
         user_role = getattr(request.user, 'role', '')

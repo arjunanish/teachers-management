@@ -1,12 +1,16 @@
-import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import ProgressReportExplorer from '../../../components/progress/ProgressReportExplorer';
-import { useResolvedReadOnly } from '../../../context/HodStreamContext';
+import { useAuth } from '../../../context/AuthContext';
+import { useHodStream, useResolvedReadOnly } from '../../../context/HodStreamContext';
+import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
+import MbaProgressReportExplorer from '../../pg/mba/principal/MbaProgressReportExplorer';
+import { isMcaPgContext } from '../../pg/shared/isMcaPgScope';
+import McaProgressReportExplorer from '../../pg/mca/principal/McaProgressReportExplorer';
 
 /**
  * HOD Portal Progress Report Console (View-Only).
- * Shows department batches -> Students list -> Student Square-Box Progress Report.
+ * Uses isolated PG MBA Progress Report Explorer when in PG MBA scope.
  */
 export default function HodStudentProgressReport({
   isPrincipalReadOnly = false,
@@ -15,11 +19,25 @@ export default function HodStudentProgressReport({
   externalDepartmentId = null,
 }) {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const hodStream = useHodStream();
   const isReadOnlyMode = useResolvedReadOnly({ readOnly, isPrincipalReadOnly });
   const isEmbeddedReadOnly = Boolean(
     isReadOnlyMode && (filterContext || externalDepartmentId)
   );
-  const resolvedDeptId = externalDepartmentId || filterContext?.departmentId || null;
+  const resolvedDeptId = externalDepartmentId || filterContext?.departmentId || filterContext?.department_id || null;
+  const resolvedLevel = filterContext?.academic_level || null;
+
+  const isMbaPg = isMbaPgContext({
+    user,
+    stream: hodStream,
+    contextData: filterContext,
+  });
+  const isMcaPg = isMcaPgContext({
+    user,
+    stream: hodStream,
+    contextData: filterContext,
+  });
 
   return (
     <div className="w-full max-w-[1550px] mx-auto space-y-4 pb-12 px-2 sm:px-0">
@@ -36,10 +54,21 @@ export default function HodStudentProgressReport({
         </div>
       )}
 
-      <ProgressReportExplorer
-        role={isPrincipalReadOnly ? 'PRINCIPAL' : 'HOD'}
-        externalDepartmentId={resolvedDeptId}
-      />
+      {isMbaPg ? (
+        <MbaProgressReportExplorer
+          role={isPrincipalReadOnly ? 'PRINCIPAL' : 'HOD'}
+        />
+      ) : isMcaPg ? (
+        <McaProgressReportExplorer
+          role={isPrincipalReadOnly ? 'PRINCIPAL' : 'HOD'}
+        />
+      ) : (
+        <ProgressReportExplorer
+          role={isPrincipalReadOnly ? 'PRINCIPAL' : 'HOD'}
+          externalDepartmentId={resolvedDeptId}
+          academicLevel={resolvedLevel}
+        />
+      )}
     </div>
   );
 }

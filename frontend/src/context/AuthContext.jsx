@@ -29,6 +29,8 @@ export const AuthProvider = ({ children }) => {
     sessionStorage.removeItem('hod_active_mode');
     sessionStorage.removeItem('teacher_active_mode');
     sessionStorage.removeItem('hod_english_stream');
+    sessionStorage.removeItem('hod_pg_department_id');
+    sessionStorage.removeItem('hod_pg_programme');
     sessionStorage.removeItem('principal_scoped_department_id');
     sessionStorage.removeItem('principal_hod_english_stream');
     localStorage.removeItem('hod_active_mode');
@@ -59,6 +61,8 @@ export const AuthProvider = ({ children }) => {
     sessionStorage.removeItem('hod_active_mode');
     sessionStorage.removeItem('teacher_active_mode');
     sessionStorage.removeItem('hod_english_stream');
+    sessionStorage.removeItem('hod_pg_department_id');
+    sessionStorage.removeItem('hod_pg_programme');
     sessionStorage.removeItem('principal_scoped_department_id');
     sessionStorage.removeItem('principal_hod_english_stream');
     localStorage.removeItem('access_token');

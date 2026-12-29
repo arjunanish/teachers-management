@@ -716,20 +716,29 @@ class StudentHistoricalDossierView(APIView):
 
         student = None
         if is_uuid:
+            # Resolve exact StudentMaster PK before falling back to CustomUser UUID
             try:
-                student = StudentMaster.objects.select_related('department', 'user').filter(
-                    Q(id=student_id) | Q(user__id=student_id)
-                ).distinct().first()
+                student = StudentMaster.objects.select_related('department', 'user').filter(pk=student_id).first()
+                if not student:
+                    student = StudentMaster.objects.select_related('department', 'user').filter(user__id=student_id).first()
             except (StudentMaster.DoesNotExist, DjangoValidationError, ValueError):
                 student = None
 
         if not student:
             target_str = str(student_id).strip()
-            lookup = Q(admission_number__iexact=target_str) | Q(register_number__iexact=target_str)
-            if target_str.isdigit():
-                lookup |= Q(enrollments__id=int(target_str))
             try:
-                student = StudentMaster.objects.select_related('department', 'user').filter(lookup).distinct().first()
+                if target_str.isdigit():
+                    enr = StudentAcademicEnrollment.objects.select_related(
+                        'student__department', 'student__user'
+                    ).filter(pk=int(target_str)).first()
+                    if enr:
+                        student = enr.student
+                if not student:
+                    student = StudentMaster.objects.select_related('department', 'user').filter(
+                        admission_number__iexact=target_str
+                    ).first() or StudentMaster.objects.select_related('department', 'user').filter(
+                        register_number__iexact=target_str
+                    ).first()
             except (ValueError, TypeError, DjangoValidationError):
                 student = None
 

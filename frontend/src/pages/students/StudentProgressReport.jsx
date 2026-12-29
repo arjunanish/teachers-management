@@ -1,18 +1,28 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { AlertCircle, Loader2 } from 'lucide-react';
 import studentService from '../../api/studentService';
+import { useAuth } from '../../context/AuthContext';
 import StudentProgressReportBoxes from '../../components/progress/StudentProgressReportBoxes';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import MbaProgressReport from '../pg/mba/student/MbaProgressReport';
+import { isMcaPgContext } from '../pg/shared/isMcaPgScope';
+import McaProgressReport from '../pg/mca/student/McaProgressReport';
 
 /**
  * Student Portal Progress Report view.
- * Renders reached semesters and internal marks in timetable-style square boxes.
+ * Isolated PG MBA or PG MCA result view rendered directly when student belongs to that PG scope.
  */
 export default function StudentProgressReport() {
-  const [loading, setLoading] = useState(true);
+  const { user } = useAuth();
+  const isMbaPg = isMbaPgContext({ user });
+  const isMcaPg = !isMbaPg && isMcaPgContext({ user });
+
+  const [loading, setLoading] = useState(!isMbaPg && !isMcaPg);
   const [error, setError] = useState('');
   const [report, setReport] = useState(null);
 
   useEffect(() => {
+    if (isMbaPg || isMcaPg) return;
     let isMounted = true;
     const fetchReport = async () => {
       try {
@@ -35,7 +45,23 @@ export default function StudentProgressReport() {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [isMbaPg, isMcaPg]);
+
+  if (isMbaPg) {
+    return (
+      <div className="max-w-[1450px] mx-auto px-3 sm:px-5 py-4 text-slate-800">
+        <MbaProgressReport />
+      </div>
+    );
+  }
+
+  if (isMcaPg) {
+    return (
+      <div className="max-w-[1450px] mx-auto px-3 sm:px-5 py-4 text-slate-800">
+        <McaProgressReport />
+      </div>
+    );
+  }
 
   if (loading) {
     return (

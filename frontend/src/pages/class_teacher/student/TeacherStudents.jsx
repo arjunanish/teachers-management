@@ -11,6 +11,9 @@ import TeacherNotes from './TeacherNotes';
 import TeacherProgressReport from './TeacherProgressReport';
 import TeacherFine from '../TeacherFine';
 import ImportPreviousSemesterButton from '../../../components/teacher/ImportPreviousSemesterButton';
+import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
+import MbaTrackMinorRoster from '../../pg/mba/class-teacher/MbaTrackMinorRoster';
+import { isMcaPgContext } from '../../pg/shared/isMcaPgScope';
 import {
   Users,
   Search,
@@ -22,6 +25,7 @@ import {
   CheckCircle2,
   RefreshCw,
   ArrowLeft,
+  ArrowLeftRight,
   UserPlus,
   Save,
   X,
@@ -32,10 +36,12 @@ import {
   ExternalLink,
   TrendingUp,
 } from 'lucide-react';
+import { useAuth } from '../../../context/AuthContext';
 import { teacherService } from '../../../api/teacherService';
 
 export default function TeacherStudents() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -162,6 +168,37 @@ export default function TeacherStudents() {
     const shortageCount = data.students.filter((s) => s.has_shortage).length;
     return { total, avgAttendance: avgAtt, shortageCount, goodStandingCount: total - shortageCount };
   }, [data]);
+
+  // Keep all hooks above early returns so hook order is deterministic across renders
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        contextData: {
+          academic_level: data?.academic_level || user?.academic_level,
+          department_code: data?.department_code || data?.course_code || user?.department_code,
+          department_name: data?.department_name || data?.course_name || user?.department_name,
+        },
+      }),
+    [user, data]
+  );
+  const isMcaPg = useMemo(
+    () =>
+      isMcaPgContext({
+        user,
+        contextData: {
+          academic_level: data?.academic_level || user?.academic_level,
+          department_code: data?.department_code || data?.course_code || user?.department_code,
+          department_name: data?.department_name || data?.course_name || user?.department_name,
+        },
+      }),
+    [user, data]
+  );
+
+  const activeSemProp =
+    selectedSemester ||
+    (data?.active_semester ? String(data.active_semester) : '') ||
+    (enabledSemesters.length > 0 ? String(enabledSemesters[enabledSemesters.length - 1]) : '');
 
   const handleOpenProfile = (studentId, fromView = 'directory') => {
     setSelectedStudentId(studentId);
@@ -320,11 +357,6 @@ export default function TeacherStudents() {
     );
   }
 
-  const activeSemProp =
-    selectedSemester ||
-    (data?.active_semester ? String(data.active_semester) : '') ||
-    (enabledSemesters.length > 0 ? String(enabledSemesters[enabledSemesters.length - 1]) : '');
-
   if (viewMode === 'profile' && selectedStudentId) {
     return (
       <StudentProfileDetail
@@ -394,7 +426,25 @@ export default function TeacherStudents() {
   }
 
   if (viewMode === 'progress-report') {
-    return <TeacherProgressReport onBack={() => setViewMode('hub')} />;
+    return (
+      <TeacherProgressReport
+        isMbaPg={isMbaPg}
+        isMcaPg={isMcaPg}
+        batchName={data?.academic_year || data?.batch_name || ''}
+        onBack={() => setViewMode('hub')}
+      />
+    );
+  }
+
+  if (viewMode === 'mba-track-roster') {
+    return (
+      <MbaTrackMinorRoster
+        batch={data?.academic_year || data?.batch_name || ''}
+        semester={Number(activeSemProp || 3)}
+        isClassTeacher
+        onBack={() => setViewMode('hub')}
+      />
+    );
   }
 
   if (viewMode === 'fine') {
@@ -518,17 +568,34 @@ export default function TeacherStudents() {
       badgeStyle: 'text-[#085447] bg-emerald-50',
       hoverBtn: 'hover:bg-emerald-50 hover:text-emerald-800',
     },
-    {
-      key: 'external',
-      title: 'External',
-      desc: 'View class students attending external Language, MDC, Minor 1 & Minor 2 courses.',
-      badge: 'Outgoing',
-      icon: ExternalLink,
-      path: '/teacher/external-students',
-      iconBg: 'bg-teal-50 text-[#085447]',
-      badgeStyle: 'text-[#085447] bg-teal-50',
-      hoverBtn: 'hover:bg-teal-50 hover:text-teal-800',
-    },
+    ...(isMbaPg
+      ? [
+          {
+            key: 'mba-track-roster',
+            title: 'Inter-Dept (Tracks & Minors)',
+            desc: 'View MBA specialization track student lists and cross-track Minor choices.',
+            badge: 'Tracks',
+            icon: ArrowLeftRight,
+            iconBg: 'bg-teal-50 text-[#085447]',
+            badgeStyle: 'text-[#085447] bg-teal-50',
+            hoverBtn: 'hover:bg-teal-50 hover:text-teal-800',
+          },
+        ]
+      : isMcaPg
+      ? []
+      : [
+          {
+            key: 'external',
+            title: 'External',
+            desc: 'View class students attending external Language, MDC, Minor 1 & Minor 2 courses.',
+            badge: 'Outgoing',
+            icon: ExternalLink,
+            path: '/teacher/external-students',
+            iconBg: 'bg-teal-50 text-[#085447]',
+            badgeStyle: 'text-[#085447] bg-teal-50',
+            hoverBtn: 'hover:bg-teal-50 hover:text-teal-800',
+          },
+        ]),
   ];
 
   const visibleCards = hubCards.filter((c) => {

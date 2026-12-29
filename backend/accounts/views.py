@@ -69,6 +69,38 @@ class LogoutView(generics.GenericAPIView):
             return Response({"message": "Token was already invalid or expired."}, status=status.HTTP_200_OK)
 
 
+def _validate_hod_department_level_match(department, candidate_user):
+    """
+    Ensures an HOD/faculty candidate cannot be assigned across UG and PG department tracks.
+    Raises DRF ValidationError (HTTP 400) on cross-level mismatch.
+    """
+    from rest_framework.exceptions import ValidationError as DRFValidationError
+    from .principal_portal_helpers import (
+        resolve_department_academic_level,
+        _resolve_user_academic_level,
+    )
+
+    dept_level = resolve_department_academic_level(department)
+    tp = TeacherProfile.objects.filter(user=candidate_user).select_related('department').first()
+    if tp and getattr(tp, 'department', None):
+        cand_level = resolve_department_academic_level(tp.department)
+    elif tp and getattr(tp, 'academic_level', None) in ('UG', 'PG'):
+        cand_level = tp.academic_level
+    elif getattr(candidate_user, 'requested_department', None):
+        cand_level = resolve_department_academic_level(candidate_user.requested_department)
+    else:
+        cand_level = _resolve_user_academic_level(candidate_user)
+
+    if cand_level in ('UG', 'PG') and cand_level != dept_level:
+        raise DRFValidationError({
+            "detail": (
+                f"Cross-level assignment blocked: {cand_level} HOD/faculty cannot be assigned "
+                f"to {dept_level} department '{department.name}' ({department.code})."
+            )
+        })
+    return dept_level
+
+
 def _execute_hod_assignment_atomic(department, candidate_user, actor_user):
     """
     Single source of truth utility for atomic HOD appointment and reassignment.
@@ -81,9 +113,13 @@ def _execute_hod_assignment_atomic(department, candidate_user, actor_user):
         ensure_english_department_streams,
         ensure_hod_teacher_profile,
     )
+    from academics.models import AcademicLevel, is_mba_pg_department, is_mca_pg_department
+
+    dept_level = _validate_hod_department_level_match(department, candidate_user)
 
     today = timezone.now().date()
     dept_info = classify_language_department(department)
+    is_mba_or_mca_pg = is_mba_pg_department(department) or is_mca_pg_department(department)
 
     # Collect primary department plus any counterpart English stream departments if modeled separately
     target_departments = [department]
@@ -106,25 +142,31 @@ def _execute_hod_assignment_atomic(department, candidate_user, actor_user):
             candidate_user.role = CustomUser.Role.HOD
         candidate_user.account_status = CustomUser.AccountStatus.ACTIVE
         candidate_user.is_active = True
+        candidate_user.academic_level = dept_level
         candidate_user.approved_by = actor_user
         candidate_user.approval_date = timezone.now()
         if not dept_info['is_english_department'] or not candidate_user.requested_department_id:
             candidate_user.requested_department = department
         candidate_user.save(
             update_fields=[
-                'role', 'account_status', 'is_active',
+                'role', 'account_status', 'is_active', 'academic_level',
                 'approved_by', 'approval_date', 'requested_department', 'updated_at'
             ]
         )
 
-        # Keep non-English HOD accounts strictly 1-to-1 with a single department
+        # Keep non-English UG / MSW / MCom HOD accounts 1-to-1; allow PG HOD to hold MBA + MCA together
         target_dept_ids = [d.id for d in target_departments]
         if not dept_info['is_english_department']:
             prior_other_tenures = DepartmentHODAssignment.objects.select_for_update().filter(
                 hod=candidate_user,
                 is_active=True,
-            ).exclude(department_id__in=target_dept_ids)
+            ).select_related('department').exclude(department_id__in=target_dept_ids)
             for prev_tenure in prior_other_tenures:
+                if is_mba_or_mca_pg and prev_tenure.department and (
+                    is_mba_pg_department(prev_tenure.department)
+                    or is_mca_pg_department(prev_tenure.department)
+                ):
+                    continue
                 prev_tenure.is_active = False
                 prev_tenure.end_date = today
                 prev_tenure.save(update_fields=['is_active', 'end_date', 'updated_at'])
@@ -150,6 +192,7 @@ def _execute_hod_assignment_atomic(department, candidate_user, actor_user):
                     'is_active': True,
                     'start_date': today,
                     'end_date': None,
+                    'academic_level': dept_level if dept_level in ('UG', 'PG') else AcademicLevel.UG,
                     'assigned_by': actor_user
                 }
             )
@@ -337,12 +380,36 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['get'], url_path='departments')
     def list_departments(self, request):
         """
-        GET /api/v1/principal/departments/
-        Returns all active departments with live faculty and student counts.
+        GET /api/v1/principal/departments/?academic_level=UG|PG|ALL
+        Returns active departments scoped by academic_level (excluding UG Hindi pool as configured).
         """
         from common.utils import classify_language_department
+        from .principal_portal_helpers import (
+            is_excluded_ug_hindi_department,
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
 
-        departments = list(Department.objects.filter(is_active=True).select_related('hod').order_by('name'))
+        level_filter = normalize_academic_level_param(
+            request.query_params.get('academic_level') or request.query_params.get('level'),
+            allow_all=True,
+        )
+        if level_filter == '__INVALID__':
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        all_active = list(Department.objects.filter(is_active=True).select_related('hod').order_by('name'))
+        departments = []
+        for d in all_active:
+            if is_excluded_ug_hindi_department(d):
+                continue
+            d_lvl = resolve_department_academic_level(d)
+            if level_filter in ('UG', 'PG') and d_lvl != level_filter:
+                continue
+            departments.append(d)
+
         dept_ids = [d.id for d in departments]
 
         hod_assign_by_dept = {}
@@ -373,6 +440,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 "department_name": d.name,
                 "code": d.code,
                 "department_code": d.code,
+                "academic_level": resolve_department_academic_level(d),
                 "is_language_department": lang_meta['is_language_department'],
                 "is_english_department": lang_meta['is_english_department'],
                 "is_second_language_department": lang_meta['is_second_language_department'],
@@ -645,10 +713,26 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=['get'], url_path='dashboard-summary')
     def dashboard_summary(self, request):
-        from .principal_portal_helpers import build_principal_dashboard_summary
+        from .principal_portal_helpers import (
+            build_principal_dashboard_summary,
+            normalize_academic_level_param,
+        )
+        level_param = normalize_academic_level_param(
+            request.query_params.get('academic_level') or request.query_params.get('level'),
+            allow_all=True,
+        )
+        if level_param == '__INVALID__':
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         academic_year_param = request.query_params.get('academic_year')
         return Response(
-            build_principal_dashboard_summary(_get_department_student_count, academic_year_param),
+            build_principal_dashboard_summary(
+                _get_department_student_count,
+                academic_year_param=academic_year_param,
+                academic_level_param=level_param,
+            ),
             status=status.HTTP_200_OK,
         )
 
@@ -659,14 +743,38 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=['get'], url_path='notices')
     def notices(self, request):
-        from .principal_portal_helpers import build_principal_notices
+        from .principal_portal_helpers import build_principal_notices, normalize_academic_level_param
+        level_param = normalize_academic_level_param(
+            request.query_params.get('academic_level') or request.query_params.get('level'),
+            allow_all=True,
+        )
+        if level_param == '__INVALID__':
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         limit = request.query_params.get('limit', 10)
-        return Response(build_principal_notices(limit=limit), status=status.HTTP_200_OK)
+        return Response(build_principal_notices(limit=limit, academic_level_param=level_param), status=status.HTTP_200_OK)
 
     @action(detail=False, methods=['get'], url_path='pending-approvals')
     def pending_approvals(self, request):
-        from .principal_portal_helpers import build_principal_pending_approvals
-        return Response(build_principal_pending_approvals(), status=status.HTTP_200_OK)
+        from .principal_portal_helpers import (
+            build_principal_pending_approvals,
+            normalize_academic_level_param,
+        )
+        level_param = normalize_academic_level_param(
+            request.query_params.get('academic_level') or request.query_params.get('level'),
+            allow_all=True,
+        )
+        if level_param == '__INVALID__':
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            build_principal_pending_approvals(academic_level_param=level_param),
+            status=status.HTTP_200_OK,
+        )
 
     @action(detail=False, methods=['post'], url_path=r'pending-approvals/(?P<item_id>[^/.]+)/(?P<decision_action>approve|reject)')
     def review_pending_approval(self, request, item_id=None, decision_action=None):
@@ -852,19 +960,60 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=['get'], url_path='faculty-filter-options')
     def faculty_filter_options(self, request):
-        from .principal_portal_helpers import build_principal_faculty_filter_options
+        from .principal_portal_helpers import (
+            build_principal_faculty_filter_options,
+            normalize_academic_level_param,
+        )
+        level_param = normalize_academic_level_param(
+            request.query_params.get('academic_level') or request.query_params.get('level'),
+            allow_all=True,
+        )
+        if level_param == '__INVALID__':
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         dept_id = request.query_params.get('department_id')
-        return Response(build_principal_faculty_filter_options(department_id=dept_id), status=status.HTTP_200_OK)
+        return Response(
+            build_principal_faculty_filter_options(
+                department_id=dept_id,
+                academic_level_param=level_param,
+            ),
+            status=status.HTTP_200_OK,
+        )
 
     @action(detail=False, methods=['get'], url_path='dashboard')
     def dashboard(self, request):
         try:
+            from .principal_portal_helpers import (
+                EXCLUDED_UG_HINDI_CODES,
+                is_excluded_ug_hindi_department,
+                normalize_academic_level_param,
+                resolve_department_academic_level,
+            )
+
+            level_param = normalize_academic_level_param(
+                request.query_params.get('academic_level') or request.query_params.get('level'),
+                allow_all=True,
+            )
+            if level_param == '__INVALID__':
+                return Response(
+                    {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             depts_qs = Department.objects.all()
             if hasattr(Department, 'is_active'):
                 depts_qs = depts_qs.filter(is_active=True)
-            total_depts = depts_qs.count()
+            all_depts = [
+                d for d in depts_qs
+                if not is_excluded_ug_hindi_department(d)
+                and (level_param == 'ALL' or resolve_department_academic_level(d) == level_param)
+            ]
+            scoped_dept_ids = [d.id for d in all_depts]
+            total_depts = len(all_depts)
 
-            hods_qs = DepartmentHODAssignment.objects.all()
+            hods_qs = DepartmentHODAssignment.objects.filter(department_id__in=scoped_dept_ids)
             if hasattr(DepartmentHODAssignment, 'is_active'):
                 hods_qs = hods_qs.filter(is_active=True)
             total_hods = hods_qs.count()
@@ -872,8 +1021,12 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             teacher_qs = TeacherProfile.objects.all()
             if hasattr(TeacherProfile, 'is_active'):
                 teacher_qs = teacher_qs.filter(is_active=True)
-            elif hasattr(TeacherProfile, 'user'):
-                teacher_qs = teacher_qs.filter(user__account_status=CustomUser.AccountStatus.ACTIVE)
+            if level_param in ('UG', 'PG'):
+                teacher_qs = teacher_qs.filter(
+                    Q(department_id__in=scoped_dept_ids) | Q(department__isnull=True, academic_level=level_param)
+                )
+            else:
+                teacher_qs = teacher_qs.exclude(department__code__in=list(EXCLUDED_UG_HINDI_CODES))
             total_teachers = teacher_qs.count()
 
             students_qs = StudentMaster.objects.all()
@@ -881,29 +1034,50 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 students_qs = students_qs.filter(academic_status=StudentMaster.AcademicStatus.ACTIVE)
             elif hasattr(StudentMaster, 'is_active'):
                 students_qs = students_qs.filter(is_active=True)
+            if level_param in ('UG', 'PG'):
+                students_qs = students_qs.filter(
+                    Q(department_id__in=scoped_dept_ids)
+                    | (Q(department__isnull=True) if level_param == 'UG' else Q(pk__isnull=True))
+                )
+            else:
+                students_qs = students_qs.exclude(department__code__in=list(EXCLUDED_UG_HINDI_CODES))
             total_students = students_qs.count()
 
-            courses_qs = Course.objects.all()
+            courses_qs = Course.objects.filter(department_id__in=scoped_dept_ids)
             if hasattr(Course, 'is_active'):
                 courses_qs = courses_qs.filter(is_active=True)
             total_courses = courses_qs.count()
 
-            classes_qs = AcademicClass.objects.all()
+            classes_qs = AcademicClass.objects.filter(course__department_id__in=scoped_dept_ids)
             if hasattr(AcademicClass, 'is_active'):
                 classes_qs = classes_qs.filter(is_active=True)
             total_classes = classes_qs.count()
 
-            pending_hods = CustomUser.objects.filter(
-                role=CustomUser.Role.HOD, 
-                account_status=CustomUser.AccountStatus.PENDING
-            ).count()
+            pending_hods_qs = CustomUser.objects.filter(
+                role=CustomUser.Role.HOD,
+                account_status=CustomUser.AccountStatus.PENDING,
+            )
+            if level_param in ('UG', 'PG'):
+                pending_hods_qs = pending_hods_qs.filter(
+                    Q(requested_department_id__in=scoped_dept_ids)
+                    | Q(requested_department__isnull=True, academic_level=level_param)
+                )
+            pending_hods = pending_hods_qs.count()
 
-            pending_teachers = CustomUser.objects.filter(
-                role=CustomUser.Role.TEACHER, 
-                account_status=CustomUser.AccountStatus.PENDING
-            ).count()
+            pending_teachers_qs = CustomUser.objects.filter(
+                role=CustomUser.Role.TEACHER,
+                account_status=CustomUser.AccountStatus.PENDING,
+            )
+            if level_param in ('UG', 'PG'):
+                pending_teachers_qs = pending_teachers_qs.filter(
+                    Q(teacher_profile__department_id__in=scoped_dept_ids)
+                    | Q(teacher_profile__department__isnull=True, teacher_profile__academic_level=level_param)
+                    | Q(requested_department_id__in=scoped_dept_ids)
+                )
+            pending_teachers = pending_teachers_qs.count()
 
             return Response({
+                "academic_level": level_param,
                 "counts": {
                     "departments": total_depts,
                     "hods": total_hods,
@@ -930,6 +1104,14 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
         standard language presets showing which are already provisioned.
         """
         from common.utils import classify_language_department
+        from .principal_portal_helpers import normalize_academic_level_param
+
+        level_param = normalize_academic_level_param(
+            request.query_params.get('academic_level') or request.query_params.get('level'),
+            allow_all=True,
+        )
+        if level_param == 'PG':
+            return Response({"language_departments": [], "presets": []}, status=status.HTTP_200_OK)
 
         active_lang_depts = []
         by_lang_code = {}
@@ -1006,9 +1188,14 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             )
 
         is_lang = is_lang_req or dept_type in ('ENGLISH', 'SECOND_LANGUAGE', 'OTHER_LANGUAGE', 'LANGUAGE')
+        raw_dept_lvl = str(request.data.get('academic_level') or request.data.get('level') or 'UG').strip().upper()
+        dept_level = 'PG' if raw_dept_lvl in ('PG', 'POSTGRADUATE', 'MASTER') else 'UG'
+        if is_lang:
+            dept_level = 'UG'
         dept = Department.objects.create(
             name=name,
             code=code,
+            academic_level=dept_level,
             is_language_department=is_lang,
             is_active=True
         )
@@ -1041,6 +1228,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 "id": dept.id,
                 "name": dept.name,
                 "code": dept.code,
+                "academic_level": dept.academic_level,
                 "is_language_department": dept.is_language_department,
                 **classify_language_department(dept),
             }
@@ -1049,14 +1237,36 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['get'], url_path='hods')
     def list_hods(self, request):
         """
-        GET /api/v1/principal/hods/
-        Returns active departments, current active HOD details, and pending HOD applicants.
+        GET /api/v1/principal/hods/?academic_level=UG|PG|ALL
+        Returns active departments, current active HOD details, assignable candidates,
+        and pending HOD applicants scoped cleanly by academic_level when provided.
         """
         try:
+            from .principal_portal_helpers import (
+                normalize_academic_level_param,
+                resolve_department_academic_level,
+                _resolve_user_academic_level,
+            )
+
+            level_filter = normalize_academic_level_param(
+                request.query_params.get('academic_level') or request.query_params.get('level'),
+                allow_all=True,
+            )
+            if level_filter == '__INVALID__':
+                return Response(
+                    {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             departments_qs = Department.objects.select_related('hod').all()
             if hasattr(Department, 'is_active'):
                 departments_qs = departments_qs.filter(is_active=True)
-            departments = list(departments_qs)
+            all_departments = list(departments_qs)
+            departments = (
+                [d for d in all_departments if resolve_department_academic_level(d) == level_filter]
+                if level_filter in ('UG', 'PG')
+                else all_departments
+            )
             dept_ids = [d.id for d in departments]
 
             active_assigns_list = list(
@@ -1095,6 +1305,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                     hod_user = None
                 assigned_date = str(assignment.start_date) if (assignment and assignment.start_date) else None
 
+                dept_lvl = resolve_department_academic_level(d)
                 hod_data = None
                 if hod_user:
                     hod_data = {
@@ -1104,6 +1315,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                         "full_name": hod_user.get_full_name() or hod_user.username,
                         "email": hod_user.email,
                         "phone_number": getattr(hod_user, 'phone_number', '') or '',
+                        "academic_level": dept_lvl,
                         "assigned_date": assigned_date,
                         "account_status": getattr(hod_user, 'account_status', 'ACTIVE'),
                     }
@@ -1117,6 +1329,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                     "department_id": d.id,
                     "department_name": d.name,
                     "department_code": d.code,
+                    "academic_level": resolve_department_academic_level(d),
                     "is_language_department": lang_meta['is_language_department'],
                     "is_english_department": lang_meta['is_english_department'],
                     "is_second_language_department": lang_meta['is_second_language_department'],
@@ -1128,11 +1341,20 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                     "total_students": student_count,
                 })
 
-            # Pending HOD candidates with requested department metadata
-            pending_hods = CustomUser.objects.filter(
+            # Pending HOD candidates with requested department and track metadata
+            pending_hods_qs = CustomUser.objects.filter(
                 role=CustomUser.Role.HOD,
                 account_status=CustomUser.AccountStatus.PENDING
             ).select_related('requested_department').order_by('-created_at')
+            pending_hods = [
+                pu for pu in pending_hods_qs
+                if level_filter not in ('UG', 'PG')
+                or (
+                    resolve_department_academic_level(pu.requested_department)
+                    if pu.requested_department
+                    else _resolve_user_academic_level(pu)
+                ) == level_filter
+            ]
             pending_serializer = PendingHODApprovalSerializer(pending_hods, many=True)
 
             # Approved HOD and active Faculty candidates available for Principal department assignment
@@ -1145,6 +1367,13 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 tp = getattr(cu, 'teacher_profile', None)
                 active_hod_dept = active_hod_dept_by_uid.get(cu.id)
                 curr_dept = active_hod_dept or (tp.department if tp else None)
+                cand_level = (
+                    resolve_department_academic_level(curr_dept)
+                    if curr_dept
+                    else _resolve_user_academic_level(cu)
+                )
+                if level_filter in ('UG', 'PG') and cand_level != level_filter:
+                    continue
                 assignable_candidates.append({
                     "id": str(cu.id),
                     "username": cu.username,
@@ -1152,6 +1381,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                     "email": cu.email,
                     "role": cu.role,
                     "account_status": cu.account_status,
+                    "academic_level": cand_level,
                     "is_approved_hod": cu.role == CustomUser.Role.HOD,
                     "is_assigned_hod": active_hod_dept is not None,
                     "department_id": curr_dept.id if curr_dept else None,
@@ -1182,6 +1412,13 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 hu_assigns = active_assignments_by_uid.get(hu.id, [])
                 primary_ha = hu_assigns[0] if hu_assigns else None
                 primary_dept = primary_ha.department if primary_ha else dept_by_hod_uid.get(hu.id)
+                hu_level = (
+                    resolve_department_academic_level(primary_dept)
+                    if primary_dept
+                    else _resolve_user_academic_level(hu)
+                )
+                if level_filter in ('UG', 'PG') and hu_level != level_filter:
+                    continue
                 tp = getattr(hu, 'teacher_profile', None)
                 hod_directory.append({
                     "id": str(hu.id),
@@ -1190,6 +1427,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                     "email": hu.email,
                     "phone_number": getattr(hu, 'phone_number', '') or '',
                     "account_status": hu.account_status,
+                    "academic_level": hu_level,
                     "is_active": bool(hu.is_active),
                     "designation": (getattr(tp, 'designation', '') if tp else '') or 'Head of Department',
                     "qualification": (getattr(tp, 'qualification', '') if tp else '') or '',
@@ -1201,6 +1439,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                             "department_id": ha.department.id,
                             "department_name": ha.department.name,
                             "department_code": ha.department.code,
+                            "academic_level": resolve_department_academic_level(ha.department),
                             "assigned_date": str(ha.start_date) if ha.start_date else None,
                         }
                         for ha in hu_assigns
@@ -1210,6 +1449,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 })
 
             return Response({
+                "academic_level": level_filter,
                 "departments": data,
                 "hod_directory": hod_directory,
                 "pending_hod_applications": pending_serializer.data,
@@ -1225,10 +1465,34 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
 
     @action(detail=False, methods=['get'], url_path='pending-hods')
     def pending_hods(self, request):
+        from .principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+            _resolve_user_academic_level,
+        )
+
+        level_filter = normalize_academic_level_param(
+            request.query_params.get('academic_level') or request.query_params.get('level'),
+            allow_all=True,
+        )
+        if level_filter == '__INVALID__':
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         pending_users = CustomUser.objects.filter(
             role=CustomUser.Role.HOD,
             account_status=CustomUser.AccountStatus.PENDING
-        ).order_by('-created_at')
+        ).select_related('requested_department').order_by('-created_at')
+        if level_filter in ('UG', 'PG'):
+            pending_users = [
+                pu for pu in pending_users
+                if (
+                    resolve_department_academic_level(pu.requested_department)
+                    if pu.requested_department
+                    else _resolve_user_academic_level(pu)
+                ) == level_filter
+            ]
         serializer = PendingHODApprovalSerializer(pending_users, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -1252,6 +1516,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
         except Department.DoesNotExist:
             return Response({"detail": "Active department does not exist."}, status=status.HTTP_404_NOT_FOUND)
 
+        _validate_hod_department_level_match(department, candidate)
         _execute_hod_assignment_atomic(department, candidate, request.user)
         from common.utils import classify_language_department
         lang_meta = classify_language_department(department)
@@ -1289,6 +1554,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        _validate_hod_department_level_match(department, candidate)
         _execute_hod_assignment_atomic(department, candidate, request.user)
         from common.utils import classify_language_department
         lang_meta = classify_language_department(department)
@@ -1610,6 +1876,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                 "id": dept.id,
                 "name": dept.name,
                 "code": dept.code,
+                "academic_level": getattr(dept, 'academic_level', 'UG'),
                 "is_language_department": dept.is_language_department,
                 "hod_id": str(dept.hod_id) if dept.hod_id else None,
                 **classify_language_department(dept),
@@ -1639,11 +1906,20 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
             else:
                 is_lang = dept.is_language_department
 
+            raw_dept_lvl = request.data.get('academic_level') or request.data.get('level')
+            if raw_dept_lvl not in (None, ''):
+                dept_level = 'PG' if str(raw_dept_lvl).strip().upper() in ('PG', 'POSTGRADUATE', 'MASTER') else 'UG'
+            else:
+                dept_level = getattr(dept, 'academic_level', 'UG')
+            if is_lang:
+                dept_level = 'UG'
+
             with transaction.atomic():
                 dept.name = name
                 dept.code = code
+                dept.academic_level = dept_level
                 dept.is_language_department = is_lang
-                dept.save(update_fields=['name', 'code', 'is_language_department', 'updated_at'])
+                dept.save(update_fields=['name', 'code', 'academic_level', 'is_language_department', 'updated_at'])
 
                 cls_info = classify_language_department(dept)
                 if cls_info['is_language_department'] and not dept.is_language_department:
@@ -1697,6 +1973,7 @@ class PrincipalPortalViewSet(viewsets.ViewSet):
                     "id": dept.id,
                     "name": dept.name,
                     "code": dept.code,
+                    "academic_level": dept.academic_level,
                     "is_language_department": dept.is_language_department,
                     "hod_id": str(dept.hod_id) if dept.hod_id else None,
                     **classify_language_department(dept),
@@ -1955,6 +2232,7 @@ class HODRegistrationView(generics.CreateAPIView):
 
     def perform_create(self, serializer):
         user = serializer.save()
+        level_tag = getattr(user, 'academic_level', 'UG') or 'UG'
         principals = CustomUser.objects.filter(
             role=CustomUser.Role.PRINCIPAL,
             account_status=CustomUser.AccountStatus.ACTIVE
@@ -1962,8 +2240,9 @@ class HODRegistrationView(generics.CreateAPIView):
         for principal in principals:
             Notification.objects.create(
                 recipient=principal,
-                title="New HOD Registration Pending",
-                message=f"HOD Candidate {user.get_full_name() or user.username} ({user.email}) registered. Action required.",
+                title=f"New {level_tag} HOD Registration Pending",
+                message=f"HOD Candidate {user.get_full_name() or user.username} ({user.email}, Track: {level_tag}) registered. Action required.",
+                academic_level=level_tag,
                 notification_type=Notification.NotificationType.SYSTEM
             )
 
@@ -2151,6 +2430,7 @@ class PrincipalHODApprovalViewSet(viewsets.ReadOnlyModelViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
+        _validate_hod_department_level_match(department, candidate)
         _execute_hod_assignment_atomic(department, candidate, request.user)
 
         return Response(
@@ -2159,7 +2439,8 @@ class PrincipalHODApprovalViewSet(viewsets.ReadOnlyModelViewSet):
                 "department": {
                     "id": department.id,
                     "name": department.name,
-                    "code": department.code
+                    "code": department.code,
+                    "academic_level": getattr(department, 'academic_level', 'UG'),
                 }
             },
             status=status.HTTP_200_OK

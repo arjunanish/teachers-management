@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Building2,
   Users,
@@ -13,8 +13,30 @@ import {
 } from 'lucide-react';
 import principalService from '../../api/principalService';
 
+const PG_DEPT_CODES = new Set(['MCA', 'MBA', 'MSW', 'MCOM', 'MA']);
+
+const normalizeLevel = (val) => {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+};
+
+const inferDeptLevel = (dept) => {
+  const explicit = normalizeLevel(
+    dept?.academic_level || dept?.level || dept?.track || dept?.programme_level
+  );
+  if (explicit) return explicit;
+  const code = String(dept?.code || dept?.department_code || '').trim().toUpperCase();
+  if (PG_DEPT_CODES.has(code) || [...PG_DEPT_CODES].some((p) => code.startsWith(p))) {
+    return 'PG';
+  }
+  return 'UG';
+};
+
 export default function PrincipalMessages() {
-  const [departments, setDepartments] = useState([]);
+  const [academicLevel, setAcademicLevel] = useState('UG'); // 'UG' | 'PG'
+  const [allDepartments, setAllDepartments] = useState([]);
   const [selectedDeptId, setSelectedDeptId] = useState('');
   const [selectedFacultyFilterId, setSelectedFacultyFilterId] = useState('ALL');
   const [facultyList, setFacultyList] = useState([]);
@@ -30,30 +52,61 @@ export default function PrincipalMessages() {
   const [error, setError] = useState('');
   const [sendError, setSendError] = useState('');
 
+  const dirSeqRef = useRef(0);
+  const threadSeqRef = useRef(0);
+  const deptLevelMapRef = useRef(new Map());
+
+  const departments = useMemo(
+    () => allDepartments.filter((d) => inferDeptLevel(d) === academicLevel),
+    [allDepartments, academicLevel]
+  );
+
   const fetchDirectory = useCallback(async () => {
+    const seq = ++dirSeqRef.current;
     try {
       setLoading(true);
       setError('');
-      const params = {};
+      const params = { academic_level: academicLevel };
       if (selectedDeptId) params.department_id = selectedDeptId;
 
       const res = await principalService.getMessagingDirectory(params);
+      if (seq !== dirSeqRef.current) return;
+
       const depts = Array.isArray(res?.departments) ? res.departments : [];
       const facs = Array.isArray(res?.faculty) ? res.faculty : [];
 
-      setDepartments(depts);
-      setFacultyList(facs);
+      const nextMap = new Map();
+      depts.forEach((d) => {
+        if (d?.id !== undefined && d?.id !== null) {
+          nextMap.set(String(d.id), inferDeptLevel(d));
+        }
+      });
+      deptLevelMapRef.current = nextMap;
+
+      setAllDepartments(depts);
+
+      const scopedFacs = facs.filter((f) => {
+        const fLvl =
+          normalizeLevel(f?.academic_level || f?.level || f?.programme_level) ||
+          (f?.department_id
+            ? nextMap.get(String(f.department_id))
+            : null);
+        return !fLvl || fLvl === academicLevel;
+      });
+
+      setFacultyList(scopedFacs);
 
       setSelectedFacultyFilterId((prev) => {
         if (prev === 'ALL') return 'ALL';
-        return facs.some((f) => String(f.id) === String(prev)) ? prev : 'ALL';
+        return scopedFacs.some((f) => String(f.id) === String(prev)) ? prev : 'ALL';
       });
 
       setActiveFacultyId((prev) => {
-        if (prev && facs.some((f) => String(f.id) === String(prev))) return prev;
-        return facs[0]?.id || null;
+        if (prev && scopedFacs.some((f) => String(f.id) === String(prev))) return prev;
+        return scopedFacs[0]?.id || null;
       });
     } catch (err) {
+      if (seq !== dirSeqRef.current) return;
       setError(
         err?.response?.data?.detail ||
           err?.message ||
@@ -61,28 +114,33 @@ export default function PrincipalMessages() {
       );
       setFacultyList([]);
     } finally {
-      setLoading(false);
+      if (seq === dirSeqRef.current) setLoading(false);
     }
-  }, [selectedDeptId]);
+  }, [academicLevel, selectedDeptId]);
 
   const fetchThread = useCallback(async () => {
     if (!activeFacultyId) {
       setMessages([]);
       return;
     }
+    const seq = ++threadSeqRef.current;
     try {
       setLoadingThread(true);
-      const res = await principalService.getMessagingThread(activeFacultyId);
+      const res = await principalService.getMessagingThread(activeFacultyId, {
+        academic_level: academicLevel,
+      });
+      if (seq !== threadSeqRef.current) return;
       setMessages(Array.isArray(res?.messages) ? res.messages : []);
       setFacultyList((prev) =>
         prev.map((f) => (f.id === activeFacultyId ? { ...f, unread_count: 0 } : f))
       );
     } catch {
+      if (seq !== threadSeqRef.current) return;
       setMessages([]);
     } finally {
-      setLoadingThread(false);
+      if (seq === threadSeqRef.current) setLoadingThread(false);
     }
-  }, [activeFacultyId]);
+  }, [activeFacultyId, academicLevel]);
 
   useEffect(() => {
     fetchDirectory();
@@ -92,10 +150,23 @@ export default function PrincipalMessages() {
     fetchThread();
   }, [fetchThread]);
 
+  const handleSwitchLevel = (nextLevel) => {
+    if (nextLevel === academicLevel) return;
+    setAcademicLevel(nextLevel);
+    setSelectedDeptId('');
+    setSelectedFacultyFilterId('ALL');
+    setActiveFacultyId(null);
+    setMessages([]);
+    setSendError('');
+  };
+
   const visibleFaculty = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return facultyList.filter((f) => {
-      if (selectedFacultyFilterId !== 'ALL' && String(f.id) !== String(selectedFacultyFilterId)) {
+      if (
+        selectedFacultyFilterId !== 'ALL' &&
+        String(f.id) !== String(selectedFacultyFilterId)
+      ) {
         return false;
       }
       if (listMode === 'CONVERSATIONS' && !f.has_conversation) {
@@ -129,6 +200,7 @@ export default function PrincipalMessages() {
       setSendError('');
       const res = await principalService.sendFacultyMessage({
         faculty_id: activeFacultyId,
+        academic_level: academicLevel,
         department_id: activeFaculty?.department_id || selectedDeptId || undefined,
         message: draftText.trim(),
         attachment: attachmentFile || undefined,
@@ -163,21 +235,49 @@ export default function PrincipalMessages() {
 
   return (
     <div className="space-y-5 pb-10">
-      {/* Header + Department & Faculty Filters */}
+      {/* Header + Level, Department & Faculty Filters */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <p className="text-[10px] font-bold uppercase tracking-wider text-[#085447]">
-            PRINCIPAL COMMUNICATION
-          </p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[#085447]">
+              PRINCIPAL COMMUNICATION
+            </p>
+            <span className="px-2 py-0.5 rounded-full bg-teal-50 text-[#085447] border border-teal-200 text-[10px] font-extrabold uppercase tracking-wider">
+              Principal Direct Messages
+            </span>
+          </div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 mt-0.5">
-            Department &amp; Faculty Messaging
+            Messages
           </h1>
           <p className="text-xs sm:text-sm text-slate-500">
-            Select a department and faculty member or HOD to view and send direct messages.
+            {academicLevel === 'PG'
+              ? 'Select a PG department and faculty member or HOD to view and send direct messages (MCA, MBA, MSW, MCom).'
+              : 'Select a UG department and faculty member or HOD to view and send direct messages.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {/* UG / PG Switcher */}
+          <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+            {[
+              { id: 'UG', label: 'UG (FYUGP)' },
+              { id: 'PG', label: 'PG (Postgraduate)' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => handleSwitchLevel(tab.id)}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  academicLevel === tab.id
+                    ? 'bg-[#085447] text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
           {/* Department Selector */}
           <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-800 shadow-2xs">
             <Building2 className="w-3.5 h-3.5 text-[#085447] shrink-0" />
@@ -190,7 +290,7 @@ export default function PrincipalMessages() {
               aria-label="Filter by department"
               className="bg-transparent font-bold text-slate-800 outline-none cursor-pointer max-w-[190px]"
             >
-              <option value="">All Departments</option>
+              <option value="">All {academicLevel} Departments</option>
               {departments.map((d) => (
                 <option key={d.id} value={String(d.id)}>
                   {d.name} ({d.code})
@@ -208,7 +308,9 @@ export default function PrincipalMessages() {
               aria-label="Filter by faculty"
               className="bg-transparent font-bold text-slate-800 outline-none cursor-pointer max-w-[200px]"
             >
-              <option value="ALL">All Faculty ({facultyList.length})</option>
+              <option value="ALL">
+                All {academicLevel} Faculty ({facultyList.length})
+              </option>
               {facultyList.map((f) => (
                 <option key={f.id} value={String(f.id)}>
                   {f.name} · {f.role_label}
@@ -248,19 +350,28 @@ export default function PrincipalMessages() {
       {loading && facultyList.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 flex flex-col items-center justify-center gap-2">
           <Loader2 className="w-6 h-6 animate-spin text-[#085447]" />
-          <p className="text-xs text-slate-500">Loading faculty directory...</p>
+          <p className="text-xs text-slate-500">Loading {academicLevel} faculty directory...</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
           {/* Left Panel: Filtered Faculty Directory */}
           <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-black text-slate-900">
+                Faculty &amp; HOD Messages ({academicLevel})
+              </h2>
+              <span className="text-[10.5px] font-semibold text-slate-400">
+                {facultyList.length} active
+              </span>
+            </div>
+
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search faculty or HOD name..."
+                placeholder={`Search ${academicLevel} faculty & HODs...`}
                 className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs outline-none focus:border-[#085447]"
               />
             </div>
@@ -294,7 +405,7 @@ export default function PrincipalMessages() {
               <div className="py-10 text-center space-y-1.5">
                 <MessageSquare className="w-7 h-7 text-slate-300 mx-auto" />
                 <p className="text-xs font-semibold text-slate-600">
-                  No matching faculty members
+                  No matching {academicLevel} faculty members
                 </p>
                 <p className="text-[11px] text-slate-400">
                   Try another department or switch back to the Faculty tab.
@@ -355,7 +466,7 @@ export default function PrincipalMessages() {
             {!activeFaculty ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center text-xs text-slate-400 gap-2">
                 <MessageSquare className="w-8 h-8 text-slate-300" />
-                <span>Select a faculty member or HOD to start messaging.</span>
+                <span>Select a {academicLevel} faculty member or HOD to start messaging.</span>
               </div>
             ) : (
               <>
@@ -463,7 +574,7 @@ export default function PrincipalMessages() {
                     rows={2}
                     value={draftText}
                     onChange={(e) => setDraftText(e.target.value)}
-                    placeholder={`Message ${activeFaculty.name}...`}
+                    placeholder={`Type your message to ${activeFaculty.name}...`}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAF9] border border-slate-200 text-xs sm:text-sm text-slate-800 outline-none focus:border-[#085447]"
                   />
 

@@ -306,6 +306,10 @@ class SubjectNoteViewSet(viewsets.ModelViewSet):
                 return 'subject_teacher' if request.query_params.get('mine') == 'true' else 'subject_teacher'
             return 'subject_teacher'
         if role in (CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL):
+            from common.utils import resolve_principal_scoped_department
+            scoped_d = resolve_principal_scoped_department(user, request=request) if role == CustomUser.Role.PRINCIPAL else None
+            if scoped_d and (req_scope == 'hod' or request.headers.get('X-Department-Id') or request.query_params.get('department_id')):
+                return 'hod'
             return 'admin'
         raise PermissionDenied("You do not have permission to access study materials.")
 
@@ -444,7 +448,7 @@ class SubjectNoteViewSet(viewsets.ModelViewSet):
                     })
 
         elif scope == 'hod':
-            dept = get_active_hod_department(user, raise_exception=True)
+            dept = get_active_hod_department(user, raise_exception=True, request=request)
             req_dept = request.query_params.get('department_id')
             if req_dept and str(req_dept) != str(dept.id):
                 raise PermissionDenied("You cannot access notes for another department.")
@@ -655,8 +659,8 @@ class SubjectNoteViewSet(viewsets.ModelViewSet):
             qs = qs.filter(academic_class_id__in=ct_class_ids)
 
         elif scope == 'hod':
-            role_key_for_sem = 'HOD'
-            dept = get_active_hod_department(user, raise_exception=True)
+            role_key_for_sem = 'PRINCIPAL' if getattr(user, 'role', '') == CustomUser.Role.PRINCIPAL else 'HOD'
+            dept = get_active_hod_department(user, raise_exception=True, request=request)
             if req_dept_id and str(req_dept_id) != str(dept.id):
                 raise PermissionDenied("You cannot view study materials from another department.")
             dept_classes = AcademicClass.objects.filter(
@@ -694,6 +698,33 @@ class SubjectNoteViewSet(viewsets.ModelViewSet):
                 for ac_id, sub_id in pairs:
                     pair_q |= Q(academic_class_id=ac_id, subject_id=sub_id)
                 qs = qs.filter(pair_q)
+
+        elif scope == 'admin':
+            from academics.models import Department
+            from accounts.principal_portal_helpers import (
+                normalize_academic_level_param,
+                resolve_department_academic_level,
+            )
+            from common.utils import resolve_principal_scoped_department
+            raw_lvl = request.query_params.get('academic_level') or request.query_params.get('level')
+            level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl else 'ALL'
+            if level_param == '__INVALID__':
+                return Response({"detail": "academic_level must be 'UG', 'PG', or 'ALL'."}, status=status.HTTP_400_BAD_REQUEST)
+            scoped_d = resolve_principal_scoped_department(user, request=request)
+            eff_dept = int(req_dept_id) if (req_dept_id and str(req_dept_id).isdigit()) else (scoped_d.id if scoped_d else None)
+            if eff_dept:
+                qs = qs.filter(academic_class__course__department_id=eff_dept)
+            if req_class_id and str(req_class_id).isdigit():
+                qs = qs.filter(academic_class_id=int(req_class_id))
+            if level_param in ('UG', 'PG'):
+                matched_dept_ids = [
+                    d.id for d in Department.objects.filter(is_active=True)
+                    if resolve_department_academic_level(d) == level_param
+                ]
+                qs = qs.filter(
+                    Q(academic_class__academic_level=level_param)
+                    | Q(academic_class__course__department_id__in=matched_dept_ids)
+                )
 
         if req_year and str(req_year).isdigit():
             qs = qs.filter(academic_class__year_number=int(req_year))

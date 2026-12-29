@@ -36,7 +36,7 @@ class DepartmentViewSet(viewsets.ModelViewSet):
     serializer_class = DepartmentSerializer
     permission_classes = [IsAdminOrPrincipalReadOnly]
     filter_backends = [DjangoFilterBackend, SearchFilter]
-    filterset_fields = ['is_active']
+    filterset_fields = ['is_active', 'academic_level']
     search_fields = ['name', 'code']
 
     def get_permissions(self):
@@ -68,7 +68,7 @@ class CourseViewSet(viewsets.ModelViewSet):
     queryset = Course.objects.select_related('department').all()
     serializer_class = CourseSerializer
     permission_classes = [IsAdminOrPrincipalReadOnly]
-    filterset_fields = ['department', 'is_active']
+    filterset_fields = ['department', 'is_active', 'academic_level']
     search_fields = ['name', 'code']
 
     def perform_create(self, serializer):
@@ -82,7 +82,7 @@ class AcademicYearViewSet(viewsets.ModelViewSet):
     queryset = AcademicYear.objects.all().order_by('-start_date')
     serializer_class = AcademicYearSerializer
     permission_classes = [IsAdminOrHODOrReadOnly]
-    filterset_fields = ['is_current']
+    filterset_fields = ['is_current', 'academic_level']
     search_fields = ['name']
 
     def get_queryset(self):
@@ -98,7 +98,7 @@ class SemesterViewSet(viewsets.ModelViewSet):
     queryset = Semester.objects.select_related('course').all()
     serializer_class = SemesterSerializer
     permission_classes = [IsAdminOrPrincipalReadOnly]
-    filterset_fields = ['course', 'semester_number', 'is_active']
+    filterset_fields = ['course', 'semester_number', 'is_active', 'academic_level']
 
 
 class SubjectViewSet(viewsets.ModelViewSet):
@@ -114,7 +114,7 @@ class AcademicClassViewSet(viewsets.ModelViewSet):
     serializer_class = AcademicClassSerializer
     permission_classes = [IsAdminOrHODOrReadOnly]
     filter_backends = [DjangoFilterBackend, SearchFilter]
-    filterset_fields = ['academic_year', 'course', 'year_number', 'is_active']
+    filterset_fields = ['academic_year', 'course', 'year_number', 'is_active', 'academic_level']
     search_fields = ['course__name', 'course__code']
 
     def get_queryset(self):

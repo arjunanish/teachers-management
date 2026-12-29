@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, Suspense, lazy } from 'react';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -11,8 +11,14 @@ import {
   Calendar,
   ArrowUpDown,
 } from 'lucide-react';
+import { useAuth } from '../../../context/AuthContext';
 import { hodService } from '../../../api/hodService';
-import { useResolvedReadOnly } from '../../../context/HodStreamContext';
+import { useHodStream, useResolvedReadOnly } from '../../../context/HodStreamContext';
+import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
+import { isMcaPgContext } from '../../pg/shared/isMcaPgScope';
+
+const McaCourseRegistration = lazy(() => import('../../pg/mca/student/McaCourseRegistration'));
+const MbaTrackMinorRoster = lazy(() => import('../../pg/mba/hod/MbaTrackMinorRoster'));
 
 export default function HodStudentCourseRegistration({
   isPrincipalReadOnly = false,
@@ -25,6 +31,26 @@ export default function HodStudentCourseRegistration({
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
+  const hodStream = useHodStream();
+  const isMcaPg = useMemo(
+    () =>
+      isMcaPgContext({
+        user,
+        stream: hodStream,
+        contextData: filterContext,
+      }),
+    [user, hodStream, filterContext]
+  );
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        stream: hodStream,
+        contextData: filterContext,
+      }),
+    [user, hodStream, filterContext]
+  );
 
   const SUB_NAV_TABS = [
     { label: 'Attendance', path: '/hod/students/attendance' },
@@ -61,10 +87,13 @@ export default function HodStudentCourseRegistration({
     const fetchAdminCohorts = async () => {
       try {
         setLoading(true);
+        const levelParams = filterContext?.academic_level
+          ? { academic_level: filterContext.academic_level }
+          : {};
         const [govRes, basketRes, classRes] = await Promise.all([
-          hodService.getHodEnabledGovernance().catch(() => []),
-          hodService.getCourseBaskets({ is_active: true }).catch(() => []),
-          hodService.getClasses().catch(() => []),
+          hodService.getHodEnabledGovernance(levelParams).catch(() => []),
+          hodService.getCourseBaskets({ is_active: true, ...levelParams }).catch(() => []),
+          hodService.getClasses(levelParams).catch(() => []),
         ]);
 
         if (!isMounted) return;
@@ -419,6 +448,43 @@ export default function HodStudentCourseRegistration({
       },
     });
   };
+
+  if (isMcaPg) {
+    return (
+      <Suspense
+        fallback={
+          <div className="p-10 text-center text-xs font-semibold text-slate-500">
+            Loading PG MCA Direct Course Registration...
+          </div>
+        }
+      >
+        <McaCourseRegistration
+          mode={isPrincipalReadOnly || isReadOnlyMode ? 'PRINCIPAL' : 'HOD'}
+          batch={filterContext?.academic_year_name || selectedBatch || ''}
+          initialSemester={filterContext?.semester || selectedSemester || 1}
+          departmentId={filterContext?.department_id || ''}
+          readOnly={true}
+        />
+      </Suspense>
+    );
+  }
+
+  if (isMbaPg) {
+    return (
+      <Suspense
+        fallback={
+          <div className="p-10 text-center text-xs font-semibold text-slate-500">
+            Loading PG MBA Track &amp; Minor Registration Roster...
+          </div>
+        }
+      >
+        <MbaTrackMinorRoster
+          batch={filterContext?.academic_year_name || selectedBatch || ''}
+          semester={Number(filterContext?.semester || selectedSemester || 3)}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <div className={`w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col font-sans text-slate-800 ${isEmbeddedReadOnly ? 'gap-3 pb-4 px-0' : 'gap-4 pb-12 px-3 sm:px-0'}`}>

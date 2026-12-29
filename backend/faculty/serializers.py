@@ -20,7 +20,8 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
     phone_number = serializers.SerializerMethodField()
     role = serializers.SerializerMethodField()
     user = serializers.SerializerMethodField()
-    
+    academic_level = serializers.SerializerMethodField()
+
     department = serializers.SerializerMethodField()
     department_id = serializers.IntegerField(source='department.id', read_only=True)
     department_name = serializers.SerializerMethodField()
@@ -56,7 +57,7 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         model = TeacherProfile
         fields = [
             'id', 'user', 'user_id', 'username', 'first_name', 'last_name', 'full_name', 'name',
-            'email', 'phone_number', 'role',
+            'email', 'phone_number', 'role', 'academic_level',
             'employee_id', 'department', 'department_id', 'department_name', 'department_code',
             'anchored_stream', 'anchored_stream_label',
             'designation', 'qualification', 'specialization', 'date_of_birth', 'blood_group',
@@ -69,7 +70,7 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
         read_only_fields = [
-            'id', 'user', 'user_id', 'username', 'name', 'role',
+            'id', 'user', 'user_id', 'username', 'name', 'role', 'academic_level',
             'department', 'department_id', 'joining_date', 'is_active',
             'created_at', 'updated_at',
         ]
@@ -98,14 +99,23 @@ class TeacherProfileSerializer(serializers.ModelSerializer):
         }
 
     def get_department(self, obj):
+        from accounts.principal_portal_helpers import resolve_department_academic_level
         dept = getattr(obj, 'department', None)
         if not dept:
             return None
         return {
             'id': dept.id,
             'name': dept.name,
-            'code': getattr(dept, 'code', '') or ''
+            'code': getattr(dept, 'code', '') or '',
+            'academic_level': resolve_department_academic_level(dept),
         }
+
+    def get_academic_level(self, obj):
+        from accounts.principal_portal_helpers import resolve_department_academic_level
+        dept = getattr(obj, 'department', None)
+        if dept:
+            return resolve_department_academic_level(dept)
+        return getattr(obj, 'academic_level', 'UG') or 'UG'
 
     def get_role(self, obj):
         user = getattr(obj, 'user', None)
@@ -483,7 +493,7 @@ class TeacherProfileListSerializer(TeacherProfileSerializer):
     class Meta(TeacherProfileSerializer.Meta):
         fields = [
             'id', 'user', 'user_id', 'username', 'first_name', 'last_name', 'full_name', 'name',
-            'email', 'phone_number', 'role',
+            'email', 'phone_number', 'role', 'academic_level',
             'employee_id', 'department', 'department_id', 'department_name', 'department_code',
             'anchored_stream', 'anchored_stream_label',
             'designation', 'qualification', 'specialization', 'date_of_birth', 'blood_group',
@@ -504,7 +514,7 @@ class TeacherProfileCompactSerializer(TeacherProfileSerializer):
     class Meta(TeacherProfileSerializer.Meta):
         fields = [
             'id', 'user', 'user_id', 'username', 'first_name', 'last_name', 'full_name', 'name',
-            'email', 'phone_number', 'role',
+            'email', 'phone_number', 'role', 'academic_level',
             'employee_id', 'department', 'department_id', 'department_name', 'department_code',
             'anchored_stream', 'anchored_stream_label',
             'designation', 'qualification', 'specialization', 'joining_date', 'is_active',
@@ -698,6 +708,10 @@ class ClassTeacherAssignmentSerializer(serializers.ModelSerializer):
     is_active_semester = serializers.SerializerMethodField()
     effective_semester = serializers.SerializerMethodField()
     current_semester = serializers.SerializerMethodField()
+    academic_level = serializers.SerializerMethodField()
+    department_id = serializers.SerializerMethodField()
+    department_name = serializers.SerializerMethodField()
+    department_code = serializers.SerializerMethodField()
 
     class Meta:
         model = ClassTeacherAssignment
@@ -710,6 +724,10 @@ class ClassTeacherAssignmentSerializer(serializers.ModelSerializer):
             'class_name',
             'assigned_date',
             'students_count',
+            'academic_level',
+            'department_id',
+            'department_name',
+            'department_code',
             'course_id',
             'course_code',
             'academic_year_id',
@@ -723,6 +741,32 @@ class ClassTeacherAssignmentSerializer(serializers.ModelSerializer):
             'effective_semester',
             'current_semester',
         ]
+
+    def get_academic_level(self, obj):
+        from accounts.principal_portal_helpers import resolve_department_academic_level
+        ac = getattr(obj, 'academic_class', None)
+        if ac:
+            if getattr(ac, 'academic_level', None) == 'PG':
+                return 'PG'
+            dept = ac.course.department if getattr(ac, 'course', None) else None
+            if dept:
+                return resolve_department_academic_level(dept)
+            return getattr(ac, 'academic_level', 'UG') or 'UG'
+        return 'UG'
+
+    def get_department_id(self, obj):
+        ac = getattr(obj, 'academic_class', None)
+        return ac.course.department_id if (ac and getattr(ac, 'course', None)) else None
+
+    def get_department_name(self, obj):
+        ac = getattr(obj, 'academic_class', None)
+        dept = ac.course.department if (ac and getattr(ac, 'course', None)) else None
+        return dept.name if dept else ''
+
+    def get_department_code(self, obj):
+        ac = getattr(obj, 'academic_class', None)
+        dept = ac.course.department if (ac and getattr(ac, 'course', None)) else None
+        return (getattr(dept, 'code', '') or '') if dept else ''
 
     def get_enabled_semesters(self, obj):
         ac = getattr(obj, 'academic_class', None)

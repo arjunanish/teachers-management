@@ -1748,9 +1748,35 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                     | Q(teacher__department_id__in=managed_ids)
                 ).distinct()
                 role_key = 'HOD'
-        elif user.role == CustomUser.Role.PRINCIPAL:
-            role_key = 'PRINCIPAL'
-        elif user.role != CustomUser.Role.ADMIN:
+        elif user.role in (CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN):
+            role_key = 'PRINCIPAL' if user.role == CustomUser.Role.PRINCIPAL else 'ADMIN'
+            from academics.models import Department
+            from accounts.principal_portal_helpers import (
+                normalize_academic_level_param,
+                resolve_department_academic_level,
+            )
+            from common.utils import resolve_principal_scoped_department
+            scoped_d = resolve_principal_scoped_department(user, request=request) if user.role == CustomUser.Role.PRINCIPAL else None
+            req_dept = request.query_params.get('department_id') or request.query_params.get('department')
+            eff_dept_id = int(req_dept) if (req_dept and str(req_dept).isdigit()) else (scoped_d.id if scoped_d else None)
+            if eff_dept_id:
+                assignments_qs = assignments_qs.filter(
+                    Q(academic_class__course__department_id=eff_dept_id)
+                    | Q(target_department_id=eff_dept_id)
+                    | Q(teacher__department_id=eff_dept_id)
+                ).distinct()
+            raw_lvl = request.query_params.get('academic_level') or request.query_params.get('level')
+            level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl else 'ALL'
+            if level_param in ('UG', 'PG'):
+                matched_dept_ids = [
+                    d.id for d in Department.objects.filter(is_active=True)
+                    if resolve_department_academic_level(d) == level_param
+                ]
+                assignments_qs = assignments_qs.filter(
+                    Q(academic_class__academic_level=level_param)
+                    | Q(academic_class__course__department_id__in=matched_dept_ids)
+                )
+        else:
             raise PermissionDenied("Not authorized to view subject options.")
 
         options = []
@@ -1890,6 +1916,8 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             )
 
             target_dept_obj = getattr(a, 'target_department', None)
+            class_dept_obj = getattr(getattr(a.academic_class, 'course', None), 'department', None)
+            from academics.models import is_mba_pg_department, is_mca_pg_department, Subject as AcademicSubject
             display_class_name = (
                 f"{target_dept_obj.name} ({batch_name})"
                 if target_dept_obj
@@ -1903,6 +1931,12 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 "subject_name": a.subject.name,
                 "academic_class_id": a.academic_class.id,
                 "class_name": display_class_name,
+                "department_id": class_dept_obj.id if class_dept_obj else None,
+                "department_code": class_dept_obj.code if class_dept_obj else course_code,
+                "department_name": class_dept_obj.name if class_dept_obj else None,
+                "academic_level": getattr(class_dept_obj, 'academic_level', None) or getattr(a.academic_class, 'academic_level', None),
+                "is_mba_pg": bool(class_dept_obj and is_mba_pg_department(class_dept_obj)),
+                "is_mca_pg": bool(class_dept_obj and is_mca_pg_department(class_dept_obj)),
                 "target_department_id": a.target_department_id,
                 "target_department_name": target_dept_obj.name if target_dept_obj else None,
                 "course_code": target_dept_obj.code if target_dept_obj else course_code,
@@ -1915,6 +1949,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
                 "paper_type": a.course_basket_item.paper_type if a.course_basket_item else "CORE",
                 "credits": getattr(a.subject, 'credits', 4) or 4,
                 "subject_type": getattr(a.subject, 'subject_type', 'THEORY'),
+                "evaluation_type": getattr(a.subject, 'evaluation_type', AcademicSubject.EvaluationType.STANDARD_100),
                 "is_attendance_enabled": is_open,
                 "is_active_semester": sem_enabled,
                 "is_own_assignment": is_own_assignment,
@@ -2453,6 +2488,34 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
         if date_str:
             qs = qs.filter(session_date=date_str)
+        if user.role in [CustomUser.Role.PRINCIPAL, CustomUser.Role.ADMIN]:
+            from academics.models import Department
+            from accounts.principal_portal_helpers import (
+                normalize_academic_level_param,
+                resolve_department_academic_level,
+            )
+            from common.utils import resolve_principal_scoped_department
+            scoped_d = resolve_principal_scoped_department(user, request=request) if user.role == CustomUser.Role.PRINCIPAL else None
+            req_dept = request.query_params.get('department_id') or request.query_params.get('department')
+            eff_dept_id = int(req_dept) if (req_dept and str(req_dept).isdigit()) else (scoped_d.id if scoped_d else None)
+            if eff_dept_id:
+                qs = qs.filter(
+                    Q(assignment__academic_class__course__department_id=eff_dept_id)
+                    | Q(academic_class__course__department_id=eff_dept_id)
+                )
+            raw_lvl = request.query_params.get('academic_level') or request.query_params.get('level')
+            level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl else 'ALL'
+            if level_param in ('UG', 'PG'):
+                matched_dept_ids = [
+                    d.id for d in Department.objects.filter(is_active=True)
+                    if resolve_department_academic_level(d) == level_param
+                ]
+                qs = qs.filter(
+                    Q(academic_class__academic_level=level_param)
+                    | Q(academic_class__course__department_id__in=matched_dept_ids)
+                    | Q(assignment__academic_class__academic_level=level_param)
+                    | Q(assignment__academic_class__course__department_id__in=matched_dept_ids)
+                )
         if period_param and str(period_param).upper() != 'ALL' and str(period_param).isdigit():
             qs = qs.filter(period_number=int(period_param))
         if faculty_id and str(faculty_id).isdigit():
@@ -2905,9 +2968,29 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
             if not base_class:
                 return Response({"detail": "No active class found for your department."}, status=status.HTTP_404_NOT_FOUND)
         else:
-            base_class = AcademicClass.objects.select_related('course__department', 'academic_year').filter(
-                is_active=True
-            ).first()
+            from academics.models import Department
+            from accounts.principal_portal_helpers import (
+                normalize_academic_level_param,
+                resolve_department_academic_level,
+            )
+            from common.utils import resolve_principal_scoped_department
+            scoped_d = resolve_principal_scoped_department(user, request=request) if user.role == CustomUser.Role.PRINCIPAL else None
+            req_dept = request.query_params.get('department_id') or request.query_params.get('department')
+            eff_dept_id = int(req_dept) if (req_dept and str(req_dept).isdigit()) else (scoped_d.id if scoped_d else None)
+            base_qs = AcademicClass.objects.select_related('course__department', 'academic_year').filter(is_active=True)
+            if eff_dept_id:
+                base_qs = base_qs.filter(course__department_id=eff_dept_id)
+            raw_lvl = request.query_params.get('academic_level') or request.query_params.get('level')
+            level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl else 'ALL'
+            if level_param in ('UG', 'PG'):
+                matched_dept_ids = [
+                    d.id for d in Department.objects.filter(is_active=True)
+                    if resolve_department_academic_level(d) == level_param
+                ]
+                base_qs = base_qs.filter(
+                    Q(academic_level=level_param) | Q(course__department_id__in=matched_dept_ids)
+                )
+            base_class = base_qs.first()
             if not base_class:
                 return Response({"detail": "No active class found."}, status=status.HTTP_404_NOT_FOUND)
 

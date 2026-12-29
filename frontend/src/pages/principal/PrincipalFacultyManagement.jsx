@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   User,
   BarChart2,
@@ -32,21 +32,44 @@ import SubstitutionsView from '../../components/substitutions/SubstitutionsView'
 
 const SECTION_TABS = [
   { key: 'PROFILES', title: 'Faculty Profile', icon: User },
-  { key: 'WORKLOAD', title: 'Workload', icon: BarChart2 },
-  { key: 'CLASS_TEACHER', title: 'Class Teacher', icon: GraduationCap },
+  { key: 'WORKLOAD', title: 'Workload & Hours', icon: BarChart2 },
+  { key: 'CLASS_TEACHER', title: 'Class Teacher Assignments', icon: GraduationCap },
   { key: 'LEAVE', title: 'Leave Management', icon: Calendar },
   { key: 'SUBSTITUTIONS', title: 'Substitutions', icon: Repeat },
   { key: 'HODS', title: 'HODs Management', icon: UserCheck },
 ];
 
-export default function PrincipalFacultyManagement() {
-  const [departments, setDepartments] = useState([]);
+const PG_DEPT_CODES = new Set(['MCA', 'MBA', 'MSW', 'MCOM', 'MA']);
+
+function normalizeLevel(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+}
+
+function inferDeptLevel(dept) {
+  const explicit = normalizeLevel(dept?.academic_level || dept?.level || dept?.track);
+  if (explicit) return explicit;
+  const code = String(dept?.code || dept?.department_code || '').trim().toUpperCase();
+  if (PG_DEPT_CODES.has(code) || [...PG_DEPT_CODES].some((p) => code.startsWith(p))) {
+    return 'PG';
+  }
+  return 'UG';
+}
+
+export default function PrincipalFacultyManagement({ academicYear = '2026-27' }) {
+  const [academicLevel, setAcademicLevel] = useState('UG'); // 'UG' | 'PG'
+  const [allDepartments, setAllDepartments] = useState([]);
   const [selectedDeptId, setSelectedDeptId] = useState('ALL');
   const [activeSection, setActiveSection] = useState(null);
 
   const [loadingFilters, setLoadingFilters] = useState(true);
   const [loadingCounts, setLoadingCounts] = useState(false);
   const [error, setError] = useState('');
+
+  // In-memory per-(level+dept) cache for instant switching without full reload lag
+  const metricsCacheRef = useRef(new Map());
 
   const [counts, setCounts] = useState({
     faculty: 0,
@@ -63,123 +86,201 @@ export default function PrincipalFacultyManagement() {
   const [deletingHod, setDeletingHod] = useState(false);
   const [actionToast, setActionToast] = useState(null);
 
+  const periodsPerDay = academicLevel === 'PG' ? 6 : 5;
+  const levelLabel = academicLevel === 'PG' ? 'PG' : 'UG';
+
   const loadDepartments = useCallback(async () => {
     try {
       setLoadingFilters(true);
       setError('');
-      const data = await principalService.getFacultyFilterOptions();
-      setDepartments(Array.isArray(data?.departments) ? data.departments : []);
+      const data = await principalService
+        .getFacultyFilterOptions({ academic_year: academicYear })
+        .catch(() => principalService.getFacultyFilterOptions());
+      const list = Array.isArray(data?.departments) ? data.departments : [];
+      setAllDepartments(list);
     } catch (err) {
       console.error('Failed to load Principal faculty departments:', err);
       setError(err?.response?.data?.detail || 'Failed to load department list.');
     } finally {
       setLoadingFilters(false);
     }
-  }, []);
+  }, [academicYear]);
 
   useEffect(() => {
     loadDepartments();
   }, [loadDepartments]);
+
+  const departments = useMemo(
+    () => allDepartments.filter((d) => inferDeptLevel(d) === academicLevel),
+    [allDepartments, academicLevel]
+  );
+
+  // Reset department selection & active drilldown cleanly on UG/PG switch
+  useEffect(() => {
+    setSelectedDeptId('ALL');
+    setActiveSection(null);
+    setHodSearch('');
+  }, [academicLevel]);
 
   const selectedDepartmentObj = useMemo(() => {
     if (!selectedDeptId || selectedDeptId === 'ALL') return null;
     return departments.find((d) => String(d.id) === String(selectedDeptId)) || null;
   }, [departments, selectedDeptId]);
 
+  const deptLevelMap = useMemo(() => {
+    const map = new Map();
+    allDepartments.forEach((d) => {
+      if (d?.id !== undefined && d?.id !== null) {
+        map.set(String(d.id), inferDeptLevel(d));
+      }
+    });
+    return map;
+  }, [allDepartments]);
+
   const deptContextParams = useMemo(() => {
-    return selectedDepartmentObj?.id ? { department_id: selectedDepartmentObj.id } : {};
-  }, [selectedDepartmentObj]);
+    return {
+      academic_level: academicLevel,
+      academic_year: academicYear,
+      ...(selectedDepartmentObj?.id ? { department_id: selectedDepartmentObj.id } : {}),
+    };
+  }, [academicLevel, academicYear, selectedDepartmentObj]);
 
   const ctDisabled = Boolean(
     selectedDepartmentObj?.class_teacher_disabled ||
       selectedDepartmentObj?.is_second_language_department
   );
 
-  const loadHubCounts = useCallback(async () => {
-    if (loadingFilters) return;
-    try {
-      setLoadingCounts(true);
-      const deptParam = selectedDepartmentObj?.id ? { department: selectedDepartmentObj.id } : {};
-      const leaveDeptParam = selectedDepartmentObj?.id ? { department_id: selectedDepartmentObj.id } : {};
-      const subScope = selectedDepartmentObj?.id ? 'HOD' : 'PRINCIPAL';
+  const loadHubCounts = useCallback(
+    async ({ forceRefresh = false } = {}) => {
+      if (loadingFilters) return;
+      const cacheKey = `${academicLevel}:${selectedDepartmentObj?.id || 'ALL'}`;
+      const cached = metricsCacheRef.current.get(cacheKey);
 
-      const [facRes, ctRes, leaveRes, subRes, hodRes] = await Promise.all([
-        hodService.getFacultyProfiles(deptParam).catch(() => []),
-        ctDisabled
-          ? Promise.resolve([])
-          : teacherService
-              .getClassTeacherAssignments({
-                view: 'batches',
-                archived: 'false',
-                ...deptParam,
-              })
-              .catch(() => []),
-        subjectTeacherService.getHodLeaveRequests(leaveDeptParam).catch(() => []),
-        subjectTeacherService
-          .getSubstitutions({
-            scope: subScope,
-            ...leaveDeptParam,
-          })
-          .catch(() => ({ items: [] })),
-        principalService.getHODs().catch(() => ({})),
-      ]);
+      if (cached && !forceRefresh) {
+        setCounts(cached.counts);
+        setHodDirectory(cached.hodDirectory);
+        setDeptHodsMap(cached.deptHodsMap);
+        return;
+      }
 
-      const facArr = Array.isArray(facRes) ? facRes : facRes?.results || [];
-      const ctArr = Array.isArray(ctRes) ? ctRes : ctRes?.results || [];
-      const assignedCt = ctArr.filter((b) => Boolean(b.class_teacher_id || b.faculty_name)).length;
-      const leavesArr = Array.isArray(leaveRes) ? leaveRes : [];
-      const subItems = Array.isArray(subRes?.items) ? subRes.items : [];
-      const totalCoursesCount = facArr.reduce(
-        (acc, f) => acc + Number(f.assigned_subjects_count ?? (f.assigned_subjects?.length || 0)),
-        0
-      );
+      try {
+        setLoadingCounts(true);
+        const deptParam = {
+          academic_level: academicLevel,
+          ...(selectedDepartmentObj?.id ? { department: selectedDepartmentObj.id } : {}),
+        };
+        const leaveDeptParam = {
+          academic_level: academicLevel,
+          ...(selectedDepartmentObj?.id ? { department_id: selectedDepartmentObj.id } : {}),
+        };
+        const subScope = selectedDepartmentObj?.id ? 'HOD' : 'PRINCIPAL';
 
-      const hodDepts = Array.isArray(hodRes?.departments) ? hodRes.departments : [];
-      const nextDeptHodsMap = {};
-      hodDepts.forEach((hd) => {
-        if (hd?.department_id !== undefined && hd?.department_id !== null) {
-          nextDeptHodsMap[String(hd.department_id)] = hd.hod || null;
-        }
-      });
-      setDeptHodsMap(nextDeptHodsMap);
+        const [facRes, ctRes, leaveRes, subRes, hodRes] = await Promise.all([
+          hodService.getFacultyProfiles(deptParam).catch(() => []),
+          ctDisabled
+            ? Promise.resolve([])
+            : teacherService
+                .getClassTeacherAssignments({
+                  view: 'batches',
+                  archived: 'false',
+                  ...deptParam,
+                })
+                .catch(() => []),
+          subjectTeacherService.getHodLeaveRequests(leaveDeptParam).catch(() => []),
+          subjectTeacherService
+            .getSubstitutions({
+              scope: subScope,
+              ...leaveDeptParam,
+            })
+            .catch(() => ({ items: [] })),
+          principalService.getHODs({ academic_level: academicLevel }).catch(() => ({})),
+        ]);
 
-      const dirList = Array.isArray(hodRes?.hod_directory)
-        ? hodRes.hod_directory
-        : hodDepts
-            .filter((d) => d.hod)
-            .map((d) => ({
-              ...d.hod,
-              department_id: d.department_id,
-              department_name: d.department_name,
-              department_code: d.department_code,
-            }));
-      setHodDirectory(dirList);
+        const rawFacArr = Array.isArray(facRes) ? facRes : facRes?.results || [];
+        const facArr = rawFacArr.filter((f) => {
+          const fLevel =
+            normalizeLevel(f?.academic_level || f?.level || f?.track) ||
+            (f?.department_id ? deptLevelMap.get(String(f.department_id)) : null);
+          return !fLevel || fLevel === academicLevel;
+        });
 
-      const scopedHodCount = selectedDepartmentObj?.id
-        ? dirList.filter(
-            (h) =>
-              String(h.department_id) === String(selectedDepartmentObj.id) ||
-              (Array.isArray(h.assigned_departments) &&
-                h.assigned_departments.some(
-                  (ad) => String(ad.department_id) === String(selectedDepartmentObj.id)
-                ))
-          ).length
-        : dirList.length;
+        const ctArr = Array.isArray(ctRes) ? ctRes : ctRes?.results || [];
+        const assignedCt = ctArr.filter((b) => Boolean(b.class_teacher_id || b.faculty_name)).length;
+        const leavesArr = Array.isArray(leaveRes) ? leaveRes : [];
+        const subItems = Array.isArray(subRes?.items) ? subRes.items : [];
+        const totalCoursesCount = facArr.reduce(
+          (acc, f) =>
+            acc + Number(f.assigned_subjects_count ?? (f.assigned_subjects?.length || 0)),
+          0
+        );
 
-      setCounts({
-        faculty: facArr.length,
-        workloadCourses: totalCoursesCount,
-        classTeachers: assignedCt,
-        leaves: leavesArr.length,
-        substitutions: subItems.length,
-        hods: scopedHodCount,
-      });
-    } catch (err) {
-      console.error('Failed to load faculty management metrics:', err);
-    } finally {
-      setLoadingCounts(false);
-    }
-  }, [loadingFilters, selectedDepartmentObj, ctDisabled]);
+        const hodDepts = Array.isArray(hodRes?.departments) ? hodRes.departments : [];
+        const nextDeptHodsMap = {};
+        hodDepts.forEach((hd) => {
+          if (hd?.department_id !== undefined && hd?.department_id !== null) {
+            const hdLevel = inferDeptLevel(hd);
+            if (hdLevel === academicLevel) {
+              nextDeptHodsMap[String(hd.department_id)] = hd.hod || null;
+            }
+          }
+        });
+
+        const rawDirList = Array.isArray(hodRes?.hod_directory)
+          ? hodRes.hod_directory
+          : hodDepts
+              .filter((d) => d.hod && inferDeptLevel(d) === academicLevel)
+              .map((d) => ({
+                ...d.hod,
+                academic_level: academicLevel,
+                department_id: d.department_id,
+                department_name: d.department_name,
+                department_code: d.department_code,
+              }));
+
+        const dirList = rawDirList.filter((h) => {
+          const hLevel =
+            normalizeLevel(h?.academic_level || h?.level || h?.track) ||
+            (h?.department_id ? deptLevelMap.get(String(h.department_id)) : null);
+          return !hLevel || hLevel === academicLevel;
+        });
+
+        const scopedHodCount = selectedDepartmentObj?.id
+          ? dirList.filter(
+              (h) =>
+                String(h.department_id) === String(selectedDepartmentObj.id) ||
+                (Array.isArray(h.assigned_departments) &&
+                  h.assigned_departments.some(
+                    (ad) => String(ad.department_id) === String(selectedDepartmentObj.id)
+                  ))
+            ).length
+          : dirList.length;
+
+        const nextCounts = {
+          faculty: facArr.length,
+          workloadCourses: totalCoursesCount,
+          classTeachers: assignedCt,
+          leaves: leavesArr.length,
+          substitutions: subItems.length,
+          hods: scopedHodCount,
+        };
+
+        setDeptHodsMap(nextDeptHodsMap);
+        setHodDirectory(dirList);
+        setCounts(nextCounts);
+
+        metricsCacheRef.current.set(cacheKey, {
+          counts: nextCounts,
+          hodDirectory: dirList,
+          deptHodsMap: nextDeptHodsMap,
+        });
+      } catch (err) {
+        console.error('Failed to load faculty management metrics:', err);
+      } finally {
+        setLoadingCounts(false);
+      }
+    },
+    [loadingFilters, academicLevel, selectedDepartmentObj, ctDisabled, deptLevelMap]
+  );
 
   useEffect(() => {
     loadHubCounts();
@@ -190,49 +291,49 @@ export default function PrincipalFacultyManagement() {
       {
         key: 'PROFILES',
         title: 'Faculty Profile',
-        description: 'View faculty directory, qualifications, specialization, and assigned papers.',
-        badge: loadingCounts ? '...' : `${counts.faculty} Faculty`,
+        description: `View qualifications, specialization, active papers, and contact directory across ${departments.length} ${levelLabel} departments.`,
+        badge: loadingCounts ? '...' : `${counts.faculty} ${levelLabel} Faculty`,
         icon: User,
       },
       {
         key: 'WORKLOAD',
-        title: 'Workload',
-        description: 'View weekly periods, monthly hours, and Core vs. Elective distribution.',
-        badge: loadingCounts ? '...' : `${counts.workloadCourses} Assignments`,
+        title: 'Workload & Hours',
+        description: `Inspect weekly ${periodsPerDay}-period allocation, teaching hours, core vs elective papers, and workload distribution.`,
+        badge: loadingCounts ? '...' : `${counts.workloadCourses} Weekly Papers`,
         icon: BarChart2,
       },
       {
         key: 'CLASS_TEACHER',
-        title: 'Class Teacher',
+        title: 'Class Teacher Assignments',
         description: ctDisabled
           ? 'Not applicable for Second Language departments.'
-          : 'View batch Class Teacher assignments across active cohorts.',
-        badge: ctDisabled ? 'N/A' : loadingCounts ? '...' : `${counts.classTeachers} Active`,
+          : `View and manage batch Class Teacher assignments across active ${levelLabel} cohorts.`,
+        badge: ctDisabled ? 'N/A' : loadingCounts ? '...' : `${counts.classTeachers} Class Teachers`,
         icon: GraduationCap,
       },
       {
         key: 'LEAVE',
         title: 'Leave Management',
-        description: 'Inspect department faculty leave records, balances, and substitution arrangements.',
-        badge: loadingCounts ? '...' : `${counts.leaves} Leaves`,
+        description: 'Track faculty leave balances, records, approvals, and upcoming planned absences.',
+        badge: loadingCounts ? '...' : `${counts.leaves} On Leave Today`,
         icon: Calendar,
       },
       {
         key: 'SUBSTITUTIONS',
         title: 'Substitutions',
-        description: 'Inspect faculty period substitution history and coverage status.',
-        badge: loadingCounts ? '...' : `${counts.substitutions} Subs`,
+        description: 'View, approve, and track period-wise faculty substitution duty arrangements.',
+        badge: loadingCounts ? '...' : `${counts.substitutions} Active Coverages`,
         icon: Repeat,
       },
       {
         key: 'HODS',
-        title: 'HODs Management',
-        description: 'View approved HODs, assigned departments, status, contact info, or remove HODs.',
-        badge: loadingCounts ? '...' : `${counts.hods} HODs`,
+        title: `${levelLabel} HODs Management`,
+        description: `Monitor and assign approved ${levelLabel} Department heads, status, contact info, or remove HODs.`,
+        badge: loadingCounts ? '...' : `${counts.hods} Active ${levelLabel} HODs`,
         icon: UserCheck,
       },
     ],
-    [counts, loadingCounts, ctDisabled]
+    [counts, loadingCounts, ctDisabled, departments.length, levelLabel, periodsPerDay]
   );
 
   const selectedDeptAssignedHod = useMemo(() => {
@@ -267,7 +368,8 @@ export default function PrincipalFacultyManagement() {
         type: 'success',
         text: res?.message || 'HOD removed cleanly.',
       });
-      await loadHubCounts();
+      metricsCacheRef.current.clear();
+      await loadHubCounts({ forceRefresh: true });
     } catch (err) {
       setActionToast({
         type: 'error',
@@ -280,32 +382,108 @@ export default function PrincipalFacultyManagement() {
 
   const scopeDeptPayload = useMemo(
     () =>
-      selectedDepartmentObj || {
-        department_id: null,
-        department_name: 'All Departments',
-        department_code: 'ALL',
-      },
-    [selectedDepartmentObj]
+      selectedDepartmentObj
+        ? { ...selectedDepartmentObj, academic_level: academicLevel }
+        : {
+            department_id: null,
+            department_name: `All ${levelLabel} Departments`,
+            department_code: levelLabel,
+            academic_level: academicLevel,
+          },
+    [selectedDepartmentObj, academicLevel, levelLabel]
   );
 
   return (
     <div className="max-w-[1600px] mx-auto space-y-3.5 pb-6 animate-fadeIn">
-      {/* Compact Header & Department Filter Bar */}
+      {/* Top Track Header (In-page UG / PG switch — no route reload) */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+        <div>
+          <p className="text-[10px] font-extrabold uppercase tracking-widest text-[#085447]">
+            INSTITUTIONAL ADMINISTRATION
+          </p>
           <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
             Faculty Management
           </h1>
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 text-[#085447] border border-teal-200 text-[10.5px] font-bold uppercase tracking-wider">
-            <Eye className="w-3 h-3" />
-            Principal View-Only
-          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+          <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80">
+            {[
+              { id: 'UG', label: 'UG (FYUGP)' },
+              { id: 'PG', label: 'PG (Postgraduate)' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setAcademicLevel(tab.id)}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  academicLevel === tab.id
+                    ? 'bg-[#085447] text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <span className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700">
+            Academic Year {academicYear}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => {
+              metricsCacheRef.current.clear();
+              loadDepartments();
+              loadHubCounts({ forceRefresh: true });
+            }}
+            disabled={loadingFilters || loadingCounts}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-2xs cursor-pointer transition disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 text-[#085447] ${
+                loadingFilters || loadingCounts ? 'animate-spin' : ''
+              }`}
+            />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Sub-header + Department Filter Strip */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-black text-slate-900">Faculty Management</h2>
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 text-[#085447] border border-teal-200 text-[10px] font-bold uppercase tracking-wider">
+              <Eye className="w-3 h-3" />
+              Principal View-Only
+            </span>
+          </div>
+
+          {activeSection && (
+            <button
+              type="button"
+              onClick={() => setActiveSection(null)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-teal-50 text-[#085447] border border-teal-200 hover:bg-teal-100 text-xs font-bold cursor-pointer transition self-start sm:self-auto"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>All Cards</span>
+            </button>
+          )}
+        </div>
+
+        <p className="text-xs text-slate-500">
+          {academicLevel === 'PG'
+            ? `Postgraduate Faculty Management · ${periodsPerDay} Periods/Day · ${counts.faculty} Active PG Faculty across ${departments.length} PG departments`
+            : `Undergraduate Faculty Management · ${periodsPerDay} Periods/Day · ${counts.faculty} Active UG Faculty across ${departments.length} UG departments`}
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
             <Building2 className="w-3.5 h-3.5 text-[#085447] shrink-0" />
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
               Department:
             </span>
             <select
@@ -315,7 +493,9 @@ export default function PrincipalFacultyManagement() {
               disabled={loadingFilters}
               className="bg-transparent text-xs font-bold text-slate-800 outline-none cursor-pointer pr-1"
             >
-              <option value="ALL">All Departments ({departments.length})</option>
+              <option value="ALL">
+                All {levelLabel} Departments ({departments.length})
+              </option>
               {departments.map((d) => (
                 <option key={d.id} value={String(d.id)}>
                   {d.name} ({d.code})
@@ -324,29 +504,12 @@ export default function PrincipalFacultyManagement() {
             </select>
           </div>
 
-          {activeSection && (
-            <button
-              type="button"
-              onClick={() => setActiveSection(null)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-teal-50 text-[#085447] border border-teal-200 hover:bg-teal-100 text-xs font-bold cursor-pointer transition"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>All Cards</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => {
-              loadDepartments();
-              loadHubCounts();
-            }}
-            disabled={loadingFilters || loadingCounts}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-bold shadow-2xs cursor-pointer transition disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${(loadingFilters || loadingCounts) ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
+          <span className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800">
+            {loadingCounts ? '—' : counts.faculty} Active Faculty
+          </span>
+          <span className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800">
+            {loadingCounts ? '—' : counts.hods} {levelLabel} HODs
+          </span>
         </div>
       </div>
 
@@ -358,7 +521,7 @@ export default function PrincipalFacultyManagement() {
             </div>
             <div>
               <span className="text-[10px] font-bold uppercase tracking-wider text-[#0d7363] block">
-                Assigned HOD · {selectedDepartmentObj.name} ({selectedDepartmentObj.code})
+                Assigned {levelLabel} HOD · {selectedDepartmentObj.name} ({selectedDepartmentObj.code})
               </span>
               {selectedDeptAssignedHod ? (
                 <p className="font-black text-slate-900">
@@ -446,7 +609,7 @@ export default function PrincipalFacultyManagement() {
       {loadingFilters ? (
         <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
           <Loader2 className="w-5 h-5 animate-spin text-[#085447]" />
-          <span>Loading departments...</span>
+          <span>Loading {levelLabel} departments...</span>
         </div>
       ) : (
         <PrincipalHodScopeProvider department={scopeDeptPayload}>
@@ -465,16 +628,20 @@ export default function PrincipalFacultyManagement() {
                       <div className="w-9 h-9 rounded-xl bg-teal-50 text-[#085447] flex items-center justify-center">
                         <Icon className="w-4.5 h-4.5" />
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-bold">
-                          {card.badge}
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-bold">
+                          {levelLabel} · {periodsPerDay} Periods
                         </span>
                         <span className="w-6.5 h-6.5 rounded-lg bg-teal-50 text-[#085447] group-hover:bg-[#085447] group-hover:text-white flex items-center justify-center transition">
                           <ArrowUpRight className="w-3.5 h-3.5" />
                         </span>
                       </div>
                     </div>
-                    <div className="space-y-0.5">
+
+                    <div className="space-y-1">
+                      <span className="inline-block px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200/70 text-[10.5px] font-bold">
+                        {card.badge}
+                      </span>
                       <h3 className="text-sm font-black text-slate-900">{card.title}</h3>
                       <p className="text-xs text-slate-500 leading-snug">{card.description}</p>
                     </div>
@@ -484,7 +651,7 @@ export default function PrincipalFacultyManagement() {
             </div>
           ) : activeSection === 'PROFILES' ? (
             <TeachersProfiles
-              key={`pfm-prof-${selectedDeptId}`}
+              key={`pfm-prof-${academicLevel}-${selectedDeptId}`}
               readOnly
               filterContext={deptContextParams}
               onNavigateSection={(sec) => {
@@ -496,7 +663,7 @@ export default function PrincipalFacultyManagement() {
             />
           ) : activeSection === 'WORKLOAD' ? (
             <WorkloadManagement
-              key={`pfm-work-${selectedDeptId}`}
+              key={`pfm-work-${academicLevel}-${selectedDeptId}`}
               readOnly
               filterContext={deptContextParams}
               onNavigateSection={(sec) => {
@@ -507,13 +674,13 @@ export default function PrincipalFacultyManagement() {
             />
           ) : activeSection === 'CLASS_TEACHER' ? (
             <ClassTeacherAssignment
-              key={`pfm-ct-${selectedDeptId}`}
+              key={`pfm-ct-${academicLevel}-${selectedDeptId}`}
               readOnly
               filterContext={deptContextParams}
             />
           ) : activeSection === 'LEAVE' ? (
             <LeaveManagement
-              key={`pfm-lv-${selectedDeptId}`}
+              key={`pfm-lv-${academicLevel}-${selectedDeptId}`}
               readOnly
               filterContext={deptContextParams}
               onNavigateSection={(sec) => {
@@ -525,10 +692,10 @@ export default function PrincipalFacultyManagement() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
                 <div>
                   <h2 className="text-base font-black text-slate-900">
-                    HODs Management ({filteredHodRows.length})
+                    {levelLabel} HODs Management ({filteredHodRows.length})
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Approved Heads of Department, their assigned departments, status, and contact details.
+                    Approved {levelLabel} Heads of Department, their assigned departments, status, and contact details.
                   </p>
                 </div>
 
@@ -538,7 +705,7 @@ export default function PrincipalFacultyManagement() {
                     type="text"
                     value={hodSearch}
                     onChange={(e) => setHodSearch(e.target.value)}
-                    placeholder="Search HOD name, email, dept..."
+                    placeholder={`Search ${levelLabel} HOD name, email, dept...`}
                     className="w-full pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:bg-white focus:border-[#085447]"
                   />
                 </div>
@@ -547,9 +714,9 @@ export default function PrincipalFacultyManagement() {
               {filteredHodRows.length === 0 ? (
                 <div className="py-12 text-center text-slate-400 text-xs space-y-1.5 border border-dashed border-slate-200 rounded-xl">
                   <UserCheck className="w-8 h-8 text-slate-300 mx-auto" />
-                  <p className="font-bold text-slate-700">No Approved HODs Found</p>
+                  <p className="font-bold text-slate-700">No Approved {levelLabel} HODs Found</p>
                   <p className="text-[11px] text-slate-500">
-                    Approve HOD applications in Pending Approvals and assign them inside Departments.
+                    Approve HOD applications in Pending Approvals and assign them inside {levelLabel} Departments.
                   </p>
                 </div>
               ) : (
@@ -634,7 +801,7 @@ export default function PrincipalFacultyManagement() {
             </div>
           ) : (
             <SubstitutionsView
-              key={`pfm-sub-${selectedDeptId}`}
+              key={`pfm-sub-${academicLevel}-${selectedDeptId}`}
               role={selectedDepartmentObj?.id ? 'HOD' : 'PRINCIPAL'}
               readOnly
               filterContext={deptContextParams}
@@ -648,6 +815,7 @@ export default function PrincipalFacultyManagement() {
           )}
         </PrincipalHodScopeProvider>
       )}
+
       {deleteHodTarget && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl border border-slate-200 text-xs">

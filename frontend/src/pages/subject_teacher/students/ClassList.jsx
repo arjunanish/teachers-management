@@ -12,7 +12,6 @@ import {
   ClipboardList,
   Award,
   FileText,
-  FolderOpen,
   ChevronLeft,
   ChevronRight,
   Loader2,
@@ -25,6 +24,13 @@ import DepartmentFilterTabs, {
   getStudentDepartmentInfo,
   StudentDepartmentBadge,
 } from '../../../components/subject_teacher/DepartmentFilterTabs';
+import { isMbaPgContext } from '../../pg/shared/isMbaPgScope';
+import MbaProgressReport from '../../pg/mba/student/MbaProgressReport';
+import MbaProgressReportExplorer from '../../pg/mba/principal/MbaProgressReportExplorer';
+import { isMcaPgContext } from '../../pg/shared/isMcaPgScope';
+import McaSemesterMemorandum from '../../pg/mca/student/McaSemesterMemorandum';
+import McaProgressReportExplorer from '../../pg/mca/principal/McaProgressReportExplorer';
+import mcaBasketService from '../../../api/pg/mcaBasketService';
 
 const SUB_NAV_TABS = [
   { key: 'STUDENTS', label: 'Students', icon: Users, route: '/subject-teacher/students/class-list' },
@@ -64,6 +70,8 @@ export default function ClassList() {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [selectedStudent, setSelectedStudent] = useState(null);
+  const [mbaReportStudentId, setMbaReportStudentId] = useState(null);
+  const [mcaReportStudentId, setMcaReportStudentId] = useState(null);
 
   const loadSubjectOptions = useCallback(async () => {
     try {
@@ -120,6 +128,13 @@ export default function ClassList() {
     [subjects, selectedAssignmentId, navState.subject]
   );
 
+  const isMbaPg = Boolean(
+    activeSubject && (activeSubject.is_mba_pg || isMbaPgContext({ contextData: activeSubject }))
+  );
+  const isMcaPg = Boolean(
+    activeSubject && (activeSubject.is_mca_pg || isMcaPgContext({ contextData: activeSubject }))
+  );
+
   const handleYearChange = (yr) => {
     setSelectedYear(yr);
     setCurrentPage(1);
@@ -144,7 +159,7 @@ export default function ClassList() {
     setSelectedAssignmentId(matchingSubs[0] ? String(matchingSubs[0].assignment_id) : '');
   };
 
-  const loadClassOverviewData = useCallback(async (assignmentId) => {
+  const loadClassOverviewData = useCallback(async (assignmentId, useMca = false) => {
     if (!assignmentId) {
       setRoster([]);
       setWorkspaceData(null);
@@ -152,10 +167,26 @@ export default function ClassList() {
     }
     try {
       setLoadingRoster(true);
-      const [rosterRes, wsRes] = await Promise.all([
-        subjectTeacherService.getSubjectRoster({ assignmentId }),
-        subjectTeacherService.getSubjectWorkspace(assignmentId).catch(() => null),
-      ]);
+      let rosterRes = null;
+      let wsRes = null;
+
+      if (useMca) {
+        // Isolated PG MCA roster endpoint supporting full cohort & Mix co-teachers
+        rosterRes = await mcaBasketService.getSubjectRoster({ assignment_id: assignmentId });
+        wsRes = {
+          average_attendance: rosterRes?.average_attendance ?? null,
+          can_edit_marks: rosterRes?.can_edit_marks,
+          is_primary: rosterRes?.is_primary,
+          is_shared_subject: rosterRes?.is_shared_subject,
+        };
+      } else {
+        const [legacyRosterRes, legacyWsRes] = await Promise.all([
+          subjectTeacherService.getSubjectRoster({ assignmentId }),
+          subjectTeacherService.getSubjectWorkspace(assignmentId).catch(() => null),
+        ]);
+        rosterRes = legacyRosterRes;
+        wsRes = legacyWsRes;
+      }
 
       const rawList = Array.isArray(rosterRes?.roster) ? rosterRes.roster : [];
       const seen = new Set();
@@ -181,9 +212,9 @@ export default function ClassList() {
 
   useEffect(() => {
     if (selectedAssignmentId) {
-      loadClassOverviewData(selectedAssignmentId);
+      loadClassOverviewData(selectedAssignmentId, isMcaPg);
     }
-  }, [selectedAssignmentId, loadClassOverviewData]);
+  }, [selectedAssignmentId, isMcaPg, loadClassOverviewData]);
 
   const weeklyHoursText = useMemo(() => {
     const rawHours =
@@ -286,6 +317,49 @@ export default function ClassList() {
     );
   }
 
+  if (isMbaPg && navState.mbaProgressReport) {
+    return (
+      <MbaProgressReportExplorer
+        role="SUBJECT_TEACHER"
+        onBack={() => navigate('/subject-teacher/classes')}
+        backLabel="Back to My Classes"
+      />
+    );
+  }
+
+  if (isMbaPg && mbaReportStudentId) {
+    return (
+      <MbaProgressReport
+        studentId={mbaReportStudentId}
+        scope="subject_teacher"
+        onBack={() => setMbaReportStudentId(null)}
+        backLabel="Back to Students"
+      />
+    );
+  }
+
+  if (isMcaPg && navState.mcaProgressReport) {
+    return (
+      <McaProgressReportExplorer
+        role="SUBJECT_TEACHER"
+        onBack={() => navigate('/subject-teacher/classes')}
+        backLabel="Back to My Classes"
+      />
+    );
+  }
+
+  if (isMcaPg && mcaReportStudentId) {
+    return (
+      <McaSemesterMemorandum
+        studentId={mcaReportStudentId}
+        initialSemester={activeSubject?.semester_number || selectedSemester || 1}
+        scope="subject_teacher"
+        onBack={() => setMcaReportStudentId(null)}
+        backLabel="Back to Students"
+      />
+    );
+  }
+
   return (
     <div className="bg-[#eef1f5] -m-3.5 sm:-m-4 p-2.5 sm:p-3.5 space-y-2.5 text-slate-800">
       {/* Compact Single-Row Filter + Subject Header */}
@@ -303,12 +377,12 @@ export default function ClassList() {
           <div className="flex items-center gap-2 min-w-0">
             <BookOpen className="w-4 h-4 text-[#085447] shrink-0" />
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 truncate">
-                <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+              <div className="flex items-center gap-2 truncate">
+                <span className="text-base sm:text-lg font-extrabold text-slate-900 truncate">
                   {activeSubject?.subject_name || 'Select Subject'}
                 </span>
                 {activeSubject?.subject_code && (
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-600 shrink-0">
                     {activeSubject.subject_code}
                   </span>
                 )}
@@ -375,6 +449,12 @@ export default function ClassList() {
           {SUB_NAV_TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = tab.key === 'STUDENTS';
+            const tabLabel =
+              (isMbaPg || isMcaPg) && tab.key === 'INTERNAL_MARKS'
+                ? 'CA Marks'
+                : (isMbaPg || isMcaPg) && tab.key === 'UNIVERSITY_PRACTICAL'
+                ? 'ESA Marks'
+                : tab.label;
             return (
               <button
                 key={tab.key}
@@ -387,7 +467,7 @@ export default function ClassList() {
                 }`}
               >
                 <Icon className="w-3 h-3 shrink-0" />
-                <span>{tab.label}</span>
+                <span>{tabLabel}</span>
               </button>
             );
           })}
@@ -424,7 +504,7 @@ export default function ClassList() {
         </div>
       </div>
 
-      {/* Multi-Department Filter Tabs (auto-shown when students come from multiple departments) */}
+      {/* Multi-Department Filter Tabs */}
       <DepartmentFilterTabs
         roster={roster}
         selectedDepartment={selectedDepartment}
@@ -433,10 +513,10 @@ export default function ClassList() {
 
       {/* Compact Student List Table + Pagination */}
       <div className="bg-white rounded-xl border border-slate-200/85 overflow-hidden">
-        <div className="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <Users className="w-3.5 h-3.5 text-[#085447]" />
-            <h2 className="text-xs font-extrabold text-slate-900">
+        <div className="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-[#085447]" />
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
               Student List ({filteredRoster.length}{' '}
               {filteredRoster.length === 1 ? 'Student' : 'Students'})
             </h2>
@@ -623,7 +703,7 @@ export default function ClassList() {
             <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/70">
                 <p className="text-[10px] font-semibold text-slate-500">Subject</p>
-                <p className="font-bold text-slate-900 mt-0.5">
+                <p className="text-sm font-extrabold text-slate-900 mt-0.5">
                   {activeSubject?.subject_name || '—'}
                 </p>
               </div>
@@ -640,7 +720,33 @@ export default function ClassList() {
               </div>
             </div>
 
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-2">
+              {isMbaPg && selectedStudent?.student_id && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sid = selectedStudent.student_id;
+                    setSelectedStudent(null);
+                    setMbaReportStudentId(sid);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg border border-[#085447] text-[#085447] hover:bg-teal-50 text-xs font-bold cursor-pointer"
+                >
+                  Open MBA Progress Report
+                </button>
+              )}
+              {isMcaPg && selectedStudent?.student_id && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sid = selectedStudent.student_id;
+                    setSelectedStudent(null);
+                    setMcaReportStudentId(sid);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg border border-[#085447] text-[#085447] hover:bg-teal-50 text-xs font-bold cursor-pointer"
+                >
+                  Open MCA Result Sheet
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedStudent(null)}

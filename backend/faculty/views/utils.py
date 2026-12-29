@@ -6,24 +6,17 @@ from accounts.models import CustomUser
 from ..models import TeacherProfile, ClassTeacherAssignment
 
 
-def resolve_safe_hod_department(user):
+def resolve_safe_hod_department(user, request=None):
     """Safely resolves the active Department strictly for an authenticated HOD user."""
-    if not user or not getattr(user, 'is_authenticated', False):
+    if not user or getattr(user, 'is_authenticated', False) is False:
         return None
     if getattr(user, 'role', None) != CustomUser.Role.HOD:
         return None
 
-    assignment = (
-        DepartmentHODAssignment.objects.filter(hod=user, is_active=True)
-        .select_related('department')
-        .first()
-    )
-    if assignment and assignment.department and getattr(assignment.department, 'is_active', True):
-        return assignment.department
-
-    dept = Department.objects.filter(hod=user, is_active=True).first()
-    if dept:
-        return dept
+    from common.utils import get_active_hod_department
+    active_dept = get_active_hod_department(user, raise_exception=False, request=request)
+    if active_dept and getattr(active_dept, 'is_active', True):
+        return active_dept
 
     user_dept = getattr(user, 'department', None)
     if user_dept and getattr(user_dept, 'is_active', True):

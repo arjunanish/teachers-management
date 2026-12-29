@@ -14,6 +14,7 @@ import {
   AlertCircle,
   Loader2,
   Sparkles,
+  GraduationCap,
 } from 'lucide-react';
 import { principalService } from '../../api/principalService';
 import DepartmentHubCards from '../../components/principal/DepartmentHubCards';
@@ -22,7 +23,16 @@ import DeptFacultySection from '../../components/principal/dept/DeptFacultySecti
 import DeptStudentsSection from '../../components/principal/dept/DeptStudentsSection';
 import DeptHubSectionView from '../../components/principal/dept/DeptHubSectionView';
 
-export default function PrincipalDepartments() {
+function normalizeLevel(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+}
+
+export default function PrincipalDepartments({ academicYear = '2026-27' }) {
+  const [academicLevel, setAcademicLevel] = useState('UG'); // 'UG' | 'PG'
+
   const [hodRoster, setHodRoster] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [languagePresets, setLanguagePresets] = useState([]);
@@ -45,6 +55,7 @@ export default function PrincipalDepartments() {
     code: '',
     description: '',
     department_type: 'STANDARD',
+    academic_level: 'UG',
   });
   const [customLangMode, setCustomLangMode] = useState(false);
   const [modalLoading, setModalLoading] = useState(false);
@@ -53,6 +64,7 @@ export default function PrincipalDepartments() {
   // Assign & Approve HOD Modal
   const [showAssignModal, setShowAssignModal] = useState(false);
   const [assignForm, setAssignForm] = useState({
+    academic_level: 'UG',
     category: 'STANDARD',
     department_id: '',
     user_id: '',
@@ -69,6 +81,7 @@ export default function PrincipalDepartments() {
     name: '',
     code: '',
     department_type: 'STANDARD',
+    academic_level: 'UG',
     hod_user_id: '',
     current_hod_label: '',
   });
@@ -93,10 +106,14 @@ export default function PrincipalDepartments() {
       setLoading(true);
       setFeedback({ type: '', message: '' });
 
+      const query = { academic_level: academicLevel, academic_year: academicYear };
+
       const [hods, depts, langRes] = await Promise.all([
-        principalService.getHODs().catch(() => ({})),
-        principalService.getDepartments().catch(() => []),
-        principalService.getLanguageDepartments().catch(() => ({})),
+        principalService.getHODs(query).catch(() => principalService.getHODs().catch(() => ({}))),
+        principalService
+          .getDepartments(query)
+          .catch(() => principalService.getDepartments().catch(() => [])),
+        principalService.getLanguageDepartments(query).catch(() => ({})),
       ]);
 
       const validHods = Array.isArray(hods) ? hods : hods?.departments || [];
@@ -116,11 +133,29 @@ export default function PrincipalDepartments() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [academicLevel, academicYear]);
 
   useEffect(() => {
     loadAll();
+    setActiveDepartment(null);
+    setActiveDeptSection(null);
   }, [loadAll]);
+
+  const deptLevelMap = useMemo(() => {
+    const map = new Map();
+    departments.forEach((d) => {
+      const lvl =
+        normalizeLevel(d.academic_level || d.level || d.track) ||
+        (String(d.code || '').toUpperCase().startsWith('M') &&
+        ['MCA', 'MBA', 'MSW', 'MCOM', 'MA'].some((p) =>
+          String(d.code || '').toUpperCase().startsWith(p)
+        )
+          ? 'PG'
+          : 'UG');
+      map.set(Number(d.id), lvl);
+    });
+    return map;
+  }, [departments]);
 
   const departmentCards = useMemo(() => {
     const rosterById = new Map();
@@ -136,11 +171,15 @@ export default function PrincipalDepartments() {
         ? departments.map((dept) => {
             const matched = rosterById.get(Number(dept.id)) || {};
             const kind = classifyDeptKind({ ...dept, ...matched });
+            const level = deptLevelMap.get(Number(dept.id)) || 'UG';
             return {
               department_id: dept.id,
               department_name: dept.name || matched.department_name || 'Department',
               department_code: dept.code || matched.department_code || '',
               description: dept.description || matched.description || '',
+              academic_level: level,
+              is_archived: Boolean(dept.is_archived || matched.is_archived),
+              batches_count: dept.batches_count ?? matched.batches_count ?? null,
               is_english_department: Boolean(
                 dept.is_english_department || matched.is_english_department
               ),
@@ -159,11 +198,13 @@ export default function PrincipalDepartments() {
         : hodRoster.map((item) => ({
             ...item,
             department_id: item.department_id ?? item.id,
+            academic_level: normalizeLevel(item.academic_level || item.level) || 'UG',
             kind: classifyDeptKind(item),
           }));
 
     const q = searchQuery.trim().toLowerCase();
     return baseList.filter((card) => {
+      if (card.academic_level !== academicLevel) return false;
       const matchesType = typeFilter === 'ALL' || card.kind === typeFilter;
       if (!matchesType) return false;
       if (!q) return true;
@@ -172,7 +213,19 @@ export default function PrincipalDepartments() {
         .toLowerCase()
         .includes(q);
     });
-  }, [departments, hodRoster, searchQuery, typeFilter]);
+  }, [departments, deptLevelMap, hodRoster, academicLevel, searchQuery, typeFilter]);
+
+  const scopedCandidates = useMemo(() => {
+    const targetLevel = assignForm.academic_level || academicLevel;
+    return assignableCandidates.filter((cand) => {
+      const candLevel =
+        normalizeLevel(cand.academic_level || cand.level || cand.track) ||
+        (cand.department_id ? deptLevelMap.get(Number(cand.department_id)) : null);
+      // Strictly exclude candidates known to belong to the opposite level
+      if (candLevel && candLevel !== targetLevel) return false;
+      return true;
+    });
+  }, [assignableCandidates, assignForm.academic_level, academicLevel, deptLevelMap]);
 
   const otherLanguageDepts = useMemo(
     () => departmentCards.filter((d) => d.kind === 'OTHER_LANGUAGE'),
@@ -194,6 +247,19 @@ export default function PrincipalDepartments() {
     }));
   };
 
+  const handleOpenAddModal = () => {
+    setModalError('');
+    setCustomLangMode(false);
+    setDeptForm({
+      name: '',
+      code: '',
+      description: '',
+      department_type: 'STANDARD',
+      academic_level: academicLevel,
+    });
+    setShowAddModal(true);
+  };
+
   const handleCreateDepartment = async (e) => {
     e.preventDefault();
     setModalError('');
@@ -209,14 +275,21 @@ export default function PrincipalDepartments() {
         code: deptForm.code.trim().toUpperCase(),
         description: deptForm.description.trim(),
         department_type: deptForm.department_type,
+        academic_level: deptForm.academic_level,
         is_language_department: deptForm.department_type !== 'STANDARD',
       });
       setShowAddModal(false);
-      setDeptForm({ name: '', code: '', description: '', department_type: 'STANDARD' });
+      setDeptForm({
+        name: '',
+        code: '',
+        description: '',
+        department_type: 'STANDARD',
+        academic_level: academicLevel,
+      });
       setCustomLangMode(false);
       setFeedback({
         type: 'success',
-        message: `Department '${deptForm.code.trim().toUpperCase()}' created successfully.`,
+        message: `${deptForm.academic_level} Department '${deptForm.code.trim().toUpperCase()}' created successfully.`,
       });
       await loadAll();
     } catch (err) {
@@ -238,8 +311,11 @@ export default function PrincipalDepartments() {
           : card.kind === 'OTHER_LANGUAGE'
           ? 'SECOND_LANGUAGE'
           : 'STANDARD',
+      academic_level: card.academic_level || academicLevel,
       hod_user_id: card.hod?.id ? String(card.hod.id) : '',
-      current_hod_label: card.hod ? `${card.hod.full_name || card.hod.username} (${card.hod.email || 'HOD'})` : '',
+      current_hod_label: card.hod
+        ? `${card.hod.full_name || card.hod.username} (${card.hod.email || 'HOD'})`
+        : '',
     });
     setShowEditModal(true);
   };
@@ -258,6 +334,7 @@ export default function PrincipalDepartments() {
         name: editForm.name.trim(),
         code: editForm.code.trim().toUpperCase(),
         department_type: editForm.department_type,
+        academic_level: editForm.academic_level,
         is_language_department: editForm.department_type !== 'STANDARD',
         hod_user_id: editForm.hod_user_id || null,
       });
@@ -312,8 +389,10 @@ export default function PrincipalDepartments() {
     setAssignNewLangOpen(false);
     setAssignNewLang({ name: '', code: '' });
 
+    const targetLevel = deptCard?.academic_level || academicLevel;
     if (deptCard) {
       setAssignForm({
+        academic_level: targetLevel,
         category: deptCard.kind === 'OTHER_LANGUAGE' ? 'OTHER_LANGUAGE' : 'STANDARD',
         department_id: String(deptCard.department_id),
         user_id: '',
@@ -321,6 +400,7 @@ export default function PrincipalDepartments() {
     } else {
       const firstDept = standardAndEngDepts[0] || otherLanguageDepts[0] || null;
       setAssignForm({
+        academic_level: targetLevel,
         category: firstDept?.kind === 'OTHER_LANGUAGE' ? 'OTHER_LANGUAGE' : 'STANDARD',
         department_id: firstDept ? String(firstDept.department_id) : '',
         user_id: '',
@@ -348,6 +428,7 @@ export default function PrincipalDepartments() {
         code: cleanCode,
         language_name: cleanName,
         department_type: 'SECOND_LANGUAGE',
+        academic_level: assignForm.academic_level || academicLevel,
         is_language_department: true,
       });
       const createdId = res?.department?.id;
@@ -380,7 +461,8 @@ export default function PrincipalDepartments() {
       setAssignLoading(true);
       const res = await principalService.assignAndApproveHOD(
         assignForm.user_id,
-        assignForm.department_id
+        assignForm.department_id,
+        { academic_level: assignForm.academic_level }
       );
       setShowAssignModal(false);
       setFeedback({
@@ -392,23 +474,6 @@ export default function PrincipalDepartments() {
       setAssignError(err?.response?.data?.detail || 'Failed to assign and approve HOD.');
     } finally {
       setAssignLoading(false);
-    }
-  };
-
-  const handleRemoveHOD = async (departmentId, deptName) => {
-    if (!window.confirm(`Revoke the active HOD assignment for ${deptName}?`)) return;
-    try {
-      setActionId(`remove-${departmentId}`);
-      await principalService.removeHOD(departmentId);
-      setFeedback({ type: 'success', message: `Revoked active HOD for ${deptName}.` });
-      await loadAll();
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: err?.response?.data?.detail || 'Failed to revoke HOD.',
-      });
-    } finally {
-      setActionId(null);
     }
   };
 
@@ -441,44 +506,64 @@ export default function PrincipalDepartments() {
     }
   };
 
-  const getKindBadge = (kind) => {
-    if (kind === 'ENGLISH') {
+  const getKindBadge = (card) => {
+    if (card.is_archived) {
+      return {
+        label: 'Archived / OFF',
+        cls: 'bg-slate-100 text-slate-500 border-slate-200',
+      };
+    }
+    if (card.kind === 'ENGLISH') {
       return {
         label: 'English · Comm. Eng & Literature',
         cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
       };
     }
-    if (kind === 'OTHER_LANGUAGE') {
+    if (card.kind === 'OTHER_LANGUAGE') {
       return {
         label: 'Other Language · Individual HOD',
         cls: 'bg-teal-50 text-[#085447] border-teal-200',
       };
     }
     return {
-      label: 'Academic Department',
+      label: card.academic_level === 'PG' ? 'Academic PG Department' : 'Academic Department',
       cls: 'bg-slate-100 text-slate-700 border-slate-200',
     };
   };
 
-  const assignModalDeptPool =
-    assignForm.category === 'OTHER_LANGUAGE'
-      ? otherLanguageDepts
-      : standardAndEngDepts.length > 0
-      ? standardAndEngDepts
-      : departmentCards;
+  const assignModalDeptPool = useMemo(() => {
+    const basePool =
+      assignForm.category === 'OTHER_LANGUAGE'
+        ? otherLanguageDepts
+        : standardAndEngDepts.length > 0
+        ? standardAndEngDepts
+        : departmentCards;
+    return basePool.filter(
+      (d) => (d.academic_level || 'UG') === (assignForm.academic_level || academicLevel)
+    );
+  }, [
+    assignForm.category,
+    assignForm.academic_level,
+    academicLevel,
+    otherLanguageDepts,
+    standardAndEngDepts,
+    departmentCards,
+  ]);
 
   const formatCandidateOptionLabel = (cand) => {
     const name = cand.full_name || cand.username || 'Candidate';
+    const lvl = normalizeLevel(cand.academic_level || cand.level || cand.track);
+    const lvlTag = lvl ? ` [${lvl}]` : '';
     if (cand.role === 'HOD') {
       const deptLabel = cand.department_name
         ? `${cand.department_name}${cand.department_code ? ` (${cand.department_code})` : ''}`
         : 'Unassigned';
-      return `${name} — Approved HOD (${deptLabel})`;
+      return `${name}${lvlTag} — Approved HOD (${deptLabel})`;
     }
     const deptLabel = cand.department_name
       ? `${cand.department_name}${cand.department_code ? ` (${cand.department_code})` : ''}`
       : 'Department Unassigned';
-    return `${name} — ${deptLabel} · Faculty`;
+    return `${name}${lvlTag} — ${deptLabel} · Faculty`;
   };
 
   useEffect(() => {
@@ -502,7 +587,9 @@ export default function PrincipalDepartments() {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <UserCheck className="w-4 h-4 text-[#085447]" />
-            <h3 className="text-base font-black text-slate-900">Assign HOD</h3>
+            <h3 className="text-base font-black text-slate-900">
+              Assign HOD ({assignForm.academic_level})
+            </h3>
           </div>
           <button
             type="button"
@@ -520,36 +607,60 @@ export default function PrincipalDepartments() {
         )}
 
         <form onSubmit={handleSubmitAssignModal} className="space-y-3.5 text-xs">
-          <div>
-            <label className="block text-slate-700 font-bold mb-1">Department Type</label>
-            <select
-              value={assignForm.category}
-              onChange={(e) => {
-                const nextCat = e.target.value;
-                const nextPool =
-                  nextCat === 'OTHER_LANGUAGE'
-                    ? otherLanguageDepts
-                    : standardAndEngDepts.length > 0
-                    ? standardAndEngDepts
-                    : departmentCards;
-                setAssignForm((prev) => ({
-                  ...prev,
-                  category: nextCat,
-                  department_id: nextPool[0]?.department_id
-                    ? String(nextPool[0].department_id)
-                    : '',
-                }));
-              }}
-              className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
-            >
-              <option value="STANDARD">Standard / English Department</option>
-              <option value="OTHER_LANGUAGE">Other Language Department</option>
-            </select>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-slate-700 font-bold mb-1">Academic Level</label>
+              <select
+                value={assignForm.academic_level}
+                onChange={(e) => {
+                  const nextLevel = e.target.value;
+                  setAssignForm((prev) => ({
+                    ...prev,
+                    academic_level: nextLevel,
+                    department_id: '',
+                    user_id: '',
+                  }));
+                }}
+                className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+              >
+                <option value="UG">UG (FYUGP · 4-Year)</option>
+                <option value="PG">PG (2-Year Master)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-slate-700 font-bold mb-1">Department Type</label>
+              <select
+                value={assignForm.category}
+                onChange={(e) => {
+                  const nextCat = e.target.value;
+                  const nextPool =
+                    nextCat === 'OTHER_LANGUAGE'
+                      ? otherLanguageDepts
+                      : standardAndEngDepts.length > 0
+                      ? standardAndEngDepts
+                      : departmentCards;
+                  setAssignForm((prev) => ({
+                    ...prev,
+                    category: nextCat,
+                    department_id: nextPool[0]?.department_id
+                      ? String(nextPool[0].department_id)
+                      : '',
+                  }));
+                }}
+                className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+              >
+                <option value="STANDARD">Standard / English Department</option>
+                <option value="OTHER_LANGUAGE">Other Language Department</option>
+              </select>
+            </div>
           </div>
 
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="text-slate-700 font-bold">Target Department *</label>
+              <label className="text-slate-700 font-bold">
+                Target {assignForm.academic_level} Department *
+              </label>
               {assignForm.category === 'OTHER_LANGUAGE' && (
                 <button
                   type="button"
@@ -569,7 +680,7 @@ export default function PrincipalDepartments() {
               }
               className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
             >
-              <option value="">— Select Department —</option>
+              <option value="">— Select {assignForm.academic_level} Department —</option>
               {assignModalDeptPool.map((d) => (
                 <option key={d.department_id} value={String(d.department_id)}>
                   {d.department_name} ({d.department_code})
@@ -622,7 +733,7 @@ export default function PrincipalDepartments() {
 
           <div>
             <label className="block text-slate-700 font-bold mb-1">
-              Select Approved HOD or Faculty Candidate *
+              Select Approved {assignForm.academic_level} HOD or Faculty Candidate *
             </label>
             <select
               value={assignForm.user_id}
@@ -632,12 +743,15 @@ export default function PrincipalDepartments() {
               className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
             >
               <option value="">— Select Approved HOD / Faculty —</option>
-              {assignableCandidates.map((cand) => (
+              {scopedCandidates.map((cand) => (
                 <option key={cand.id} value={cand.id}>
                   {formatCandidateOptionLabel(cand)}
                 </option>
               ))}
             </select>
+            <p className="text-[10.5px] text-slate-400 mt-1">
+              Only {assignForm.academic_level}-scoped candidates are shown; cross-level faculty are hidden.
+            </p>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
@@ -708,18 +822,46 @@ export default function PrincipalDepartments() {
       {/* Header & Primary Actions */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs">
         <div>
-          <p className="text-[10px] font-bold uppercase tracking-widest text-[#0d7363]">
-            Principal Governance
-          </p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <p className="text-[10px] font-bold uppercase tracking-widest text-[#0d7363]">
+              Institutional Administration
+            </p>
+            <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-slate-100 text-slate-600">
+              PRINCIPAL VIEW-ONLY
+            </span>
+          </div>
           <h2 className="text-xl font-black text-slate-900 tracking-tight mt-0.5">
             Departments
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Click a department card to open its Faculty, Students, and Timetable cards.
+            {academicLevel === 'PG'
+              ? 'PG Programmes · 2-Year Duration · 6 Periods/Day · PG-150 Marks Scheme'
+              : 'UG Departments · FYUGP · Click a department card to open its Faculty, Students, and Timetable cards.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* UG / PG Level Switcher */}
+          <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80">
+            {[
+              { id: 'UG', label: 'UG (FYUGP)' },
+              { id: 'PG', label: 'PG (Postgraduate)' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setAcademicLevel(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  academicLevel === tab.id
+                    ? 'bg-[#085447] text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
           <button
             type="button"
             onClick={() => handleOpenAssignModal(null)}
@@ -731,11 +873,11 @@ export default function PrincipalDepartments() {
 
           <button
             type="button"
-            onClick={() => setShowAddModal(true)}
+            onClick={handleOpenAddModal}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0d7363] hover:bg-[#095c4f] text-white text-xs font-bold transition shadow-2xs cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Add Department / Language</span>
+            <span>Add {academicLevel} Department</span>
           </button>
 
           <button
@@ -782,14 +924,18 @@ export default function PrincipalDepartments() {
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-slate-100">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-teal-50 text-[#085447] flex items-center justify-center">
-              <Building2 className="w-4 h-4" />
+              {academicLevel === 'PG' ? (
+                <GraduationCap className="w-4 h-4" />
+              ) : (
+                <Building2 className="w-4 h-4" />
+              )}
             </div>
             <div>
               <h3 className="text-sm font-black text-slate-900">
-                All Departments ({departmentCards.length})
+                All {academicLevel} Departments ({departmentCards.length})
               </h3>
               <p className="text-[11px] text-slate-500">
-                Select any department card to enter its view
+                Select any {academicLevel} department card to enter its view
               </p>
             </div>
           </div>
@@ -797,7 +943,7 @@ export default function PrincipalDepartments() {
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
             <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
               {[
-                { key: 'ALL', label: 'All' },
+                { key: 'ALL', label: 'All Departments' },
                 { key: 'STANDARD', label: 'Departments' },
                 { key: 'ENGLISH', label: 'English' },
                 { key: 'OTHER_LANGUAGE', label: 'Other Languages' },
@@ -823,7 +969,7 @@ export default function PrincipalDepartments() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search department or HOD..."
+                placeholder={`Search ${academicLevel} department or HOD...`}
                 className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:bg-white focus:border-[#085447]"
               />
             </div>
@@ -833,19 +979,21 @@ export default function PrincipalDepartments() {
         {loading ? (
           <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-400">
             <Loader2 className="w-5 h-5 animate-spin text-[#085447]" />
-            <span>Loading department cards...</span>
+            <span>Loading {academicLevel} department cards...</span>
           </div>
         ) : departmentCards.length === 0 ? (
           <div className="py-12 text-center space-y-2 border border-dashed border-slate-200 rounded-2xl bg-slate-50/40">
-            <p className="text-xs font-bold text-slate-700">No departments match your filter</p>
+            <p className="text-xs font-bold text-slate-700">
+              No {academicLevel} departments match your filter
+            </p>
             <p className="text-[11px] text-slate-400">
-              Click &ldquo;Add Department / Language&rdquo; above to create one.
+              Click &ldquo;Add {academicLevel} Department&rdquo; above to create one.
             </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {departmentCards.map((card) => {
-              const badge = getKindBadge(card.kind);
+              const badge = getKindBadge(card);
 
               return (
                 <div
@@ -859,7 +1007,9 @@ export default function PrincipalDepartments() {
                       handleOpenDepartmentHub(card);
                     }
                   }}
-                  className="rounded-2xl border border-slate-200/80 bg-gradient-to-b from-white to-slate-50/60 p-4 flex flex-col justify-between gap-4 hover:border-teal-300 transition shadow-2xs cursor-pointer"
+                  className={`rounded-2xl border border-slate-200/80 bg-gradient-to-b from-white to-slate-50/60 p-4 flex flex-col justify-between gap-4 hover:border-teal-300 transition shadow-2xs cursor-pointer ${
+                    card.is_archived ? 'opacity-80' : ''
+                  }`}
                 >
                   <div className="space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
@@ -908,14 +1058,17 @@ export default function PrincipalDepartments() {
                       )}
                     </div>
 
-                    <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-600 pt-1">
+                    <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-600 pt-1 flex-wrap">
+                      {card.batches_count !== null && card.batches_count !== undefined && (
+                        <span>{card.batches_count} Batches ·</span>
+                      )}
+                      {card.total_students !== null && card.total_students !== undefined && (
+                        <span>{card.total_students} Students ·</span>
+                      )}
                       <span className="inline-flex items-center gap-1">
                         <Users className="w-3.5 h-3.5 text-[#0d7363]" />
                         {card.total_teachers ?? 0} Faculty
                       </span>
-                      {card.total_students !== null && card.total_students !== undefined && (
-                        <span>· {card.total_students} Students</span>
-                      )}
                     </div>
                   </div>
 
@@ -997,7 +1150,7 @@ export default function PrincipalDepartments() {
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-[#085447]" />
                 <h3 className="text-base font-black text-slate-900">
-                  Add Department or Language
+                  Add {deptForm.academic_level} Department or Language
                 </h3>
               </div>
               <button
@@ -1016,28 +1169,42 @@ export default function PrincipalDepartments() {
             )}
 
             <form onSubmit={handleCreateDepartment} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">Category</label>
-                <select
-                  value={deptForm.department_type}
-                  onChange={(e) => {
-                    const nextType = e.target.value;
-                    setCustomLangMode(false);
-                    setDeptForm((prev) => ({
-                      ...prev,
-                      department_type: nextType,
-                      name: nextType === 'SECOND_LANGUAGE' ? '' : prev.name,
-                      code: nextType === 'SECOND_LANGUAGE' ? '' : prev.code,
-                    }));
-                  }}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
-                >
-                  <option value="STANDARD">Standard Department</option>
-                  <option value="ENGLISH">Department of English (Comm. English &amp; Literature)</option>
-                  <option value="SECOND_LANGUAGE">
-                    Other Language (Hindi / Malayalam / Arabic / Sanskrit / Custom)
-                  </option>
-                </select>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">Academic Level</label>
+                  <select
+                    value={deptForm.academic_level}
+                    onChange={(e) =>
+                      setDeptForm((prev) => ({ ...prev, academic_level: e.target.value }))
+                    }
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+                  >
+                    <option value="UG">UG (FYUGP)</option>
+                    <option value="PG">PG (Postgraduate)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">Category</label>
+                  <select
+                    value={deptForm.department_type}
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setCustomLangMode(false);
+                      setDeptForm((prev) => ({
+                        ...prev,
+                        department_type: nextType,
+                        name: nextType === 'SECOND_LANGUAGE' ? '' : prev.name,
+                        code: nextType === 'SECOND_LANGUAGE' ? '' : prev.code,
+                      }));
+                    }}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+                  >
+                    <option value="STANDARD">Standard Department</option>
+                    <option value="ENGLISH">Department of English</option>
+                    <option value="SECOND_LANGUAGE">Other Language</option>
+                  </select>
+                </div>
               </div>
 
               {deptForm.department_type === 'SECOND_LANGUAGE' && (
@@ -1092,8 +1259,8 @@ export default function PrincipalDepartments() {
                 <input
                   type="text"
                   placeholder={
-                    deptForm.department_type === 'SECOND_LANGUAGE'
-                      ? 'e.g. Department of Sanskrit'
+                    deptForm.academic_level === 'PG'
+                      ? 'e.g. Master of Computer Applications (MCA)'
                       : 'e.g. Department of Computer Applications'
                   }
                   value={deptForm.name}
@@ -1106,7 +1273,7 @@ export default function PrincipalDepartments() {
                 <label className="block text-slate-700 font-bold mb-1">Department Code *</label>
                 <input
                   type="text"
-                  placeholder={deptForm.department_type === 'SECOND_LANGUAGE' ? 'e.g. SKT' : 'e.g. BCA'}
+                  placeholder={deptForm.academic_level === 'PG' ? 'e.g. MCA201' : 'e.g. BCA'}
                   value={deptForm.code}
                   onChange={(e) =>
                     setDeptForm({ ...deptForm, code: e.target.value.toUpperCase() })
@@ -1175,19 +1342,35 @@ export default function PrincipalDepartments() {
             )}
 
             <form onSubmit={handleSubmitEditDepartment} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block text-slate-700 font-bold mb-1">Category</label>
-                <select
-                  value={editForm.department_type}
-                  onChange={(e) =>
-                    setEditForm((prev) => ({ ...prev, department_type: e.target.value }))
-                  }
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
-                >
-                  <option value="STANDARD">Standard Department</option>
-                  <option value="ENGLISH">Department of English</option>
-                  <option value="SECOND_LANGUAGE">Second / Other Language Department</option>
-                </select>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">Academic Level</label>
+                  <select
+                    value={editForm.academic_level}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, academic_level: e.target.value }))
+                    }
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+                  >
+                    <option value="UG">UG (FYUGP)</option>
+                    <option value="PG">PG (Postgraduate)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 font-bold mb-1">Category</label>
+                  <select
+                    value={editForm.department_type}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, department_type: e.target.value }))
+                    }
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-[#085447] font-semibold text-slate-800"
+                  >
+                    <option value="STANDARD">Standard Department</option>
+                    <option value="ENGLISH">Department of English</option>
+                    <option value="SECOND_LANGUAGE">Second / Other Language</option>
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -1234,11 +1417,16 @@ export default function PrincipalDepartments() {
                         {editForm.current_hod_label || 'Current HOD'}
                       </option>
                     )}
-                  {assignableCandidates.map((cand) => (
-                    <option key={cand.id} value={cand.id}>
-                      {formatCandidateOptionLabel(cand)}
-                    </option>
-                  ))}
+                  {assignableCandidates
+                    .filter((cand) => {
+                      const lvl = normalizeLevel(cand.academic_level || cand.level || cand.track);
+                      return !lvl || lvl === editForm.academic_level;
+                    })
+                    .map((cand) => (
+                      <option key={cand.id} value={cand.id}>
+                        {formatCandidateOptionLabel(cand)}
+                      </option>
+                    ))}
                 </select>
               </div>
 

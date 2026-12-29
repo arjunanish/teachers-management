@@ -32,7 +32,7 @@ class HODStudentDetailModularView(APIView):
 
     def get(self, request, student_id=None, student_uuid=None):
         target_id = student_id or student_uuid
-        dept = get_active_hod_department(request.user, raise_exception=True)
+        dept = get_active_hod_department(request.user, raise_exception=True, request=request)
 
         dept_filter = Q(department=dept) | Q(enrollments__academic_class__course__department=dept)
 
@@ -45,25 +45,34 @@ class HODStudentDetailModularView(APIView):
 
         student = None
         if is_uuid:
+            # Prefer exact StudentMaster PK match inside HOD scope before user_id lookup
             try:
                 student = StudentMaster.objects.select_related('user', 'department').filter(
-                    dept_filter,
-                    Q(id=target_id) | Q(user__id=target_id)
+                    dept_filter, pk=target_id
+                ).distinct().first() or StudentMaster.objects.select_related('user', 'department').filter(
+                    dept_filter, user__id=target_id
                 ).distinct().first()
             except (DjangoValidationError, ValueError):
                 student = None
 
         if not student:
             target_str = str(target_id).strip()
-            lookup = Q(admission_number__iexact=target_str) | Q(register_number__iexact=target_str)
-            if target_str.isdigit():
-                lookup |= Q(enrollments__id=int(target_str))
-
             try:
-                student = StudentMaster.objects.select_related('user', 'department').filter(
-                    lookup,
-                    dept_filter
-                ).distinct().first()
+                if target_str.isdigit():
+                    from students.models import StudentAcademicEnrollment
+                    enr_match = StudentAcademicEnrollment.objects.select_related(
+                        'student__user', 'student__department'
+                    ).filter(pk=int(target_str)).filter(
+                        Q(student__department=dept) | Q(academic_class__course__department=dept)
+                    ).first()
+                    if enr_match:
+                        student = enr_match.student
+                if not student:
+                    student = StudentMaster.objects.select_related('user', 'department').filter(
+                        dept_filter, admission_number__iexact=target_str
+                    ).distinct().first() or StudentMaster.objects.select_related('user', 'department').filter(
+                        dept_filter, register_number__iexact=target_str
+                    ).distinct().first()
             except (ValueError, TypeError, DjangoValidationError):
                 student = None
 
@@ -280,6 +289,18 @@ class HODInterDepartmentalStudentsView(APIView):
         if user.role not in allowed_roles and not user.is_staff:
             raise PermissionDenied("Access restricted to Head of Department (HOD) and Academic Administrators.")
 
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+        raw_lvl = request.query_params.get('academic_level') or request.query_params.get('level')
+        level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl else 'ALL'
+        if level_param == '__INVALID__':
+            return Response(
+                {"detail": "academic_level must be 'UG', 'PG', or 'ALL'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         from common.utils import get_hod_managed_departments, resolve_hod_stream_context
         dept = None
         managed_depts = []
@@ -306,9 +327,14 @@ class HODInterDepartmentalStudentsView(APIView):
             scoped_p = resolve_principal_scoped_department(user, request=request)
             req_dept_id = request.query_params.get('department_id') or request.query_params.get('dept_id') or (str(scoped_p.id) if scoped_p else None)
             if req_dept_id and str(req_dept_id).isdigit():
-                dept = Department.objects.filter(id=int(req_dept_id)).first()
+                dept = Department.objects.filter(id=int(req_dept_id), is_active=True).first()
+                if not dept:
+                    return Response(
+                        {"detail": "Requested department not found."},
+                        status=status.HTTP_404_NOT_FOUND
+                    )
             if not dept:
-                dept = Department.objects.filter(is_active=True).first()
+                dept = Department.objects.filter(is_active=True).order_by('id').first()
 
         if not dept:
             return Response(
@@ -317,6 +343,33 @@ class HODInterDepartmentalStudentsView(APIView):
             )
 
         target_depts = managed_depts if managed_depts else [dept]
+        if level_param == 'PG' or all(resolve_department_academic_level(d) == 'PG' for d in target_depts):
+            return Response({
+                "department": {
+                    "id": dept.id,
+                    "code": dept.code,
+                    "name": dept.name,
+                },
+                "academic_level": "PG",
+                "ug_only": True,
+                "detail": "External / Inter-Department Minor & MDC tracking applies only to UG programmes.",
+                "selected_batch": "ALL",
+                "selected_semester": "ALL",
+                "filter_options": {
+                    "batches": [],
+                    "semesters": [],
+                    "course_types": [{"id": "ALL", "label": "All"}],
+                    "home_departments": [],
+                },
+                "course_summaries": [],
+                "metrics": {
+                    "total_outside_students": 0,
+                    "total_enrollments": 0,
+                    "total_courses_offered": 0,
+                },
+                "students": [],
+            }, status=status.HTTP_200_OK)
+
         _, _, scoped_course = resolve_hod_stream_context(request.user, request=request) if getattr(request.user, 'role', '') == 'HOD' else (target_depts, '', None)
 
         from common.utils import get_admin_enabled_semesters_for_class
@@ -334,6 +387,8 @@ class HODInterDepartmentalStudentsView(APIView):
                 academic_class__is_active=True,
                 academic_class__academic_year__is_archived=False,
             )
+            .exclude(academic_class__academic_level='PG')
+            .exclude(academic_class__course__department__academic_level='PG')
             .filter(
                 Q(academic_class__course=scoped_course) | Q(items__subject__course=scoped_course)
                 if scoped_course
@@ -468,6 +523,12 @@ class HODInterDepartmentalStudentsView(APIView):
             student_academic_enrollment__student__department__in=target_depts
         ).exclude(
             student_academic_enrollment__academic_class__course__department__in=target_depts
+        ).exclude(
+            student_academic_enrollment__academic_class__academic_level='PG'
+        ).exclude(
+            student_academic_enrollment__student__department__academic_level='PG'
+        ).exclude(
+            student_academic_enrollment__academic_class__course__department__academic_level='PG'
         ).select_related(
             'student_academic_enrollment__student__user',
             'student_academic_enrollment__student__department',

@@ -30,7 +30,7 @@ from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from accounts.models import CustomUser
-from academics.models import AcademicYear, DepartmentHODAssignment
+from academics.models import AcademicYear, DepartmentHODAssignment, MbaStudentEnrollment
 from attendance.models import AttendanceRecord, AttendanceSession, DigitalLogBookEntry
 from common.utils import ensure_hod_teacher_profile
 from faculty.models import (
@@ -117,13 +117,28 @@ def _reached_semesters_for_student(student, enrollment, academic_class, current_
             course_basket_item__course_basket__semester_number__isnull=False,
         ).values_list('course_basket_item__course_basket__semester_number', flat=True)
     )
+    mba_sems = set(
+        MbaStudentEnrollment.objects.filter(
+            student=student,
+            scheme__semester__isnull=False,
+        )
+        .exclude(status=MbaStudentEnrollment.Status.WITHDRAWN)
+        .values_list('scheme__semester', flat=True)
+    )
     max_sem = max(
         [int(current_sem or 1)]
         + [int(s) for s in (enabled_sems or [])]
         + [int(s) for s in hist_sems]
         + [int(s) for s in reg_sems]
+        + [int(s) for s in mba_sems]
     )
-    reached = {int(current_sem)} | {int(s) for s in (enabled_sems or []) if int(s) <= max_sem} | hist_sems | reg_sems
+    reached = (
+        {int(current_sem)}
+        | {int(s) for s in (enabled_sems or []) if int(s) <= max_sem}
+        | hist_sems
+        | reg_sems
+        | mba_sems
+    )
     return sorted(reached)
 
 
@@ -163,7 +178,7 @@ def _resolve_faculty_assignment_map(student, academic_class, sem_num, enrolled_i
             approval_status=ApprovalStatusChoices.APPROVED,
         )
         .select_related('teacher__user', 'teacher__department', 'academic_class')
-        .order_by('-created_at')
+        .order_by('-is_primary', '-created_at')
     )
     if academic_class:
         ta_qs = ta_qs.filter(
@@ -417,7 +432,9 @@ class ParentCourseSubjectsView(APIView):
             total_credits += credits_val
 
             paper_lbl = ''
-            if cbi and hasattr(cbi, 'get_paper_type_display'):
+            if item.get('mba_label'):
+                paper_lbl = item['mba_label']
+            elif cbi and hasattr(cbi, 'get_paper_type_display'):
                 paper_lbl = cbi.get_paper_type_display()
             elif hasattr(sub, 'get_subject_type_display'):
                 paper_lbl = sub.get_subject_type_display()

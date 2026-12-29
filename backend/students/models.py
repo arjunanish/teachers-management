@@ -333,6 +333,12 @@ class StudentLeaveRequest(models.Model):
         on_delete=models.CASCADE,
         related_name='leave_requests'
     )
+    academic_level = models.CharField(
+        max_length=5,
+        choices=[('UG', 'Undergraduate'), ('PG', 'Postgraduate')],
+        default='UG',
+        db_index=True,
+    )
     leave_type = models.CharField(max_length=50, default='Medical Leave')
     start_date = models.DateField(default=timezone.now)
     end_date = models.DateField(default=timezone.now)
@@ -346,6 +352,22 @@ class StudentLeaveRequest(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(academic_level__in=['UG', 'PG']),
+                name='check_slr_academic_level',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['academic_level', 'status', '-created_at'], name='slr_lvl_st_idx'),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and self.enrollment_id and self.academic_level == 'UG':
+            ac = getattr(self.enrollment, 'academic_class', None)
+            if ac and getattr(ac, 'academic_level', 'UG') == 'PG':
+                self.academic_level = 'PG'
+        super().save(*args, **kwargs)
 
 
 class StudentFine(models.Model):

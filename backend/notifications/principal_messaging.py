@@ -103,29 +103,64 @@ def _resolve_faculty_department(user_obj):
     return getattr(user_obj, 'requested_department', None)
 
 
+def _resolve_messaging_level(raw_val, allow_all=True):
+    from accounts.principal_portal_helpers import normalize_academic_level_param
+    lvl = normalize_academic_level_param(raw_val, allow_all=allow_all)
+    if lvl == '__INVALID__':
+        raise ValidationError({'academic_level': ["academic_level must be 'UG', 'PG', or 'ALL'."]})
+    return lvl
+
+
+def _resolve_faculty_level(user_obj, dept_obj=None):
+    from accounts.principal_portal_helpers import resolve_department_academic_level, _resolve_user_academic_level
+    if dept_obj:
+        return resolve_department_academic_level(dept_obj)
+    return _resolve_user_academic_level(user_obj)
+
+
 class PrincipalMessagingDirectoryView(APIView):
     """
-    GET /api/v1/notifications/principal-messages/directory/?department_id=&search=
-    Returns active departments and active faculty/HOD directory filtered by department,
-    paired with Principal conversation previews and unread counts.
+    GET /api/v1/notifications/principal-messages/directory/?academic_level=&department_id=&search=
+    Returns active departments and active faculty/HOD directory filtered by department & academic_level,
+    paired with Principal conversation previews and unread counts scoped strictly by level.
     """
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        from accounts.principal_portal_helpers import resolve_department_academic_level
+
         _require_principal(request.user)
 
+        level_filter = _resolve_messaging_level(
+            request.query_params.get('academic_level') or request.query_params.get('level'),
+            allow_all=True,
+        )
         req_dept_id = str(request.query_params.get('department_id') or '').strip()
         search_q = str(request.query_params.get('search') or '').strip().lower()
 
-        depts = list(Department.objects.filter(is_active=True).order_by('name'))
+        all_depts = list(Department.objects.filter(is_active=True).order_by('name'))
         departments_out = [
-            {'id': d.id, 'name': d.name, 'code': d.code}
-            for d in depts
+            {
+                'id': d.id,
+                'name': d.name,
+                'code': d.code,
+                'academic_level': resolve_department_academic_level(d),
+            }
+            for d in all_depts
+            if level_filter == 'ALL' or resolve_department_academic_level(d) == level_filter
         ]
 
         dept_id_int = int(req_dept_id) if req_dept_id.isdigit() else None
+        if dept_id_int is not None and level_filter in ('UG', 'PG'):
+            picked_dept = next((d for d in all_depts if d.id == dept_id_int), None)
+            if not picked_dept:
+                raise NotFound("Selected active department not found.")
+            if resolve_department_academic_level(picked_dept) != level_filter:
+                raise ValidationError({
+                    'department_id': [f"Department '{picked_dept.code}' does not belong to the {level_filter} track."]
+                })
 
-        # Collect active HODs & Faculty scoped cleanly to selected department (or all)
+        # Collect active HODs & Faculty scoped cleanly to selected department & academic_level
         faculty_map = {}
 
         hod_qs = DepartmentHODAssignment.objects.filter(is_active=True).select_related('hod', 'department')
@@ -134,6 +169,9 @@ class PrincipalMessagingDirectoryView(APIView):
         for ha in hod_qs:
             u = ha.hod
             if not u or not u.is_active:
+                continue
+            dept_lvl = resolve_department_academic_level(ha.department) if ha.department else _resolve_faculty_level(u)
+            if level_filter in ('UG', 'PG') and dept_lvl != level_filter:
                 continue
             uid = str(u.id)
             tp = getattr(u, 'teacher_profile', None)
@@ -144,6 +182,7 @@ class PrincipalMessagingDirectoryView(APIView):
                 'phone': getattr(u, 'phone_number', '') or '',
                 'role': u.role,
                 'role_label': 'HOD',
+                'academic_level': dept_lvl,
                 'department_id': ha.department_id,
                 'department_name': ha.department.name if ha.department else '',
                 'department_code': ha.department.code if ha.department else '',
@@ -157,7 +196,7 @@ class PrincipalMessagingDirectoryView(APIView):
                 user__is_active=True,
                 user__role__in=[CustomUser.Role.TEACHER, CustomUser.Role.HOD],
             )
-            .select_related('user', 'department')
+            .select_related('user', 'department', 'user__requested_department')
         )
         if dept_id_int is not None:
             tp_qs = tp_qs.filter(Q(department_id=dept_id_int) | Q(user__requested_department_id=dept_id_int))
@@ -168,6 +207,9 @@ class PrincipalMessagingDirectoryView(APIView):
             if uid in faculty_map:
                 continue
             dept_obj = tp.department or getattr(u, 'requested_department', None)
+            fac_lvl = _resolve_faculty_level(u, dept_obj=dept_obj)
+            if level_filter in ('UG', 'PG') and fac_lvl != level_filter:
+                continue
             faculty_map[uid] = {
                 'id': uid,
                 'name': u.get_full_name() or u.username,
@@ -175,6 +217,7 @@ class PrincipalMessagingDirectoryView(APIView):
                 'phone': getattr(u, 'phone_number', '') or '',
                 'role': u.role,
                 'role_label': 'HOD' if u.role == CustomUser.Role.HOD else 'Faculty',
+                'academic_level': fac_lvl,
                 'department_id': dept_obj.id if dept_obj else None,
                 'department_name': dept_obj.name if dept_obj else '',
                 'department_code': dept_obj.code if dept_obj else '',
@@ -197,6 +240,9 @@ class PrincipalMessagingDirectoryView(APIView):
             dept_obj = _resolve_faculty_department(u)
             if dept_id_int is not None and (not dept_obj or dept_obj.id != dept_id_int):
                 continue
+            fac_lvl = _resolve_faculty_level(u, dept_obj=dept_obj)
+            if level_filter in ('UG', 'PG') and fac_lvl != level_filter:
+                continue
             faculty_map[uid] = {
                 'id': uid,
                 'name': u.get_full_name() or u.username,
@@ -204,6 +250,7 @@ class PrincipalMessagingDirectoryView(APIView):
                 'phone': getattr(u, 'phone_number', '') or '',
                 'role': u.role,
                 'role_label': 'HOD' if u.role == CustomUser.Role.HOD else 'Faculty',
+                'academic_level': fac_lvl,
                 'department_id': dept_obj.id if dept_obj else None,
                 'department_name': dept_obj.name if dept_obj else '',
                 'department_code': dept_obj.code if dept_obj else '',
@@ -214,21 +261,23 @@ class PrincipalMessagingDirectoryView(APIView):
         latest_msg_qs = PrincipalFacultyMessage.objects.filter(
             conversation_id=OuterRef('pk')
         ).order_by('-created_at', '-id')
-        convs_by_fid = {
-            str(c.faculty_user_id): c
-            for c in PrincipalFacultyConversation.objects.filter(principal=request.user).annotate(
-                last_msg_body=Subquery(latest_msg_qs.values('body')[:1]),
-                last_msg_attachment_name=Subquery(latest_msg_qs.values('attachment_name')[:1]),
-                last_msg_created_at=Subquery(latest_msg_qs.values('created_at')[:1]),
-                unread_cnt=Count(
-                    'messages',
-                    filter=Q(
-                        messages__sender_type=PrincipalFacultyMessage.SenderType.FACULTY,
-                        messages__is_read_by_principal=False,
-                    ),
+        conv_qs = PrincipalFacultyConversation.objects.filter(principal=request.user)
+        if level_filter in ('UG', 'PG'):
+            conv_qs = conv_qs.filter(academic_level=level_filter)
+        convs_by_fid = {}
+        for c in conv_qs.annotate(
+            last_msg_body=Subquery(latest_msg_qs.values('body')[:1]),
+            last_msg_attachment_name=Subquery(latest_msg_qs.values('attachment_name')[:1]),
+            last_msg_created_at=Subquery(latest_msg_qs.values('created_at')[:1]),
+            unread_cnt=Count(
+                'messages',
+                filter=Q(
+                    messages__sender_type=PrincipalFacultyMessage.SenderType.FACULTY,
+                    messages__is_read_by_principal=False,
                 ),
-            )
-        }
+            ),
+        ).order_by('-last_message_at', '-updated_at'):
+            convs_by_fid.setdefault(str(c.faculty_user_id), c)
 
         faculty_out = []
         for entry in faculty_map.values():
@@ -255,6 +304,7 @@ class PrincipalMessagingDirectoryView(APIView):
         faculty_out.sort(key=lambda x: (0 if x['role_label'] == 'HOD' else 1, x['department_name'].lower(), x['name'].lower()))
 
         return Response({
+            'academic_level': level_filter,
             'departments': departments_out,
             'selected_department_id': dept_id_int,
             'faculty': faculty_out,
@@ -263,9 +313,9 @@ class PrincipalMessagingDirectoryView(APIView):
 
 class PrincipalMessagingThreadView(APIView):
     """
-    GET  /api/v1/notifications/principal-messages/thread/<uuid:faculty_id>/
+    GET  /api/v1/notifications/principal-messages/thread/<uuid:faculty_id>/?academic_level=
     POST /api/v1/notifications/principal-messages/send/
-    Allows an authenticated Principal to view a faculty thread and send messages.
+    Allows an authenticated Principal to view a faculty thread and send messages scoped by ID and academic_level.
     """
     permission_classes = [IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
@@ -290,14 +340,31 @@ class PrincipalMessagingThreadView(APIView):
         if not fid:
             raise ValidationError({'faculty_id': ['Faculty identifier is required.']})
 
+        req_lvl = _resolve_messaging_level(
+            request.query_params.get('academic_level') or request.query_params.get('level'),
+            allow_all=True,
+        )
         faculty_user = self._validate_target_faculty(fid)
+        faculty_dept = _resolve_faculty_department(faculty_user)
+        faculty_lvl = _resolve_faculty_level(faculty_user, dept_obj=faculty_dept)
+
+        if req_lvl in ('UG', 'PG') and faculty_lvl != req_lvl:
+            raise PermissionDenied(
+                f"Selected faculty member belongs to {faculty_lvl}, not {req_lvl}."
+            )
+        target_level = req_lvl if req_lvl in ('UG', 'PG') else faculty_lvl
+
         conv = PrincipalFacultyConversation.objects.filter(
             principal=request.user,
             faculty_user=faculty_user,
+            academic_level=target_level,
         ).first()
 
         if not conv:
-            return Response({'conversation_id': None, 'messages': []}, status=status.HTTP_200_OK)
+            return Response(
+                {'conversation_id': None, 'academic_level': target_level, 'messages': []},
+                status=status.HTTP_200_OK,
+            )
 
         conv.messages.filter(
             sender_type=PrincipalFacultyMessage.SenderType.FACULTY,
@@ -308,15 +375,33 @@ class PrincipalMessagingThreadView(APIView):
             _serialize_principal_msg(m, viewer='PRINCIPAL')
             for m in conv.messages.select_related('sender_user').order_by('created_at', 'id')
         ]
-        return Response({'conversation_id': str(conv.id), 'messages': msgs}, status=status.HTTP_200_OK)
+        return Response(
+            {'conversation_id': str(conv.id), 'academic_level': conv.academic_level, 'messages': msgs},
+            status=status.HTTP_200_OK,
+        )
 
     def post(self, request):
+        from accounts.principal_portal_helpers import resolve_department_academic_level
+
         _require_principal(request.user)
         fid = str(request.data.get('faculty_id') or '').strip()
         if not fid:
             raise ValidationError({'faculty_id': ['Recipient faculty or HOD is required.']})
 
+        req_lvl = _resolve_messaging_level(
+            request.data.get('academic_level') or request.data.get('level'),
+            allow_all=True,
+        )
         faculty_user = self._validate_target_faculty(fid)
+        faculty_dept = _resolve_faculty_department(faculty_user)
+        faculty_lvl = _resolve_faculty_level(faculty_user, dept_obj=faculty_dept)
+
+        if req_lvl in ('UG', 'PG') and faculty_lvl != req_lvl:
+            raise PermissionDenied(
+                f"Cross-level messaging blocked: recipient belongs to {faculty_lvl}, not {req_lvl}."
+            )
+        target_level = req_lvl if req_lvl in ('UG', 'PG') else faculty_lvl
+
         body_text = _sanitize_text(request.data.get('message') or request.data.get('body') or '', max_len=2000)
         file_obj = request.FILES.get('attachment')
         att_name = _validate_attachment(file_obj)
@@ -324,16 +409,22 @@ class PrincipalMessagingThreadView(APIView):
         if not body_text and not file_obj:
             raise ValidationError({'message': ['Please enter a message or attach a document.']})
 
-        dept_obj = _resolve_faculty_department(faculty_user)
+        dept_obj = faculty_dept
         req_dept_id = request.data.get('department_id')
-        if req_dept_id and str(req_dept_id).isdigit():
+        if req_dept_id not in (None, '') and str(req_dept_id).isdigit():
             d_match = Department.objects.filter(id=int(req_dept_id), is_active=True).first()
-            if d_match:
-                dept_obj = d_match
+            if not d_match:
+                raise NotFound("Selected department was not found.")
+            if resolve_department_academic_level(d_match) != target_level:
+                raise ValidationError({
+                    'department_id': [f"Selected department '{d_match.code}' does not match {target_level} track."]
+                })
+            dept_obj = d_match
 
         conv, _ = PrincipalFacultyConversation.objects.get_or_create(
             principal=request.user,
             faculty_user=faculty_user,
+            academic_level=target_level,
             defaults={'department': dept_obj, 'last_message_at': timezone.now()},
         )
         if dept_obj and not conv.department_id:
@@ -355,6 +446,7 @@ class PrincipalMessagingThreadView(APIView):
 
         return Response({
             'conversation_id': str(conv.id),
+            'academic_level': conv.academic_level,
             'message_item': _serialize_principal_msg(msg, viewer='PRINCIPAL'),
         }, status=status.HTTP_201_CREATED)
 

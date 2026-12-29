@@ -23,11 +23,19 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { hodService } from '../../api/hodService';
 import { useHodStream } from '../../context/HodStreamContext';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import MbaTrackMinorRoster from '../pg/mba/hod/MbaTrackMinorRoster';
 
 export default function HodInterDeptStudents() {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { isEnglishDept, activeCourse, activeStream } = useHodStream();
+  const hodStream = useHodStream();
+  const { isEnglishDept, activeCourse, activeStream } = hodStream || {};
+
+  const isMbaPg = useMemo(
+    () => isMbaPgContext({ user, stream: hodStream }),
+    [user, hodStream]
+  );
 
   // Core Data States from Live API
   const [loading, setLoading] = useState(true);
@@ -64,6 +72,10 @@ export default function HodInterDeptStudents() {
 
   // 1. Fetch Inter-Departmental Data from Live API
   const fetchData = useCallback(async (isBackground = false) => {
+    if (isMbaPg) {
+      setLoading(false);
+      return;
+    }
     try {
       if (isBackground) setRefreshing(true);
       else setLoading(true);
@@ -273,6 +285,10 @@ export default function HodInterDeptStudents() {
       <ArrowDown className="w-3 h-3 text-[#0F4C3A] ml-1 inline-block" />
     );
   };
+
+  if (isMbaPg) {
+    return <MbaTrackMinorRoster />;
+  }
 
   return (
     <div className="w-full max-w-[1600px] mx-auto animate-fadeIn flex flex-col justify-start gap-6 pb-20 font-sans">

@@ -9,6 +9,10 @@ import {
   User,
 } from 'lucide-react';
 import { teacherService } from '../../api/teacherService';
+import { useAuth } from '../../context/AuthContext';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import { isMcaPgContext } from '../pg/shared/isMcaPgScope';
+import PgTimetableView from '../pg/shared/PgTimetableView';
 import SquareTimetableGrid, {
   WEEK_DAYS,
   normalizeSlotFields,
@@ -23,6 +27,7 @@ const getTodayDayCode = () => {
 };
 
 export default function TeacherTimetable() {
+  const { user } = useAuth();
   const [slots, setSlots] = useState([]);
   const [periods, setPeriods] = useState([]);
   const [classInfo, setClassInfo] = useState(null);
@@ -68,9 +73,39 @@ export default function TeacherTimetable() {
     }
   }, [selectedClassId]);
 
+  const isMbaPg = useMemo(
+    () =>
+      isMbaPgContext({
+        user,
+        contextData: {
+          academic_level: classInfo?.academic_level || user?.academic_level,
+          department_code: classInfo?.department_code || classInfo?.course_code || user?.department_code,
+          department_name: classInfo?.department_name || classInfo?.course_name || user?.department_name,
+        },
+      }),
+    [user, classInfo]
+  );
+
+  const isMcaPg = useMemo(
+    () =>
+      isMcaPgContext({
+        user,
+        contextData: {
+          academic_level: classInfo?.academic_level || user?.academic_level,
+          department_code: classInfo?.department_code || classInfo?.course_code || user?.department_code,
+          department_name: classInfo?.department_name || classInfo?.course_name || user?.department_name,
+        },
+      }),
+    [user, classInfo]
+  );
+
   useEffect(() => {
-    loadTimetableData();
-  }, [loadTimetableData]);
+    if (!isMbaPg && !isMcaPg) {
+      loadTimetableData();
+    } else {
+      setLoading(false);
+    }
+  }, [isMbaPg, isMcaPg, loadTimetableData]);
 
   const yearOptions = useMemo(() => {
     const map = new Map();
@@ -125,6 +160,17 @@ export default function TeacherTimetable() {
       .filter((n) => n.dayCode === todayCode)
       .sort((a, b) => a.periodNumber - b.periodNumber);
   }, [filteredSlots, todayCode]);
+
+  if (isMbaPg || isMcaPg) {
+    return (
+      <PgTimetableView
+        key={`ct-pg-tt-${isMbaPg ? 'MBA' : 'MCA'}`}
+        programme={isMbaPg ? 'MBA' : 'MCA'}
+        role="CLASS_TEACHER"
+        readOnly
+      />
+    );
+  }
 
   if (loading && slots.length === 0) {
     return (

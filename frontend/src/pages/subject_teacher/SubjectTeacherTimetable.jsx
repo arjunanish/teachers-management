@@ -11,6 +11,10 @@ import {
   GraduationCap,
 } from 'lucide-react';
 import { subjectTeacherService } from '../../api/subjectTeacher';
+import { useAuth } from '../../context/AuthContext';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import { isMcaPgContext } from '../pg/shared/isMcaPgScope';
+import PgTimetableView from '../pg/shared/PgTimetableView';
 import SquareTimetableGrid, {
   WEEK_DAYS,
   normalizeSlotFields,
@@ -25,10 +29,13 @@ const getTodayDayCode = () => {
 };
 
 export default function SubjectTeacherTimetable() {
+  const { user } = useAuth();
   const [slots, setSlots] = useState([]);
   const [periods, setPeriods] = useState([]);
   const [assignedClasses, setAssignedClasses] = useState([]);
+  const [subjectOptionsList, setSubjectOptionsList] = useState([]);
   const [profile, setProfile] = useState(null);
+  const [selectedPgView, setSelectedPgView] = useState('AUTO'); // 'AUTO' | 'UG' | 'MBA' | 'MCA'
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -43,16 +50,18 @@ export default function SubjectTeacherTimetable() {
     try {
       setLoading(true);
       setError('');
-      const [slotsRes, periodsRes, classDetailsRes, profileRes] = await Promise.all([
+      const [slotsRes, periodsRes, classDetailsRes, profileRes, subjOptsRes] = await Promise.all([
         subjectTeacherService.getMyTimetable(),
         subjectTeacherService.getTimetablePeriods(),
         subjectTeacherService.getTimetableClassDetails().catch(() => null),
         subjectTeacherService.getMyProfile().catch(() => null),
+        subjectTeacherService.getSubjectOptions().catch(() => null),
       ]);
       setSlots(Array.isArray(slotsRes) ? slotsRes : slotsRes?.results || []);
       setPeriods(Array.isArray(periodsRes) ? periodsRes : periodsRes?.results || []);
       setAssignedClasses(classDetailsRes?.available_classes || []);
       setProfile(profileRes);
+      setSubjectOptionsList(Array.isArray(subjOptsRes?.subjects) ? subjOptsRes.subjects : []);
     } catch (err) {
       console.error('Failed to load subject teacher timetable:', err);
       setError(err?.response?.data?.detail || 'Unable to load your teaching timetable.');
@@ -139,6 +148,74 @@ export default function SubjectTeacherTimetable() {
   const uniqueSubjectsCount = useMemo(() => {
     return new Set(filteredSlots.map((s) => s.subject_id || s.subject_code).filter(Boolean)).size;
   }, [filteredSlots]);
+
+  const pgTrackInfo = useMemo(() => {
+    const hasMba =
+      subjectOptionsList.some((s) => Boolean(s?.is_mba_pg) || isMbaPgContext({ contextData: s })) ||
+      assignedClasses.some((c) => isMbaPgContext({ contextData: c })) ||
+      isMbaPgContext({ user, contextData: profile });
+    const hasMca =
+      subjectOptionsList.some((s) => Boolean(s?.is_mca_pg) || isMcaPgContext({ contextData: s })) ||
+      assignedClasses.some((c) => isMcaPgContext({ contextData: c })) ||
+      isMcaPgContext({ user, contextData: profile });
+    const hasUg =
+      subjectOptionsList.some(
+        (s) =>
+          !s?.is_mba_pg &&
+          !s?.is_mca_pg &&
+          !isMbaPgContext({ contextData: s }) &&
+          !isMcaPgContext({ contextData: s })
+      ) || slots.length > 0;
+    return { hasMba, hasMca, hasUg };
+  }, [subjectOptionsList, assignedClasses, user, profile, slots.length]);
+
+  const effectiveView = useMemo(() => {
+    if (selectedPgView === 'MBA' && pgTrackInfo.hasMba) return 'MBA';
+    if (selectedPgView === 'MCA' && pgTrackInfo.hasMca) return 'MCA';
+    if (selectedPgView === 'UG') return 'UG';
+    if (pgTrackInfo.hasMba && !pgTrackInfo.hasUg) return 'MBA';
+    if (pgTrackInfo.hasMca && !pgTrackInfo.hasUg) return 'MCA';
+    return 'UG';
+  }, [selectedPgView, pgTrackInfo]);
+
+  const availableScheduleTabs = useMemo(() => {
+    const tabs = [];
+    if (pgTrackInfo.hasUg) tabs.push({ key: 'UG', label: 'UG Schedule' });
+    if (pgTrackInfo.hasMba) tabs.push({ key: 'MBA', label: 'PG MBA Schedule' });
+    if (pgTrackInfo.hasMca) tabs.push({ key: 'MCA', label: 'PG MCA Schedule' });
+    return tabs;
+  }, [pgTrackInfo]);
+
+  if (effectiveView === 'MBA' || effectiveView === 'MCA') {
+    return (
+      <div className="space-y-4 max-w-7xl mx-auto pb-12">
+        {availableScheduleTabs.length > 1 && (
+          <div className="bg-white rounded-2xl border border-slate-200 p-2 flex flex-wrap items-center gap-1.5 shadow-2xs">
+            {availableScheduleTabs.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setSelectedPgView(tab.key)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  effectiveView === tab.key
+                    ? 'bg-[#085447] text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+        <PgTimetableView
+          key={`st-pg-tt-${effectiveView}`}
+          programme={effectiveView}
+          role="SUBJECT_TEACHER"
+          readOnly
+        />
+      </div>
+    );
+  }
 
   if (loading && slots.length === 0) {
     return (

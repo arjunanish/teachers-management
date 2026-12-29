@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   BookOpen,
   Calendar,
@@ -14,9 +14,31 @@ import {
   RefreshCw,
   Filter,
   Plus,
+  Eye,
 } from 'lucide-react';
 import { logbookService } from '../../api/logbookService';
 import { useResolvedReadOnly } from '../../context/HodStreamContext';
+
+const PG_DEPT_CODES = new Set(['MCA', 'MBA', 'MSW', 'MCOM', 'MA']);
+
+function normalizeLevel(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+}
+
+function inferDeptLevel(dept) {
+  const explicit = normalizeLevel(
+    dept?.academic_level || dept?.level || dept?.track || dept?.programme_level
+  );
+  if (explicit) return explicit;
+  const code = String(dept?.code || dept?.department_code || '').trim().toUpperCase();
+  if (PG_DEPT_CODES.has(code) || [...PG_DEPT_CODES].some((p) => code.startsWith(p))) {
+    return 'PG';
+  }
+  return 'UG';
+}
 
 const ROLE_CONFIG = {
   SUBJECT_TEACHER: {
@@ -57,7 +79,7 @@ const ROLE_CONFIG = {
   },
   PRINCIPAL: {
     defaultScope: 'PRINCIPAL',
-    title: 'Institution Digital Log Book',
+    title: 'Log Book',
     subtitle: 'View institution-wide academic topic coverage and substitution logs.',
     showFacultyFilter: true,
     showDepartmentFilter: true,
@@ -87,7 +109,10 @@ export default function DigitalLogBookView({
   const effectiveRole = ROLE_CONFIG[role] ? role : 'SUBJECT_TEACHER';
   const cfg = ROLE_CONFIG[effectiveRole];
 
-  // HOD, Class Teacher, Principal, and Student are view-only; Subject Teacher can add/edit topics
+  // UG/PG switcher strictly for Principal only
+  const isPrincipalMode =
+    effectiveRole === 'PRINCIPAL' || Boolean(isPrincipalView || isPrincipalReadOnly);
+
   const isRoleViewOnly = effectiveRole !== 'SUBJECT_TEACHER';
   const contextOrPropReadOnly = useResolvedReadOnly({
     readOnly,
@@ -100,8 +125,8 @@ export default function DigitalLogBookView({
     !contextOrPropReadOnly &&
     (typeof canEdit === 'boolean' ? canEdit : cfg.allowEdit);
 
-  // Derive activeScope directly from resolved role to prevent stale scope requests on mode switch
   const activeScope = cfg.defaultScope;
+  const [principalLevel, setPrincipalLevel] = useState('UG');
   const [loading, setLoading] = useState(true);
   const [entries, setEntries] = useState([]);
   const [filtersMeta, setFiltersMeta] = useState({
@@ -116,8 +141,10 @@ export default function DigitalLogBookView({
   const [leaveNotices, setLeaveNotices] = useState([]);
   const [error, setError] = useState('');
 
+  const deptLevelMapRef = useRef(new Map());
+
   // Query filters
-  const [datePreset, setDatePreset] = useState('all'); // 'all' | 'today' | 'yesterday' | 'custom'
+  const [datePreset, setDatePreset] = useState('all');
   const [customDate, setCustomDate] = useState('');
   const [selectedFacultyId, setSelectedFacultyId] = useState('');
   const [selectedYear, setSelectedYear] = useState('');
@@ -137,7 +164,6 @@ export default function DigitalLogBookView({
   const [savingId, setSavingId] = useState(null);
   const [feedback, setFeedback] = useState(null);
 
-  // Reset filters when switching between HOD view and Subject Teacher mode
   useEffect(() => {
     setSelectedFacultyId('');
     setSelectedSubjectId('');
@@ -153,6 +179,10 @@ export default function DigitalLogBookView({
       setLoading(true);
       setError('');
       const params = { scope: activeScope };
+
+      if (isPrincipalMode) {
+        params.academic_level = principalLevel;
+      }
 
       if (datePreset === 'today' || datePreset === 'yesterday') {
         params.date_preset = datePreset;
@@ -170,8 +200,18 @@ export default function DigitalLogBookView({
       if (searchQuery.trim()) params.search = searchQuery.trim();
 
       const data = await logbookService.getLogBookEntries(params);
-      setEntries(Array.isArray(data?.results) ? data.results : []);
+      const rawResults = Array.isArray(data?.results) ? data.results : [];
+
       if (data?.filters) {
+        const depts = Array.isArray(data.filters.departments) ? data.filters.departments : [];
+        const nextMap = new Map();
+        depts.forEach((d) => {
+          if (d?.id !== undefined && d?.id !== null) {
+            nextMap.set(String(d.id), inferDeptLevel(d));
+          }
+        });
+        deptLevelMapRef.current = nextMap;
+
         setFiltersMeta({
           enabled_year_semesters: data.filters.enabled_year_semesters || [],
           years: data.filters.years || [],
@@ -179,9 +219,22 @@ export default function DigitalLogBookView({
           classes: data.filters.classes || [],
           faculty_options: data.filters.faculty_options || [],
           subjects: data.filters.subjects || [],
-          departments: data.filters.departments || [],
+          departments: depts,
         });
       }
+
+      const finalResults = isPrincipalMode
+        ? rawResults.filter((row) => {
+            const rowLvl =
+              normalizeLevel(row?.academic_level || row?.level || row?.programme_level) ||
+              (row?.department_id
+                ? deptLevelMapRef.current.get(String(row.department_id))
+                : null);
+            return !rowLvl || rowLvl === principalLevel;
+          })
+        : rawResults;
+
+      setEntries(finalResults);
       setLeaveNotices(Array.isArray(data?.leave_notices) ? data.leave_notices : []);
     } catch (err) {
       console.error('Failed to load log book entries:', err);
@@ -192,6 +245,8 @@ export default function DigitalLogBookView({
     }
   }, [
     activeScope,
+    isPrincipalMode,
+    principalLevel,
     datePreset,
     customDate,
     selectedFacultyId,
@@ -208,6 +263,13 @@ export default function DigitalLogBookView({
     }, 150);
     return () => clearTimeout(timer);
   }, [fetchEntries]);
+
+  const scopedDepartments = useMemo(() => {
+    if (!isPrincipalMode) return filtersMeta.departments || [];
+    return (filtersMeta.departments || []).filter(
+      (d) => inferDeptLevel(d) === principalLevel
+    );
+  }, [isPrincipalMode, filtersMeta.departments, principalLevel]);
 
   const checklistOptions = useMemo(() => {
     const rawOptions =
@@ -368,14 +430,56 @@ export default function DigitalLogBookView({
       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
-            <p className="text-[10px] font-bold text-[#085447] uppercase tracking-wider mb-0.5">
-              DIGITAL LOG BOOK
-            </p>
+            <div className="flex items-center gap-2 flex-wrap mb-0.5">
+              <p className="text-[10px] font-bold text-[#085447] uppercase tracking-wider">
+                DIGITAL LOG BOOK
+              </p>
+              {isPrincipalMode && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 text-[#085447] border border-teal-200 text-[10px] font-extrabold uppercase tracking-wider">
+                  <Eye className="w-3 h-3" />
+                  Principal View-Only
+                </span>
+              )}
+            </div>
             <h1 className="text-xl font-bold text-slate-900">{cfg.title}</h1>
-            <p className="text-xs text-slate-500 mt-0.5">{cfg.subtitle}</p>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isPrincipalMode
+                ? principalLevel === 'PG'
+                  ? 'Auto-updated from daily attendance registers · 6 Periods/Day (PG Scheme)'
+                  : 'Auto-updated from daily attendance registers · 5 Periods/Day (FYUGP Scheme)'
+                : cfg.subtitle}
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* UG / PG Switcher — Strictly Principal only */}
+            {isPrincipalMode && (
+              <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+                {[
+                  { id: 'UG', label: 'UG (FYUGP)' },
+                  { id: 'PG', label: 'PG (Postgraduate)' },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setPrincipalLevel(tab.id);
+                      setSelectedDepartmentId('');
+                      setSelectedFacultyId('');
+                      setSelectedSubjectId('');
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      principalLevel === tab.id
+                        ? 'bg-[#085447] text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={fetchEntries}
@@ -463,7 +567,7 @@ export default function DigitalLogBookView({
               />
             </div>
 
-            {cfg.showDepartmentFilter && filtersMeta.departments.length > 0 && (
+            {cfg.showDepartmentFilter && scopedDepartments.length > 0 && (
               <select
                 value={selectedDepartmentId}
                 onChange={(e) => {
@@ -474,8 +578,10 @@ export default function DigitalLogBookView({
                 aria-label="Filter by Department"
                 className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#085447]"
               >
-                <option value="">All Departments</option>
-                {filtersMeta.departments.map((d) => (
+                <option value="">
+                  All {isPrincipalMode ? `${principalLevel} ` : ''}Departments
+                </option>
+                {scopedDepartments.map((d) => (
                   <option key={d.id} value={String(d.id)}>
                     {d.name} ({d.code})
                   </option>
@@ -539,7 +645,8 @@ export default function DigitalLogBookView({
               <option value="">All Subjects</option>
               {filtersMeta.subjects.map((s) => (
                 <option key={s.id} value={String(s.id)}>
-                  {s.code ? `${s.code} · ` : ''}{s.name}
+                  {s.code ? `${s.code} · ` : ''}
+                  {s.name}
                 </option>
               ))}
             </select>
@@ -565,11 +672,18 @@ export default function DigitalLogBookView({
                 </span>
                 <span className="font-bold text-slate-900">{ln.faculty_name}</span>
                 <span className="text-slate-500">
-                  ({ln.from_date === ln.to_date ? ln.from_date : `${ln.from_date} to ${ln.to_date}`})
+                  (
+                  {ln.from_date === ln.to_date
+                    ? ln.from_date
+                    : `${ln.from_date} to ${ln.to_date}`}
+                  )
                 </span>
                 {ln.substitutions?.length > 0 && (
                   <span className="text-teal-800 font-semibold">
-                    · Covered by {ln.substitutions.map((s) => `${s.substitute_teacher} (P${s.period})`).join(', ')}
+                    · Covered by{' '}
+                    {ln.substitutions
+                      .map((s) => `${s.substitute_teacher} (P${s.period})`)
+                      .join(', ')}
                   </span>
                 )}
               </div>
@@ -617,6 +731,8 @@ export default function DigitalLogBookView({
           <p className="text-xs text-slate-500">
             {role === 'STUDENT'
               ? 'No covered topics have been published yet for your registered subjects and enabled semesters.'
+              : isPrincipalMode
+              ? `No ${principalLevel} log book entries found for the selected filters.`
               : 'Log book entries are created automatically whenever subject lecture attendance is saved.'}
           </p>
         </div>
@@ -631,7 +747,6 @@ export default function DigitalLogBookView({
                 key={entry.id}
                 className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 space-y-3 hover:border-teal-200 transition"
               >
-                {/* Top Metadata Row */}
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -716,7 +831,6 @@ export default function DigitalLogBookView({
                   </div>
                 </div>
 
-                {/* Topics Covered Display (Read-Only List Card) */}
                 <div
                   className={`rounded-xl px-3.5 py-2.5 text-xs border ${
                     hasTopics
@@ -736,8 +850,8 @@ export default function DigitalLogBookView({
                     {hasTopics
                       ? entry.topics_taught
                       : canSubjectTeacherEdit
-                        ? 'No topics entered yet. Click "Add Topics" to record this period log.'
-                        : 'No topics recorded for this period yet.'}
+                      ? 'No topics entered yet. Click "Add Topics" to record this period log.'
+                      : 'No topics recorded for this period yet.'}
                   </p>
                   {entry.remarks && (
                     <p className="mt-1.5 text-[11px] text-slate-500 not-italic">
@@ -755,11 +869,11 @@ export default function DigitalLogBookView({
       {modalEntry && canSubjectTeacherEdit && (
         <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xl overflow-hidden my-auto">
-            {/* Modal Header */}
             <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-3">
               <div>
                 <h2 className="text-lg font-extrabold text-slate-900">
-                  Record Topics Covered — {modalEntry.subject_code ? `${modalEntry.subject_code} · ` : ''}
+                  Record Topics Covered —{' '}
+                  {modalEntry.subject_code ? `${modalEntry.subject_code} · ` : ''}
                   {modalEntry.subject_name}
                 </h2>
               </div>
@@ -774,7 +888,6 @@ export default function DigitalLogBookView({
             </div>
 
             <form onSubmit={handleSaveModalTopics} className="px-6 pb-5 space-y-4">
-              {/* Session Summary Bar */}
               <div className="rounded-xl bg-slate-100/90 px-3.5 py-2.5 text-[11px] font-medium text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span>
                   Date: <strong className="text-slate-900">{modalEntry.log_date}</strong>
@@ -798,14 +911,14 @@ export default function DigitalLogBookView({
                     <span>
                       Attendance:{' '}
                       <strong className="text-slate-900">
-                        {modalEntry.present_count}P / {modalEntry.absent_count}A / {modalEntry.late_count}L
+                        {modalEntry.present_count}P / {modalEntry.absent_count}A /{' '}
+                        {modalEntry.late_count}L
                       </strong>
                     </span>
                   </>
                 )}
               </div>
 
-              {/* Module / Unit */}
               <div>
                 <label className="block text-xs font-bold text-slate-800 mb-1.5">
                   Module / Unit
@@ -819,7 +932,6 @@ export default function DigitalLogBookView({
                 />
               </div>
 
-              {/* Topics Covered (Tag Chips + Input) */}
               <div>
                 <label className="block text-xs font-bold text-slate-800 mb-1.5">
                   Topics Covered
@@ -846,7 +958,9 @@ export default function DigitalLogBookView({
                     value={topicInput}
                     onChange={(e) => setTopicInput(e.target.value)}
                     onKeyDown={handleTopicKeyDown}
-                    placeholder={topicsList.length === 0 ? 'Type topic and press Enter...' : ''}
+                    placeholder={
+                      topicsList.length === 0 ? 'Type topic and press Enter...' : ''
+                    }
                     className="flex-1 min-w-[140px] py-1 px-1 text-xs font-medium text-slate-800 bg-transparent focus:outline-none"
                   />
                   {topicInput.trim() && (
@@ -861,7 +975,6 @@ export default function DigitalLogBookView({
                 </div>
               </div>
 
-              {/* Syllabus Checklist Selection */}
               {checklistOptions.length > 0 && (
                 <div>
                   <div className="text-[11px] font-semibold text-slate-500 mb-2">
@@ -898,7 +1011,6 @@ export default function DigitalLogBookView({
                 </div>
               )}
 
-              {/* Delivery Mode */}
               <div>
                 <div className="text-xs font-bold text-slate-800 mb-2">Delivery Mode</div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -922,7 +1034,6 @@ export default function DigitalLogBookView({
                 </div>
               </div>
 
-              {/* Homework / Remarks (Optional) */}
               <div>
                 <label className="block text-xs font-bold text-slate-800 mb-1.5">
                   Homework / Remarks (Optional)
@@ -936,7 +1047,6 @@ export default function DigitalLogBookView({
                 />
               </div>
 
-              {/* Modal Footer Actions */}
               <div className="flex items-center justify-end gap-2.5 pt-2">
                 <button
                   type="button"

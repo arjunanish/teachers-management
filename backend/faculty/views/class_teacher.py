@@ -606,11 +606,19 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
         yr_num = request.query_params.get('year_number')
         sem_param = request.query_params.get('semester')
         dept_param = request.query_params.get('department_id') or request.query_params.get('department')
+        raw_lvl = request.query_params.get('academic_level') or request.query_params.get('level')
 
         if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+            from accounts.principal_portal_helpers import (
+                normalize_academic_level_param,
+                resolve_department_academic_level,
+            )
             from common.utils import resolve_principal_scoped_department, get_admin_enabled_semesters_for_class
+            level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl else 'ALL'
+            if level_param == '__INVALID__':
+                return Response({"detail": "academic_level must be 'UG', 'PG', or 'ALL'."}, status=status.HTTP_400_BAD_REQUEST)
             scoped_d = resolve_principal_scoped_department(user, request=request) if user.role == CustomUser.Role.PRINCIPAL else None
-            cls_qs = AcademicClass.objects.filter(is_active=True, academic_year__is_archived=False)
+            cls_qs = AcademicClass.objects.filter(is_active=True, academic_year__is_archived=False).select_related('course__department')
             eff_dept = dept_param if (dept_param and str(dept_param).isdigit()) else (scoped_d.id if scoped_d else None)
             if eff_dept:
                 cls_qs = cls_qs.filter(course__department_id=int(eff_dept))
@@ -620,10 +628,23 @@ class TeacherFineViewSet(viewsets.ModelViewSet):
                 cls_qs = cls_qs.filter(academic_year_id=int(ay_id))
             if yr_num and str(yr_num).isdigit():
                 cls_qs = cls_qs.filter(year_number=int(yr_num))
-            matched_classes = [
-                ac for ac in cls_qs
-                if not (sem_param and str(sem_param).isdigit() and int(sem_param) not in get_admin_enabled_semesters_for_class(ac))
-            ]
+            matched_classes = []
+            for ac in cls_qs:
+                if level_param in ('UG', 'PG'):
+                    ac_dept = ac.course.department if ac.course else None
+                    ac_lvl = (
+                        'PG'
+                        if (
+                            getattr(ac, 'academic_level', None) == 'PG'
+                            or (ac_dept and resolve_department_academic_level(ac_dept) == 'PG')
+                        )
+                        else 'UG'
+                    )
+                    if ac_lvl != level_param:
+                        continue
+                if sem_param and str(sem_param).isdigit() and int(sem_param) not in get_admin_enabled_semesters_for_class(ac):
+                    continue
+                matched_classes.append(ac)
             fines_qs = StudentFine.objects.filter(
                 enrollment__academic_class__in=matched_classes
             ).select_related(
@@ -1167,18 +1188,25 @@ class TeacherClassJoinCodeView(APIView):
 
     def get_teacher_class(self, user, requested_class_id=None):
         tp = TeacherProfile.objects.filter(user=user).first()
-        if requested_class_id:
-            candidate = AcademicClass.objects.filter(id=requested_class_id, is_active=True).select_related('course__department', 'academic_year', 'class_teacher__user').first()
-            if candidate:
-                if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+        if requested_class_id is not None and str(requested_class_id).strip() != '':
+            if not str(requested_class_id).strip().isdigit():
+                return None
+            candidate = AcademicClass.objects.filter(
+                id=int(requested_class_id), is_active=True
+            ).select_related('course__department', 'academic_year', 'class_teacher__user').first()
+            if not candidate:
+                return None
+            if user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
+                return candidate
+            if user.role == CustomUser.Role.HOD:
+                dept = resolve_safe_hod_department(user)
+                if dept and getattr(getattr(candidate, 'course', None), 'department_id', None) == dept.id:
                     return candidate
-                if user.role == CustomUser.Role.HOD:
-                    dept = resolve_safe_hod_department(user)
-                    if dept and getattr(getattr(candidate, 'course', None), 'department_id', None) == dept.id:
-                        return candidate
-                if (candidate.class_teacher and candidate.class_teacher.user == user) or \
-                   ClassTeacherAssignment.objects.filter(academic_class=candidate, faculty=user).exists():
-                    return candidate
+                raise PermissionDenied("Requested class does not belong to your department.")
+            if (candidate.class_teacher and candidate.class_teacher.user == user) or \
+               ClassTeacherAssignment.objects.filter(academic_class=candidate, faculty=user).exists():
+                return candidate
+            raise PermissionDenied("You are not authorized as Class Teacher for the requested class.")
 
         primary_ct = resolve_active_class_for_class_teacher(user, tp)
         if primary_ct:
@@ -1288,7 +1316,18 @@ class TeacherStudentOfficialDetailsView(APIView):
         if not self.check_authorization(request.user, student):
             raise PermissionDenied("You are not authorized to view official details for this student.")
 
-        enr = student.enrollments.order_by('-created_at').first()
+        req_enr_id = request.query_params.get('enrollment_id')
+        enr = None
+        if req_enr_id and str(req_enr_id).isdigit():
+            enr = student.enrollments.filter(pk=int(req_enr_id)).select_related('academic_class').first()
+        if not enr:
+            enr = (
+                student.enrollments.filter(status__in=['ENROLLED', 'ACTIVE'])
+                .select_related('academic_class')
+                .order_by('-academic_class__year_number', '-created_at', '-id')
+                .first()
+                or student.enrollments.select_related('academic_class').order_by('-created_at', '-id').first()
+            )
         g_name = getattr(student, 'father_name', '') or getattr(student, 'mother_name', '') or 'Guardian'
         g_phone = getattr(student, 'guardian_phone', '') or getattr(student.user, 'phone_number', '') or getattr(student, 'emergency_contact', '') or ''
         g_email = getattr(student, 'guardian_email', '') or ''
@@ -1380,7 +1419,18 @@ class TeacherStudentOfficialDetailsView(APIView):
         student.save()
 
         if 'roll_number' in data and data['roll_number']:
-            enr = student.enrollments.order_by('-created_at').first()
+            req_enr_id = data.get('enrollment_id') or request.query_params.get('enrollment_id')
+            enr = None
+            if req_enr_id and str(req_enr_id).isdigit():
+                enr = student.enrollments.filter(pk=int(req_enr_id)).select_related('academic_class').first()
+            if not enr:
+                enr = (
+                    student.enrollments.filter(status__in=['ENROLLED', 'ACTIVE'])
+                    .select_related('academic_class')
+                    .order_by('-academic_class__year_number', '-created_at', '-id')
+                    .first()
+                    or student.enrollments.select_related('academic_class').order_by('-created_at', '-id').first()
+                )
             if enr:
                 enr.roll_number = str(data['roll_number']).strip().upper()
                 enr.save(update_fields=['roll_number'])

@@ -17,13 +17,30 @@ import { useAuth } from '../../context/AuthContext';
 import StudentProgressReportBoxes from './StudentProgressReportBoxes';
 
 const PAGE_SIZE = 10;
+const PG_DEPT_CODES = new Set(['MCA', 'MBA', 'MSW', 'MCOM', 'MA']);
 
-/**
- * Shared cohort -> batch -> student drilldown for Square-Box Progress Reports.
- * Strictly enforces read-only viewing and real PostgreSQL data.
- */
+function normalizeLevel(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+}
+
+function inferDeptLevel(dept) {
+  const explicit = normalizeLevel(dept?.academic_level || dept?.level || dept?.track);
+  if (explicit) return explicit;
+  const code = String(dept?.code || dept?.department_code || '').trim().toUpperCase();
+  if (PG_DEPT_CODES.has(code) || [...PG_DEPT_CODES].some((p) => code.startsWith(p))) {
+    return 'PG';
+  }
+  return 'UG';
+}
+
 export default function ProgressReportExplorer({
   role = 'PRINCIPAL',
+  academicLevel: externalAcademicLevel = null,
+  onAcademicLevelChange = null,
+  showLevelSwitcher = false,
   externalDepartmentId = null,
   onDepartmentChange = null,
   showDepartmentSelector = false,
@@ -32,11 +49,16 @@ export default function ProgressReportExplorer({
   backLabel = 'Back',
 }) {
   const { user, isAuthenticated, loading: authLoading } = useAuth();
+  const [internalLevel, setInternalLevel] = useState(
+    normalizeLevel(externalAcademicLevel) || 'UG'
+  );
+  const academicLevel = normalizeLevel(externalAcademicLevel) || internalLevel;
+
   const [loading, setLoading] = useState(true);
   const [loadingStudents, setLoadingStudents] = useState(false);
   const [error, setError] = useState('');
 
-  const [departments, setDepartments] = useState([]);
+  const [allDepartments, setAllDepartments] = useState([]);
   const [selectedDeptId, setSelectedDeptId] = useState(
     externalDepartmentId ? String(externalDepartmentId) : ''
   );
@@ -52,6 +74,11 @@ export default function ProgressReportExplorer({
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
 
+  const departments = useMemo(
+    () => allDepartments.filter((d) => inferDeptLevel(d) === academicLevel),
+    [allDepartments, academicLevel]
+  );
+
   useEffect(() => {
     if (externalDepartmentId && String(externalDepartmentId) !== String(selectedDeptId)) {
       setSelectedDeptId(String(externalDepartmentId));
@@ -63,6 +90,7 @@ export default function ProgressReportExplorer({
 
   const fetchCohorts = useCallback(
     async ({
+      level = academicLevel,
       deptId = null,
       classId = null,
       year = filterYear,
@@ -85,7 +113,7 @@ export default function ProgressReportExplorer({
         }
         setError('');
 
-        const params = {};
+        const params = { academic_level: level };
         if (deptId) params.department_id = deptId;
         if (classId) params.academic_class_id = classId;
         if (year) params.academic_year = year;
@@ -96,10 +124,23 @@ export default function ProgressReportExplorer({
         const payload = res.data || {};
 
         if (Array.isArray(payload.departments) && payload.departments.length > 0) {
-          setDepartments(payload.departments);
-        }
-        if (payload.selected_department_id && !deptId) {
-          setSelectedDeptId(String(payload.selected_department_id));
+          setAllDepartments(payload.departments);
+          const scopedDepts = payload.departments.filter(
+            (d) => inferDeptLevel(d) === level
+          );
+          const hasCurrent = scopedDepts.some(
+            (d) => String(d.id) === String(deptId || selectedDeptId)
+          );
+          if (!hasCurrent && scopedDepts.length > 0 && !externalDepartmentId) {
+            const fallbackDeptId = String(scopedDepts[0].id);
+            setSelectedDeptId(fallbackDeptId);
+            if (!deptId && !classId) {
+              const retryRes = await apiClient.get('/students/progress-report/cohorts/', {
+                params: { ...params, department_id: fallbackDeptId },
+              });
+              Object.assign(payload, retryRes.data || {});
+            }
+          }
         }
 
         if (Array.isArray(payload.available_academic_years)) {
@@ -109,7 +150,11 @@ export default function ProgressReportExplorer({
           setAvailableSemesters(payload.available_semesters);
         }
 
-        const batchList = Array.isArray(payload.batches) ? payload.batches : [];
+        const batchList = Array.isArray(payload.batches)
+          ? payload.batches.filter(
+              (b) => (normalizeLevel(b.academic_level || b.level) || level) === level
+            )
+          : [];
         setBatches(batchList);
 
         const stuList = Array.isArray(payload.students) ? payload.students : [];
@@ -139,14 +184,48 @@ export default function ProgressReportExplorer({
         setLoadingStudents(false);
       }
     },
-    [authLoading, isAuthenticated, user, startAtStudents, filterYear, filterSemester, sortBy]
+    [
+      authLoading,
+      isAuthenticated,
+      user,
+      academicLevel,
+      selectedDeptId,
+      externalDepartmentId,
+      startAtStudents,
+      filterYear,
+      filterSemester,
+      sortBy,
+    ]
   );
 
   useEffect(() => {
     if (authLoading) return;
     setSelectedStudent(null);
-    fetchCohorts({ deptId: externalDepartmentId || selectedDeptId || null });
-  }, [authLoading, isAuthenticated, externalDepartmentId]); // eslint-disable-line react-hooks/exhaustive-deps
+    setSelectedBatch(null);
+    setFilterYear('');
+    setFilterSemester('');
+    fetchCohorts({
+      level: academicLevel,
+      deptId: externalDepartmentId || null,
+      year: '',
+      sem: '',
+    });
+  }, [authLoading, isAuthenticated, academicLevel, externalDepartmentId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleSwitchLevel = (nextLevel) => {
+    if (nextLevel === academicLevel) return;
+    setInternalLevel(nextLevel);
+    if (typeof onAcademicLevelChange === 'function') {
+      onAcademicLevelChange(nextLevel);
+    }
+    setSelectedDeptId('');
+    setSelectedBatch(null);
+    setSelectedStudent(null);
+    setFilterYear('');
+    setFilterSemester('');
+    setSearchQuery('');
+    setCurrentPage(1);
+  };
 
   const handleSelectDept = (nextDeptId) => {
     setSelectedDeptId(nextDeptId);
@@ -159,7 +238,7 @@ export default function ProgressReportExplorer({
     if (typeof onDepartmentChange === 'function') {
       onDepartmentChange(nextDeptId);
     }
-    fetchCohorts({ deptId: nextDeptId, year: '', sem: '' });
+    fetchCohorts({ level: academicLevel, deptId: nextDeptId, year: '', sem: '' });
   };
 
   const handleSelectBatch = (batch) => {
@@ -168,6 +247,7 @@ export default function ProgressReportExplorer({
     setSearchQuery('');
     setCurrentPage(1);
     fetchCohorts({
+      level: academicLevel,
       deptId: selectedDeptId || externalDepartmentId || null,
       classId: batch.academic_class_id,
     });
@@ -225,6 +305,7 @@ export default function ProgressReportExplorer({
     return (
       <StudentProgressReportBoxes
         studentId={selectedStudent.student_id}
+        academicLevel={academicLevel}
         readOnly
         onBack={() => setSelectedStudent(null)}
         backLabel={
@@ -238,9 +319,9 @@ export default function ProgressReportExplorer({
 
   return (
     <div className="space-y-4 text-slate-800 animate-fadeIn">
-      {/* Header & Top Department Filter */}
+      {/* Header & Top Department / UG-PG Filter */}
       <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 flex-wrap">
             {onBack && (
               <button
@@ -253,7 +334,7 @@ export default function ProgressReportExplorer({
               </button>
             )}
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg font-black text-slate-900 tracking-tight">
                   Student Progress Reports
                 </h2>
@@ -261,13 +342,37 @@ export default function ProgressReportExplorer({
                   <Eye className="w-3 h-3 text-[#085447]" />
                   View Only
                 </span>
+
+                {showLevelSwitcher && (
+                  <div className="inline-flex bg-slate-100 p-0.5 rounded-xl border border-slate-200 ml-1">
+                    {[
+                      { id: 'UG', label: 'UG (FYUGP)' },
+                      { id: 'PG', label: 'PG (Postgraduate)' },
+                    ].map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => handleSwitchLevel(tab.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                          academicLevel === tab.id
+                            ? 'bg-[#085447] text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
               <p className="text-xs text-slate-500 font-medium">
                 {selectedBatch
                   ? `${selectedBatch.batch_label} · Click a student to open their semester progress report`
                   : role === 'CLASS_TEACHER'
                   ? 'Select a student from your class list to inspect reached semester internal marks'
-                  : 'Select a batch cohort to view students and open individual square-box progress reports'}
+                  : academicLevel === 'PG'
+                  ? 'Select a PG batch cohort to view students and open individual progress reports (PG-150 Marks · 80 Internal + 100 Written · 6 Periods/Day)'
+                  : 'Select a UG batch cohort to view students and open individual square-box progress reports (FYUGP · 5 Periods/Day)'}
               </p>
             </div>
           </div>
@@ -277,7 +382,7 @@ export default function ProgressReportExplorer({
               <div className="min-w-[210px]">
                 <label className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
                   <Building2 className="w-3 h-3 text-[#085447]" />
-                  <span>Department</span>
+                  <span>{academicLevel} Department</span>
                 </label>
                 <select
                   aria-label="Select Department for Progress Reports"
@@ -308,6 +413,7 @@ export default function ProgressReportExplorer({
                     setSelectedBatch(null);
                     setCurrentPage(1);
                     fetchCohorts({
+                      level: academicLevel,
                       deptId: selectedDeptId || externalDepartmentId || null,
                       year: yr,
                       sem: filterSemester,
@@ -339,6 +445,7 @@ export default function ProgressReportExplorer({
                     setSelectedBatch(null);
                     setCurrentPage(1);
                     fetchCohorts({
+                      level: academicLevel,
                       deptId: selectedDeptId || externalDepartmentId || null,
                       year: filterYear,
                       sem: sm,
@@ -358,7 +465,6 @@ export default function ProgressReportExplorer({
           </div>
         </div>
 
-        {/* Batch Switcher / Back to Batches when viewing students inside a Batch */}
         {selectedBatch && !startAtStudents && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
             <button
@@ -375,19 +481,20 @@ export default function ProgressReportExplorer({
             </button>
 
             <span className="text-xs font-bold text-[#085447]">
-              Active Cohort: {selectedBatch.batch_label} (Sem {selectedBatch.active_semester})
+              Active Cohort: {selectedBatch.batch_label} (Sem {selectedBatch.active_semester} ·{' '}
+              {academicLevel})
             </span>
           </div>
         )}
 
-        {/* Class Teacher cohort selector */}
         {startAtStudents && batches.length > 1 && (
           <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
             <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 mr-1">
               Class Cohort:
             </span>
             {batches.map((b) => {
-              const active = String(selectedBatch?.academic_class_id) === String(b.academic_class_id);
+              const active =
+                String(selectedBatch?.academic_class_id) === String(b.academic_class_id);
               return (
                 <button
                   key={b.academic_class_id}
@@ -417,6 +524,7 @@ export default function ProgressReportExplorer({
             type="button"
             onClick={() =>
               fetchCohorts({
+                level: academicLevel,
                 deptId: selectedDeptId || externalDepartmentId || null,
                 classId: selectedBatch?.academic_class_id || null,
               })
@@ -431,16 +539,17 @@ export default function ProgressReportExplorer({
       {loading ? (
         <div className="min-h-[260px] bg-white rounded-2xl border border-slate-200/80 flex flex-col items-center justify-center gap-2 text-slate-500">
           <Loader2 className="w-6 h-6 animate-spin text-[#085447]" />
-          <p className="text-xs font-bold">Loading batches and student rosters...</p>
+          <p className="text-xs font-bold">Loading {academicLevel} batches and student rosters...</p>
         </div>
       ) : !selectedBatch && !startAtStudents ? (
-        /* Step 1: Batches Grid */
         batches.length === 0 ? (
           <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-1.5">
             <Layers className="w-7 h-7 text-slate-300 mx-auto" />
-            <p className="text-sm font-bold text-slate-700">No active batches found</p>
+            <p className="text-sm font-bold text-slate-700">
+              No active {academicLevel} batches found
+            </p>
             <p className="text-xs text-slate-400">
-              No Admin-enabled active cohorts exist for this department yet.
+              No Admin-enabled active {academicLevel} cohorts exist for this department yet.
             </p>
           </div>
         ) : (
@@ -456,9 +565,14 @@ export default function ProgressReportExplorer({
                   <div className="w-10 h-10 rounded-xl bg-teal-50 text-[#085447] flex items-center justify-center shrink-0">
                     <GraduationCap className="w-5 h-5" />
                   </div>
-                  <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    Sem {batch.active_semester}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Sem {batch.active_semester}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200">
+                      {academicLevel}
+                    </span>
+                  </div>
                 </div>
 
                 <div>
@@ -474,6 +588,10 @@ export default function ProgressReportExplorer({
                   <span className="inline-flex items-center gap-1.5 text-slate-700">
                     <Users className="w-3.5 h-3.5 text-[#085447]" />
                     {batch.students_count} Students
+                    {batch.attendance_percentage !== undefined &&
+                    batch.attendance_percentage !== null
+                      ? ` · Avg Att: ${batch.attendance_percentage}%`
+                      : ''}
                   </span>
                   <span className="inline-flex items-center gap-1 text-[#085447]">
                     View Students <ChevronRight className="w-3.5 h-3.5" />
@@ -489,7 +607,6 @@ export default function ProgressReportExplorer({
           <p className="text-xs font-bold">Loading students list...</p>
         </div>
       ) : (
-        /* Step 2: Structured Paginated Students List */
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
           <div className="px-4 py-3.5 bg-[#F8FAF9] border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2 flex-1">
@@ -622,7 +739,6 @@ export default function ProgressReportExplorer({
                 </table>
               </div>
 
-              {/* Pagination Footer */}
               <div className="px-4 py-3 bg-[#F8FAF9] border-t border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
                 <p className="text-slate-500 font-medium">
                   Showing{' '}

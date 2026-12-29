@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Clock,
   Plus,
@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   UserCheck,
   ArrowRightLeft,
+  Eye,
 } from 'lucide-react';
 import apiClient from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
@@ -24,6 +25,27 @@ const STATUS_BADGE = {
   PENDING: 'bg-amber-50 text-amber-800 border-amber-200',
   APPROVED: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   REJECTED: 'bg-rose-50 text-rose-700 border-rose-200',
+};
+
+const PG_DEPT_CODES = new Set(['MCA', 'MBA', 'MSW', 'MCOM', 'MA']);
+
+const normalizeLevel = (val) => {
+  const s = String(val || '').trim().toUpperCase();
+  if (s === 'PG' || s === 'POSTGRADUATE' || s === 'MASTER') return 'PG';
+  if (s === 'UG' || s === 'UNDERGRADUATE' || s === 'FYUGP') return 'UG';
+  return null;
+};
+
+const inferDeptLevel = (dept) => {
+  const explicit = normalizeLevel(
+    dept?.academic_level || dept?.level || dept?.track || dept?.programme_level
+  );
+  if (explicit) return explicit;
+  const code = String(dept?.code || dept?.department_code || '').trim().toUpperCase();
+  if (PG_DEPT_CODES.has(code) || [...PG_DEPT_CODES].some((p) => code.startsWith(p))) {
+    return 'PG';
+  }
+  return 'UG';
 };
 
 const getLocalDateOffsetIso = (offsetDays = 0) => {
@@ -96,26 +118,26 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
   const isEnglishDept = Boolean(hodStream?.isEnglishDept);
   const activeCourse = hodStream?.activeCourse || null;
 
-  const [activeTab, setActiveTab] = useState(role === 'PRINCIPAL' ? 'all' : 'movement'); // 'all' | 'movement' | 'late'
+  const isPrincipalMode = role === 'PRINCIPAL';
+  const [principalLevel, setPrincipalLevel] = useState('UG');
+  const deptLevelMapRef = useRef(new Map());
+
+  const [activeTab, setActiveTab] = useState(isPrincipalMode ? 'all' : 'movement');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState(null);
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
-  // Movement state
   const [mvData, setMvData] = useState(null);
-  // Late history state
   const [lateData, setLateData] = useState(null);
 
-  // Shared filters
   const [selectedDept, setSelectedDept] = useState('ALL');
   const [selectedSemester, setSelectedSemester] = useState('ALL');
   const [selectedDate, setSelectedDate] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Submit Movement Modal (Student & Class Teacher only)
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formState, setFormState] = useState({
@@ -137,8 +159,11 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
         setError('');
 
         const commonParams = {};
-        if (role === 'PRINCIPAL' && selectedDept !== 'ALL') {
-          commonParams.department_id = selectedDept;
+        if (isPrincipalMode) {
+          commonParams.academic_level = principalLevel;
+          if (selectedDept !== 'ALL') {
+            commonParams.department_id = selectedDept;
+          }
         }
         if (selectedSemester !== 'ALL') {
           commonParams.semester = selectedSemester;
@@ -167,8 +192,24 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
         ]);
 
         const mvPayload = mvRes?.data || null;
+        const latePayload = lateRes?.data || null;
+
+        const rawDepts =
+          latePayload?.filter_options?.departments ||
+          mvPayload?.filter_options?.departments ||
+          [];
+        if (Array.isArray(rawDepts) && rawDepts.length > 0) {
+          const nextMap = new Map();
+          rawDepts.forEach((d) => {
+            if (d?.id !== undefined && d?.id !== null) {
+              nextMap.set(String(d.id), inferDeptLevel(d));
+            }
+          });
+          deptLevelMapRef.current = nextMap;
+        }
+
         setMvData(mvPayload);
-        setLateData(lateRes?.data || null);
+        setLateData(latePayload);
 
         if (mvPayload?.students_options?.length > 0 && !formState.student_id) {
           const first = mvPayload.students_options[0];
@@ -188,6 +229,8 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
     },
     [
       role,
+      isPrincipalMode,
+      principalLevel,
       selectedDept,
       selectedSemester,
       selectedDate,
@@ -204,18 +247,35 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
     loadData(false);
   }, [loadData]);
 
-  const movementRows = useMemo(
-    () => (Array.isArray(mvData?.results) ? mvData.results : []),
-    [mvData]
+  const filterByPrincipalLevel = useCallback(
+    (rows) => {
+      if (!isPrincipalMode) return rows;
+      return rows.filter((r) => {
+        const lvl =
+          normalizeLevel(r?.academic_level || r?.level || r?.programme_level) ||
+          (r?.department_id
+            ? deptLevelMapRef.current.get(String(r.department_id))
+            : null);
+        return !lvl || lvl === principalLevel;
+      });
+    },
+    [isPrincipalMode, principalLevel]
   );
-  const lateRows = useMemo(
-    () => (Array.isArray(lateData?.results) ? lateData.results : []),
-    [lateData]
-  );
-  const todayLateRows = useMemo(
-    () => (Array.isArray(lateData?.today_late) ? lateData.today_late : []),
-    [lateData]
-  );
+
+  const movementRows = useMemo(() => {
+    const raw = Array.isArray(mvData?.results) ? mvData.results : [];
+    return filterByPrincipalLevel(raw);
+  }, [mvData, filterByPrincipalLevel]);
+
+  const lateRows = useMemo(() => {
+    const raw = Array.isArray(lateData?.results) ? lateData.results : [];
+    return filterByPrincipalLevel(raw);
+  }, [lateData, filterByPrincipalLevel]);
+
+  const todayLateRows = useMemo(() => {
+    const raw = Array.isArray(lateData?.today_late) ? lateData.today_late : [];
+    return filterByPrincipalLevel(raw);
+  }, [lateData, filterByPrincipalLevel]);
 
   const combinedRows = useMemo(() => {
     const mvMapped = movementRows.map((r) => ({
@@ -253,14 +313,18 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
   const departmentOptions = useMemo(() => {
     const raw =
       lateData?.filter_options?.departments || mvData?.filter_options?.departments || [];
-    return Array.isArray(raw) ? raw : [];
-  }, [lateData, mvData]);
+    const list = Array.isArray(raw) ? raw : [];
+    if (!isPrincipalMode) return list;
+    return list.filter((d) => inferDeptLevel(d) === principalLevel);
+  }, [lateData, mvData, isPrincipalMode, principalLevel]);
 
   const semesterOptions = useMemo(() => {
     const raw =
-      lateData?.filter_options?.semesters || mvData?.filter_options?.semesters || [1, 2, 3, 4, 5, 6, 7, 8];
+      lateData?.filter_options?.semesters ||
+      mvData?.filter_options?.semesters ||
+      (isPrincipalMode && principalLevel === 'PG' ? [1, 2, 3, 4] : [1, 2, 3, 4, 5, 6, 7, 8]);
     return Array.isArray(raw) ? raw : [1, 2, 3, 4, 5, 6, 7, 8];
-  }, [lateData, mvData]);
+  }, [lateData, mvData, isPrincipalMode, principalLevel]);
 
   const handleCreateMovement = async (e) => {
     e.preventDefault();
@@ -294,7 +358,9 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err?.response?.data?.detail || JSON.stringify(err?.response?.data || 'Submission failed.'),
+        text:
+          err?.response?.data?.detail ||
+          JSON.stringify(err?.response?.data || 'Submission failed.'),
       });
     } finally {
       setSubmitting(false);
@@ -341,7 +407,18 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
   const handleExportCsv = () => {
     if (activeTab === 'all') {
       if (combinedRows.length === 0) return;
-      const headers = ['Date', 'Type', 'Student', 'Roll', 'Class/Batch', 'Department', 'Semester', 'Timing', 'Details/Reason', 'Status/Source'];
+      const headers = [
+        'Date',
+        'Type',
+        'Student',
+        'Roll',
+        'Class/Batch',
+        'Department',
+        'Semester',
+        'Timing',
+        'Details/Reason',
+        'Status/Source',
+      ];
       const ordered = groupedCombined.flatMap((g) => g.items);
       const rows = ordered.map((r) => [
         r._eventDate,
@@ -351,9 +428,17 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
         `"${(r.class_name || r.batch_name || '').replace(/"/g, '""')}"`,
         `"${(r.department_name || r.department_code || '').replace(/"/g, '""')}"`,
         r.semester_number || '',
-        `"${r._kind === 'LATE' ? `${r.arrival_time_display || ''} (${r.late_duration_display || ''})` : `${r.exit_time_display || ''} -> ${r.return_time_or_session || ''}`}"`,
-        `"${(r._kind === 'LATE' ? (r.remarks || r.source_label || '') : (r.reason || '')).replace(/"/g, '""')}"`,
-        `"${r._kind === 'LATE' ? (r.source_label || 'Recorded') : (r.status || '')}"`,
+        `"${
+          r._kind === 'LATE'
+            ? `${r.arrival_time_display || ''} (${r.late_duration_display || ''})`
+            : `${r.exit_time_display || ''} -> ${r.return_time_or_session || ''}`
+        }"`,
+        `"${(
+          r._kind === 'LATE'
+            ? r.remarks || r.source_label || ''
+            : r.reason || ''
+        ).replace(/"/g, '""')}"`,
+        `"${r._kind === 'LATE' ? r.source_label || 'Recorded' : r.status || ''}"`,
       ]);
       const csv = [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');
       const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
@@ -364,7 +449,18 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
       URL.revokeObjectURL(url);
     } else if (activeTab === 'movement') {
       if (movementRows.length === 0) return;
-      const headers = ['Date', 'Student', 'Roll', 'Dept', 'Semester', 'Exit Time', 'Return / Session', 'Reason', 'Status', 'Reviewed By'];
+      const headers = [
+        'Date',
+        'Student',
+        'Roll',
+        'Dept',
+        'Semester',
+        'Exit Time',
+        'Return / Session',
+        'Reason',
+        'Status',
+        'Reviewed By',
+      ];
       const rows = movementRows.map((r) => [
         r.movement_date,
         `"${(r.student_name || '').replace(/"/g, '""')}"`,
@@ -386,7 +482,17 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
       URL.revokeObjectURL(url);
     } else {
       if (lateRows.length === 0) return;
-      const headers = ['Date', 'Student', 'Roll', 'Dept', 'Semester', 'Arrival Time', 'Late Duration', 'Source', 'Logged By'];
+      const headers = [
+        'Date',
+        'Student',
+        'Roll',
+        'Dept',
+        'Semester',
+        'Arrival Time',
+        'Late Duration',
+        'Source',
+        'Logged By',
+      ];
       const rows = lateRows.map((r) => [
         r.late_date,
         `"${(r.student_name || '').replace(/"/g, '""')}"`,
@@ -421,18 +527,28 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
       {/* Header Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="space-y-1">
-          <p className="text-[11px] font-bold text-[#0F4C3A] uppercase tracking-wider flex items-center gap-1.5">
-            <ArrowRightLeft className="w-3.5 h-3.5" />
-            <span>Attendance &amp; Campus Gate Governance</span>
-          </p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <p className="text-[11px] font-bold text-[#0F4C3A] uppercase tracking-wider flex items-center gap-1.5">
+              <ArrowRightLeft className="w-3.5 h-3.5" />
+              <span>Attendance &amp; Campus Gate Governance</span>
+            </p>
+            {isPrincipalMode && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 text-[#085447] border border-teal-200 text-[10px] font-extrabold uppercase tracking-wider">
+                <Eye className="w-3 h-3" />
+                Principal View-Only
+              </span>
+            )}
+          </div>
           <h1 className="text-2xl sm:text-[28px] font-bold text-slate-900 tracking-tight leading-tight">
             Late &amp; Movement Tracking
           </h1>
           <p className="text-xs text-slate-500">
             {role === 'HOD'
               ? 'View all department late arrivals and review pending student movement requests.'
-              : role === 'PRINCIPAL'
-              ? 'Institution-wide monitoring of student late history and movement requests across departments.'
+              : isPrincipalMode
+              ? principalLevel === 'PG'
+                ? 'Postgraduate (PG) late arrivals, gate passes & movement register (MCA, MBA, MSW, MCom).'
+                : 'Undergraduate (UG · FYUGP) late arrivals, gate passes & movement register across departments.'
               : role === 'SUBJECT_TEACHER'
               ? 'Department-scoped movement approvals (active when Class Teacher is on leave / fallback enabled) & late logs.'
               : role === 'CLASS_TEACHER'
@@ -442,6 +558,33 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+          {/* UG / PG Switcher — Strictly Principal only */}
+          {isPrincipalMode && (
+            <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+              {[
+                { id: 'UG', label: 'UG (FYUGP)' },
+                { id: 'PG', label: 'PG (Postgraduate)' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setPrincipalLevel(tab.id);
+                    setSelectedDept('ALL');
+                    setSelectedSemester('ALL');
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    principalLevel === tab.id
+                      ? 'bg-[#085447] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {canCreateMovement && (
             <button
               type="button"
@@ -458,7 +601,9 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
             disabled={refreshing}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 transition shadow-2xs disabled:opacity-60 cursor-pointer"
           >
-            <RotateCcw className={`w-3.5 h-3.5 text-slate-500 ${refreshing ? 'animate-spin' : ''}`} />
+            <RotateCcw
+              className={`w-3.5 h-3.5 text-slate-500 ${refreshing ? 'animate-spin' : ''}`}
+            />
             <span>Refresh</span>
           </button>
           <button
@@ -472,14 +617,17 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
         </div>
       </div>
 
-      {/* Feedback & Error */}
       {error && (
         <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-2xl flex items-center justify-between text-xs text-rose-800">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
             <span>{error}</span>
           </div>
-          <button type="button" onClick={() => loadData(false)} className="font-bold underline cursor-pointer">
+          <button
+            type="button"
+            onClick={() => loadData(false)}
+            className="font-bold underline cursor-pointer"
+          >
             Retry
           </button>
         </div>
@@ -494,7 +642,11 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
           }`}
         >
           <span>{feedback.text}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="p-1 cursor-pointer">
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="p-1 cursor-pointer"
+          >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -504,9 +656,15 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs flex items-center justify-between">
           <div>
-            <p className="text-[11px] font-semibold text-slate-500">Movement Requests</p>
-            <p className="text-2xl font-black text-slate-900 mt-0.5">{mvSummary.total}</p>
-            <p className="text-[10.5px] text-amber-700 font-semibold mt-0.5">{mvSummary.pending} pending</p>
+            <p className="text-[11px] font-semibold text-slate-500">
+              {isPrincipalMode ? `${principalLevel} Late Comers Today` : 'Movement Requests'}
+            </p>
+            <p className="text-2xl font-black text-slate-900 mt-0.5">
+              {isPrincipalMode ? lateSummary.today_late_count : mvSummary.total}
+            </p>
+            <p className="text-[10.5px] text-amber-700 font-semibold mt-0.5">
+              {isPrincipalMode ? 'Arrivals after threshold' : `${mvSummary.pending} pending`}
+            </p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-teal-50 text-[#085447] flex items-center justify-center">
             <ArrowRightLeft className="w-5 h-5" />
@@ -515,9 +673,15 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
 
         <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs flex items-center justify-between">
           <div>
-            <p className="text-[11px] font-semibold text-slate-500">Approved Passes</p>
-            <p className="text-2xl font-black text-emerald-700 mt-0.5">{mvSummary.approved}</p>
-            <p className="text-[10.5px] text-slate-400 mt-0.5">{mvSummary.rejected} rejected</p>
+            <p className="text-[11px] font-semibold text-slate-500">
+              {isPrincipalMode ? 'Early Exits / Gate Passes' : 'Approved Passes'}
+            </p>
+            <p className="text-2xl font-black text-emerald-700 mt-0.5">
+              {mvSummary.approved}
+            </p>
+            <p className="text-[10.5px] text-slate-400 mt-0.5">
+              {mvSummary.rejected} rejected
+            </p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
             <UserCheck className="w-5 h-5" />
@@ -526,8 +690,12 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
 
         <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs flex items-center justify-between">
           <div>
-            <p className="text-[11px] font-semibold text-slate-500">Late Instances</p>
-            <p className="text-2xl font-black text-slate-900 mt-0.5">{lateSummary.total_late_instances}</p>
+            <p className="text-[11px] font-semibold text-slate-500">
+              {isPrincipalMode ? 'Active Movement Entries' : 'Late Instances'}
+            </p>
+            <p className="text-2xl font-black text-slate-900 mt-0.5">
+              {isPrincipalMode ? movementRows.length : lateSummary.total_late_instances}
+            </p>
             <p className="text-[10.5px] text-amber-700 font-semibold mt-0.5">
               {lateSummary.today_late_count} late today
             </p>
@@ -551,7 +719,7 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
         </div>
       </div>
 
-      {/* Today's Late Arrivals Strip (Always visible when today records exist) */}
+      {/* Today's Late Arrivals Strip */}
       {todayLateRows.length > 0 && (
         <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3.5 space-y-2">
           <div className="flex items-center justify-between">
@@ -583,17 +751,17 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
 
       {/* Filter Bar */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-        {role === 'PRINCIPAL' && (
+        {isPrincipalMode && (
           <div className="flex flex-col gap-1">
             <label className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
-              <Building2 className="w-3 h-3" /> Department
+              <Building2 className="w-3 h-3" /> {principalLevel} Department
             </label>
             <select
               value={selectedDept}
               onChange={(e) => setSelectedDept(e.target.value)}
               className="w-full bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 rounded-xl px-3 py-2 outline-none focus:ring-2 focus:ring-[#085447]"
             >
-              <option value="ALL">All Departments</option>
+              <option value="ALL">All {principalLevel} Departments</option>
               {departmentOptions.map((d) => (
                 <option key={d.id} value={String(d.id)}>
                   {d.name} ({d.code})
@@ -656,7 +824,11 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
           </div>
         )}
 
-        <div className={`flex flex-col gap-1 ${role !== 'PRINCIPAL' && activeTab === 'late' ? 'lg:col-span-3' : ''}`}>
+        <div
+          className={`flex flex-col gap-1 ${
+            !isPrincipalMode && activeTab === 'late' ? 'lg:col-span-3' : ''
+          }`}
+        >
           <label className="text-[11px] font-semibold text-slate-500">Search</label>
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -720,7 +892,9 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
             <Clock className="w-9 h-9 text-slate-300 mx-auto" />
             <h3 className="text-sm font-bold text-slate-800">No Late or Movement Records Found</h3>
             <p className="text-xs text-slate-500">
-              No student late arrivals or movement records match your active filters.
+              {isPrincipalMode
+                ? `No ${principalLevel} late arrivals or movement records match your active filters.`
+                : 'No student late arrivals or movement records match your active filters.'}
             </p>
           </div>
         ) : (
@@ -758,7 +932,9 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                       <tr className="bg-slate-50/60 border-b border-slate-200 text-[10.5px] font-bold text-slate-500 uppercase tracking-wider">
                         <th className="py-2.5 px-4">Type &amp; Timing</th>
                         {role !== 'STUDENT' && <th className="py-2.5 px-4">Student</th>}
-                        {role !== 'STUDENT' && <th className="py-2.5 px-4">Class / Batch &amp; Department</th>}
+                        {role !== 'STUDENT' && (
+                          <th className="py-2.5 px-4">Class / Batch &amp; Department</th>
+                        )}
                         <th className="py-2.5 px-4">Details / Reason</th>
                         <th className="py-2.5 px-4">Status / Source</th>
                       </tr>
@@ -767,7 +943,10 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                       {group.items.map((item) => {
                         const isLate = item._kind === 'LATE';
                         return (
-                          <tr key={`${item._kind}-${item.id}`} className="hover:bg-slate-50/70 transition">
+                          <tr
+                            key={`${item._kind}-${item.id}`}
+                            className="hover:bg-slate-50/70 transition"
+                          >
                             <td className="py-3 px-4 whitespace-nowrap">
                               <span
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
@@ -781,7 +960,9 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                               <div className="text-[11px] font-semibold text-slate-700 mt-1">
                                 {isLate
                                   ? `Arrived ${item.arrival_time_display || '—'}`
-                                  : `Exit ${item.exit_time_display || '—'} · ${item.return_time_or_session || ''}`}
+                                  : `Exit ${item.exit_time_display || '—'} · ${
+                                      item.return_time_or_session || ''
+                                    }`}
                               </div>
                             </td>
 
@@ -798,7 +979,8 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                               <td className="py-3 px-4">
                                 <div className="font-semibold text-slate-800">
                                   {item.class_name || item.course_code || '—'}
-                                  {item.batch_name && !String(item.class_name || '').includes(item.batch_name)
+                                  {item.batch_name &&
+                                  !String(item.class_name || '').includes(item.batch_name)
                                     ? ` · ${item.batch_name}`
                                     : ''}
                                 </div>
@@ -816,7 +998,9 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                                     {item.late_duration_display || 'Late marked'}
                                   </span>
                                   {item.remarks && (
-                                    <p className="text-[11px] text-slate-600 mt-0.5">{item.remarks}</p>
+                                    <p className="text-[11px] text-slate-600 mt-0.5">
+                                      {item.remarks}
+                                    </p>
                                   )}
                                 </div>
                               ) : (
@@ -904,10 +1088,14 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                     <thead>
                       <tr className="bg-slate-50/60 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
                         <th className="py-2.5 px-4">Date &amp; Timings</th>
-                        {role !== 'STUDENT' && <th className="py-2.5 px-4">Student, Class/Batch &amp; Dept</th>}
+                        {role !== 'STUDENT' && (
+                          <th className="py-2.5 px-4">Student, Class/Batch &amp; Dept</th>
+                        )}
                         <th className="py-2.5 px-4">Semester &amp; Reason</th>
                         <th className="py-2.5 px-4">Status &amp; Approval Audit</th>
-                        {(role === 'CLASS_TEACHER' || role === 'HOD' || role === 'SUBJECT_TEACHER') && (
+                        {(role === 'CLASS_TEACHER' ||
+                          role === 'HOD' ||
+                          role === 'SUBJECT_TEACHER') && (
                           <th className="py-2.5 px-4 text-right">Actions</th>
                         )}
                       </tr>
@@ -918,10 +1106,16 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                           <td className="py-3 px-4 whitespace-nowrap">
                             <div className="font-bold text-slate-900">{row.movement_date}</div>
                             <div className="text-[11px] text-slate-500 mt-0.5">
-                              Exit: <span className="font-semibold text-slate-700">{row.exit_time_display}</span>
+                              Exit:{' '}
+                              <span className="font-semibold text-slate-700">
+                                {row.exit_time_display}
+                              </span>
                             </div>
                             <div className="text-[11px] text-slate-500">
-                              Return: <span className="font-semibold text-teal-800">{row.return_time_or_session}</span>
+                              Return:{' '}
+                              <span className="font-semibold text-teal-800">
+                                {row.return_time_or_session}
+                              </span>
                             </div>
                           </td>
 
@@ -930,19 +1124,22 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                               <div className="font-bold text-slate-900">{row.student_name}</div>
                               <div className="text-[11px] font-semibold text-slate-700">
                                 {row.class_name || row.course_code || '—'}
-                                {row.batch_name && !String(row.class_name || '').includes(row.batch_name)
+                                {row.batch_name &&
+                                !String(row.class_name || '').includes(row.batch_name)
                                   ? ` (${row.batch_name})`
                                   : ''}
                               </div>
                               <div className="text-[11px] text-slate-500">
-                                {row.department_name || row.department_code} · Roll {row.roll_number || '—'}
+                                {row.department_name || row.department_code} · Roll{' '}
+                                {row.roll_number || '—'}
                               </div>
                             </td>
                           )}
 
                           <td className="py-3 px-4 max-w-md">
                             <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700 mb-1">
-                              Semester {row.semester_number || '—'} · By {row.created_by_role || 'User'}
+                              Semester {row.semester_number || '—'} · By{' '}
+                              {row.created_by_role || 'User'}
                             </span>
                             <p className="text-xs text-slate-800 font-medium">{row.reason}</p>
                           </td>
@@ -966,27 +1163,34 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                                 Class Teacher on Leave · Dept Faculty Fallback Active
                               </div>
                             )}
-                            {row.status === 'PENDING' && !row.class_teacher_on_leave && row.allow_department_fallback && (
-                              <div className="text-[10.5px] font-bold text-teal-700 mt-1">
-                                Dept Faculty Fallback Enabled
-                              </div>
-                            )}
+                            {row.status === 'PENDING' &&
+                              !row.class_teacher_on_leave &&
+                              row.allow_department_fallback && (
+                                <div className="text-[10.5px] font-bold text-teal-700 mt-1">
+                                  Dept Faculty Fallback Enabled
+                                </div>
+                              )}
                           </td>
 
-                          {(role === 'CLASS_TEACHER' || role === 'HOD' || role === 'SUBJECT_TEACHER') && (
+                          {(role === 'CLASS_TEACHER' ||
+                            role === 'HOD' ||
+                            role === 'SUBJECT_TEACHER') && (
                             <td className="py-3 px-4 text-right whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5 justify-end">
-                                {row.status === 'PENDING' && (role === 'CLASS_TEACHER' || role === 'HOD') && (
-                                  <button
-                                    type="button"
-                                    disabled={actionLoadingId === row.id}
-                                    onClick={() => handleToggleFallback(row)}
-                                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-semibold transition cursor-pointer"
-                                    title="Toggle whether same-department faculty can approve"
-                                  >
-                                    {row.allow_department_fallback ? 'Disable Fallback' : 'Enable Dept Fallback'}
-                                  </button>
-                                )}
+                                {row.status === 'PENDING' &&
+                                  (role === 'CLASS_TEACHER' || role === 'HOD') && (
+                                    <button
+                                      type="button"
+                                      disabled={actionLoadingId === row.id}
+                                      onClick={() => handleToggleFallback(row)}
+                                      className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-semibold transition cursor-pointer"
+                                      title="Toggle whether same-department faculty can approve"
+                                    >
+                                      {row.allow_department_fallback
+                                        ? 'Disable Fallback'
+                                        : 'Enable Dept Fallback'}
+                                    </button>
+                                  )}
                                 {row.can_review && row.status === 'PENDING' && (
                                   <>
                                     <button
@@ -1026,7 +1230,8 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
           <Clock className="w-9 h-9 text-slate-300 mx-auto" />
           <h3 className="text-sm font-bold text-slate-800">No Late History Recorded</h3>
           <p className="text-xs text-slate-500">
-            Late entries are automatically logged when students are marked Late during daily or subject attendance.
+            Late entries are automatically logged when students are marked Late during daily or
+            subject attendance.
           </p>
         </div>
       ) : (
@@ -1055,7 +1260,7 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                   )}
                 </div>
                 <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10.5px] font-bold text-slate-700">
-                  {group.items.length} late entry{group.items.length === 1 ? '' : ' entries'}
+                  {group.items.length} late entr{group.items.length === 1 ? 'y' : 'ies'}
                 </span>
               </div>
               <div className="overflow-x-auto">
@@ -1063,7 +1268,9 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                   <thead>
                     <tr className="bg-slate-50/60 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
                       <th className="py-2.5 px-4">Date &amp; Arrival</th>
-                      {role !== 'STUDENT' && <th className="py-2.5 px-4">Student, Class/Batch &amp; Dept</th>}
+                      {role !== 'STUDENT' && (
+                        <th className="py-2.5 px-4">Student, Class/Batch &amp; Dept</th>
+                      )}
                       <th className="py-2.5 px-4">Semester &amp; Session Source</th>
                       <th className="py-2.5 px-4">Late Duration</th>
                       <th className="py-2.5 px-4">Logged By</th>
@@ -1084,12 +1291,14 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                             <div className="font-bold text-slate-900">{lr.student_name}</div>
                             <div className="text-[11px] font-semibold text-slate-700">
                               {lr.class_name || lr.course_code || '—'}
-                              {lr.batch_name && !String(lr.class_name || '').includes(lr.batch_name)
+                              {lr.batch_name &&
+                              !String(lr.class_name || '').includes(lr.batch_name)
                                 ? ` (${lr.batch_name})`
                                 : ''}
                             </div>
                             <div className="text-[11px] text-slate-500">
-                              {lr.department_name || lr.department_code} · Roll {lr.roll_number || '—'}
+                              {lr.department_name || lr.department_code} · Roll{' '}
+                              {lr.roll_number || '—'}
                             </div>
                           </td>
                         )}
@@ -1098,7 +1307,9 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                           <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700">
                             Semester {lr.semester_number || '—'} · {lr.source_label}
                           </span>
-                          {lr.remarks && <div className="text-[11px] text-slate-500 mt-1">{lr.remarks}</div>}
+                          {lr.remarks && (
+                            <div className="text-[11px] text-slate-500 mt-1">{lr.remarks}</div>
+                          )}
                         </td>
 
                         <td className="py-3 px-4">
@@ -1182,7 +1393,9 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                     type="date"
                     required
                     value={formState.movement_date}
-                    onChange={(e) => setFormState((prev) => ({ ...prev, movement_date: e.target.value }))}
+                    onChange={(e) =>
+                      setFormState((prev) => ({ ...prev, movement_date: e.target.value }))
+                    }
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold text-slate-800 outline-none focus:border-[#085447]"
                   />
                 </div>
@@ -1192,7 +1405,9 @@ export default function LateMovementTracking({ role = 'STUDENT' }) {
                     type="time"
                     required
                     value={formState.exit_time}
-                    onChange={(e) => setFormState((prev) => ({ ...prev, exit_time: e.target.value }))}
+                    onChange={(e) =>
+                      setFormState((prev) => ({ ...prev, exit_time: e.target.value }))
+                    }
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold text-slate-800 outline-none focus:border-[#085447]"
                   />
                 </div>

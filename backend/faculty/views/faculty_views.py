@@ -88,6 +88,27 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
         qs = TeacherProfile.objects.select_related('user', 'department').order_by('id')
         user_role = str(getattr(user, 'role', '')).upper()
 
+        from accounts.principal_portal_helpers import (
+            normalize_academic_level_param,
+            resolve_department_academic_level,
+        )
+        raw_lvl = self.request.query_params.get('academic_level') or self.request.query_params.get('level')
+        level_filter = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl not in (None, '') else 'ALL'
+        if level_filter == '__INVALID__':
+            raise exceptions.ValidationError({'academic_level': ["academic_level must be 'UG', 'PG', or 'ALL'."]})
+
+        def _apply_level_filter(target_qs):
+            if level_filter not in ('UG', 'PG'):
+                return target_qs
+            matching_dept_ids = [
+                d.id for d in Department.objects.filter(is_active=True)
+                if resolve_department_academic_level(d) == level_filter
+            ]
+            return target_qs.filter(
+                Q(department_id__in=matching_dept_ids)
+                | Q(department__isnull=True, academic_level=level_filter)
+            )
+
         if 'HOD' in user_role:
             from common.utils import get_hod_managed_departments
             managed_depts = get_hod_managed_departments(user, raise_exception=False)
@@ -108,20 +129,26 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                     for h_user in CustomUser.objects.filter(id__in=missing_ids):
                         ensure_hod_teacher_profile(h_user, dept)
 
-                return qs.filter(
+                scoped_hod_qs = qs.filter(
                     Q(department__in=target_depts) | Q(user=user) | Q(user_id__in=active_hod_user_ids)
                 ).filter(is_active=True).distinct()
+                return _apply_level_filter(scoped_hod_qs)
 
-            return qs.filter(user=user, is_active=True)
+            return _apply_level_filter(qs.filter(user=user, is_active=True))
 
         if any(r in user_role for r in ['ADMIN', 'PRINCIPAL']) or user.is_staff or user.is_superuser:
             from common.utils import resolve_principal_scoped_department
             scoped_dept = resolve_principal_scoped_department(user, request=self.request)
-            dept_id = self.request.query_params.get('department') or (scoped_dept.id if scoped_dept else None)
-            if dept_id:
+            dept_id = (
+                self.request.query_params.get('department')
+                or self.request.query_params.get('department_id')
+                or (scoped_dept.id if scoped_dept else None)
+            )
+            if dept_id and str(dept_id).isdigit():
+                dept_id_int = int(dept_id)
                 active_assigns = list(
                     DepartmentHODAssignment.objects.filter(
-                        department_id=dept_id, is_active=True
+                        department_id=dept_id_int, is_active=True
                     ).select_related('hod', 'department')
                 )
                 active_hod_user_ids = [a.hod_id for a in active_assigns if a.hod_id]
@@ -132,11 +159,11 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                     for a in active_assigns:
                         if a.hod_id and a.hod_id not in existing_hod_tp_ids and a.hod:
                             ensure_hod_teacher_profile(a.hod, a.department)
-                qs = qs.filter(Q(department_id=dept_id) | Q(user_id__in=active_hod_user_ids))
-            return qs.filter(is_active=True)
+                qs = qs.filter(Q(department_id=dept_id_int) | Q(user_id__in=active_hod_user_ids))
+            return _apply_level_filter(qs.filter(is_active=True))
 
         if 'TEACHER' in user_role:
-            return qs.filter(user=user, is_active=True)
+            return _apply_level_filter(qs.filter(user=user, is_active=True))
 
         return TeacherProfile.objects.none()
 
@@ -441,6 +468,7 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
                 "id": d.id,
                 "name": d.name,
                 "code": d.code,
+                "academic_level": resolve_department_academic_level(d),
                 "faculty_count": faculty_counts.get(d.id, 0),
                 "streams": streams,
             })
@@ -448,7 +476,9 @@ class TeacherProfileViewSet(viewsets.ModelViewSet):
 
     def _get_scoped_teacher_or_raise(self, request, pk, allow_teacher=True):
         self._enforce_staff_role(request, allow_teacher=allow_teacher)
-        teacher_obj = TeacherProfile.objects.select_related('user', 'department').filter(pk=pk).first()
+        if pk is None or not str(pk).strip().isdigit():
+            raise exceptions.NotFound("Faculty profile not found.")
+        teacher_obj = TeacherProfile.objects.select_related('user', 'department').filter(pk=int(pk)).first()
         if not teacher_obj:
             raise exceptions.NotFound("Faculty profile not found.")
         self._enforce_profile_access(request, teacher_obj)

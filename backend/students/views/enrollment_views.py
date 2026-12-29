@@ -1354,6 +1354,10 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
                 course_basket_item__course_basket__semester_number=active_semester
             )
 
+        dept_obj = academic_class.course.department if (academic_class.course and academic_class.course.department) else None
+        from academics.models import MbaStudentEnrollment, is_mba_pg_department
+        is_mba_pg = bool(dept_obj and is_mba_pg_department(dept_obj))
+
         reg_map = {}
         now = timezone.now()
         for reg in reg_qs:
@@ -1369,7 +1373,7 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
             sub_dept = getattr(getattr(sub, 'course', None), 'department', None)
             st_dept = getattr(reg.student_academic_enrollment.student, 'department', None)
 
-            if item_sem and item_sem <= 3 and is_elective and sub_dept and st_dept and sub_dept.id == st_dept.id:
+            if not is_mba_pg and item_sem and item_sem <= 3 and is_elective and sub_dept and st_dept and sub_dept.id == st_dept.id:
                 if reg.status != 'WITHDRAWN':
                     try:
                         StudentSubjectEnrollment.objects.filter(id=reg.id).update(
@@ -1393,11 +1397,37 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
                 "registered_at": reg.registered_at
             })
 
+        mba_enr_by_stu = {}
+        if is_mba_pg and academic_class.academic_year_id and active_semester:
+            stu_ids = [e.student_id for e in enrollments if e.student_id]
+            if stu_ids:
+                for mba_e in (
+                    MbaStudentEnrollment.objects.filter(
+                        student_id__in=stu_ids,
+                        scheme__department=dept_obj,
+                        scheme__academic_year_id=academic_class.academic_year_id,
+                        scheme__semester=int(active_semester),
+                        scheme__is_active=True,
+                    )
+                    .exclude(status=MbaStudentEnrollment.Status.WITHDRAWN)
+                    .select_related('major_track', 'scheme')
+                    .prefetch_related('selected_minor_subjects', 'major_track__major_pool_subjects', 'scheme__core_subjects')
+                ):
+                    mba_enr_by_stu[mba_e.student_id] = mba_e
+
         student_roster = []
         for enr in enrollments:
             st = enr.student
             st_regs = reg_map.get(enr.id, [])
-            is_completed = len(st_regs) > 0 and any(r['status'] == 'REGISTERED' for r in st_regs)
+            mba_e = mba_enr_by_stu.get(st.id) if is_mba_pg else None
+            mba_pkg = []
+            if mba_e:
+                core_names = [s.name for s in mba_e.scheme.core_subjects.filter(is_active=True)]
+                maj_names = [s.name for s in mba_e.major_track.major_pool_subjects.filter(is_active=True)] if mba_e.major_track else []
+                min_names = [s.name for s in mba_e.selected_minor_subjects.filter(is_active=True)]
+                mba_pkg = core_names + maj_names + min_names
+            registered_pkg = mba_pkg if mba_e else [r['subject_name'] for r in st_regs if r['status'] == 'REGISTERED']
+            is_completed = bool(mba_e) or (len(st_regs) > 0 and any(r['status'] == 'REGISTERED' for r in st_regs))
             student_roster.append({
                 "enrollment_id": enr.id,
                 "student_id": str(st.id),
@@ -1409,7 +1439,7 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
                 "apaar_id": getattr(st, 'apaar_id', None),
                 "email": st.user.email,
                 "phone": getattr(st.user, 'phone_number', '') or st.emergency_contact or '',
-                "registered_package": [r['subject_name'] for r in st_regs if r['status'] == 'REGISTERED'],
+                "registered_package": registered_pkg,
                 "registrations": st_regs,
                 "is_completed": is_completed,
                 "status": "Registered" if is_completed else "Pending"
@@ -1423,6 +1453,9 @@ class StudentSubjectEnrollmentViewSet(viewsets.ModelViewSet):
             "academic_class_id": academic_class.id,
             "class_name": str(academic_class),
             "academic_year": academic_class.academic_year.name if academic_class.academic_year else '',
+            "academic_level": getattr(dept_obj, 'academic_level', 'UG') if dept_obj else 'UG',
+            "department_code": dept_obj.code if dept_obj else '',
+            "department_name": dept_obj.name if dept_obj else '',
             "course_name": academic_class.course.name if academic_class.course else '',
             "batch_name": academic_class.academic_year.name if academic_class.academic_year else '',
             "active_semester": active_semester,
@@ -2203,17 +2236,33 @@ class StudentSemesterResultView(APIView):
         semester_num = request.query_params.get('semester')
 
         student = None
+        target_str = str(student_id or '').strip()
+        is_uuid = False
         try:
-            student = StudentMaster.objects.select_related('user', 'department').filter(
-                Q(id=student_id) | Q(admission_number=student_id) | Q(register_number=student_id)
-            ).first()
-        except Exception:
-            pass
+            import uuid
+            uuid.UUID(target_str)
+            is_uuid = True
+        except (ValueError, TypeError):
+            is_uuid = False
 
-        if not student:
-            enr = StudentAcademicEnrollment.objects.filter(
-                Q(id=student_id) | Q(roll_number=student_id)
-            ).select_related('student__user', 'student__department', 'academic_class').first()
+        if is_uuid:
+            student = StudentMaster.objects.select_related('user', 'department').filter(pk=target_str).first()
+        elif target_str.isdigit():
+            enr = StudentAcademicEnrollment.objects.filter(pk=int(target_str)).select_related(
+                'student__user', 'student__department', 'academic_class'
+            ).first()
+            if enr:
+                student = enr.student
+
+        if not student and target_str:
+            student = (
+                StudentMaster.objects.select_related('user', 'department').filter(admission_number__iexact=target_str).first()
+                or StudentMaster.objects.select_related('user', 'department').filter(register_number__iexact=target_str).first()
+            )
+        if not student and target_str:
+            enr = StudentAcademicEnrollment.objects.filter(roll_number__iexact=target_str).select_related(
+                'student__user', 'student__department', 'academic_class'
+            ).first()
             if enr:
                 student = enr.student
 
@@ -2484,8 +2533,37 @@ class StudentDisciplinaryView(APIView):
             else:
                 fines_qs = fines_qs.filter(enrollment__academic_class__course__department=dept)
         elif user.role in [CustomUser.Role.ADMIN, CustomUser.Role.PRINCIPAL]:
-            if class_id:
-                fines_qs = fines_qs.filter(enrollment__academic_class_id=class_id)
+            from academics.models import Department
+            from accounts.principal_portal_helpers import (
+                normalize_academic_level_param,
+                resolve_department_academic_level,
+            )
+            from common.utils import resolve_principal_scoped_department
+            raw_lvl = request.query_params.get('academic_level') or request.query_params.get('level')
+            level_param = normalize_academic_level_param(raw_lvl, allow_all=True) if raw_lvl else 'ALL'
+            if level_param == '__INVALID__':
+                return Response({"detail": "academic_level must be 'UG', 'PG', or 'ALL'."}, status=status.HTTP_400_BAD_REQUEST)
+
+            scoped_d = resolve_principal_scoped_department(user, request=request) if user.role == CustomUser.Role.PRINCIPAL else None
+            req_dept = request.query_params.get('department_id') or request.query_params.get('department')
+            eff_dept_id = int(req_dept) if (req_dept and str(req_dept).isdigit()) else (scoped_d.id if scoped_d else None)
+            if eff_dept_id:
+                fines_qs = fines_qs.filter(
+                    Q(enrollment__academic_class__course__department_id=eff_dept_id)
+                    | Q(enrollment__student__department_id=eff_dept_id)
+                )
+            if class_id and str(class_id).isdigit():
+                fines_qs = fines_qs.filter(enrollment__academic_class_id=int(class_id))
+            if level_param in ('UG', 'PG'):
+                matched_dept_ids = [
+                    d.id for d in Department.objects.filter(is_active=True)
+                    if resolve_department_academic_level(d) == level_param
+                ]
+                fines_qs = fines_qs.filter(
+                    Q(enrollment__academic_class__academic_level=level_param)
+                    | Q(enrollment__academic_class__course__department_id__in=matched_dept_ids)
+                    | Q(enrollment__student__department_id__in=matched_dept_ids)
+                )
         else:
             raise PermissionDenied("Unauthorized.")
 

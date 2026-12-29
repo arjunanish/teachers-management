@@ -1,7 +1,6 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Users,
   TrendingUp,
   FileEdit,
   Award,
@@ -11,6 +10,9 @@ import {
   Loader2,
 } from 'lucide-react';
 import { subjectTeacherService } from '../../api/subjectTeacher';
+import { isMbaPgContext } from '../pg/shared/isMbaPgScope';
+import { isMcaPgContext } from '../pg/shared/isMcaPgScope';
+import MbaTeacherClasses from '../pg/mba/subject-teacher/MbaTeacherClasses';
 
 const HUB_CARDS = [
   
@@ -92,6 +94,16 @@ export default function SubjectTeacherClasses() {
   const [selectedYear, setSelectedYear] = useState('');
   const [selectedSemester, setSelectedSemester] = useState('');
   const [selectedAssignmentId, setSelectedAssignmentId] = useState('');
+  const [classViewTab, setClassViewTab] = useState('PG_MBA');
+
+  const hasMbaPg = useMemo(
+    () => subjects.some((s) => Boolean(s.is_mba_pg) || isMbaPgContext({ contextData: s })),
+    [subjects]
+  );
+  const hasOtherSubjects = useMemo(
+    () => subjects.some((s) => !s.is_mba_pg && !isMbaPgContext({ contextData: s })),
+    [subjects]
+  );
 
   const loadOptions = useCallback(async () => {
     try {
@@ -136,7 +148,9 @@ export default function SubjectTeacherClasses() {
   }, []);
 
   useEffect(() => {
-    loadOptions();
+    Promise.resolve().then(() => {
+      loadOptions();
+    });
   }, [loadOptions]);
 
   const availableSemesters = useMemo(() => {
@@ -189,6 +203,7 @@ export default function SubjectTeacherClasses() {
         semesterNumber: selectedSemester,
         assignmentId: activeSubject.assignment_id,
         subject: activeSubject,
+        ...(card.state || {}),
       },
     });
   };
@@ -217,6 +232,34 @@ export default function SubjectTeacherClasses() {
     );
   }
 
+  if (hasMbaPg && !hasOtherSubjects) {
+    return <MbaTeacherClasses />;
+  }
+
+  if (hasMbaPg && hasOtherSubjects && classViewTab !== 'OTHER') {
+    return (
+      <div className="space-y-4">
+        <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setClassViewTab('PG_MBA')}
+            className="rounded-lg bg-[#085447] px-3 py-1.5 text-xs font-bold text-white shadow-xs cursor-pointer"
+          >
+            PG MBA Classes
+          </button>
+          <button
+            type="button"
+            onClick={() => setClassViewTab('OTHER')}
+            className="rounded-lg px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+          >
+            Other / UG Classes
+          </button>
+        </div>
+        <MbaTeacherClasses />
+      </div>
+    );
+  }
+
   const semBadgeText = activeSubject?.semester_number
     ? `Sem ${activeSubject.semester_number}`
     : selectedSemester
@@ -225,11 +268,29 @@ export default function SubjectTeacherClasses() {
 
   return (
     <div className="space-y-5 text-slate-800">
+      {hasMbaPg && hasOtherSubjects && (
+        <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setClassViewTab('PG_MBA')}
+            className="rounded-lg px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+          >
+            PG MBA Classes
+          </button>
+          <button
+            type="button"
+            onClick={() => setClassViewTab('OTHER')}
+            className="rounded-lg bg-[#085447] px-3 py-1.5 text-xs font-bold text-white shadow-xs cursor-pointer"
+          >
+            Other / UG Classes
+          </button>
+        </div>
+      )}
       {/* Header & Cascading Year -> Semester -> Subject Dropdowns */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <h1 className="text-xl font-bold text-slate-900">My Classes</h1>
+            <h1 className="text-xl font-bold text-slate-900">My Classes Arrangements</h1>
             <p className="text-xs text-slate-500 mt-0.5">
               {activeSubject
                 ? `${activeSubject.subject_name} (${activeSubject.subject_code}) · ${activeSubject.class_name}`
@@ -361,10 +422,106 @@ export default function SubjectTeacherClasses() {
 
       {/* Hub Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {HUB_CARDS.map((card, idx) => {
+        {(activeSubject && (activeSubject.is_mba_pg || isMbaPgContext({ contextData: activeSubject }))
+          ? [
+              ...HUB_CARDS,
+              {
+                key: 'MBA_PROGRESS',
+                title: 'MBA Progress Report',
+                subtitle: 'Inspect assigned MBA marks, S1–S4 progress, and MOOC gate status for your students.',
+                icon: Award,
+                to: '/subject-teacher/students/class-list',
+                state: { mbaProgressReport: true },
+                iconBg: 'bg-teal-50 text-[#085447] border-teal-200',
+                badgeBg: 'bg-teal-50 text-[#085447] border-teal-200',
+                badgeLabel: 'PG MBA Scheme',
+              },
+            ]
+          : activeSubject && (activeSubject.is_mca_pg || isMcaPgContext({ contextData: activeSubject }))
+          ? [
+              ...HUB_CARDS,
+              {
+                key: 'MCA_PROGRESS',
+                title: 'MCA Result Sheet',
+                subtitle: 'View PG MCA Semester Grade Memorandum, SGPA calculation, and MCA-SE pass status.',
+                icon: Award,
+                to: '/subject-teacher/students/class-list',
+                state: { mcaProgressReport: true },
+                iconBg: 'bg-teal-50 text-[#085447] border-teal-200',
+                badgeBg: 'bg-teal-50 text-[#085447] border-teal-200',
+                badgeLabel: 'PG MCA Scheme',
+              },
+            ]
+          : HUB_CARDS
+        ).map((card, idx) => {
           const Icon = card.icon;
+          const isMbaSubject = Boolean(
+            activeSubject && (activeSubject.is_mba_pg || isMbaPgContext({ contextData: activeSubject }))
+          );
+          const isMcaSubject = Boolean(
+            activeSubject && (activeSubject.is_mca_pg || isMcaPgContext({ contextData: activeSubject }))
+          );
+          const isMoocSubject = isMbaSubject && activeSubject?.evaluation_type === 'MOOC_PASS_ONLY';
+          const isMcaSkill =
+            isMcaSubject &&
+            (String(activeSubject?.subject_code || '').toUpperCase().startsWith('MCA-SE') ||
+              activeSubject?.evaluation_type === 'MOOC_PASS_ONLY');
+          const cardTitle =
+            isMbaSubject && card.key === 'INTERNAL_MARKS'
+              ? isMoocSubject
+                ? 'MBA MOOC Verification'
+                : 'MBA CA Marks'
+              : isMbaSubject && card.key === 'UNIVERSITY_PRACTICAL'
+              ? isMoocSubject
+                ? 'MBA MOOC Status'
+                : 'MBA ESA Marks'
+              : isMcaSubject && card.key === 'INTERNAL_MARKS'
+              ? isMcaSkill
+                ? 'MCA-SE Pass / Fail'
+                : 'MCA CA Marks'
+              : isMcaSubject && card.key === 'UNIVERSITY_PRACTICAL'
+              ? isMcaSkill
+                ? 'MCA-SE Result Entry'
+                : 'MCA ESA Marks'
+              : card.title;
+          const cardSubtitle =
+            isMbaSubject && card.key === 'INTERNAL_MARKS'
+              ? isMoocSubject
+                ? 'Mark MOOC completion status (Passed / Fail / Pending) without numeric totals.'
+                : 'Enter CA marks (Max 25), track Draft/Published status, and view student marks.'
+              : isMbaSubject && card.key === 'UNIVERSITY_PRACTICAL'
+              ? isMoocSubject
+                ? 'Mark MOOC completion status (Passed / Fail / Pending) without numeric totals.'
+                : 'Enter ESA marks (Max 75) alongside CA (25), auto Total (100), Pass (>=50 & ESA>=38), and View Result Sheet.'
+              : isMcaSubject && card.key === 'INTERNAL_MARKS'
+              ? isMcaSkill
+                ? 'Record Pass/Fail (P/F) for Skill Enhancement / Audit / MOOC (excluded from SGPA).'
+                : 'Enter CA marks (Max 50), save Draft or Submit CA marks, and view student subject sheet.'
+              : isMcaSubject && card.key === 'UNIVERSITY_PRACTICAL'
+              ? isMcaSkill
+                ? 'Record Pass/Fail (P/F) for Skill Enhancement / Audit / MOOC (excluded from SGPA).'
+                : 'Enter ESA marks alongside CA, verify grades & SGPA rules, and open Subject / Semester Result Sheets.'
+              : card.subtitle;
           const badgeText =
-            card.badgeType === 'SEM' && semBadgeText ? semBadgeText : card.badgeLabel || '';
+            isMbaSubject && card.key === 'INTERNAL_MARKS'
+              ? isMoocSubject
+                ? 'MOOC Pass Only'
+                : 'CA (Max 25)'
+              : isMbaSubject && card.key === 'UNIVERSITY_PRACTICAL'
+              ? isMoocSubject
+                ? 'MOOC Pass Only'
+                : 'ESA (Max 75)'
+              : isMcaSubject && card.key === 'INTERNAL_MARKS'
+              ? isMcaSkill
+                ? 'MCA-SE Pass Only'
+                : 'CA (Max 50)'
+              : isMcaSubject && card.key === 'UNIVERSITY_PRACTICAL'
+              ? isMcaSkill
+                ? 'MCA-SE Pass Only'
+                : 'ESA Marks'
+              : card.badgeType === 'SEM' && semBadgeText
+              ? semBadgeText
+              : card.badgeLabel || '';
           const isPrimaryHighlight = idx === 0 && Boolean(activeSubject);
 
           return (
@@ -396,10 +553,10 @@ export default function SubjectTeacherClasses() {
 
                 <div>
                   <h2 className="text-[15px] font-bold text-slate-900 leading-snug">
-                    {card.title}
+                    {cardTitle}
                   </h2>
                   <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                    {card.subtitle}
+                    {cardSubtitle}
                   </p>
                 </div>
               </div>

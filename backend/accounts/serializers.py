@@ -184,7 +184,13 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
                 dept_name = managed_dept.name
                 dept_code = managed_dept.code
                 managed_depts_data = [
-                    {'id': d.id, 'name': d.name, 'code': d.code, 'is_language_department': d.is_language_department}
+                    {
+                        'id': d.id,
+                        'name': d.name,
+                        'code': d.code,
+                        'academic_level': getattr(d, 'academic_level', 'UG'),
+                        'is_language_department': d.is_language_department,
+                    }
                     for d in managed_depts
                 ]
                 dept_courses = list(Course.objects.filter(department__in=managed_depts, is_active=True))
@@ -221,6 +227,18 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
         fallback_dept_name = "" if self.user.role == CustomUser.Role.HOD else "Department of Academics"
         fallback_dept_code = "" if self.user.role == CustomUser.Role.HOD else "ACAD"
+        resolved_user_level = getattr(self.user, 'academic_level', 'UG') or 'UG'
+        if self.user.role == CustomUser.Role.HOD and dept_id and managed_depts_data:
+            resolved_user_level = managed_depts_data[0].get('academic_level') or resolved_user_level
+        elif hasattr(self.user, 'teacher_profile') and self.user.teacher_profile:
+            tp = self.user.teacher_profile
+            if tp.department:
+                resolved_user_level = getattr(tp.department, 'academic_level', None) or resolved_user_level
+            elif getattr(tp, 'academic_level', None):
+                resolved_user_level = tp.academic_level
+        elif hasattr(self.user, 'student_profile') and self.user.student_profile and self.user.student_profile.department:
+            resolved_user_level = getattr(self.user.student_profile.department, 'academic_level', None) or resolved_user_level
+
         data['user'] = {
             'id': str(self.user.id),
             'username': self.user.username,
@@ -231,6 +249,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             'full_name': full_name,
             'role': self.user.role,
             'account_status': self.user.account_status,
+            'academic_level': resolved_user_level,
             'department_id': dept_id,
             'department_name': dept_name or fallback_dept_name,
             'department_code': dept_code or fallback_dept_code,
@@ -253,12 +272,12 @@ class UserProfileSerializer(serializers.ModelSerializer):
         model = CustomUser
         fields = [
             'id', 'username', 'email', 'first_name', 'last_name',
-            'phone_number', 'role', 'account_status', 'approved_by',
-            'approval_date', 'created_at', 'updated_at',
+            'phone_number', 'role', 'account_status', 'academic_level',
+            'approved_by', 'approval_date', 'created_at', 'updated_at',
         ]
         read_only_fields = [
-            'id', 'role', 'account_status', 'approved_by',
-            'approval_date', 'created_at', 'updated_at',
+            'id', 'role', 'account_status', 'academic_level',
+            'approved_by', 'approval_date', 'created_at', 'updated_at',
         ]
 
 
@@ -410,22 +429,40 @@ class AdminCreatePrincipalSerializer(serializers.Serializer):
 class HODRegistrationSerializer(serializers.ModelSerializer):
     """
     Public registration serializer for HOD applicants.
-    HOD applicants register without selecting a department upfront; the Principal
-    approves the account in Pending Approvals and assigns a department later.
+    HOD applicants choose an academic_level ('UG' | 'PG') without selecting a
+    department upfront; the Principal approves the account in Pending Approvals
+    and assigns a level-matched department later.
     """
     password = serializers.CharField(write_only=True, min_length=8)
     confirm_password = serializers.CharField(write_only=True, min_length=8)
+    academic_level = serializers.CharField(required=False, allow_blank=True, default='UG')
 
     class Meta:
         model = CustomUser
         fields = [
             'username', 'email', 'first_name', 'last_name',
-            'phone_number', 'password', 'confirm_password',
+            'phone_number', 'academic_level', 'password', 'confirm_password',
         ]
+
+    def validate_academic_level(self, value):
+        raw = str(value or '').strip().upper()
+        if not raw:
+            return 'UG'
+        if raw in ('PG', 'POSTGRADUATE', 'MASTER'):
+            return 'PG'
+        if raw in ('UG', 'UNDERGRADUATE', 'FYUGP'):
+            return 'UG'
+        raise serializers.ValidationError("academic_level must be either 'UG' or 'PG'.")
 
     def validate(self, attrs):
         if attrs['password'] != attrs['confirm_password']:
             raise serializers.ValidationError({"confirm_password": "Passwords do not match."})
+
+        # Support optional 'level' alias alongside canonical 'academic_level'
+        if 'academic_level' not in self.initial_data and 'level' in self.initial_data:
+            attrs['academic_level'] = self.validate_academic_level(self.initial_data.get('level'))
+        else:
+            attrs['academic_level'] = self.validate_academic_level(attrs.get('academic_level', 'UG'))
 
         try:
             validate_password(attrs['password'])
@@ -437,10 +474,12 @@ class HODRegistrationSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         validated_data.pop('confirm_password')
         password = validated_data.pop('password')
+        academic_level = validated_data.pop('academic_level', 'UG') or 'UG'
 
         user = CustomUser.objects.create_user(
             role=CustomUser.Role.HOD,
             account_status=CustomUser.AccountStatus.PENDING,
+            academic_level=academic_level,
             password=password,
             requested_department=None,
             **validated_data
@@ -449,6 +488,7 @@ class HODRegistrationSerializer(serializers.ModelSerializer):
 
 
 class PendingHODApprovalSerializer(serializers.ModelSerializer):
+    academic_level = serializers.SerializerMethodField()
     requested_department_id = serializers.SerializerMethodField()
     requested_department_name = serializers.SerializerMethodField()
     requested_department_code = serializers.SerializerMethodField()
@@ -460,12 +500,17 @@ class PendingHODApprovalSerializer(serializers.ModelSerializer):
         model = CustomUser
         fields = [
             'id', 'username', 'email', 'first_name', 'last_name',
-            'phone_number', 'role', 'account_status', 'created_at',
+            'phone_number', 'role', 'account_status', 'academic_level', 'created_at',
             'requested_department_id', 'requested_department_name',
             'requested_department_code', 'is_language_department',
             'is_english_department', 'is_second_language_department',
         ]
         read_only_fields = fields
+
+    def get_academic_level(self, obj):
+        if obj.requested_department:
+            return getattr(obj.requested_department, 'academic_level', 'UG') or 'UG'
+        return getattr(obj, 'academic_level', 'UG') or 'UG'
 
     def _get_lang_meta(self, obj):
         if not obj.requested_department:
