@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   Lock,
@@ -262,7 +262,7 @@ export default function Login() {
                   Password
                 </label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
@@ -270,12 +270,12 @@ export default function Login() {
                     placeholder="••••••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full pl-9 pr-9 py-2.5 bg-[#EEF3F7] border border-slate-200/80 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-[#0D5C46] focus:bg-white focus:ring-2 focus:ring-[#0D5C46]/10 transition"
+                    className="w-full pl-9 pr-11 py-2.5 bg-[#EEF3F7] border border-slate-200/80 rounded-xl text-xs font-medium text-slate-900 outline-none focus:border-[#0D5C46] focus:bg-white focus:ring-2 focus:ring-[#0D5C46]/10 transition"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600 transition"
+                    className="absolute inset-y-0 right-0 px-3 flex items-center justify-center text-slate-400 hover:text-slate-600 transition cursor-pointer"
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
                   >
                     {showPassword ? (
@@ -308,7 +308,7 @@ export default function Login() {
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-2.5 px-4 bg-[#0D5C46] hover:bg-[#0A4A38] text-white rounded-full text-sm font-bold shadow-md shadow-[#0D5C46]/20 flex items-center justify-center gap-2 transition disabled:opacity-50"
+                className="w-full min-h-[44px] py-2.5 px-4 bg-[#0D5C46] hover:bg-[#0A4A38] text-white rounded-full text-sm font-bold shadow-md shadow-[#0D5C46]/20 flex items-center justify-center gap-2 transition disabled:opacity-50 cursor-pointer"
               >
                 {loading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />

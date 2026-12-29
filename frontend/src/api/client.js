@@ -1,7 +1,8 @@
 import axios from 'axios';
 
 const getCleanBaseUrl = () => {
-  const envUrl = import.meta.env.VITE_API_URL?.trim();
+  const rawEnv = import.meta.env.VITE_API_URL?.trim();
+  const envUrl = rawEnv && rawEnv !== 'undefined' && rawEnv !== 'null' ? rawEnv : '';
   const rawUrl =
     envUrl ||
     (import.meta.env.DEV
@@ -82,26 +83,65 @@ const isJwtExpiringSoon = (token, bufferSeconds = 20) => {
   }
 };
 
+let activePrincipalDeptId = null;
+let activePrincipalStream = '';
+
+const SESSION_AUTH_KEYS = [
+  'access_token',
+  'refresh_token',
+  'user',
+  'role_choice_confirmed',
+  'hod_active_mode',
+  'teacher_active_mode',
+  'hod_english_stream',
+  'hod_pg_department_id',
+  'hod_pg_programme',
+  'hod_academic_level',
+  'principal_scoped_department_id',
+  'principal_hod_english_stream',
+];
+
+const LOCAL_AUTH_KEYS = [
+  'access_token',
+  'refresh_token',
+  'user',
+  'hod_active_mode',
+  'teacher_active_mode',
+];
+
+export const clearClientSession = ({ includeTokens = true } = {}) => {
+  activePrincipalDeptId = null;
+  activePrincipalStream = '';
+
+  if (typeof sessionStorage !== 'undefined') {
+    SESSION_AUTH_KEYS.forEach((key) => {
+      if (!includeTokens && (key === 'access_token' || key === 'refresh_token' || key === 'user')) {
+        return;
+      }
+      sessionStorage.removeItem(key);
+    });
+  }
+
+  if (typeof localStorage !== 'undefined') {
+    LOCAL_AUTH_KEYS.forEach((key) => {
+      if (!includeTokens && (key === 'access_token' || key === 'refresh_token' || key === 'user')) {
+        return;
+      }
+      localStorage.removeItem(key);
+    });
+  }
+
+  if (includeTokens && typeof document !== 'undefined' && document.cookie) {
+    ['csrftoken', 'sessionid', 'access_token', 'refresh_token'].forEach((name) => {
+      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+    });
+  }
+};
+
 const clearSessionAndRedirect = () => {
-  sessionStorage.removeItem('access_token');
-  sessionStorage.removeItem('refresh_token');
-  sessionStorage.removeItem('user');
-  sessionStorage.removeItem('role_choice_confirmed');
-  sessionStorage.removeItem('hod_active_mode');
-  sessionStorage.removeItem('teacher_active_mode');
-  sessionStorage.removeItem('hod_english_stream');
-  sessionStorage.removeItem('hod_pg_department_id');
-  sessionStorage.removeItem('hod_pg_programme');
-  sessionStorage.removeItem('principal_scoped_department_id');
-  sessionStorage.removeItem('principal_hod_english_stream');
-  // Purge any legacy cross-tab auth/mode keys
-  localStorage.removeItem('access_token');
-  localStorage.removeItem('refresh_token');
-  localStorage.removeItem('user');
-  localStorage.removeItem('hod_active_mode');
-  localStorage.removeItem('teacher_active_mode');
+  clearClientSession({ includeTokens: true });
   if (typeof window !== 'undefined' && !isPublicAuthPath()) {
-    window.location.href = '/login';
+    window.location.replace('/login');
   }
 };
 
@@ -179,9 +219,6 @@ const isHodPortalRoute = (pathname = '') =>
   pathname.startsWith('/hod') && !pathname.startsWith('/hod/role-chooser');
 
 // Scoped department helpers for Principal drilldown into HOD views
-let activePrincipalDeptId = null;
-let activePrincipalStream = '';
-
 export const setPrincipalScopedDepartment = (departmentId, stream = '') => {
   activePrincipalDeptId = departmentId ? String(departmentId) : null;
   activePrincipalStream = stream ? String(stream) : '';
@@ -253,7 +290,7 @@ apiClient.interceptors.request.use(
       }
     }
 
-    if (accessToken) {
+    if (accessToken && !isAuthRequest) {
       config.headers = config.headers || {};
       config._sentAccessToken = accessToken;
       setRequestHeader(config.headers, 'Authorization', `Bearer ${accessToken}`);

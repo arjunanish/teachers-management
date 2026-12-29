@@ -1,40 +1,31 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import apiClient from '../api/client';
+import { createContext, useContext, useState } from 'react';
+import apiClient, { clearClientSession } from '../api/client';
 
 const AuthContext = createContext(null);
 
-export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    // Hydrate user session from this tab's sessionStorage
-    const savedUser = sessionStorage.getItem('user');
-    const token = sessionStorage.getItem('access_token');
-    if (savedUser && token) {
-      try {
-        setUser(JSON.parse(savedUser));
-      } catch {
-        sessionStorage.clear();
-      }
+const readInitialUser = () => {
+  if (typeof window === 'undefined') return null;
+  const savedUser = sessionStorage.getItem('user');
+  const token = sessionStorage.getItem('access_token');
+  if (savedUser && token) {
+    try {
+      return JSON.parse(savedUser);
+    } catch {
+      clearClientSession();
     }
-    setLoading(false);
-  }, []);
+  }
+  return null;
+};
+
+export const AuthProvider = ({ children }) => {
+  const [user, setUser] = useState(readInitialUser);
+  const loading = false;
 
   const login = async (username, password) => {
     const response = await apiClient.post('/auth/login/', { username, password });
     const { access, refresh, user: userData } = response.data;
 
-    sessionStorage.removeItem('role_choice_confirmed');
-    sessionStorage.removeItem('hod_active_mode');
-    sessionStorage.removeItem('teacher_active_mode');
-    sessionStorage.removeItem('hod_english_stream');
-    sessionStorage.removeItem('hod_pg_department_id');
-    sessionStorage.removeItem('hod_pg_programme');
-    sessionStorage.removeItem('principal_scoped_department_id');
-    sessionStorage.removeItem('principal_hod_english_stream');
-    localStorage.removeItem('hod_active_mode');
-    localStorage.removeItem('teacher_active_mode');
+    clearClientSession({ includeTokens: false });
 
     // Save tokens and user info isolated to this browser tab
     sessionStorage.setItem('access_token', access);
@@ -45,33 +36,20 @@ export const AuthProvider = ({ children }) => {
     return userData;
   };
 
-  const logout = async () => {
+  const logout = () => {
     const refreshToken = sessionStorage.getItem('refresh_token');
-    if (refreshToken) {
-      try {
-        await apiClient.post('/auth/logout/', { refresh: refreshToken });
-      } catch (err) {
-        console.error('Logout failed on server:', err);
-      }
-    }
-    sessionStorage.removeItem('access_token');
-    sessionStorage.removeItem('refresh_token');
-    sessionStorage.removeItem('user');
-    sessionStorage.removeItem('role_choice_confirmed');
-    sessionStorage.removeItem('hod_active_mode');
-    sessionStorage.removeItem('teacher_active_mode');
-    sessionStorage.removeItem('hod_english_stream');
-    sessionStorage.removeItem('hod_pg_department_id');
-    sessionStorage.removeItem('hod_pg_programme');
-    sessionStorage.removeItem('principal_scoped_department_id');
-    sessionStorage.removeItem('principal_hod_english_stream');
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('user');
-    localStorage.removeItem('hod_active_mode');
-    localStorage.removeItem('teacher_active_mode');
+
+    // Clear client session immediately so React Router never retains stale auth state
+    clearClientSession();
     setUser(null);
-    window.location.href = '/login';
+
+    if (refreshToken) {
+      apiClient
+        .post('/auth/logout/', { refresh: refreshToken }, { timeout: 5000 })
+        .catch((err) => {
+          console.error('Logout failed on server:', err);
+        });
+    }
   };
 
   const updateUser = (partialUser) => {

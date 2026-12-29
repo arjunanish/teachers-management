@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import {
   LayoutGrid,
@@ -18,7 +18,7 @@ export default function AdminLayout() {
 
   const handleLogout = () => {
     if (logout) logout();
-    navigate('/login');
+    navigate('/login', { replace: true });
   };
 
   const navItems = [
