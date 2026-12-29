@@ -4,6 +4,7 @@ Django settings for config project - Production Hardened.
 import os
 from pathlib import Path
 from datetime import timedelta
+import dj_database_url
 from dotenv import load_dotenv
 from corsheaders.defaults import default_headers
 
@@ -33,6 +34,10 @@ base_allowed_hosts = [
     for host in os.getenv('ALLOWED_HOSTS', '127.0.0.1,localhost' if DEBUG else '').split(',')
     if host.strip()
 ]
+render_hostname = os.getenv('RENDER_EXTERNAL_HOSTNAME', '').strip()
+if render_hostname:
+    base_allowed_hosts.append(render_hostname)
+
 if DEBUG:
     # Local dev & tunnel hosts are permitted ONLY when DEBUG=True or explicitly set in ALLOWED_HOSTS
     dev_hosts = [
@@ -44,9 +49,11 @@ if DEBUG:
     ]
     ALLOWED_HOSTS = list(dict.fromkeys(base_allowed_hosts + dev_hosts))
 else:
-    if not base_allowed_hosts:
-        raise ValueError("CRITICAL SECURITY RISK: ALLOWED_HOSTS environment variable must be set when DEBUG=False")
+    if os.getenv('RENDER', '').strip().lower() == 'true' or render_hostname:
+        base_allowed_hosts.append('.onrender.com')
     ALLOWED_HOSTS = list(dict.fromkeys(base_allowed_hosts))
+    if not ALLOWED_HOSTS:
+        raise ValueError("CRITICAL SECURITY RISK: ALLOWED_HOSTS environment variable must be set when DEBUG=False")
 
 # Custom Authentication User Model
 AUTH_USER_MODEL = 'accounts.CustomUser'
@@ -118,32 +125,45 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # DATABASE (PostgreSQL)
 # ==============================================================================
 
-db_name = os.getenv('DB_NAME', 'college_db' if DEBUG else '').strip()
-db_user = os.getenv('DB_USER', 'postgres' if DEBUG else '').strip()
-db_password = os.getenv('DB_PASSWORD', '' if DEBUG else None)
-db_host = os.getenv('DB_HOST', 'localhost' if DEBUG else '').strip()
-db_port = os.getenv('DB_PORT', '5432').strip()
 db_sslmode = os.getenv('DB_SSLMODE', '').strip()
+database_url = os.getenv('DATABASE_URL', '').strip()
 
-if not DEBUG and (not db_name or not db_user or not db_password or not db_host):
-    raise ValueError(
-        "CRITICAL SECURITY RISK: DB_NAME, DB_USER, DB_PASSWORD, and DB_HOST must be set in environment when DEBUG=False"
-    )
-
-db_options = {'sslmode': db_sslmode} if db_sslmode else {}
-
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': db_name,
-        'USER': db_user,
-        'PASSWORD': db_password or '',
-        'HOST': db_host,
-        'PORT': db_port,
-        'CONN_MAX_AGE': 600,  # 10-minute persistent connection pooling
-        **({'OPTIONS': db_options} if db_options else {}),
+if database_url:
+    DATABASES = {
+        'default': dj_database_url.config(
+            default=database_url,
+            conn_max_age=600,
+            conn_health_checks=True,
+            ssl_require=(not DEBUG and db_sslmode != 'disable'),
+        )
     }
-}
+    if db_sslmode:
+        DATABASES['default'].setdefault('OPTIONS', {})['sslmode'] = db_sslmode
+else:
+    db_name = os.getenv('DB_NAME', 'college_db' if DEBUG else '').strip()
+    db_user = os.getenv('DB_USER', 'postgres' if DEBUG else '').strip()
+    db_password = os.getenv('DB_PASSWORD', '' if DEBUG else None)
+    db_host = os.getenv('DB_HOST', 'localhost' if DEBUG else '').strip()
+    db_port = os.getenv('DB_PORT', '5432').strip()
+
+    if not DEBUG and (not db_name or not db_user or not db_password or not db_host):
+        raise ValueError(
+            "CRITICAL SECURITY RISK: DATABASE_URL or DB_NAME/DB_USER/DB_PASSWORD/DB_HOST must be set in environment when DEBUG=False"
+        )
+
+    db_options = {'sslmode': db_sslmode} if db_sslmode else {}
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': db_name,
+            'USER': db_user,
+            'PASSWORD': db_password or '',
+            'HOST': db_host,
+            'PORT': db_port,
+            'CONN_MAX_AGE': 600,  # 10-minute persistent connection pooling
+            **({'OPTIONS': db_options} if db_options else {}),
+        }
+    }
 
 # ==============================================================================
 # REST FRAMEWORK & SIMPLEJWT
@@ -209,6 +229,7 @@ CORS_ALLOWED_ORIGIN_REGEXES = list(dict.fromkeys(env_cors_regexes + dev_cors_reg
 
 raw_csrf = os.getenv('CSRF_TRUSTED_ORIGINS', '')
 env_csrf = [origin.strip() for origin in raw_csrf.split(',') if origin.strip()]
+render_csrf = [f"https://{render_hostname}"] if render_hostname else []
 dev_csrf_origins = [
     'https://*.devtunnels.ms',
     'https://*.trycloudflare.com',
@@ -219,9 +240,10 @@ dev_csrf_origins = [
     'http://127.0.0.1:3000',
 ] if DEBUG else []
 CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(
-    env_csrf + [
-        origin for origin in CORS_ALLOWED_ORIGINS if origin.startswith(('http://', 'https://'))
-    ] + dev_csrf_origins
+    env_csrf
+    + render_csrf
+    + [origin for origin in CORS_ALLOWED_ORIGINS if origin.startswith(('http://', 'https://'))]
+    + dev_csrf_origins
 ))
 
 CORS_ALLOW_CREDENTIALS = True
@@ -235,7 +257,6 @@ CORS_ALLOW_METHODS = [
     "PUT",
 ]
 
-# Extend standard headers to support all standard browser headers plus custom portal headers
 # Extend standard headers to support all standard browser headers plus custom portal headers
 CORS_ALLOW_HEADERS = list(default_headers) + [
     "x-department-id",
@@ -270,8 +291,14 @@ USE_TZ = True
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 
-# WhiteNoise storage compression
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
+    },
+}
 
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
